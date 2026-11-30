@@ -3,8 +3,13 @@ import type { Dtos, FlowSource } from "../src/index.ts";
 
 const archiveKey = "atman.web.drafts.v1";
 const maxEntries = 32;
-const maxArchiveBytes = 256 * 1024;
-const maxEntryBytes = 64 * 1024;
+const maxTextBytes = 64 * 1024;
+const draftLimits = {
+  local: { archive: 256 * 1024, entry: maxTextBytes, field: maxTextBytes },
+  paired: { archive: 2 * 1024 * 1024, entry: 1024 * 1024, field: 256 * 1024 },
+};
+type DraftMode = keyof typeof draftLimits;
+type DraftLimits = (typeof draftLimits)[DraftMode];
 const encoder = new TextEncoder();
 const prefix = '{"version":1,"drafts":[';
 const suffix = "]}";
@@ -132,18 +137,18 @@ function counter(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function safeText(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > maxEntryBytes) return undefined;
-  return encoder.encode(value).length <= maxEntryBytes ? value : undefined;
+function safeText(value: unknown, maxBytes: number): string | undefined {
+  if (typeof value !== "string" || value.length > maxBytes) return undefined;
+  return encoder.encode(value).length <= maxBytes ? value : undefined;
 }
 
 const requestFields = new Set(["request_id", "head", "edit", "text", "attachments"]);
 
-function parseAttachments(value: unknown): DraftAttachments | null | undefined {
+function parseAttachments(value: unknown, fieldLimit: number): DraftAttachments | null | undefined {
   if (value === undefined) return;
   const effects = object(value);
   if (!effects || !Object.keys(effects).every((key) => key === "quote" || key === "images")) return null;
-  const quote = safeText(effects.quote);
+  const quote = safeText(effects.quote, fieldLimit);
   if (effects.quote !== undefined && quote === undefined) return null;
   const images: Dtos["InlineImage"][] = [];
   if (effects.images !== undefined) {
@@ -151,9 +156,9 @@ function parseAttachments(value: unknown): DraftAttachments | null | undefined {
     for (const image of effects.images) {
       const item = object(image);
       if (!item) return null;
-      const data_base64 = safeText(item.data_base64);
-      if (!data_base64 || !/^[A-Za-z0-9+/]+=*$/.test(data_base64)) return null;
-      const name = safeText(item.name);
+      const data_base64 = item.data_base64;
+      if (typeof data_base64 !== "string" || data_base64.length > fieldLimit || !/^[A-Za-z0-9+/]+=*$/.test(data_base64)) return null;
+      const name = safeText(item.name, maxTextBytes);
       if (item.name != null && name === undefined) return null;
       images.push(Object.freeze({ data_base64, ...(name === undefined ? {} : { name }) }));
     }
@@ -176,7 +181,7 @@ export function sameRecovery(a: DraftRecovery["selected"], b: DraftRecovery["sel
   return a?.operation === b?.operation && a?.input === b?.input;
 }
 
-function parseRecovery(value: unknown): DraftRecovery | undefined {
+function parseRecovery(value: unknown, fieldLimit: number): DraftRecovery | undefined {
   const state = object(value);
   if (!Array.isArray(state?.slots) || state.slots.length === 0 || state.slots.length > maxRecoverySlots) return;
   const selected = recoveryIdentity(state.selected);
@@ -185,8 +190,8 @@ function parseRecovery(value: unknown): DraftRecovery | undefined {
     const item = object(raw);
     const identity = recoveryIdentity(item);
     const alternate = object(item?.alternate);
-    const text = safeText(alternate?.text);
-    const attachments = parseAttachments(alternate?.attachments);
+    const text = safeText(alternate?.text, fieldLimit);
+    const attachments = parseAttachments(alternate?.attachments, fieldLimit);
     if (!identity || text === undefined || attachments === null ||
       slots.some((slot) => sameRecovery(slot, identity))) return;
     slots.push({ ...identity, alternate: { text, ...(attachments === undefined ? {} : { attachments }) } });
@@ -201,12 +206,12 @@ function displacedDraft(recovery: DraftRecovery | undefined): DraftContent | und
     : undefined;
 }
 
-function parseSnapshot(value: unknown, branch: string): DraftSnapshot | undefined {
+function parseSnapshot(value: unknown, branch: string, fieldLimit: number): DraftSnapshot | undefined {
   const draft = object(value);
   if (!draft || !counter(draft.edit)) return undefined;
-  const text = safeText(draft.text);
-  const attachments = parseAttachments(draft.attachments);
-  const recovery = parseRecovery(draft.recovery);
+  const text = safeText(draft.text, fieldLimit);
+  const attachments = parseAttachments(draft.attachments, fieldLimit);
+  const recovery = parseRecovery(draft.recovery, fieldLimit);
   const editable = text === undefined || attachments === null ?
     (draft.pending === undefined ? displacedDraft(recovery) ?? {} : recovery ? { recovery } : {}) :
     { text, ...(attachments === undefined ? {} : { attachments }), ...(recovery ? { recovery } : {}) };
@@ -224,8 +229,8 @@ function parseSnapshot(value: unknown, branch: string): DraftSnapshot | undefine
   } catch {
     return undefined;
   }
-  const original = safeText(pending.text);
-  const originalAttachments = parseAttachments(pending.attachments);
+  const original = safeText(pending.text, fieldLimit);
+  const originalAttachments = parseAttachments(pending.attachments, fieldLimit);
   const replayable = original !== undefined && originalAttachments !== null &&
     (original.trim() !== "" || Boolean(originalAttachments?.quote || originalAttachments?.images?.length)) &&
     Object.keys(head).every((key) => key === "version" || key === "branch") &&
@@ -255,7 +260,7 @@ function metadataOnly(row: Row): Row {
   }));
 }
 
-function fitEntry(row: Row): Row | undefined {
+function fitEntry(row: Row, maxEntryBytes: number): Row {
   if (row.bytes <= maxEntryBytes) return row;
   const { edit, pending } = row.draft;
   if (pending === undefined) {
@@ -281,7 +286,7 @@ function archiveBytes(rows: readonly Row[]): number {
     rows.reduce((sum, row) => sum + row.bytes, 0);
 }
 
-function fitArchive(rows: Row[], target: string): boolean {
+function fitArchive(rows: Row[], target: string, maxArchiveBytes: number): boolean {
   while (rows.length > maxEntries || archiveBytes(rows) > maxArchiveBytes) {
     const editable = rows.findIndex((row) => row.key !== target && row.draft.pending === undefined);
     if (editable !== -1) {
@@ -297,7 +302,7 @@ function fitArchive(rows: Row[], target: string): boolean {
   return true;
 }
 
-function load(storage: DraftStorage): Map<string, Row> | undefined {
+function load(storage: DraftStorage, limits: DraftLimits): Map<string, Row> | undefined {
   let raw: string | null;
   try {
     raw = storage.getItem(archiveKey);
@@ -306,7 +311,7 @@ function load(storage: DraftStorage): Map<string, Row> | undefined {
   }
   const entries = new Map<string, Row>();
   if (raw === null) return entries;
-  if (raw.length > maxArchiveBytes || encoder.encode(raw).length > maxArchiveBytes)
+  if (raw.length > limits.archive || encoder.encode(raw).length > limits.archive)
     return undefined;
   try {
     const envelope = object(JSON.parse(raw));
@@ -317,10 +322,9 @@ function load(storage: DraftStorage): Map<string, Row> | undefined {
         continue;
       const key = fromKey(entry[0]);
       if (key === undefined || entries.has(key)) continue;
-      const draft = parseSnapshot(entry[1], key.slice(key.lastIndexOf("/") + 1));
+      const draft = parseSnapshot(entry[1], key.slice(key.lastIndexOf("/") + 1), limits.field);
       if (!draft || (draft.text === undefined && draft.pending === undefined && draft.edit === 0)) continue;
-      const row = fitEntry(encode(key, draft));
-      if (row) entries.set(key, row);
+      entries.set(key, fitEntry(encode(key, draft), limits.entry));
     }
     return entries;
   } catch {
@@ -331,10 +335,12 @@ function load(storage: DraftStorage): Map<string, Row> | undefined {
 /** Per-tab persistence. The owning editor always retains its complete in-memory draft. */
 export class TabDrafts {
   readonly #storage: DraftStorage | undefined;
+  readonly #limits: DraftLimits;
   #rows: Map<string, Row>;
 
-  constructor(storage: DraftStorage | undefined) {
-    const restored = storage === undefined ? undefined : load(storage);
+  constructor(storage: DraftStorage | undefined, mode: DraftMode = "local") {
+    this.#limits = draftLimits[mode];
+    const restored = storage === undefined ? undefined : load(storage, this.#limits);
     this.#storage = restored === undefined ? undefined : storage;
     this.#rows = restored ?? new Map();
   }
@@ -352,23 +358,19 @@ export class TabDrafts {
 
   save(binding: DraftBinding, draft: DraftSnapshot): PersistDraftResult {
     const key = bindingKey(binding);
-    const checked = parseSnapshot(draft, key.slice(key.lastIndexOf("/") + 1));
+    const checked = parseSnapshot(draft, key.slice(key.lastIndexOf("/") + 1), this.#limits.field);
     const other = [...this.#rows.values()].filter((row) => row.key !== key);
     if (checked === undefined || (!checked.text && !checked.attachments && !checked.pending &&
       !checked.recovery && checked.edit === 0)) {
       const cleared = this.#write(other);
       return cleared && checked !== undefined && draft.text === "" ? "saved" : "memory";
     }
-    const entry = fitEntry(encode(key, checked));
-    if (!entry) {
-      this.#write(other);
-      return "memory";
-    }
+    const entry = fitEntry(encode(key, checked), this.#limits.entry);
     const rows = [...other, entry];
-    if (!fitArchive(rows, key) || !this.#write(rows)) {
+    if (!fitArchive(rows, key, this.#limits.archive) || !this.#write(rows)) {
       if (checked.pending !== undefined) {
         const recovery = [...other, metadataOnly(entry)];
-        if (fitArchive(recovery, key) && this.#write(recovery)) return "partial";
+        if (fitArchive(recovery, key, this.#limits.archive) && this.#write(recovery)) return "partial";
         if (this.#rows.get(key)?.draft.pending?.request_id === checked.pending.request_id)
           return "memory";
       }
@@ -406,8 +408,8 @@ export class ConversationDrafts {
   readonly #drafts = new Map<string, Draft>();
   readonly #archive: TabDrafts;
 
-  constructor(storage = tabStorage()) {
-    this.#archive = new TabDrafts(storage);
+  constructor(storage = tabStorage(), mode: DraftMode = "local") {
+    this.#archive = new TabDrafts(storage, mode);
   }
 
   get(scope: string | undefined, flow: FlowSource, page: Dtos["ConversationPage"]): Draft {

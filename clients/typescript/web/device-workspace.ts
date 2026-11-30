@@ -114,7 +114,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const narrow = matchMedia("(width < 48rem)");
   const memory = new Map<string, ConversationMemory>();
   const storage = viewStorage(native !== undefined);
-  const drafts = new ConversationDrafts(storage);
+  const drafts = new ConversationDrafts(storage, "paired");
   const reading = new ConversationReading(storage);
   const historyUI = historyDialog(storage, life.signal);
   let input: ReturnType<typeof sharedConsole> | undefined;

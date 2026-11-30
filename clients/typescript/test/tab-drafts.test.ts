@@ -71,6 +71,21 @@ test("a fresh draft binding requires both original addresses, branch, and full r
   })).toBeUndefined();
 });
 
+test("paired reload keeps a full image submission, newer draft and recovery alternate", () => {
+  const { storage } = memory();
+  const binding = bindDraft(scope, flow, page())!;
+  const attachments = { images: [{ name: "photo.jpg", data_base64: "YWFh".repeat(60 * 1024) }] };
+  const selected = { operation: id(61), input: id(62) };
+  const pending = { request_id: request, head: { branch, version: 6 }, edit: 1, text: "Sent photo", attachments };
+  const draft = { edit: 2, text: "Next photo", attachments, pending,
+    recovery: { selected, slots: [{ ...selected, alternate: { text: "Displaced photo", attachments } }] } };
+
+  expect(new TabDrafts(storage, "paired").save(binding, draft)).toBe("saved");
+  const loaded = new TabDrafts(storage, "paired");
+  expect(loaded.get(binding)).toEqual(draft);
+  expect(loaded.get(bindDraft(id(20), flow, page())!)).toBeUndefined();
+});
+
 test("oversized text restores only the pending identity and never a shortened replay", () => {
   const { storage, raw } = memory();
   const binding = bindDraft(scope, flow, page())!;
