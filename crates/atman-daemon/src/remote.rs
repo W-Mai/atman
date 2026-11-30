@@ -48,8 +48,8 @@ use crate::{
     http::{ListenerShutdown, SseQuery, flow_events},
 };
 use devices::{
-    DeviceError, DeviceGrant, DeviceView, InvitationView, IssuedCredentials, Permission, Registry,
-    Scope,
+    DeviceError, DeviceGrant, DeviceView, InvitationStatus, InvitationView, IssuedCredentials,
+    Permission, Registry, Scope,
 };
 
 const MAX_DEVICE_REQUESTS: usize = 16;
@@ -145,7 +145,10 @@ impl RemoteAccess {
         Router::new()
             .route("/devices", get(list))
             .route("/devices/invite", get(list_invites).post(invite))
-            .route("/devices/invite/{id}", delete(revoke_invite))
+            .route(
+                "/devices/invite/{id}",
+                get(invite_status).delete(revoke_invite),
+            )
             .route("/devices/{id}", delete(revoke))
             .route_layer(middleware::from_fn_with_state(auth_token, require_operator))
             .layer(DefaultBodyLimit::max(8192))
@@ -348,6 +351,26 @@ async fn list_invites(
 ) -> Result<Json<Vec<InvitationView>>, DeviceError> {
     run(state, |state| {
         Ok(Json(state.devices.list_invites(Utc::now())))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct InviteStatusResponse {
+    id: Uuid,
+    #[serde(flatten)]
+    status: InvitationStatus,
+}
+
+async fn invite_status(
+    State(state): State<Arc<RemoteState>>,
+    RoutePath(id): RoutePath<Uuid>,
+) -> Result<Json<InviteStatusResponse>, DeviceError> {
+    run(state, move |state| {
+        Ok(Json(InviteStatusResponse {
+            id,
+            status: state.devices.invitation_status(id, Utc::now()),
+        }))
     })
     .await
 }

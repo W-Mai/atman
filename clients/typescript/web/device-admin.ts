@@ -5,6 +5,7 @@ import { deviceInvitationOrigin, devicePairing, deviceView, type DevicePairing, 
 export type DevicePermission = DeviceView["scope"]["permission"];
 export type PairingSession = Readonly<{ id: string; label: string }>;
 export type Invitation = Readonly<{ url: string; expires_at: string; pending?: DevicePairing }>;
+export type InvitationStatus = { state: "pending" | "unavailable" } | { state: "paired"; device: DeviceView };
 
 export function deviceAdmin(token: string, origin = location.origin) {
   const transport = transportSettings({ maxResponseBytes: 256 * 1024 });
@@ -46,6 +47,21 @@ export function deviceAdmin(token: string, origin = location.origin) {
       const reply = await request("/invite/" + id, "DELETE", signal) as { id?: unknown; revoked?: unknown } | null;
       if (reply?.id !== id || typeof reply.revoked !== "boolean") throw new Error("Expected an invitation cancellation receipt.");
       return reply.revoked;
+    },
+    async invitationStatus(invitation: DevicePairing, signal: AbortSignal): Promise<InvitationStatus> {
+      const id = canonicalUuid(invitation.id);
+      const reply = await request("/invite/" + id, "GET", signal) as
+        { id?: unknown; state?: unknown; device?: unknown } | null;
+      if (reply?.id === id) {
+        if (reply.state === "pending" || reply.state === "unavailable") return { state: reply.state };
+        if (reply.state === "paired") {
+          const device = deviceView(reply.device);
+          if (invitation.label === device.label && invitation.scope.session_id === device.scope.session_id &&
+              invitation.scope.permission === device.scope.permission &&
+              !!invitation.scope.history === !!device.scope.history) return { state: "paired", device };
+        }
+      }
+      throw new Error("Expected a pairing status for this invitation.");
     },
     async revoke(expected: DeviceView, signal: AbortSignal): Promise<DeviceView> {
       const result = deviceView(await request("/" + expected.id, "DELETE", signal));

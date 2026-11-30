@@ -2,7 +2,7 @@
   import { onDestroy, tick } from "svelte";
   import { ClientError } from "../src/index.ts";
   import type { DevicePairing, DeviceView } from "../src/devices.ts";
-  import type { DeviceAdmin, DevicePermission, Invitation, PairingSession } from "./device-admin.ts";
+  import type { DeviceAdmin, DevicePermission, Invitation, InvitationStatus, PairingSession } from "./device-admin.ts";
   import { pairingCode } from "./pairing-code.ts";
 
   const permissions: Record<DevicePermission, string> = {
@@ -15,7 +15,9 @@
   let devices = $state.raw<DeviceView[]>();
   let pendingInvitations = $state.raw<DevicePairing[]>();
   let confirmation = $state.raw<DeviceView>();
+  let pairedDevice = $state.raw<DeviceView>();
   let invitation = $state.raw<Invitation>();
+  let expiredPreview: Invitation | undefined;
   let codeUrl = $state<string>();
   let inviteExpiry: ReturnType<typeof setTimeout> | undefined;
   let invitationInput = $state<HTMLInputElement>();
@@ -38,7 +40,7 @@
     signal.addEventListener("abort", close, { once: true, signal: controller.signal });
     clearInvitation();
     pendingInvitations = undefined;
-    devices = confirmation = undefined;
+    devices = confirmation = pairedDevice = undefined;
     name = error = feedback = "";
     unavailable = busy = false;
     permission = "read";
@@ -53,6 +55,7 @@
     clearTimeout(inviteExpiry);
     inviteExpiry = undefined;
     pendingInvitations = undefined;
+    pairedDevice = undefined;
     clearInvitation();
     if (dialog?.open) dialog.close();
   }
@@ -62,11 +65,21 @@
     if (codeUrl) URL.revokeObjectURL(codeUrl);
     codeUrl = undefined;
     invitation = undefined;
+    expiredPreview = undefined;
   }
 
   function expireInvitation(): void {
+    const owner = binding;
+    const preview = invitation;
     clearInvitation();
     feedback = "Invitation expired. Create a new one.";
+    if (!owner || !preview?.pending) return;
+    expiredPreview = preview;
+    void owner.admin.invitationStatus(preview.pending, owner.controller.signal).then(outcome => {
+      if (current(owner) && expiredPreview === preview && outcome.state === "paired") publishPairing(preview, outcome);
+    }, () => {}).finally(() => {
+      if (expiredPreview === preview) expiredPreview = undefined;
+    });
   }
 
   function scheduleExpiry(): void {
@@ -86,6 +99,7 @@
     const owner = binding;
     if (!owner) return;
     clearInvitation();
+    pairedDevice = undefined;
     feedback = "";
     await tick();
     if (current(owner)) deviceNameInput?.focus();
@@ -94,6 +108,53 @@
   function current(owner: Binding): boolean {
     return binding === owner && dialog.open && !owner.controller.signal.aborted;
   }
+
+  function publishPairing(preview: Invitation, outcome: InvitationStatus): void {
+    if ((invitation !== preview && expiredPreview !== preview) || outcome.state === "pending") return;
+    pendingInvitations = pendingInvitations?.filter(item => item.id !== preview.pending?.id);
+    clearInvitation();
+    scheduleExpiry();
+    if (outcome.state === "paired") {
+      const device = outcome.device;
+      devices = [device, ...(devices ?? []).filter(row => row.id !== device.id)];
+      pairedDevice = device;
+      feedback = "";
+    } else feedback = "Invitation already used or expired.";
+  }
+
+  $effect(() => {
+    const owner = binding;
+    const preview = invitation;
+    const target = preview?.pending;
+    if (!owner || !preview || !target || busy) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([owner.controller.signal, controller.signal]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reading = false;
+    const ownsPreview = () => !signal.aborted && !busy && current(owner) && invitation === preview;
+    const shouldObserve = () => ownsPreview() && !document.hidden;
+
+    const observe = async (): Promise<void> => {
+      if (reading || !shouldObserve()) return;
+      reading = true;
+      try {
+        const outcome = await owner.admin.invitationStatus(target, signal);
+        if (ownsPreview()) publishPairing(preview, outcome);
+      } catch (failure) {
+        if (failure instanceof ClientError && [401, 403, 404, 405].includes(failure.status ?? 0)) controller.abort();
+      } finally {
+        reading = false;
+        if (shouldObserve()) timer = setTimeout(() => void observe(), 1500);
+      }
+    };
+
+    document.addEventListener("visibilitychange", () => {
+      clearTimeout(timer);
+      void observe();
+    }, { signal });
+    void observe();
+    return () => { controller.abort(); clearTimeout(timer); };
+  });
 
   async function refresh(): Promise<void> {
     const owner = binding;
@@ -112,9 +173,12 @@
       unavailable = false;
       if (pending.status === "fulfilled") {
         pendingInvitations = pending.value;
-        if (invitation?.pending && !pending.value.some(item => item.id === invitation?.pending?.id)) {
-          clearInvitation();
-          feedback = "Invitation already used or expired.";
+        const preview = invitation;
+        if (preview?.pending && !pending.value.some(item => item.id === preview.pending?.id)) {
+          const observed = await owner.admin.invitationStatus(preview.pending, owner.controller.signal).catch(() => undefined);
+          if (!current(owner)) return;
+          if (observed) publishPairing(preview, observed);
+          else if (invitation === preview) publishPairing(preview, { state: "unavailable" });
         }
         scheduleExpiry();
       } else if (!(pending.reason instanceof ClientError && (pending.reason.status === 404 || pending.reason.status === 405))) {
@@ -236,7 +300,12 @@
       <button type="button" class="icon" aria-label="Close" onclick={close}>×</button>
     </div>
     {#if devices && !unavailable}
-      {#if invitation}
+      {#if pairedDevice}
+        <div class="invitation">
+          <p role="status"><strong>{pairedDevice.label}</strong> paired.</p>
+          <button type="button" onclick={newInvitation}>Pair another device</button>
+        </div>
+      {:else if invitation}
         <div class="invitation">
           {#if codeUrl}
             <p class="dialog-copy">Scan in Atman under <strong>Pair this device</strong>.</p>

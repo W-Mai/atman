@@ -86,6 +86,8 @@ struct Device {
     label: String,
     scope: Scope,
     expires_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invitation_id: Option<Uuid>,
     credentials: Option<Credentials>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notification_subscription: Option<Binding>,
@@ -177,6 +179,14 @@ pub(super) struct InvitationView {
     pub label: String,
     pub scope: Scope,
     pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum InvitationStatus {
+    Pending,
+    Paired { device: DeviceView },
+    Unavailable,
 }
 
 #[derive(Serialize)]
@@ -396,6 +406,27 @@ impl Registry {
             .is_some_and(|invitation| invitation.expires_at > now)
     }
 
+    pub(super) fn invitation_status(&self, id: Uuid, now: DateTime<Utc>) -> InvitationStatus {
+        let state = self.state.lock().unwrap();
+        if state
+            .invitations
+            .get(&id)
+            .is_some_and(|invite| invite.expires_at > now)
+        {
+            return InvitationStatus::Pending;
+        }
+        match state
+            .devices
+            .values()
+            .find(|device| device.invitation_id == Some(id))
+        {
+            Some(device) => InvitationStatus::Paired {
+                device: view(device, now),
+            },
+            None => InvitationStatus::Unavailable,
+        }
+    }
+
     pub(super) fn pair(
         &self,
         code: &str,
@@ -429,6 +460,7 @@ impl Registry {
             label: invite.label.clone(),
             scope: invite.scope,
             expires_at: now + DEVICE_LIFETIME,
+            invitation_id: Some(invite_id),
             credentials: Some(Credentials {
                 access: digest(&access),
                 refresh: digest(&refresh),
@@ -943,6 +975,36 @@ mod tests {
         assert!(!registry.revoke_invite(claim.view.id, now));
         assert!(registry.authorize(&paired.access_token, now).is_ok());
         assert!(registry.list_invites(now).is_empty());
+    }
+
+    #[test]
+    fn pairing_status_keeps_the_original_invitation_after_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::open(root.path()).unwrap();
+        let now = Utc::now();
+        let scope = Scope {
+            session_id: Uuid::new_v4(),
+            permission: Permission::Read,
+            history: false,
+        };
+        let other = registry.invite("Phone".into(), scope, now).unwrap();
+        let invite = registry.invite("Phone".into(), scope, now).unwrap();
+        let paired = registry.pair(&invite.code, now).unwrap();
+        assert!(matches!(
+            registry.invitation_status(other.view.id, now),
+            InvitationStatus::Pending
+        ));
+        drop(registry);
+
+        let registry = Registry::open(root.path()).unwrap();
+        assert!(matches!(
+            registry.invitation_status(invite.view.id, now),
+            InvitationStatus::Paired { device } if device.id == paired.device.id
+        ));
+        assert!(matches!(
+            registry.invitation_status(other.view.id, now),
+            InvitationStatus::Unavailable
+        ));
     }
 
     #[tokio::test]
