@@ -83,17 +83,19 @@ export class HistoryController {
   #branchesReceipt: string | undefined;
   #trigger: HTMLButtonElement | undefined;
   #recoverEnabled = false;
+  #releaseHoldEnabled = false;
 
   constructor(
     private readonly present: (view: HistoryView | undefined, restore?: HTMLButtonElement) => void,
     private readonly storage?: Storage,
   ) {}
 
-  connect(scope: string, signal: AbortSignal, recovery: boolean): void {
+  connect(scope: string, signal: AbortSignal, recovery: boolean, releaseHold = false): void {
     this.disconnect();
     this.#scope = scope;
     this.#connection = signal;
     this.#recoverEnabled = recovery;
+    this.#releaseHoldEnabled = releaseHold;
     this.#operations = restorePending(this.storage, scope);
   }
 
@@ -197,6 +199,9 @@ export class HistoryController {
       } else if (action.kind === "more_branches" && current.next === action.offset &&
         !current.loading && sameHistoryHead(current.head, action.head)) {
         this.#loadBranches(action.head, action.offset, current);
+      } else if (action.kind === "release_hold" && this.#releaseHoldEnabled && current.holdCursor &&
+        !current.loading && sameHistoryHead(current.head, action.head)) {
+        this.#releaseHold(binding, current, current.holdCursor);
       } else if (action.kind === "swap_saved" && sameHistoryHead(current.head, action.head) &&
         sameHistoryHead(binding.page()?.head, action.head) &&
         current.drafts.some((draft) => sameRecovery(draft, action.identity)) && binding.swapSaved(action.identity)) {
@@ -309,10 +314,27 @@ export class HistoryController {
       }
       this.#branchesReceipt = receipt;
       this.#show({ kind: "branches", head, branches: [...branches, ...result.branches], drafts: drafts(),
+        ...(this.#releaseHoldEnabled ? { holdCursor: result.observed } : {}),
         loading: false, next: result.next_offset ?? null });
     }).catch((error: unknown) => {
       if (!read.signal.aborted)
         this.#show({ kind: "branches", head, branches, drafts: drafts(), loading: false, error: detail(error) });
+    });
+  }
+
+  #releaseHold(binding: HistoryBinding, view: Branches, cursor: Dtos["FlowCursor"]): void {
+    if (!sameHistoryHead(binding.page()?.head, view.head)) return;
+    this.#read?.abort();
+    const read = new AbortController();
+    this.#read = read;
+    this.#show({ ...view, loading: true, holdCursor: undefined, feedback: "Releasing history hold…" });
+    void binding.flow.releaseHistoryHold({ branch: view.head.branch, cursor }, { signal: read.signal }).then(({ result }) => {
+      if (read.signal.aborted || this.#binding !== binding) return;
+      if (result.released) binding.refresh();
+      this.#show({ ...view, loading: false, holdCursor: undefined, next: null,
+        feedback: result.released ? "History hold released." : "No active history hold." });
+    }).catch((error: unknown) => {
+      if (!read.signal.aborted) this.#show({ ...view, loading: false, holdCursor: undefined, error: detail(error) });
     });
   }
 
@@ -326,7 +348,8 @@ export class HistoryController {
     void request(read.signal).then(({ result }) => {
       if (read.signal.aborted) return;
       if (!sameHistoryHead(binding.page()?.head, head)) throw new Error("Branch changed. Review again.");
-      this.#show({ kind: "operation", mode, phase: "review", review: result, fork });
+      this.#show({ kind: "operation", mode, phase: "review",
+        review: this.#recoverEnabled ? result : { ...result, recoverable_inputs: [] }, fork });
     }).catch((error: unknown) => {
       if (!read.signal.aborted) this.#show({ kind: "operation", mode, phase: "review_failed", message: detail(error), fork });
     });

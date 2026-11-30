@@ -651,6 +651,9 @@ export function showConversation(
         ...(inheritedLogs.next ? { more: (trigger: HTMLButtonElement) => void loadInheritedLogs(trigger) } : {}),
       } } : {}),
       ...(options.workUsage && verified ? { usage: (lease: Lease) => usageObservation(usageWitnesses.get(leaseKey(lease))) } : {}),
+      ...(verified && options.history && !options.console ? { branches: (trigger: HTMLButtonElement) => {
+        if (options.active()) options.history?.branches(history, trigger);
+      } } : {}),
       ...(verified && page && (options.history || options.fork) ? { history: {
         canRevert: (item) => options.history !== undefined && page !== undefined && flow.canRevert(item, page.head),
         canForkBefore: (item) => options.fork !== undefined && page !== undefined && flow.canRevert(item, page.head),

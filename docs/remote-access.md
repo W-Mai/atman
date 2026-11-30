@@ -19,6 +19,8 @@ The listener opens on daemon startup when `remote.toml` is present. Device admin
 
 In the local Workbench, open the Session you want to share and select **Devices**. Enter a device name, choose its access, and select **Create invitation**. Copy the link and paste it into the paired Web page or mobile app.
 
+Select **Revert and restore history** when the device should also be allowed to switch conversation branches or stop a reviewed turn. The invitation API enables the same option with `"history": true` inside `scope`. Existing invitations and pairings keep their original permissions.
+
 To request an invitation through the API, set `ATMAN_DEVICE_ADMIN_TOKEN` to the operator bearer and `ATMAN_DEVICE_SESSION` to the ID of the Session to share.
 
 ```sh
@@ -72,6 +74,14 @@ Set `scope.permission` to `approve` to share approval review and decisions, or `
 In the paired browser, open **Activity** to review the selected Flow's approvals. A **Check receipt** button appears if a decision could not be confirmed. Reloading the tab checks the original receipt when that Flow opens. The receipt stays unconfirmed until the host returns the original decision, even if the request has left the queue.
 
 Call `flow.approval_apply` with the exact request or group revision and a new operation UUID. If the response is lost, query `flow.approval_status` with the same Flow and UUID. The active broker retains its most recent 128 operations. After a host handoff or restart, the query can recover the original decision IDs from a complete committed audit batch in the Flow journal. A missing receipt leaves the outcome unconfirmed. Cookie-authenticated calls to all three methods require `X-Atman-Device-Id`.
+
+### Conversation history
+
+On a device with history access, use the menu on a user message to review a Revert. Open **Branches** to review a Restore. The original Flow owner holds new turns during preparation. Stopping a reviewed turn and applying a branch change each require a separate action. The saved branches remain available, and files and external changes stay as they are.
+
+The device uses the original operation ID to check progress after reconnecting. New actions require a current grant, and only the originating device can look up its receipt from the paired entry point. A paired sender can recover text and quotes from the reverted input. Inputs with local image attachments require the original conversation to read those attachments.
+
+If a device is revoked or lost during preparation, open the Flow's **Conversation branches** in the local Workbench and confirm **Release history hold**. The host checks the observed branch and receipt before ending that preparation. Any completed stop stays in effect.
 
 ## Manage devices
 

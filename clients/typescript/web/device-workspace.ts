@@ -7,6 +7,7 @@ import { bindBrowserNotifications } from "./browser-notifications.ts";
 import { showConversation } from "./conversation.ts";
 import type { ConversationDraftView, ConversationMemory } from "./conversation.ts";
 import { ConversationReading } from "./conversation-reading.ts";
+import { historyDialog } from "./history-dialog.ts";
 import { mergeFlowPages } from "./session-catalog.ts";
 import { sharedConsole } from "./shared-console.ts";
 import type { WorkbenchElements } from "./shell-elements.ts";
@@ -44,7 +45,8 @@ function transientFailure(error: unknown): boolean {
 function checkDevice(expected: BrowserDeviceSession | undefined, actual: BrowserDeviceSession): void {
   if (expected && (actual.device.id !== expected.device.id ||
       actual.device.scope.session_id !== expected.device.scope.session_id ||
-      actual.device.scope.permission !== expected.device.scope.permission)) {
+      actual.device.scope.permission !== expected.device.scope.permission ||
+      !!actual.device.scope.history !== !!expected.device.scope.history)) {
     throw new ClientError("source", pairingChanged);
   }
 }
@@ -77,6 +79,7 @@ type Binding = {
   key: string;
   revalidate: () => Promise<void>;
   approvals?: true;
+  history?: true;
   ready?: true;
 };
 
@@ -115,6 +118,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const storage = viewStorage(native !== undefined);
   const drafts = new ConversationDrafts(storage);
   const reading = new ConversationReading(storage);
+  const historyUI = historyDialog(storage, life.signal);
   let input: ReturnType<typeof sharedConsole> | undefined;
   let browserNotifications: ReturnType<typeof bindBrowserNotifications> | undefined;
   let nativeNotifications: NativeNotificationControls | undefined;
@@ -240,6 +244,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     previous?.abort();
     approvalTarget = undefined;
     approvals.disconnect();
+    historyUI.controller.disconnect();
     input?.activate();
     input?.destroy();
     input = undefined;
@@ -473,6 +478,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     read?.abort();
     const view = new AbortController();
     read = view;
+    historyUI.controller.focusChanged();
     active = id;
     conversation = undefined;
     approvalTarget = undefined;
@@ -488,6 +494,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       ...(cached ? { cached } : {}),
       reading: { archive: reading, scope: source.device.id },
       active: () => read === view && binding === source,
+      ...(source.history ? { history: historyUI.controller } : {}),
       ...(console ? {
         deviceInput: true,
         draftFor: (page: Dtos["ConversationPage"]) => drafts.get(source.device.id, flow.address, page),
@@ -669,7 +676,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       current = { device, info: open, client, revalidate, key: `atman.device.flow.${device.id}.${open.session_id}` };
       binding = current;
       const permission = device.scope.permission;
-      if (permission !== "read") {
+      if (permission !== "read" || device.scope.history) {
         const capabilities = await client.capabilities({ signal });
         if (!valid() || binding !== current) return;
         const supports = (name: keyof typeof methods) => {
@@ -685,6 +692,11 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
             supports("flow.approval_apply") && supports("flow.approval_status")) {
           current.approvals = true;
           approvals.connect(new ApprovalReceipts(device.id, open.session_id, storage));
+        }
+        if (device.scope.history && (["flow.history_branches", "flow.history_review", "flow.history_begin",
+          "flow.history_stop", "flow.history_apply", "flow.history_abort", "flow.history_status"] as const).every(supports)) {
+          current.history = true;
+          historyUI.controller.connect(device.id, signal, input !== undefined && supports("flow.history_recover_input"));
         }
       }
       if (native) {
@@ -829,5 +841,5 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   drawer(!narrow.matches);
   if (invitation) signedOut();
   else void connect();
-  return () => { life.abort(); clearRecovery(); attempt?.abort(); retire(); };
+  return () => { life.abort(); clearRecovery(); attempt?.abort(); retire(); historyUI.destroy(); };
 }

@@ -39,7 +39,7 @@ mod controls;
 mod conversation;
 pub(crate) mod fork;
 pub(crate) mod goal;
-mod history;
+pub(crate) mod history;
 mod history_wire;
 mod human;
 mod inbox;
@@ -163,14 +163,22 @@ pub(crate) async fn dispatch(
             .map_err(|error| JsonRpcError::application(error.to_string()));
     }
     if let Request::HistoryRecoverInput(request) = request {
-        return history::recover_input(&state, request)
-            .await
-            .map_err(wire::application_error);
+        return history::recover_input(
+            &state,
+            request,
+            history::HistoryActor::local(state.operator_id()),
+        )
+        .await
+        .map_err(wire::application_error);
     }
     if let Request::HistoryStatus(request) = request {
-        return history::status(&state, request)
-            .await
-            .map_err(wire::application_error);
+        return history::status(
+            &state,
+            request,
+            history::HistoryActor::local(state.operator_id()),
+        )
+        .await
+        .map_err(wire::application_error);
     }
     if let Request::ForkSourceReview(request) = request {
         return fork::review(&state, request)
@@ -480,6 +488,7 @@ enum Request {
     HistoryBegin(atman_proto::history::HistoryOperationRequest),
     HistoryAction(Method, atman_proto::history::HistoryOperationQuery),
     HistoryStatus(atman_proto::history::HistoryOperationQuery),
+    HistoryReleaseHold(atman_proto::history::HistorySource),
     HistoryRecoverInput(atman_proto::history::HistoryRecoverInputRequest),
     Output(ReadFlowOutputRequest),
     OutputDetail(ReadFlowOutputDetailRequest),
@@ -579,6 +588,7 @@ impl Request {
                 Self::HistoryAction(method, decode(params)?)
             }
             Method::FlowHistoryStatus => Self::HistoryStatus(decode(params)?),
+            Method::FlowHistoryReleaseHold => Self::HistoryReleaseHold(decode(params)?),
             Method::FlowHistoryRecoverInput => Self::HistoryRecoverInput(decode(params)?),
             Method::FlowOutput => Self::Output(decode(params)?),
             Method::FlowOutputDetail => Self::OutputDetail(decode(params)?),
@@ -908,6 +918,10 @@ impl Request {
                 controls::validate_identity(request.request_id)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
+            Self::HistoryReleaseHold(source) => {
+                controls::validate_identity(source.branch)?;
+                (source.flow.session_id.0, Some(source.flow.instance_id))
+            }
             Self::Output(request) => {
                 if !(1..=50).contains(&request.limit) {
                     return Err(JsonRpcError::invalid_params(
@@ -1118,12 +1132,29 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             unreachable!("read-only history status is dispatched without ownership")
         }
         Request::HistoryBranches(request) => service.history_branches(request).await,
-        Request::HistoryReview(request) => service.history_review(request).await,
+        Request::HistoryReview(request) => {
+            service
+                .history_review(request, history::HistoryActor::local(service.operator))
+                .await
+        }
         Request::ForkSourceReview(_) => unreachable!("Fork review is dispatched as an observation"),
         Request::ForkStatus(_) => unreachable!("Fork status is dispatched as an observation"),
         Request::ForkCreate(request) => fork::create(state, service, request).await,
-        Request::HistoryBegin(request) => service.history_begin(request).await,
-        Request::HistoryAction(method, request) => service.history_action(method, request).await,
+        Request::HistoryBegin(request) => {
+            service
+                .history_begin(request, history::HistoryActor::local(service.operator))
+                .await
+        }
+        Request::HistoryAction(method, request) => {
+            service
+                .history_action(
+                    method,
+                    request,
+                    history::HistoryActor::local(service.operator),
+                )
+                .await
+        }
+        Request::HistoryReleaseHold(source) => service.release_history_hold(source).await,
         Request::Output(request) => service.output(request).await,
         Request::OutputDetail(request) => service.output_detail(request).await,
         Request::Events(request) => service.events(request).await,

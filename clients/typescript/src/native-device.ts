@@ -48,7 +48,8 @@ function expiry(value: StoredDevice): number {
 function sameGrant(left: DeviceCredentials, right: DeviceCredentials): boolean {
   return left.origin === right.origin && left.device.id === right.device.id &&
     left.device.scope.session_id === right.device.scope.session_id &&
-    left.device.scope.permission === right.device.scope.permission;
+    left.device.scope.permission === right.device.scope.permission &&
+    !!left.device.scope.history === !!right.device.scope.history;
 }
 
 /** Own the secure record and the lifetime of the native installation's paired SDK connection. */

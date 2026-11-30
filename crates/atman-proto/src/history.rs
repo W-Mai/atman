@@ -292,3 +292,9 @@ pub struct HistoryStatusResponse {
     pub request_id: Uuid,
     pub operation: Option<HistoryOperationRecord>,
 }
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct HistoryHoldReleaseResponse {
+    pub flow: FlowAddress,
+    pub released: Option<HistoryOperationRecord>,
+}

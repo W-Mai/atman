@@ -18,7 +18,11 @@ export interface DeviceClientOptions extends HttpTransportOptions {
 export interface DeviceRegistration {
   readonly id: string;
   readonly label: string;
-  readonly scope: { readonly session_id: string; readonly permission: "read" | "send" | "approve" | "send_and_approve" };
+  readonly scope: {
+    readonly session_id: string;
+    readonly permission: "read" | "send" | "approve" | "send_and_approve";
+    readonly history?: boolean;
+  };
   readonly expires_at: string;
   readonly status: "active";
 }
@@ -219,11 +223,13 @@ export function deviceView(value: unknown): DeviceView {
   if (typeof raw.label !== "string" || raw.label.length === 0 ||
       (scope.permission !== "read" && scope.permission !== "send" &&
         scope.permission !== "approve" && scope.permission !== "send_and_approve") ||
-      (raw.status !== "active" && raw.status !== "expired" && raw.status !== "revoked")) {
+      (raw.status !== "active" && raw.status !== "expired" && raw.status !== "revoked") ||
+      (scope.history !== undefined && typeof scope.history !== "boolean")) {
     throw new Error("Expected a device registration");
   }
   return Object.freeze({ id: uuid(raw.id), label: raw.label, expires_at: timestamp(raw.expires_at), status: raw.status,
-    scope: Object.freeze({ session_id: uuid(scope.session_id), permission: scope.permission }) });
+    scope: Object.freeze({ session_id: uuid(scope.session_id), permission: scope.permission,
+      ...(scope.history === true ? { history: true } : {}) }) });
 }
 
 function registration(value: unknown): DeviceRegistration {
@@ -246,7 +252,7 @@ function credentials(origin: string, value: unknown): DeviceCredentials {
 
 function sameDevice(expected: DeviceRegistration, actual: DeviceRegistration, outcome: CommandOutcome): void {
   if (expected.id !== actual.id || expected.scope.session_id !== actual.scope.session_id ||
-      expected.scope.permission !== actual.scope.permission) {
+      expected.scope.permission !== actual.scope.permission || !!expected.scope.history !== !!actual.scope.history) {
     throw new ClientError("source", "Device reply belongs to another grant", outcome);
   }
 }

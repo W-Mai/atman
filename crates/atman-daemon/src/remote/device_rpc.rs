@@ -13,9 +13,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
-use crate::{DaemonState, flow_service, host_gateway, http::HttpState};
+use crate::{
+    DaemonState,
+    flow_service::{self, history::DeviceHistory},
+    host_gateway,
+    http::HttpState,
+};
 
-use super::devices::{DeviceAuthority, Permission};
+use super::devices::{DeviceAuthority, Permission, RequiredScope};
 
 static SUBMISSION_SLOTS: Semaphore = Semaphore::const_new(16);
 
@@ -32,14 +37,23 @@ enum DeviceRequest {
     ApprovalQueue(ReadFlowApprovalQueueRequest),
     ApprovalApply(ApplyFlowApprovalRequest),
     ApprovalStatus(FlowApprovalOperation),
+    History(Box<DeviceHistory>),
 }
 
-pub(super) fn required_permission(method: Method) -> Option<Permission> {
+pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
-        Method::FlowSubmit | Method::FlowInputStatus => Some(Permission::Send),
+        Method::FlowSubmit | Method::FlowInputStatus => Some(Permission::Send.into()),
         Method::FlowApprovalQueue | Method::FlowApprovalApply | Method::FlowApprovalStatus => {
-            Some(Permission::Approve)
+            Some(Permission::Approve.into())
         }
+        Method::FlowHistoryBranches
+        | Method::FlowHistoryReview
+        | Method::FlowHistoryBegin
+        | Method::FlowHistoryStop
+        | Method::FlowHistoryApply
+        | Method::FlowHistoryAbort
+        | Method::FlowHistoryStatus
+        | Method::FlowHistoryRecoverInput => Some(RequiredScope::History),
         _ => None,
     }
 }
@@ -84,6 +98,9 @@ impl DeviceRequest {
             Method::FlowApprovalStatus => serde_json::from_value(params)
                 .map(Self::ApprovalStatus)
                 .map_err(invalid),
+            method if matches!(required_scope(method), Some(RequiredScope::History)) => {
+                DeviceHistory::parse(method, params).map(|request| Self::History(Box::new(request)))
+            }
             _ => Err(JsonRpcError::invalid_params("expected a device method")),
         }
     }
@@ -95,6 +112,7 @@ impl DeviceRequest {
             Self::ApprovalQueue(request) => &request.flow,
             Self::ApprovalApply(request) => &request.operation.flow,
             Self::ApprovalStatus(request) => &request.flow,
+            Self::History(request) => request.target(),
         }
     }
 }
@@ -140,7 +158,7 @@ async fn route(
 ) -> Result<JsonRpcResponse, JsonRpcError> {
     let method = Method::from_name(&input.request.method)
         .ok_or_else(|| JsonRpcError::method_not_found(&input.request.method))?;
-    let required = required_permission(method)
+    let required = required_scope(method)
         .ok_or_else(|| JsonRpcError::invalid_params("expected a device method"))?;
     let command = DeviceRequest::parse(&input.request, method)?;
     let destination = command.target();
@@ -205,6 +223,22 @@ async fn route(
             check(authority, data, session, required).await?;
             result
         }
+        DeviceRequest::History(command) => {
+            let authorization_root = data.clone();
+            let authorize = Arc::new(move |target: &atman_runtime::flow_store::FlowRef| {
+                authority.check(
+                    &authorization_root,
+                    target.session_id.0,
+                    RequiredScope::History,
+                    Utc::now(),
+                )
+            });
+            let result = command
+                .dispatch(&state, authority.device_id, authorize, forwarded)
+                .await;
+            check(authority, data, session, required).await?;
+            result.map_err(crate::permission_error)
+        }
     };
     result.map(|value| JsonRpcResponse::ok(input.request.id, value))
 }
@@ -213,7 +247,7 @@ async fn check(
     authority: DeviceAuthority,
     data: PathBuf,
     session: uuid::Uuid,
-    required: Permission,
+    required: RequiredScope,
 ) -> Result<(), JsonRpcError> {
     tokio::task::spawn_blocking(move || authority.check(&data, session, required, Utc::now()))
         .await

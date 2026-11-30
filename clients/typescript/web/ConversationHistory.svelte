@@ -8,6 +8,7 @@
   } = $props();
 
   let snapshot = $state.raw<HistoryView | undefined>();
+  let releaseConfirmation = $state.raw<HistoryView | undefined>();
   export function update(next: HistoryView): void { snapshot = next; }
 
   const count = (value: number, noun: string) => value + " " + noun + (value === 1 ? "" : "s");
@@ -45,13 +46,23 @@
       </ul>
     {/if}
     {#if !view.loading && !view.error && view.branches.length === 0}<p>No saved branches.</p>{/if}
-    {#if view.loading}<p role="status">Loading branches…</p>{/if}
+    {#if view.feedback}<p role="status">{view.feedback}</p>
+    {:else if view.loading}<p role="status">Loading branches…</p>{/if}
     {#if view.error}
       <p role="alert">{view.error}</p>
       <button type="button" onclick={() => dispatch({ kind: "reload_branches", head: view.head })}>Try again</button>
     {:else if view.next != null}
       {@const offset = view.next}
       <button type="button" disabled={view.loading} onclick={() => dispatch({ kind: "more_branches", head: view.head, offset })}>More branches</button>
+    {/if}
+    {#if view.holdCursor && !view.loading}
+      {#if releaseConfirmation === view}
+        <p>Release the current history hold so new turns can start? Any completed stop stays in effect.</p>
+        <button type="button" onclick={() => { releaseConfirmation = undefined; }}>Cancel</button>
+        <button type="button" onclick={() => dispatch({ kind: "release_hold", head: view.head })}>Release hold</button>
+      {:else}
+        <button type="button" onclick={() => { releaseConfirmation = view; }}>Release history hold…</button>
+      {/if}
     {/if}
   {:else if view.phase === "reviewing"}
     <p role="status">Loading review…</p>

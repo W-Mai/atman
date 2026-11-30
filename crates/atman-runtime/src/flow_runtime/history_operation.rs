@@ -13,6 +13,32 @@ use crate::flow_store::{
 };
 
 impl FlowWorker {
+    /// Release the admission hold at a freshly observed local-operator boundary.
+    pub async fn release_observed_history_hold(
+        &self,
+        observed: crate::flow_store::source_capture::SourceSelection,
+    ) -> io::Result<Option<HistoryOperationRecord>> {
+        self.request(move |store| {
+            if &observed.flow != store.state().address()
+                || observed.branch != store.history_head().branch
+                || &observed.cursor != store.cursor().require_durable()?
+            {
+                return Err(crate::flow_store::invalid(
+                    "history changed; read the current conversation before releasing its hold",
+                ));
+            }
+            let Some(record) = store.pending_history_operation() else {
+                return Ok(None);
+            };
+            let sender = record.request.sender.clone();
+            let id = record.request.id;
+            store
+                .abort_history_operation(sender, id, |_| Ok(()))
+                .map(Some)
+        })
+        .await
+    }
+
     /// Observe an original local operator hold without advancing its stage.
     pub async fn pending_operator_history_operation(
         &self,

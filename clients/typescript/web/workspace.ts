@@ -7,13 +7,13 @@ import {
   cursorId,
 } from "../src/index.ts";
 import type { Dtos, FlowClient } from "../src/index.ts";
-import { flushSync, mount, unmount } from "svelte";
-import ConversationHistory from "./ConversationHistory.svelte";
+import { mount, unmount } from "svelte";
 import SessionFork from "./SessionFork.svelte";
 import WorkspacePicker from "./WorkspacePicker.svelte";
 import DeviceManager from "./DeviceManager.svelte";
 import { deviceAdmin } from "./device-admin.ts";
-import { HistoryController, sameHistoryHead } from "./history-controller.ts";
+import { sameHistoryHead } from "./history-controller.ts";
+import { historyDialog } from "./history-dialog.ts";
 import { showConversation } from "./conversation.ts";
 import { FlowOverview } from "./flow-overview.ts";
 import { ExecutionActivity } from "./execution-activity.ts";
@@ -254,29 +254,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const preferenceArchive = new PreferenceReceipts(tabStorage());
   let originalCredential: string | undefined;
   const lifetime = new AbortController();
-  const historyDialog = element("dialog", "history-dialog");
-  historyDialog.setAttribute("aria-labelledby", "history-title");
-  document.body.append(historyDialog);
-  let historyPanel: ReturnType<typeof historyPresenter> | undefined;
-  function historyPresenter() {
-    return mount(ConversationHistory, { target: historyDialog, props: {
-      dispatch: (action) => history.dispatch(action), hide: () => history.hide(),
-    } });
-  }
-  const history = new HistoryController((view, restore) => {
-    if (view) {
-      if (!historyPanel) historyPanel = historyPresenter();
-      flushSync(() => historyPanel?.update(view));
-      if (!historyDialog.open) historyDialog.showModal();
-    } else {
-      if (historyDialog.open) historyDialog.close();
-      if (restore?.isConnected && !restore.closest("[inert]")) restore.focus({ preventScroll: true });
-    }
-  }, tabStorage());
-  historyDialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    history.hide();
-  }, { signal: lifetime.signal });
+  const historyUI = historyDialog(tabStorage(), lifetime.signal);
+  const history = historyUI.controller;
   const fork = mount(SessionFork, { target: document.body, props: {
     storage: tabStorage(),
     hasPending: (pending) => { forkStatusButton.hidden = !pending; },
@@ -2017,7 +1996,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         { pending: new Map(), edits: available("flow.inbox_edit") } : undefined;
       historySupported = conversationSupported && ["flow.events", "flow.history_branches", "flow.history_review",
         "flow.history_begin", "flow.history_stop", "flow.history_apply", "flow.history_abort", "flow.history_status"].every(available);
-      if (historySupported) history.connect(draftScope, connection.signal, available("flow.history_recover_input"));
+      if (historySupported) history.connect(draftScope, connection.signal, available("flow.history_recover_input"),
+        available("flow.history_release_hold"));
       forkSupported = conversationSupported && ["flow.fork_source_review", "session.fork_create", "session.fork_status",
         "session.open", "session.flows", "flow.events"].every(available);
       if (forkSupported) fork.bind({ api: source, scope: draftScope, signal: connection.signal });
@@ -2309,13 +2289,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     closeConversation();
     windows.destroy();
     input.destroy();
-    history.disconnect();
     fork.unbind(false);
     void unmount(fork);
     void unmount(workspacePicker);
     void unmount(deviceManager);
-    if (historyPanel) void unmount(historyPanel);
-    historyDialog.remove();
+    historyUI.destroy();
     views.clear();
     auth.node.remove();
     createDialog.remove();

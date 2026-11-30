@@ -16,6 +16,7 @@
   let invitation = $state.raw<Invitation>();
   let name = $state("");
   let permission = $state<DevicePermission>("read");
+  let history = $state(false);
   let busy = $state(false);
   let unavailable = $state(false);
   let error = $state("");
@@ -30,6 +31,7 @@
     name = error = feedback = "";
     unavailable = busy = false;
     permission = "read";
+    history = false;
     dialog.showModal();
     void refresh();
   }
@@ -82,7 +84,7 @@
     error = feedback = "";
     invitation = undefined;
     try {
-      const result = await owner.admin.invite(owner.session.id, label, permission, owner.controller.signal);
+      const result = await owner.admin.invite(owner.session.id, label, permission, history, owner.controller.signal);
       if (current(owner)) {
         invitation = result;
         feedback = "Invitation created.";
@@ -147,6 +149,10 @@
               {/each}
             </select>
           </label>
+          <label class="history-scope">
+            <input type="checkbox" bind:checked={history} disabled={busy} />
+            Revert and restore history, including stopping a reviewed turn
+          </label>
           <button type="submit" class="primary" disabled={busy || !name.trim()}>Create invitation</button>
         </form>
       {:else}
@@ -171,7 +177,7 @@
             <li>
               <div>
                 <strong>{device.label}</strong>
-                <small>{permissions[device.scope.permission]} · {device.status}</small>
+                <small>{permissions[device.scope.permission]}{#if device.scope.history} · History changes{/if} · {device.status}</small>
                 <small title={device.scope.session_id}>Session {binding?.session?.id === device.scope.session_id
                   ? binding.session.label : device.scope.session_id.slice(0, 8)}
                   {#if device.status === "active"} · Expires <time datetime={device.expires_at}>{new Date(device.expires_at).toLocaleDateString()}</time>{/if}</small>
@@ -203,6 +209,8 @@
   form, section, .invitation, label { display: grid; gap: .5rem; }
   form > button, .invitation > button { justify-self: start; }
   input, select { width: 100%; }
+  .history-scope { display: flex; align-items: baseline; }
+  .history-scope input { width: auto; }
   h3, p { margin: 0; }
   ul { margin: 0; padding: 0; list-style: none; }
   li { display: flex; gap: .5rem; justify-content: space-between; align-items: start; flex-wrap: wrap; padding: .65rem 0; border-block-start: 1px solid var(--line); }

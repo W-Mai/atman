@@ -55,6 +55,29 @@ impl Permission {
 pub(super) struct Scope {
     pub session_id: Uuid,
     pub permission: Permission,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RequiredScope {
+    Permission(Permission),
+    History,
+}
+
+impl From<Permission> for RequiredScope {
+    fn from(permission: Permission) -> Self {
+        Self::Permission(permission)
+    }
+}
+
+impl Scope {
+    pub(super) fn allows(self, required: RequiredScope) -> bool {
+        match required {
+            RequiredScope::Permission(permission) => self.permission.allows(permission),
+            RequiredScope::History => self.history,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -181,10 +204,15 @@ pub(super) struct DeviceAuthority {
 }
 
 impl DeviceAuthority {
-    fn permits(&self, device: &Device, required: Permission, now: DateTime<Utc>) -> bool {
+    fn permits(
+        &self,
+        device: &Device,
+        required: impl Into<RequiredScope>,
+        now: DateTime<Utc>,
+    ) -> bool {
         device.id == self.device_id
             && device.scope.session_id == self.session_id
-            && device.scope.permission.allows(required)
+            && device.scope.allows(required.into())
             && device.expires_at > now
             && device.credentials.as_ref().is_some_and(|credentials| {
                 credentials.access_expires_at > now
@@ -196,7 +224,7 @@ impl DeviceAuthority {
         self,
         data: &Path,
         session_id: Uuid,
-        required: Permission,
+        required: impl Into<RequiredScope>,
         now: DateTime<Utc>,
     ) -> io::Result<()> {
         let denied = || {
@@ -210,6 +238,7 @@ impl DeviceAuthority {
         }
         let file = data.join("remote-devices").join("devices.json");
         let stored = read_devices(&file)?;
+        let required = required.into();
         let valid = stored
             .get(&self.device_id)
             .is_some_and(|device| self.permits(device, required, now));
@@ -850,6 +879,7 @@ mod tests {
         let scope = Scope {
             session_id: Uuid::new_v4(),
             permission: Permission::Read,
+            history: false,
         };
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
@@ -909,6 +939,7 @@ mod tests {
         let scope = Scope {
             session_id: Uuid::new_v4(),
             permission: Permission::Read,
+            history: false,
         };
         let ticket = registry.invite("Browser".into(), scope, now).unwrap();
         let first = registry.pair(&ticket.code, now).unwrap();
@@ -955,6 +986,7 @@ mod tests {
         let scope = Scope {
             session_id,
             permission: Permission::Send,
+            history: false,
         };
         let invite = registry.invite("Send device".into(), scope, now).unwrap();
         let issued = registry.pair(&invite.code, now).unwrap();
@@ -1012,6 +1044,7 @@ mod tests {
         let scope = Scope {
             session_id: Uuid::new_v4(),
             permission: Permission::Read,
+            history: false,
         };
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();
         fs::create_dir(&registry.file).unwrap();

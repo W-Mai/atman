@@ -461,11 +461,11 @@ async fn shared_session(
     }))
 }
 
-fn permits(permission: Permission, method: Method) -> bool {
+fn permits(scope: Scope, method: Method) -> bool {
     matches!(
         method,
         Method::Capabilities | Method::SessionFlows | Method::FlowConversation | Method::FlowEvents
-    ) || device_rpc::required_permission(method).is_some_and(|required| permission.allows(required))
+    ) || device_rpc::required_scope(method).is_some_and(|required| scope.allows(required))
 }
 
 async fn rpc(
@@ -474,7 +474,7 @@ async fn rpc(
     Json(request): Json<JsonRpcRequest>,
 ) -> Result<Json<JsonRpcResponse>, DeviceError> {
     let method = Method::from_name(&request.method);
-    let bound = method.and_then(device_rpc::required_permission).is_some();
+    let bound = method.and_then(device_rpc::required_scope).is_some();
     let grant = authorized(state.clone(), &headers, &HttpMethod::POST, bound).await?;
     let id = request.id.clone();
     let reject = || {
@@ -483,7 +483,7 @@ async fn rpc(
             JsonRpcError::application("method or target is outside the device scope"),
         )
     };
-    let allow = |method| permits(grant.device.scope.permission, method);
+    let allow = |method| permits(grant.device.scope, method);
     let Some(method) = method.filter(|method| allow(*method)) else {
         return Ok(Json(reject()));
     };
@@ -538,11 +538,7 @@ async fn rpc(
                 response = flow_events::receipt_rpc(&state.daemon, request, false) => Ok(Json(response)),
             };
         }
-        Method::FlowSubmit
-        | Method::FlowInputStatus
-        | Method::FlowApprovalQueue
-        | Method::FlowApprovalApply
-        | Method::FlowApprovalStatus => {
+        scoped if device_rpc::required_scope(scoped).is_some() => {
             let _permit = state
                 .requests
                 .try_acquire()
@@ -570,7 +566,7 @@ async fn events(
         .await
         .map_err(DeviceError::response_parts)?;
     if query.session_id.0 != grant.device.scope.session_id
-        || !permits(grant.device.scope.permission, Method::FlowEvents)
+        || !permits(grant.device.scope, Method::FlowEvents)
     {
         return Err((
             StatusCode::FORBIDDEN,

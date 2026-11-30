@@ -1097,6 +1097,19 @@ const historyStatus = checked(methods["flow.history_status"], historyQuery, (req
   if (result.operation != null) historyRecord(request, result.operation);
 });
 
+const releaseHistoryHold = checked(methods["flow.history_release_hold"], request => {
+  flowSource(request.flow);
+  historySource(request.flow, request);
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  if (result.released == null) return;
+  historyRecord({ flow: request.flow, request_id: result.released.request.request_id }, result.released);
+  const status = result.released.status;
+  source(status.state === "aborted" && status.receipt.sequence > request.cursor.sequence,
+    "History hold release did not acknowledge an abort");
+  withinHistory(result.released.accepted, request.cursor);
+});
+
 const historyRecoverInput = checked(methods["flow.history_recover_input"], (request) => {
   historyQuery(request);
   canonicalUuid(request.input);
@@ -1848,6 +1861,11 @@ export class FlowClient {
   async historyStatus(requestId: string, options: RequestOptions = {}): Promise<FlowResult<Dtos["HistoryStatusResponse"]>> {
     const request = { flow: this.#address, request_id: requestId };
     return Object.freeze({ flow: this.address, result: await this.#transport.request(historyStatus, request, options) });
+  }
+
+  async releaseHistoryHold(observed: Omit<Dtos["HistorySource"], "flow">, options: RequestOptions = {}): Promise<FlowResult<Dtos["HistoryHoldReleaseResponse"]>> {
+    return Object.freeze({ flow: this.address,
+      result: await this.#transport.request(releaseHistoryHold, { ...observed, flow: this.#address }, options) });
   }
 
   async startQuestion(input: StartQuestion, options: RequestOptions = {}): Promise<FlowResult<Dtos["StartQuestionResponse"]>> {

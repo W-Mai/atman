@@ -24,6 +24,7 @@
       canForkBefore: (item: Dtos["ConversationItem"]) => boolean;
       review: (item: Dtos["ConversationItem"], trigger: HTMLButtonElement) => void };
     fork?: (trigger: HTMLButtonElement) => void;
+    branches?: (trigger: HTMLButtonElement) => void;
     openForkSource?: (origin: Dtos["ForkRecordSource"]) => void;
     artifacts?: { targets: ArtifactTargets; read: ReadArtifact };
     images?: (part: Part) => ImageObservation | undefined;
@@ -186,6 +187,9 @@
     {#if view.fork}
       <button type="button" class="fork" aria-label="Fork Session" title="Fork Session" disabled={view.loading}
         onclick={(event) => view.fork?.(event.currentTarget)}>⑂</button>
+    {/if}
+    {#if view.branches}
+      <button type="button" disabled={view.loading} onclick={(event) => view.branches?.(event.currentTarget)}>Branches</button>
     {/if}
     <button type="button" class="refresh" aria-label="Refresh conversation" title="Refresh conversation"
       onclick={refresh} disabled={view.loading}>↻</button>

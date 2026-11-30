@@ -388,6 +388,7 @@ mod tests {
             scope: Scope {
                 session_id: flow.session_id.0,
                 permission,
+                history: false,
             },
             enrollment: Enrollment {
                 id: Uuid::new_v4(),
