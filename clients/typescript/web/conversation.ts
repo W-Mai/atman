@@ -357,7 +357,7 @@ export function showConversation(
     });
   }
   function refreshArtifactFocus(): void {
-    const active = options.active();
+    const active = options.active() && (!options.pauseWhenHidden || document.visibilityState !== "hidden");
     transcript.updateArtifactFocus(active);
     if (!active && inheritedLogs?.request) {
       inheritedLogs.request.abort();
@@ -813,6 +813,7 @@ export function showConversation(
   }
 
   function observeVisible(): void {
+    if (options.pauseWhenHidden) refreshArtifactFocus();
     if (options.pauseWhenHidden && document.visibilityState === "hidden") {
       // A backgrounded WebView can be suspended before the edit timer fires.
       if (saveTimer !== undefined) saveDraft();

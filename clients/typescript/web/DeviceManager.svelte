@@ -14,6 +14,7 @@
       ...(scope.execution_control ? ["Stop and recover"] : []),
       ...(scope.interactions ? ["Forms and compaction"] : []),
       ...(scope.live_output ? ["Live output"] : []),
+      ...(scope.work_details ? ["Tool details"] : []),
       ...(scope.history ? ["History changes"] : []),
     ].join(" · ");
   }
@@ -38,6 +39,7 @@
   let executionControl = $state(false);
   let interactions = $state(false);
   let liveOutput = $state(false);
+  let workDetails = $state(false);
   const canGrantImageInput = $derived(permission === "send" || permission === "send_and_approve");
   let busy = $state(false);
   let unavailable = $state(false);
@@ -63,6 +65,7 @@
     executionControl = false;
     interactions = false;
     liveOutput = false;
+    workDetails = false;
     dialog.showModal();
     void refresh();
   }
@@ -122,6 +125,7 @@
     executionControl = false;
     interactions = false;
     liveOutput = false;
+    workDetails = false;
     feedback = "";
     await tick();
     if (current(owner)) deviceNameInput?.focus();
@@ -240,6 +244,7 @@
         ...(executionControl ? { execution_control: true } : {}),
         ...(interactions ? { interactions: true } : {}),
         ...(liveOutput ? { live_output: true } : {}),
+        ...(workDetails ? { work_details: true } : {}),
       }, label, owner.controller.signal);
       if (current(owner)) {
         const remaining = Date.parse(result.expires_at) - Date.now();
@@ -379,6 +384,10 @@
           <label class="history-scope">
             <input type="checkbox" bind:checked={liveOutput} disabled={busy} />
             See live output and thinking
+          </label>
+          <label class="history-scope">
+            <input type="checkbox" bind:checked={workDetails} disabled={busy} />
+            Read tool output, logs, diffs, and usage
           </label>
           <label class="history-scope">
             <input type="checkbox" bind:checked={history} disabled={busy} />

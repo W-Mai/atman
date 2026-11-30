@@ -22,7 +22,7 @@ use std::{
 use anyhow::{Context, Result};
 use atman_proto::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse,
-    conversation::{ReadConversationImageRequest, ReadConversationRequest},
+    conversation::ReadConversationRequest,
     flows::{ListFlowsRequest, ReadFlowEventsRequest},
     live::ReadFlowDraftsRequest,
     methods::Method,
@@ -522,6 +522,9 @@ fn permits(scope: Scope, method: Method) -> bool {
     if method == Method::FlowDrafts {
         return scope.live_output;
     }
+    if is_work_detail(method) {
+        return scope.work_details;
+    }
     matches!(
         method,
         Method::Capabilities
@@ -532,13 +535,47 @@ fn permits(scope: Scope, method: Method) -> bool {
     ) || device_rpc::required_scope(method).is_some_and(|required| scope.allows(required))
 }
 
+fn is_work_detail(method: Method) -> bool {
+    matches!(
+        method,
+        Method::FlowConversationArtifact
+            | Method::FlowConversationDiff
+            | Method::FlowConversationLog
+            | Method::FlowConversationUsage
+    )
+}
+
+fn scope_verification(params: &mut serde_json::Value, device: Uuid) {
+    let Some(value) = params
+        .get_mut("verification")
+        .and_then(|verification| verification.get_mut("id"))
+    else {
+        return;
+    };
+    let Some(id) = value
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .filter(|id| !id.is_nil())
+    else {
+        return;
+    };
+    let mut hasher = blake3::Hasher::new_derive_key("atman paired work detail verification v1");
+    hasher.update(device.as_bytes());
+    hasher.update(id.as_bytes());
+    let scoped =
+        uuid::Builder::from_custom_bytes(hasher.finalize().as_bytes()[..16].try_into().unwrap())
+            .into_uuid();
+    *value = serde_json::Value::String(scoped.to_string());
+}
+
 async fn rpc(
     State(state): State<Arc<RemoteState>>,
     headers: HeaderMap,
-    Json(request): Json<JsonRpcRequest>,
+    Json(mut request): Json<JsonRpcRequest>,
 ) -> Result<Json<JsonRpcResponse>, DeviceError> {
     let method = Method::from_name(&request.method);
     let bound = method.and_then(device_rpc::required_scope).is_some()
+        || method.is_some_and(is_work_detail)
         || matches!(
             method,
             Some(Method::FlowConversationImage | Method::FlowDrafts)
@@ -561,7 +598,7 @@ async fn rpc(
             JsonRpcError::invalid_params("expected JSON-RPC 2.0"),
         )));
     }
-    let params = request
+    let mut params = request
         .params
         .clone()
         .unwrap_or_else(|| serde_json::json!({}));
@@ -588,6 +625,10 @@ async fn rpc(
             let target = serde_json::from_value::<ReadConversationRequest>(params).ok();
             if target.is_none_or(|target| {
                 target.flow.session_id.0 != grant.device.scope.session_id
+                    || (!grant.device.scope.work_details
+                        && (target.include_work_diffs
+                            || target.include_work_logs
+                            || target.inherited_logs_after.is_some()))
                     || target
                         .before
                         .is_some_and(|before| before.source.flow != target.flow)
@@ -595,12 +636,19 @@ async fn rpc(
                 return Ok(Json(reject()));
             }
         }
-        Method::FlowConversationImage => {
-            let target = serde_json::from_value::<ReadConversationImageRequest>(params).ok();
+        detail if detail == Method::FlowConversationImage || is_work_detail(detail) => {
+            let target = crate::host_gateway::conversation_detail_flow(detail, &params);
             if target.is_none_or(|target| {
-                target.locator.source.flow.session_id.0 != grant.device.scope.session_id
+                target.session_id.0 != grant.device.scope.session_id || target.instance_id.is_nil()
             }) {
                 return Ok(Json(reject()));
+            }
+            if matches!(
+                detail,
+                Method::FlowConversationArtifact | Method::FlowConversationLog
+            ) {
+                scope_verification(&mut params, grant.device.id);
+                request.params = Some(params);
             }
         }
         Method::FlowDrafts => {

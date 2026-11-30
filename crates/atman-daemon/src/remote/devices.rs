@@ -65,6 +65,8 @@ pub(super) struct Scope {
     pub interactions: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub live_output: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work_details: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -983,6 +985,7 @@ mod tests {
             execution_control: false,
             interactions: false,
             live_output: false,
+            work_details: false,
         };
         let cancel = registry.invite("Cancel".into(), scope, now).unwrap();
         let claim = registry.invite("Claim".into(), scope, now).unwrap();
@@ -1023,6 +1026,7 @@ mod tests {
             execution_control: false,
             interactions: false,
             live_output: false,
+            work_details: false,
         };
         let other = registry.invite("Phone".into(), scope, now).unwrap();
         let invite = registry.invite("Phone".into(), scope, now).unwrap();
@@ -1057,6 +1061,7 @@ mod tests {
             execution_control: false,
             interactions: false,
             live_output: false,
+            work_details: false,
         };
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
@@ -1121,6 +1126,7 @@ mod tests {
             execution_control: false,
             interactions: false,
             live_output: false,
+            work_details: false,
         };
         let ticket = registry.invite("Browser".into(), scope, now).unwrap();
         let first = registry.pair(&ticket.code, now).unwrap();
@@ -1172,6 +1178,7 @@ mod tests {
             execution_control: false,
             interactions: false,
             live_output: false,
+            work_details: false,
         };
         let invite = registry.invite("Send device".into(), scope, now).unwrap();
         let issued = registry.pair(&invite.code, now).unwrap();
@@ -1234,6 +1241,7 @@ mod tests {
             execution_control: false,
             interactions: false,
             live_output: false,
+            work_details: false,
         };
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();
         fs::create_dir(&registry.file).unwrap();

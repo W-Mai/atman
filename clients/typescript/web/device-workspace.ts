@@ -82,6 +82,7 @@ type Binding = {
   execution?: true;
   interactions?: true;
   live?: true;
+  workDetails?: { artifacts: boolean; workDiffs: boolean; workLogs: boolean; workUsage: boolean };
   history?: true;
   images?: true;
   inbox?: InboxControls;
@@ -115,7 +116,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const { shell, sidebarToggle, sidebar, sessions, search, targetTitle, tabs, content, composer, status,
     connectionState, disconnectButton, settingsButton, refreshButton, presentFlowMap, showConversationTarget,
     openApprovals, openApprovalQueue, presentApprovals, bindApprovalActions, presentActivity, bindActivityActions,
-    presentInteractions, bindInteractionActions } = elements;
+    presentInteractions, bindInteractionActions, presentUsage, presentLogs } = elements;
   const life = new AbortController();
   const listener = { signal: life.signal };
   const auth = native ? undefined : new BrowserDeviceClient({ origin: location.origin });
@@ -278,6 +279,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     paging = false;
     active = undefined;
     conversation = undefined;
+    syncWorkDetails();
     memory.clear();
     sessions.replaceChildren();
     tabs.replaceChildren();
@@ -410,6 +412,13 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     activity.select(target);
     approvals.select(target);
     interactions.select(target, conversation?.head());
+    syncWorkDetails();
+  }
+
+  function syncWorkDetails(): void {
+    const details = document.visibilityState === "hidden" ? undefined : binding?.workDetails;
+    presentUsage(details?.workUsage ? conversation?.latestUsage() : undefined);
+    presentLogs(details?.workLogs ? conversation?.logs() : undefined);
   }
 
   function selectFlow(id: string): void {
@@ -519,6 +528,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       reading: { archive: reading, scope: source.device.id },
       active: () => read === view && binding === source,
       ...(source.live ? { live: true } : {}),
+      ...source.workDetails,
       ...(source.images ? { images: true } : {}),
       ...(source.history ? { history: historyUI.controller } : {}),
       ...(source.inbox ? { inbox: source.inbox } : {}),
@@ -535,6 +545,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
           interactions.select(document.visibilityState === "hidden" ? undefined : activityTarget, conversation?.head());
           interactions.invalidate(flow);
         }
+        if (read === view && binding === source && source.workDetails) syncWorkDetails();
       },
       ...(source.approvals ? {
         approvals: {
@@ -721,6 +732,14 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       };
       if (supports("flow.conversation_image")) current.images = true;
       if (device.scope.live_output && supports("flow.drafts")) current.live = true;
+      if (device.scope.work_details) {
+        current.workDetails = {
+          artifacts: supports("flow.conversation_artifact"),
+          workDiffs: supports("flow.conversation_diff"),
+          workLogs: supports("flow.conversation_log"),
+          workUsage: supports("flow.conversation_usage"),
+        };
+      }
       const canControl = device.scope.execution_control === true && supports("flow.control");
       if (supports("flow.execution")) {
         current.execution = true;

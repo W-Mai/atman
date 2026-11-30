@@ -3,7 +3,8 @@
 use std::{io, sync::Arc, time::Duration};
 
 use atman_proto::{
-    JsonRpcError, JsonRpcRequest, JsonRpcResponse, hosts::HostDescription, methods::Method,
+    JsonRpcError, JsonRpcRequest, JsonRpcResponse, flows::FlowAddress, hosts::HostDescription,
+    methods::Method,
 };
 use axum::{
     body::Body,
@@ -119,6 +120,54 @@ fn parsed<T: DeserializeOwned>(
     session(value)
         .filter(|id| !id.is_nil())
         .map(Target::Session)
+}
+
+pub(crate) fn conversation_detail_flow(method: Method, params: &Value) -> Option<FlowAddress> {
+    use atman_proto::conversation::{
+        ReadConversationArtifactRequest, ReadConversationDiffRequest, ReadConversationImageRequest,
+        ReadConversationLogRequest, ReadConversationUsageRequest,
+    };
+    use serde::Deserialize;
+
+    let flow = match method {
+        Method::FlowConversationArtifact => {
+            ReadConversationArtifactRequest::deserialize(params)
+                .ok()?
+                .locator
+                .source
+                .flow
+        }
+        Method::FlowConversationImage => {
+            ReadConversationImageRequest::deserialize(params)
+                .ok()?
+                .locator
+                .source
+                .flow
+        }
+        Method::FlowConversationDiff => {
+            ReadConversationDiffRequest::deserialize(params)
+                .ok()?
+                .locator
+                .source
+                .flow
+        }
+        Method::FlowConversationLog => {
+            ReadConversationLogRequest::deserialize(params)
+                .ok()?
+                .locator
+                .source
+                .flow
+        }
+        Method::FlowConversationUsage => {
+            ReadConversationUsageRequest::deserialize(params)
+                .ok()?
+                .locator
+                .source
+                .flow
+        }
+        _ => return None,
+    };
+    (!flow.session_id.0.is_nil()).then_some(flow)
 }
 
 fn target(method: Method, params: &Value) -> Option<Target> {
@@ -297,30 +346,12 @@ fn target(method: Method, params: &Value) -> Option<Target> {
                 Some(value.flow.session_id.0)
             })
         }
-        Method::FlowConversationArtifact => {
-            parsed::<atman_proto::conversation::ReadConversationArtifactRequest>(params, |value| {
-                Some(value.locator.source.flow.session_id.0)
-            })
-        }
-        Method::FlowConversationImage => {
-            parsed::<atman_proto::conversation::ReadConversationImageRequest>(params, |value| {
-                Some(value.locator.source.flow.session_id.0)
-            })
-        }
-        Method::FlowConversationDiff => {
-            parsed::<atman_proto::conversation::ReadConversationDiffRequest>(params, |value| {
-                Some(value.locator.source.flow.session_id.0)
-            })
-        }
-        Method::FlowConversationLog => {
-            parsed::<atman_proto::conversation::ReadConversationLogRequest>(params, |value| {
-                Some(value.locator.source.flow.session_id.0)
-            })
-        }
-        Method::FlowConversationUsage => {
-            parsed::<atman_proto::conversation::ReadConversationUsageRequest>(params, |value| {
-                Some(value.locator.source.flow.session_id.0)
-            })
+        Method::FlowConversationArtifact
+        | Method::FlowConversationImage
+        | Method::FlowConversationDiff
+        | Method::FlowConversationLog
+        | Method::FlowConversationUsage => {
+            conversation_detail_flow(method, params).map(|flow| Target::Session(flow.session_id.0))
         }
         Method::FlowApprovalQueue => {
             parsed::<atman_proto::approvals::ReadFlowApprovalQueueRequest>(params, |value| {

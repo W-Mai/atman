@@ -26,6 +26,7 @@ export interface DeviceRegistration {
     readonly execution_control?: boolean;
     readonly interactions?: boolean;
     readonly live_output?: boolean;
+    readonly work_details?: boolean;
   };
   readonly expires_at: string;
   readonly status: "active";
@@ -233,6 +234,7 @@ export function devicePairing(value: unknown): DevicePairing {
       (scope.execution_control !== undefined && typeof scope.execution_control !== "boolean") ||
       (scope.interactions !== undefined && typeof scope.interactions !== "boolean") ||
       (scope.live_output !== undefined && typeof scope.live_output !== "boolean") ||
+      (scope.work_details !== undefined && typeof scope.work_details !== "boolean") ||
       (scope.image_input === true && scope.permission !== "send" && scope.permission !== "send_and_approve")) {
     throw new Error("Expected device pairing details");
   }
@@ -242,7 +244,8 @@ export function devicePairing(value: unknown): DevicePairing {
       ...(scope.image_input === true ? { image_input: true } : {}),
       ...(scope.execution_control === true ? { execution_control: true } : {}),
       ...(scope.interactions === true ? { interactions: true } : {}),
-      ...(scope.live_output === true ? { live_output: true } : {}) }) });
+      ...(scope.live_output === true ? { live_output: true } : {}),
+      ...(scope.work_details === true ? { work_details: true } : {}) }) });
 }
 
 export function deviceView(value: unknown): DeviceView {
@@ -274,7 +277,7 @@ export function sameDeviceScope(left: DeviceRegistration["scope"], right: Device
   return left.session_id === right.session_id && left.permission === right.permission &&
     !!left.history === !!right.history && !!left.image_input === !!right.image_input &&
     !!left.execution_control === !!right.execution_control && !!left.interactions === !!right.interactions &&
-    !!left.live_output === !!right.live_output;
+    !!left.live_output === !!right.live_output && !!left.work_details === !!right.work_details;
 }
 
 function sameDevice(expected: DeviceRegistration, actual: DeviceRegistration, outcome: CommandOutcome): void {
