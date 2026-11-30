@@ -123,6 +123,12 @@ const create = checked(methods["session.create"], (request) => { canonicalUuid(r
   (request, result) => sessionView(request.session_id, result));
 const open = checked(methods["session.open"], (request) => { canonicalUuid(request.session_id); },
   (request, result) => sessionView(request.session_id, result));
+const selectDefaultFlow = checked(methods["session.select_flow"], request => { flowSource(request.flow); },
+  ({ flow }, result) => {
+    sessionView(flow.session_id, result);
+    source(result.default_flow != null && sameId(flow.instance_id, result.default_flow),
+      "Default Flow reply differs from the selected Flow");
+  });
 const projectRevision = /^[0-9a-f]{64}$/;
 const projects = checked(methods["project.list"], (request) => {
   pageLimit(request.limit ?? 50, 50);
@@ -1658,6 +1664,11 @@ export class SessionClient {
 
   async open(options: RequestOptions = {}): Promise<SessionResult<Dtos["SessionView"]>> {
     return Object.freeze({ session_id: this.id, result: await this.#transport.request(open, { session_id: this.id }, options) });
+  }
+
+  async selectDefaultFlow(instanceId: string, options: RequestOptions = {}): Promise<SessionResult<Dtos["SessionView"]>> {
+    const flow = flowSource({ session_id: this.id, instance_id: instanceId });
+    return Object.freeze({ session_id: this.id, result: await this.#transport.request(selectDefaultFlow, { flow }, options) });
   }
 
   async flows(request: Pick<Dtos["ListFlowsRequest"], "before" | "limit"> = {}, options: RequestOptions = {}): Promise<SessionResult<Dtos["FlowListPage"]>> {

@@ -174,6 +174,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let conversationRead: AbortController | undefined;
   let conversationSupported = false;
   let overviewSupported = false;
+  let defaultFlowSupported = false;
+  const defaultFlowRequests = new Map<string, AtmanClient>();
   let overviewSession: string | undefined;
   let overviewEdition: SessionEdition | undefined;
   let overviewCurrentFlow: string | undefined;
@@ -1139,7 +1141,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     });
     const flowButton = (id: string, label: string) => {
       const flow = target.flow(id);
-      const node = button(label, label, () => selectDirectoryFlow(id, label), "flow-tab");
+      const display = id === view.default_flow ? `${label} · Default` : label;
+      const node = button(display, display, () => selectDirectoryFlow(id, label), "flow-tab");
       node.dataset.instance = id;
       node.dataset.flowAction = `select:${id}`;
       node.setAttribute("aria-pressed", String(currentId === id));
@@ -1158,7 +1161,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     });
     for (const id of new Set([view.default_flow, currentId])) {
       if (id != null && !flows.instances.some((row) => row.flow.instance_id === id)) {
-        buttons.unshift(flowButton(id, id === view.default_flow ? "Default Flow" : id.slice(0, 8)));
+        buttons.unshift(flowButton(id, id.slice(0, 8)));
       }
     }
     if (flows.next != null) {
@@ -1166,14 +1169,63 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       more.dataset.flowAction = "more";
       buttons.push(more);
     }
+    const selectedFlow = flows.instances.find(row => row.flow.instance_id === currentId);
+    if (defaultFlowSupported && selectedFlow && currentId !== view.default_flow &&
+        !selectedFlow.archived && selectedFlow.unavailable == null) {
+      const set = button("Set as default", "Set selected Flow as the Session default", () => {
+        void setDefaultFlow(source, edition, selectedFlow.flow.instance_id, set);
+      }, "flow-default-action");
+      set.dataset.flowAction = "default";
+      set.disabled = defaultFlowRequests.has(view.session_id);
+      buttons.push(set);
+    }
     tabs.replaceChildren(...buttons);
     if (focused !== undefined) {
       const actions = [...tabs.querySelectorAll<HTMLButtonElement>("button[data-flow-action]")];
       const added = flows.instances.find(({ flow }) => !previous?.flows.instances.some((row) => row.flow.instance_id === flow.instance_id));
       const fallback = focused.startsWith("panel:") ? `select:${focused.slice(6)}`
+        : focused === "default" ? `select:${currentId}`
         : focused === "more" && added ? `select:${added.flow.instance_id}` : undefined;
       (actions.find((node) => node.dataset.flowAction === focused) ??
         actions.find((node) => node.dataset.flowAction === fallback) ?? actions.at(-1))?.focus({ preventScroll: true });
+    }
+  }
+
+  async function setDefaultFlow(source: AtmanClient, edition: SessionEdition, id: string, trigger: HTMLButtonElement): Promise<void> {
+    const session = edition.view.session_id;
+    const directory = flowCatalog;
+    const signal = connectionRead?.signal;
+    if (!directory || !signal || signal.aborted || api !== source || overviewEdition !== edition ||
+        tabs.inert || overviewCurrentFlow !== id || defaultFlowRequests.has(session)) return;
+    defaultFlowRequests.set(session, source);
+    trigger.disabled = true;
+    tabs.querySelector(".flow-default-error")?.remove();
+    try {
+      const { result: view } = await source.session(session).selectDefaultFlow(id, { signal });
+      if (signal.aborted || api !== source) return;
+      const latest = directory.cached(session) ?? edition;
+      if (latest.view.catalog.sequence > view.catalog.sequence) return;
+      const next = { view, flows: latest.flows };
+      directory.store(next);
+      if (selected?.session_id === session) {
+        selected = view;
+        selectedEdition = next;
+      }
+      if (mainSessions.has(session)) mainSessions.set(session, view);
+      if (overviewSession === session) renderFlows(source, next);
+      renderSessions();
+    } catch {
+      if (!signal.aborted && api === source && overviewSession === session) {
+        const error = element("p", "flow-default-error", "Could not confirm the default Flow. Reopen the Flow Map to check.");
+        error.setAttribute("role", "alert");
+        tabs.append(error);
+      }
+    } finally {
+      if (defaultFlowRequests.get(session) === source) defaultFlowRequests.delete(session);
+      if (!signal.aborted && api === source && overviewSession === session) {
+        const button = tabs.querySelector<HTMLButtonElement>(".flow-default-action");
+        if (button) button.disabled = false;
+      }
     }
   }
 
@@ -1185,10 +1237,15 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const read = new AbortController();
     overviewDirectoryRead = read;
     try {
-      const next = await directory.readFlows(edition.view, AbortSignal.any([signal, read.signal]));
+      const combined = AbortSignal.any([signal, read.signal]);
+      const { result: view } = await source.session(edition.view.session_id).open({ signal: combined });
+      const next = await directory.readFlows(view, combined);
       if (signal.aborted || read.signal.aborted || overviewDirectoryRead !== read ||
         api !== source || overviewEdition !== edition || tabs.inert || loadingFlowPages.has(edition)) return;
-      if (selectedEdition?.view.session_id === next.view.session_id) selectedEdition = next;
+      if (selected?.session_id === view.session_id) {
+        selected = next.view;
+        selectedEdition = next;
+      }
       directory.store(next);
       renderFlows(source, next);
     } catch {
@@ -1931,6 +1988,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       if (approvalsSupported) approvals.connect(negotiated.methods.resolve_permission_requests?.revision === 1);
       draftsSupported = negotiated.methods["flow.drafts"]?.revision === 1;
       const available = (method: string) => negotiated.methods[method]?.revision === 1;
+      defaultFlowSupported = available("session.select_flow");
       if (conversationSupported && available("flow.interactions")) interactions.connect(draftScope, connection.signal,
         available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"));
       artifactsSupported = conversationSupported && available("flow.conversation_artifact");
@@ -2079,6 +2137,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     settings.node.close();
     settingsButton.hidden = true;
     overviewSupported = false;
+    defaultFlowSupported = false;
+    defaultFlowRequests.clear();
     overview.select(undefined);
     activitySupported = false;
     draftsSupported = false;

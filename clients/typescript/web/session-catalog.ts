@@ -89,6 +89,7 @@ export class SessionCatalog {
         sameCatalog(preceding.catalog, first.catalog)
       ? { ...preceding, instances: preceding.instances.map((row) => fresh.get(row.flow.instance_id) ?? row) }
       : first;
-    return { view, flows };
+    const confirmed = previous && previous.view.catalog.sequence > view.catalog.sequence ? previous.view : view;
+    return { view: confirmed, flows };
   }
 }
