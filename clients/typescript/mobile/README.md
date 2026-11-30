@@ -1,6 +1,6 @@
 # Atman for iOS and Android
 
-Open a paired Session with its existing Flow directory, conversation, Console and approval queue. Both apps bundle the Svelte workbench and stream HTTPS updates. iOS stores its device credential record in Keychain. Android seals it with an Android Keystore key in app-private storage.
+Open a paired Session with its existing Flow directory, conversation, Console and approval queue. Both apps bundle the Svelte workbench. iOS streams HTTPS updates through `URLSession` and Android through OkHttp. iOS stores its device credential record in Keychain. Android seals it with an Android Keystore key in app-private storage.
 
 ## Build for iOS
 
@@ -17,7 +17,7 @@ For APNs, enable Push Notifications on the signed App ID and set `ATMAN_PUSH_ENT
 
 ## Build for Android
 
-Use JDK 21 and Android SDK Platform 36. The app supports Android 7.0 and later with Android System WebView 116 or later. From the TypeScript workspace, build and sync the bundle before invoking the Gradle wrapper.
+Use JDK 21, Android SDK Platform 36, and Android SDK Build-Tools 35.0.0. The app supports Android 7.0 (API 24) and later with Android System WebView 116 or later. From the TypeScript workspace, build and sync the bundle before invoking the Gradle wrapper.
 
 ```sh
 bun install --frozen-lockfile
@@ -26,6 +26,10 @@ bun --filter @atman/mobile cap sync android
 cd mobile/android
 ./gradlew :app:assembleDebug
 ```
+
+From the TypeScript workspace, use `bun --filter @atman/mobile cap open android` to open the synchronized project in Android Studio.
+
+The launcher and splash screen use the Atman mark from [`static/ATMAN-LOGO.png`](../../../static/ATMAN-LOGO.png). Android applies the launcher shape and themed icon colors.
 
 For FCM, put the Firebase project's `google-services.json` in `mobile/android/app/` before building. Register the installed package ID in that Firebase project. Configure the daemon's FCM sender or the relay to use the same Firebase project.
 

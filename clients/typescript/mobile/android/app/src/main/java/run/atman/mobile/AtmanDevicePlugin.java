@@ -442,6 +442,7 @@ public class AtmanDevicePlugin extends Plugin {
     private void retire(DeviceRequest request, String message) {
         if (!requests.remove(request.id, request)) return;
         request.transport.cancel();
+        // OkHttp's response body must be closed after an in-flight read returns.
         if (request.response != null && request.waiting == null) request.response.close();
         if (request.started != null) request.started.reject(message);
         if (request.waiting != null) request.waiting.reject(message);
@@ -585,7 +586,7 @@ public class AtmanDevicePlugin extends Plugin {
         return new JSObject().put(name, data == null ? JSONObject.NULL : data);
     }
 
-    /** The owner serializes installation, pulls and retirement. Readers only hold the installed body. */
+    /** The owner serializes installation, pulls and retirement. An active pull holds the response until it returns. */
     private static final class DeviceRequest {
         final String id;
         final Call transport;
