@@ -9,6 +9,7 @@ import type { ConversationDraftView, ConversationMemory } from "./conversation.t
 import { ConversationReading } from "./conversation-reading.ts";
 import { ExecutionActivity } from "./execution-activity.ts";
 import { historyDialog } from "./history-dialog.ts";
+import type { InboxControls } from "./inbox.ts";
 import { mergeFlowPages } from "./session-catalog.ts";
 import { sharedConsole } from "./shared-console.ts";
 import type { WorkbenchElements } from "./shell-elements.ts";
@@ -80,6 +81,7 @@ type Binding = {
   execution?: true;
   history?: true;
   images?: true;
+  inbox?: InboxControls;
   ready?: true;
 };
 
@@ -505,6 +507,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       active: () => read === view && binding === source,
       ...(source.images ? { images: true } : {}),
       ...(source.history ? { history: historyUI.controller } : {}),
+      ...(source.inbox ? { inbox: source.inbox } : {}),
       ...(console ? {
         deviceInput: true,
         ...(source.device.scope.image_input ? { deviceImageInput: true } : {}),
@@ -706,6 +709,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       }
       if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
         input = sharedConsole(composer, openApprovals);
+        if (supports("flow.inbox")) {
+          current.inbox = { pending: new Map(), edits: supports("flow.inbox_edit"), insertion: false };
+        }
       }
       if ((permission === "approve" || permission === "send_and_approve") && supports("flow.approval_queue") &&
           supports("flow.approval_apply") && supports("flow.approval_status")) {

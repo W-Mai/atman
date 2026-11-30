@@ -10,6 +10,7 @@ export type InboxView = Readonly<{
   page: InboxPage | undefined;
   writable: boolean;
   editable: boolean;
+  insertion: boolean;
   busy: boolean;
   retry: boolean;
   feedback: string;
@@ -39,9 +40,10 @@ function allows(page: InboxPage, item: InboxItem, change: Change): boolean {
 }
 
 export type PendingInbox = { request: Request; busy: boolean; feedback: string; changes: EventTarget };
+export type InboxControls = { pending: Map<string, PendingInbox>; edits: boolean; insertion?: boolean };
 
 export function observeInbox(flow: FlowClient, signal: AbortSignal, active: () => boolean,
-  pending: Map<string, PendingInbox>, edits: boolean, changed: () => void) {
+  { pending, edits, insertion = true }: InboxControls, changed: () => void) {
   const key = `${flow.address.session_id}/${flow.address.instance_id}`;
   let head: Dtos["HistoryHead"] | undefined;
   let checkpoint: Dtos["FlowCursor"] | undefined;
@@ -152,7 +154,7 @@ export function observeInbox(flow: FlowClient, signal: AbortSignal, active: () =
       const entry = pending.get(key);
       const visible = page && sameHistoryHead(head, page.head) ? page : undefined;
       if (!visible?.total && !entry && !failure && !rejected) return;
-      return { page: visible, editable: edits, busy: entry?.busy === true,
+      return { page: visible, editable: edits, insertion, busy: entry?.busy === true,
         retry: edits && entry !== undefined && !entry.busy,
         feedback: entry?.feedback || failure || rejected,
         writable: edits && !entry && fresh(visible) && visible.offset === offset && visible.edits_available };
@@ -171,6 +173,7 @@ export function observeInbox(flow: FlowClient, signal: AbortSignal, active: () =
         if (entry && !entry.busy) void issue(entry);
         return;
       }
+      if (!insertion && action.change.action === "set_delivery") return;
       if (entry || action.page !== page || !fresh(page) || page.offset !== offset ||
         !allows(page, action.item, action.change)) return;
       const next: PendingInbox = { busy: false, feedback: "", changes: new EventTarget(), request: {

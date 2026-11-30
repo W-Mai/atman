@@ -90,7 +90,19 @@ impl FlowWorker {
         operator: crate::flow_store::local_operator::LocalOperator,
         edit: crate::flow_store::inbox::OperatorInboxEdit,
     ) -> io::Result<crate::flow_store::position::FlowPosition> {
+        self.edit_operator_inbox_with_authorization(operator, edit, |_| Ok(()))
+            .await
+    }
+
+    /// Revalidate scoped access under the writer before building or returning an edit receipt.
+    pub async fn edit_operator_inbox_with_authorization(
+        &self,
+        operator: crate::flow_store::local_operator::LocalOperator,
+        edit: crate::flow_store::inbox::OperatorInboxEdit,
+        authorize: impl FnOnce(&crate::flow_store::FlowRef) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<crate::flow_store::position::FlowPosition> {
         self.request(move |store| {
+            authorize(store.state().address())?;
             let edit = store.operator_inbox_edit(operator, edit)?;
             edit_pending(store, edit)
         })

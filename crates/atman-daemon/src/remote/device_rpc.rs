@@ -5,6 +5,7 @@ use atman_proto::{
     approvals::{ApplyFlowApprovalRequest, FlowApprovalOperation, ReadFlowApprovalQueueRequest},
     execution::FlowExecutionRequest,
     flows::{ControlFlowRequest, FlowAddress, FlowControl, InputStatusRequest, SubmitFlowRequest},
+    inbox::{EditFlowInboxRequest, FlowInboxChange, ReadFlowInboxRequest},
     methods::Method,
 };
 use atman_runtime::flow_store::local_operator::LocalOperator;
@@ -16,7 +17,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     DaemonState,
-    flow_service::{self, controls, history::DeviceHistory},
+    flow_service::{self, controls, history::DeviceHistory, inbox},
     host_gateway,
     http::HttpState,
 };
@@ -38,6 +39,8 @@ enum DeviceRequest {
     InputStatus(InputStatusRequest),
     Execution(FlowExecutionRequest),
     Control(ControlFlowRequest),
+    Inbox(ReadFlowInboxRequest),
+    InboxEdit(EditFlowInboxRequest),
     ApprovalQueue(ReadFlowApprovalQueueRequest),
     ApprovalApply(ApplyFlowApprovalRequest),
     ApprovalStatus(FlowApprovalOperation),
@@ -48,7 +51,10 @@ pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
         Method::FlowExecution => Some(Permission::Read.into()),
         Method::FlowControl => Some(RequiredScope::ExecutionControl),
-        Method::FlowSubmit | Method::FlowInputStatus => Some(Permission::Send.into()),
+        Method::FlowSubmit
+        | Method::FlowInputStatus
+        | Method::FlowInbox
+        | Method::FlowInboxEdit => Some(Permission::Send.into()),
         Method::FlowApprovalQueue | Method::FlowApprovalApply | Method::FlowApprovalStatus => {
             Some(Permission::Approve.into())
         }
@@ -118,6 +124,27 @@ impl DeviceRequest {
                 }
                 Ok(Self::Control(control))
             }
+            Method::FlowInbox => serde_json::from_value(params)
+                .map(Self::Inbox)
+                .map_err(invalid),
+            Method::FlowInboxEdit => {
+                let edit: EditFlowInboxRequest = serde_json::from_value(params).map_err(invalid)?;
+                inbox::validate(&edit)?;
+                match &edit.change {
+                    FlowInboxChange::SetDelivery { .. } => {
+                        return Err(JsonRpcError::invalid_params(
+                            "device queue edits keep the original delivery mode",
+                        ));
+                    }
+                    FlowInboxChange::EditText { text } if text.trim_start().starts_with('/') => {
+                        return Err(JsonRpcError::invalid_params(
+                            "slash commands require the local workbench",
+                        ));
+                    }
+                    _ => (),
+                }
+                Ok(Self::InboxEdit(edit))
+            }
             Method::FlowApprovalQueue => serde_json::from_value(params)
                 .map(Self::ApprovalQueue)
                 .map_err(invalid),
@@ -140,6 +167,8 @@ impl DeviceRequest {
             Self::InputStatus(request) => &request.flow,
             Self::Execution(request) => &request.flow,
             Self::Control(request) => &request.flow,
+            Self::Inbox(request) => &request.flow,
+            Self::InboxEdit(request) => &request.flow,
             Self::ApprovalQueue(request) => &request.flow,
             Self::ApprovalApply(request) => &request.operation.flow,
             Self::ApprovalStatus(request) => &request.flow,
@@ -273,6 +302,29 @@ async fn route(
             .await
             .map_err(|_| JsonRpcError::application("device control outcome is unknown"))?
             .map_err(crate::permission_error)
+        }
+        DeviceRequest::Inbox(request) => {
+            let operator = LocalOperator::new(authority.device_id);
+            let result = inbox::device_snapshot(&state, request, operator).await;
+            check(authority, data, session, required).await?;
+            result
+                .and_then(|value| Ok(serde_json::to_value(value)?))
+                .map_err(|_| JsonRpcError::application("device queue observation is unavailable"))
+        }
+        DeviceRequest::InboxEdit(request) => {
+            let slot = SUBMISSION_SLOTS
+                .try_acquire()
+                .map_err(|_| JsonRpcError::application("device submissions are busy"))?;
+            tokio::spawn(async move {
+                let _slot = slot;
+                let operator = LocalOperator::new(authority.device_id);
+                inbox::edit_device_inbox(&state, request, operator, move |target| {
+                    authority.check(&data, target.session_id.0, required, Utc::now())
+                })
+                .await
+            })
+            .await
+            .map_err(|_| JsonRpcError::application("device queue edit outcome is unknown"))?
         }
         DeviceRequest::ApprovalQueue(request) => {
             let result = flow_service::approvals::device_snapshot(&state, request);

@@ -5,6 +5,7 @@ use atman_proto::{JsonRpcError, inbox::*};
 use atman_runtime::{
     flow_runtime::catalog::SessionCatalog,
     flow_store::{
+        FlowRef,
         inbox::{
             DeliveryMode, InboxMove, OPERATOR_INBOX_MAX_MOVE, OPERATOR_INBOX_MAX_TEXT_BYTES,
             OperatorInboxChange, OperatorInboxEdit,
@@ -16,7 +17,7 @@ use atman_runtime::{
 use super::{SessionService, controls, core_address, events, wire};
 use crate::DaemonState;
 
-pub(super) fn validate(request: &EditFlowInboxRequest) -> Result<(), JsonRpcError> {
+pub(crate) fn validate(request: &EditFlowInboxRequest) -> Result<(), JsonRpcError> {
     controls::validate_identity(request.request_id)?;
     controls::validate_identity(request.message_id)?;
     let revision = &request.expected_revision;
@@ -56,6 +57,33 @@ pub(super) async fn snapshot(
     state: &DaemonState,
     request: ReadFlowInboxRequest,
 ) -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(
+        snapshot_for(state, request, LocalOperator::new(state.operator_id())).await?,
+    )?)
+}
+
+pub(crate) async fn device_snapshot(
+    state: &DaemonState,
+    request: ReadFlowInboxRequest,
+    operator: LocalOperator,
+) -> Result<ReadFlowInboxResponse> {
+    let mut view = snapshot_for(state, request, operator).await?;
+    let target = core_address(view.flow.clone());
+    view.edits_available &= state
+        .session_service
+        .get()
+        .and_then(|service| service.session(target.session_id.0).ok())
+        .and_then(|session| session.loaded_flow(&target.instance_id))
+        .is_some();
+    view.insertion_available = false;
+    Ok(view)
+}
+
+async fn snapshot_for(
+    state: &DaemonState,
+    request: ReadFlowInboxRequest,
+    operator: LocalOperator,
+) -> Result<ReadFlowInboxResponse> {
     let catalog = SessionCatalog::new(
         state
             .session_service
@@ -66,11 +94,11 @@ pub(super) async fn snapshot(
     let page = catalog
         .operator_inbox_page(
             &core_address(request.flow.clone()),
-            LocalOperator::new(state.operator_id()),
+            operator,
             request.offset,
         )
         .await?;
-    Ok(serde_json::to_value(ReadFlowInboxResponse {
+    Ok(ReadFlowInboxResponse {
         flow: request.flow,
         cursor: wire::cursor(&page.cursor)?,
         head: wire::head(&page.head),
@@ -96,7 +124,23 @@ pub(super) async fn snapshot(
         total: page.total,
         edits_available: page.edits_available && !state.is_stopping(),
         insertion_available: page.insertion_available && !state.is_stopping(),
-    })?)
+    })
+}
+
+pub(crate) async fn edit_device_inbox(
+    state: &DaemonState,
+    request: EditFlowInboxRequest,
+    operator: LocalOperator,
+    authorize: impl FnOnce(&FlowRef) -> std::io::Result<()> + Send + 'static,
+) -> Result<serde_json::Value, JsonRpcError> {
+    let service = state
+        .session_service
+        .get()
+        .ok_or_else(|| JsonRpcError::application("the Flow has no active execution owner"))?;
+    service
+        .edit_inbox_for(request, operator, true, authorize)
+        .await
+        .map_err(wire::application_error)
 }
 
 impl SessionService {
@@ -104,11 +148,33 @@ impl SessionService {
         &self,
         request: EditFlowInboxRequest,
     ) -> Result<serde_json::Value> {
+        self.edit_inbox_for(
+            request,
+            LocalOperator::new(self.operator),
+            false,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    async fn edit_inbox_for(
+        &self,
+        request: EditFlowInboxRequest,
+        operator: LocalOperator,
+        device: bool,
+        authorize: impl FnOnce(&FlowRef) -> std::io::Result<()> + Send + 'static,
+    ) -> Result<serde_json::Value> {
         let _operation = self.host.retain_host_operation()?;
         let address = core_address(request.flow.clone());
         let session = self.session(address.session_id.0)?;
         let _owner = session.retain_operation().await?;
-        let worker = self.host.flow(&address).await?;
+        let worker = if device {
+            session
+                .loaded_flow(&address.instance_id)
+                .ok_or_else(|| anyhow::anyhow!("the Flow has no active execution owner"))?
+        } else {
+            self.host.flow(&address).await?
+        };
         let change = match request.change {
             FlowInboxChange::Cancel => OperatorInboxChange::Cancel,
             FlowInboxChange::EditText { text } => OperatorInboxChange::EditText(text),
@@ -130,8 +196,8 @@ impl SessionService {
             },
         };
         let receipt = worker
-            .edit_operator_inbox(
-                LocalOperator::new(self.operator),
+            .edit_operator_inbox_with_authorization(
+                operator,
                 OperatorInboxEdit {
                     expected_head: wire::core_head(request.expected_head),
                     id: request.request_id,
@@ -139,6 +205,7 @@ impl SessionService {
                     expected: events::receipt(request.expected_revision).into(),
                     change,
                 },
+                authorize,
             )
             .await?;
         Ok(serde_json::to_value(EditFlowInboxResponse {

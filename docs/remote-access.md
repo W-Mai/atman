@@ -79,6 +79,8 @@ For Cookie-authenticated submission and status calls, send the current device UU
 
 In the HTTPS workbench, a `send` invitation enables the Console for text and quotes. Drafts stay in the browser tab and follow the selected Flow and branch. If the page reloads during delivery, the Console checks the original request and keeps any newer draft.
 
+In the paired Web workbench and mobile app, **Queue** shows messages submitted by that pairing while they are still pending. Use it to edit text, cancel a message, or change the order of the device's next-turn messages. `flow.inbox` returns that device's queue and `flow.inbox_edit` applies a change against the observed head and message revision.
+
 With image access, select **Attach images** in the paired Web workbench or mobile app to add PNG, JPEG, GIF, or WebP files. The complete encoded RPC request must fit within 256 KiB. The composer can resize JPEG and PNG photos to fit, and keeps GIF and WebP files intact. Unsent photos and pending delivery payloads use the same storage and Flow binding as text drafts. The composer shows when an attachment is only available in the current view's memory.
 
 After losing a submission response, query `flow.input_status` with the same Flow and UUID. The device can recover only its own receipt. An exact retry returns the same acceptance identity. Revocation closes the device's access while the host continues input it has already accepted.

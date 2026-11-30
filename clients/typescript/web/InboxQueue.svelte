@@ -77,7 +77,7 @@
                 {#if !item.held}
                   <button type="button" title="Edit text" aria-label="Edit queued text" disabled={!view.writable || item.text_truncated}
                     onclick={(event) => void edit(item, event.currentTarget)}>✎</button>
-                  {#if inserted || !item.separate_turn}
+                  {#if view.insertion && (inserted || !item.separate_turn)}
                     <button type="button" title={inserted ? "Undo insert" : "Insert into the current turn"}
                       aria-label={inserted ? "Undo insert" : "Insert into the current turn"}
                       disabled={!view.writable || (!inserted && !page.insertion_available)}

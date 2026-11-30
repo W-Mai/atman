@@ -12,7 +12,7 @@ import type { DraftObservationState } from "./draft-observer.ts";
 import { observeDurable } from "./durable-observer.ts";
 import type { DurableObservationState } from "./durable-observer.ts";
 import { observeInbox } from "./inbox.ts";
-import type { InboxAction, InboxView, PendingInbox } from "./inbox.ts";
+import type { InboxAction, InboxControls, InboxView } from "./inbox.ts";
 import { leaseKey, project } from "./live-projection.ts";
 import type { Lease, State as ProjectionState } from "./live-projection.ts";
 import { sameHistoryHead } from "./history-controller.ts";
@@ -124,7 +124,7 @@ type ConversationOptions = {
     current: () => ApprovalView | undefined;
     review: (view: ApprovalView, request: PendingApproval, trigger: HTMLButtonElement) => void;
   };
-  inbox?: { pending: Map<string, PendingInbox>; edits: boolean };
+  inbox?: InboxControls;
   active: () => boolean;
   settingsFocus?: EventTarget;
   preferenceReceipt?: { archive: PreferenceReceipts; scope: string };
@@ -246,7 +246,7 @@ export function showConversation(
   const live = options.live ? createDraftObserver({ flow, signal: closed, onState: newDraftState }) : undefined;
 
   const inbox = options.inbox && observeInbox(flow, closed, () => verified && options.active(),
-    options.inbox.pending, options.inbox.edits, syncComposer);
+    options.inbox, syncComposer);
 
   const history: HistoryBinding = {
     flow, signal: closed, active: options.active, page: () => verified ? page : undefined,

@@ -42,7 +42,7 @@ pub(crate) mod goal;
 pub(crate) mod history;
 mod history_wire;
 mod human;
-mod inbox;
+pub(crate) mod inbox;
 mod interactions;
 mod live;
 mod management;

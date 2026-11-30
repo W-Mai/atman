@@ -24,7 +24,7 @@ import { flowWindows } from "./flow-windows.ts";
 import { ProjectPreviews } from "./project-previews.ts";
 import { ProjectDirectory } from "./project-directory.ts";
 import type { ProjectSort } from "./project-directory.ts";
-import type { PendingInbox } from "./inbox.ts";
+import type { InboxControls } from "./inbox.ts";
 import { sharedConsole } from "./shared-console.ts";
 import type { ConversationDraftView, ConversationMemory, ConversationSeed } from "./conversation.ts";
 import { ConversationReading } from "./conversation-reading.ts";
@@ -198,7 +198,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let questionControls = { stop: false, refresh: false, keep: false, models: false, live: false, images: false };
   const questionWindows = new Map<string, QuestionWindow>();
   const questionDrafts = new QuestionDrafts(tabStorage());
-  let inbox: { pending: Map<string, PendingInbox>; edits: boolean } | undefined;
+  let inbox: InboxControls | undefined;
   const activityTargets = new Map<AbortController, {
     flow: FlowClient; label: string; view?: Dtos["SessionView"]; pane: HTMLElement; draft: ConversationDraftView;
   }>();
