@@ -2057,12 +2057,21 @@ impl SessionStore {
             return Ok((*outcome, None));
         }
         let sparse = self.projection.input_preferences.clone();
+        let _config_guard = bound
+            .authorize_session_only
+            .as_ref()
+            .map(|_| config.lock_config_file())
+            .transpose()
+            .map_err(io::Error::other)?;
         let normalized = config
             .read_config_toml()
             .map_err(|_| Rejected(PreferenceRejection::Storage))
-            .and_then(|text| bound.normalize(&sparse, &text));
-        let normalized = match normalized {
-            Ok(edit) => edit,
+            .and_then(|text| Ok((bound.normalize(&sparse, &text)?, text)));
+        if let Some(authorize) = &bound.authorize_session_only {
+            authorize(bound.worker.address())?;
+        }
+        let (normalized, text) = match normalized {
+            Ok(value) => value,
             Err(outcome) => {
                 self.commit(vec![SessionFact::InputPreferenceDeclined {
                     request,
@@ -2072,6 +2081,31 @@ impl SessionStore {
                 return Ok((outcome, None));
             }
         };
+        if bound.authorize_session_only.is_some() {
+            let (reasoning, trust) = crate::config_hub::ConfigHub::input_defaults_from_text(&text)
+                .map_err(io::Error::other)?;
+            let mut preferences = sparse;
+            preferences.apply(&normalized)?;
+            let transaction = Uuid::new_v4();
+            // A Session-only change and its acknowledgement share one catalog commit.
+            self.commit(vec![
+                SessionFact::InputPreferencesPrepared {
+                    request: transaction,
+                    preferences: preferences.clone(),
+                    intent: Some((
+                        request,
+                        bound.intent.clone(),
+                        bound.worker.preference_binding,
+                    )),
+                },
+                SessionFact::InputPreferencesSettled {
+                    request: transaction,
+                    committed: true,
+                    outcome: Some(Applied),
+                },
+            ])?;
+            return Ok((Applied, Some(preferences.resolve(reasoning, trust))));
+        }
         let result = self.persist_input_preference(
             config,
             normalized.clone(),

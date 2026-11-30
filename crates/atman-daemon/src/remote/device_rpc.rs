@@ -3,6 +3,10 @@ use std::{path::PathBuf, sync::Arc};
 use atman_proto::{
     JSONRPC_VERSION, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
     approvals::{ApplyFlowApprovalRequest, FlowApprovalOperation, ReadFlowApprovalQueueRequest},
+    composer::{
+        ComposerPreferenceEdit, ComposerPreferenceStatusRequest, FlowComposerRequest,
+        SetComposerPreferenceRequest,
+    },
     execution::FlowExecutionRequest,
     flows::{
         ControlFlowRequest, FlowAddress, FlowControl, FlowRequest, InputStatusRequest,
@@ -24,7 +28,9 @@ use tokio::sync::Semaphore;
 
 use crate::{
     DaemonState,
-    flow_service::{self, controls, history::DeviceHistory, inbox, interactions, overview},
+    flow_service::{
+        self, composer, controls, history::DeviceHistory, inbox, interactions, overview,
+    },
     host_gateway,
     http::HttpState,
 };
@@ -34,6 +40,7 @@ use super::devices::{DeviceAuthority, Permission, RequiredScope, Scope};
 static SUBMISSION_SLOTS: Semaphore = Semaphore::const_new(16);
 static CONTROL_SLOTS: Semaphore = Semaphore::const_new(16);
 static INTERACTION_SLOTS: Semaphore = Semaphore::const_new(16);
+static PREFERENCE_SLOTS: Semaphore = Semaphore::const_new(8);
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +54,10 @@ enum DeviceRequest {
     InputStatus(InputStatusRequest),
     Execution(FlowExecutionRequest),
     Overview(FlowRequest),
+    Composer(FlowComposerRequest),
+    PrepareComposer(FlowRequest),
+    SetComposerPreference(SetComposerPreferenceRequest),
+    ComposerPreferenceStatus(ComposerPreferenceStatusRequest),
     Control(ControlFlowRequest),
     Inbox(ReadFlowInboxRequest),
     InboxEdit(EditFlowInboxRequest),
@@ -64,6 +75,10 @@ pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
         Method::FlowExecution => Some(Permission::Read.into()),
         Method::FlowOverviewResources => Some(RequiredScope::Overview),
+        Method::FlowComposer
+        | Method::FlowComposerPrepare
+        | Method::FlowComposerPreferenceSet
+        | Method::FlowComposerPreferenceStatus => Some(RequiredScope::ModelSettings),
         Method::FlowControl => Some(RequiredScope::ExecutionControl),
         Method::FlowInteractions
         | Method::FlowInteractionReply
@@ -131,6 +146,41 @@ impl DeviceRequest {
             Method::FlowOverviewResources => serde_json::from_value(params)
                 .map(Self::Overview)
                 .map_err(invalid),
+            Method::FlowComposerPrepare => serde_json::from_value(params)
+                .map(Self::PrepareComposer)
+                .map_err(invalid),
+            Method::FlowComposer => {
+                let request = serde_json::from_value(params).map_err(invalid)?;
+                composer::validate(&request)?;
+                Ok(Self::Composer(request))
+            }
+            Method::FlowComposerPreferenceSet => {
+                let request: SetComposerPreferenceRequest =
+                    serde_json::from_value(params).map_err(invalid)?;
+                if request.request_id.is_nil()
+                    || !matches!(
+                        request.edit,
+                        ComposerPreferenceEdit::Model { .. }
+                            | ComposerPreferenceEdit::Reasoning { .. }
+                    )
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "paired settings accept model and reasoning edits",
+                    ));
+                }
+                composer::validate_edit(&request)?;
+                Ok(Self::SetComposerPreference(request))
+            }
+            Method::FlowComposerPreferenceStatus => {
+                let request: ComposerPreferenceStatusRequest =
+                    serde_json::from_value(params).map_err(invalid)?;
+                if request.request_id.is_nil() {
+                    return Err(JsonRpcError::invalid_params(
+                        "preference identity must not be nil",
+                    ));
+                }
+                Ok(Self::ComposerPreferenceStatus(request))
+            }
             Method::FlowControl => {
                 let control: ControlFlowRequest =
                     serde_json::from_value(params).map_err(invalid)?;
@@ -210,6 +260,10 @@ impl DeviceRequest {
             Self::InputStatus(request) => &request.flow,
             Self::Execution(request) => &request.flow,
             Self::Overview(request) => &request.flow,
+            Self::Composer(request) => &request.flow,
+            Self::PrepareComposer(request) => &request.flow,
+            Self::SetComposerPreference(request) => &request.flow,
+            Self::ComposerPreferenceStatus(request) => &request.flow,
             Self::Control(request) => &request.flow,
             Self::Inbox(request) => &request.flow,
             Self::InboxEdit(request) => &request.flow,
@@ -358,6 +412,37 @@ async fn route(
             let result = overview::resources(&state, request);
             check(authority, data, session, required).await?;
             result.map_err(|_| JsonRpcError::application("device overview is unavailable"))
+        }
+        DeviceRequest::PrepareComposer(request) => {
+            let result = composer::prepare_device(&state, request, forwarded).await;
+            check(authority, data, session, required).await?;
+            result.map_err(|_| JsonRpcError::application("model settings could not be prepared"))
+        }
+        DeviceRequest::Composer(request) => {
+            let result = composer::snapshot(&state, request).await;
+            check(authority, data, session, required).await?;
+            result.map_err(|_| JsonRpcError::application("model settings are unavailable"))
+        }
+        DeviceRequest::SetComposerPreference(request) => {
+            let slot = PREFERENCE_SLOTS
+                .try_acquire()
+                .map_err(|_| JsonRpcError::application("device preference writes are busy"))?;
+            tokio::spawn(async move {
+                let _slot = slot;
+                composer::set(&state, request, Some(authority.device_id), move |target| {
+                    authority.check(&data, target.session_id.0, required, Utc::now())
+                })
+                .await
+            })
+            .await
+            .map_err(|_| JsonRpcError::application("device preference outcome is unknown"))?
+            .map_err(|_| JsonRpcError::application("device preference could not be saved"))
+        }
+        DeviceRequest::ComposerPreferenceStatus(request) => {
+            let result = composer::status(&state, request, Some(authority.device_id)).await;
+            check(authority, data, session, required).await?;
+            result
+                .map_err(|_| JsonRpcError::application("device preference receipt is unavailable"))
         }
         DeviceRequest::Control(request) => {
             let slot = CONTROL_SLOTS

@@ -17,6 +17,7 @@
       ...(scope.live_output ? ["Live output"] : []),
       ...(scope.work_details ? ["Tool details"] : []),
       ...(scope.overview ? ["Overview"] : []),
+      ...(scope.model_settings ? ["Model settings"] : []),
       ...(scope.history ? ["History changes"] : []),
     ].join(" · ");
   }
@@ -44,6 +45,7 @@
   let liveOutput = $state(false);
   let workDetails = $state(false);
   let overview = $state(false);
+  let modelSettings = $state(false);
   const canSend = $derived(permission === "send" || permission === "send_and_approve");
   let busy = $state(false);
   let unavailable = $state(false);
@@ -72,6 +74,7 @@
     liveOutput = false;
     workDetails = false;
     overview = false;
+    modelSettings = false;
     dialog.showModal();
     void refresh();
   }
@@ -134,6 +137,7 @@
     liveOutput = false;
     workDetails = false;
     overview = false;
+    modelSettings = false;
     feedback = "";
     await tick();
     if (current(owner)) deviceNameInput?.focus();
@@ -255,6 +259,7 @@
         ...(liveOutput ? { live_output: true } : {}),
         ...(workDetails ? { work_details: true } : {}),
         ...(overview ? { overview: true } : {}),
+        ...(canSend && modelSettings ? { model_settings: true } : {}),
       }, label, owner.controller.signal);
       if (current(owner)) {
         const remaining = Date.parse(result.expires_at) - Date.now();
@@ -385,6 +390,10 @@
             <label class="history-scope">
               <input type="checkbox" bind:checked={inboxInsert} disabled={busy} />
               Insert queued messages into the current turn
+            </label>
+            <label class="history-scope">
+              <input type="checkbox" bind:checked={modelSettings} disabled={busy} />
+              Change this Session’s model and reasoning
             </label>
           {/if}
           <label class="history-scope">

@@ -217,6 +217,15 @@ export function showConversation(
   const preferences = options.preferenceReceipt && new PreferenceEditor(
     flow, closed, () => settings, syncComposer, refreshSettings, options.preferenceReceipt,
   );
+  const devicePreferences = options.deviceInput && preferences !== undefined;
+
+  function visibleSettings(value: Dtos["FlowComposerResponse"]): ConsoleSettings {
+    if (!devicePreferences) return value;
+    return {
+      model: value.model, origins: value.origins ?? null, catalog: value.catalog ?? null,
+      edit_revisions: value.edit_revisions ? { model: value.edit_revisions.model, reasoning: value.edit_revisions.reasoning } : null,
+    };
+  }
 
   async function refreshSettings(): Promise<void> {
     const edition = ++settingsEdition;
@@ -484,11 +493,14 @@ export function showConversation(
     return {
       inbox: (action) => { if (isCurrent()) inbox?.act(action); },
       browseModels: async (query, signal) => {
+        if (!isCurrent() || !options.active() || signal.aborted) return;
+        if (devicePreferences && !settings?.origins) await refreshSettings();
         if (!isCurrent() || !options.active() || signal.aborted || !settings?.origins) return;
         const { result } = await flow.composer({ catalog_query: query }, { signal: AbortSignal.any([signal, closed]) });
-        if (isCurrent() && options.active() && !signal.aborted) return result;
+        if (isCurrent() && options.active() && !signal.aborted) return visibleSettings(result);
       },
       editPreference: (revision, edit) => {
+        if (devicePreferences && edit.field !== "model" && edit.field !== "reasoning") return;
         if (isCurrent() && options.active()) preferences?.edit(revision, edit);
       },
       checkPreference: () => { if (isCurrent() && options.active()) preferences?.check(); },
@@ -581,7 +593,8 @@ export function showConversation(
       ...(queue === undefined ? {} : { inbox: queue }),
       ...(draft.attachments === undefined ? {} : { attachments: draft.attachments }),
       ...(draft.attachments && draft.attachmentsMemoryOnly ? { attachmentsMemoryOnly: true } : {}),
-      ...(settings === undefined ? {} : { settings }),
+      ...(settings ? { settings: visibleSettings(settings) }
+        : devicePreferences && verified ? { settings: { model: { status: "pending" } } } : {}),
       ...(preferences ? { preference: preferences.view() } : {}),
     }, consoleActions);
   }
@@ -953,6 +966,7 @@ export function showConversation(
     if (!verified) {
       verified = true;
       options.verified?.(draftView);
+      if (devicePreferences && document.visibilityState !== "hidden") refreshFocusedSettings();
     }
     options.executionChanged?.();
     if (options.draftFor) useDraft(options.draftFor(next));
@@ -1212,6 +1226,9 @@ export function showConversation(
   if (options.pauseWhenHidden) {
     document.addEventListener("visibilitychange", observeVisible, { signal: closed });
     window.addEventListener("pageshow", observeVisible, { signal: closed });
+    if (devicePreferences) document.addEventListener("visibilitychange", () => {
+      if (verified && document.visibilityState !== "hidden") refreshFocusedSettings();
+    }, { signal: closed });
   }
   options.settingsFocus?.addEventListener("change", refreshFocusedSettings, { signal: closed });
   options.settingsFocus?.addEventListener("change", refreshArtifactFocus, { signal: closed });
@@ -1221,7 +1238,10 @@ export function showConversation(
     else void refreshSettings();
   }
   const draftView: ConversationDraftView = {
-    check: checkLatest,
+    check: () => {
+      if (devicePreferences && verified) refreshFocusedSettings();
+      return checkLatest();
+    },
     head: () => verified && !closed.aborted ? page?.head : undefined,
     latestUsage: () => usageObservation(page?.items.filter(usageWitness).at(-1)),
     logs: () => verified && logTargets.size > 0 ? { targets: activityLogs(logTargets), read: readLog } : undefined,

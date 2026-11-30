@@ -71,6 +71,8 @@ Open **Activity** in the paired Web workbench or mobile app to see the selected 
 
 Select **See model, context usage, and MCP status** to share the selected Flow's model, context window, usage and MCP connection states in **Overview**. The API uses `"overview": true` inside `scope` and returns the current owner's observation through `flow.overview_resources`.
 
+Select **Change this Session’s model and reasoning** when creating an invitation with send access. The Console then exposes the host's model picker and supported reasoning choices. A change saves an override for the shared Session. The API uses `"model_settings": true` in `scope` with `flow.composer`, `flow.composer.prepare`, `flow.composer.preference.set`, and `flow.composer.preference.status`.
+
 Select **See live output and thinking** to share in-progress text, thinking, and Work previews. The API uses `"live_output": true` inside `scope`. The workbench follows `flow.drafts` for the selected Flow's observed head and pauses the read in the background. The published conversation replaces each matching preview when the original output commits.
 
 Select **Read tool output, logs, diffs, and usage** to let a device open tool results and Work details. The API uses `"work_details": true` inside `scope`. Reads use the original conversation locator and a bounded page or byte range. Bash logs and usage are also available in **Activity** for the selected Flow.

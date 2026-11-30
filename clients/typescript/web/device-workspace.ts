@@ -12,6 +12,7 @@ import { FlowOverview } from "./flow-overview.ts";
 import { historyDialog } from "./history-dialog.ts";
 import type { InboxControls } from "./inbox.ts";
 import { InteractionActivity } from "./interaction-activity.ts";
+import { PreferenceReceipts } from "./preference-editor.ts";
 import { mergeFlowPages } from "./session-catalog.ts";
 import { sharedConsole } from "./shared-console.ts";
 import type { WorkbenchElements } from "./shell-elements.ts";
@@ -82,6 +83,7 @@ type Binding = {
   approvals?: true;
   execution?: true;
   overview?: true;
+  modelSettings?: true;
   interactions?: true;
   live?: true;
   workDetails?: { artifacts: boolean; workDiffs: boolean; workLogs: boolean; workUsage: boolean };
@@ -126,6 +128,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const memory = new Map<string, ConversationMemory>();
   const storage = viewStorage(native !== undefined);
   const drafts = new ConversationDrafts(storage, "paired");
+  const preferences = new PreferenceReceipts(storage);
   const reading = new ConversationReading(storage);
   const historyUI = historyDialog(storage, life.signal);
   let input: ReturnType<typeof sharedConsole> | undefined;
@@ -544,6 +547,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         ...(source.device.scope.image_input ? { deviceImageInput: true } : {}),
         draftFor: (page: Dtos["ConversationPage"]) => drafts.get(source.device.id, flow.address, page),
         console: (snapshot, actions) => console.publish(view, snapshot, actions),
+        ...(source.modelSettings ? { preferenceReceipt: { archive: preferences, scope: source.device.id } } : {}),
       } : {}),
       executionChanged: () => {
         activity.invalidate(flow);
@@ -764,6 +768,11 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       }
       if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
         input = sharedConsole(composer, openApprovals);
+        if (device.scope.model_settings && (["flow.composer", "flow.composer.prepare", "flow.composer.preference.set",
+          "flow.composer.preference.status"] as const).every(supports)) {
+          current.modelSettings = true;
+          preferences.connect(device.id);
+        }
         if (supports("flow.inbox")) {
           current.inbox = { pending: new Map(), edits: supports("flow.inbox_edit"), insertion: device.scope.inbox_insert === true };
         }

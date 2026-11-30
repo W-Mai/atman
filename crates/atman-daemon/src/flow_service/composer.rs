@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use atman_proto::{JsonRpcError, composer::*};
 use atman_runtime::{
+    flow_store::{FlowRef, SessionConfiguration},
     provider::{ReasoningExecutionMode, ReasoningSelection},
     trust::{EscalationPolicy, ModeColor, Theme, TrustConfig, TrustMode},
     user_input::{
@@ -14,10 +15,11 @@ use atman_runtime::{
     },
 };
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::DaemonState;
 
-pub(super) fn validate_edit(request: &SetComposerPreferenceRequest) -> Result<(), JsonRpcError> {
+pub(crate) fn validate_edit(request: &SetComposerPreferenceRequest) -> Result<(), JsonRpcError> {
     if request.expected_revision.len() != 64
         || !request
             .expected_revision
@@ -43,9 +45,11 @@ pub(super) fn validate_edit(request: &SetComposerPreferenceRequest) -> Result<()
     })
 }
 
-pub(super) async fn set(
+pub(crate) async fn set(
     state: &DaemonState,
     request: SetComposerPreferenceRequest,
+    device: Option<Uuid>,
+    authorize: impl Fn(&FlowRef) -> std::io::Result<()> + Send + Sync + 'static,
 ) -> anyhow::Result<Value> {
     use atman_runtime::user_input::preferences::ComposerReasoning as SavedReasoning;
     let edit = match request.edit {
@@ -82,35 +86,59 @@ pub(super) async fn set(
         .get()
         .and_then(|svc| svc.host.session(flow.session_id.0).ok())
     {
-        session
-            .set_bound_input_preference(
-                flow.instance_id,
-                request.request_id,
-                request.expected_revision,
-                edit,
-            )
-            .await?
+        if let Some(device) = device {
+            session
+                .set_session_model_preference(
+                    flow.instance_id,
+                    scoped_request_id(request.request_id, device),
+                    request.expected_revision,
+                    edit,
+                    authorize,
+                )
+                .await?
+        } else {
+            session
+                .set_bound_input_preference(
+                    flow.instance_id,
+                    request.request_id,
+                    request.expected_revision,
+                    edit,
+                )
+                .await?
+        }
     } else {
         PreferenceRejection::InvalidTarget.into()
     };
     response(request.flow, request.request_id, outcome)
 }
 
-pub(super) async fn status(
+pub(crate) async fn status(
     state: &DaemonState,
     request: ComposerPreferenceStatusRequest,
+    device: Option<Uuid>,
 ) -> anyhow::Result<Value> {
     let flow = super::core_address(request.flow.clone());
+    let key = device.map_or(request.request_id, |id| {
+        scoped_request_id(request.request_id, id)
+    });
     let outcome = if let Some(session) = state
         .session_service
         .get()
         .and_then(|svc| svc.host.session(flow.session_id.0).ok())
     {
-        session.input_preference_outcome(&flow.instance_id, request.request_id)
+        session.input_preference_outcome(&flow.instance_id, key)
     } else {
-        read_preference_outcome(state.data_dir().to_path_buf(), flow, request.request_id).await?
+        read_preference_outcome(state.data_dir().to_path_buf(), flow, key).await?
     };
     response(request.flow, request.request_id, outcome)
+}
+
+fn scoped_request_id(request: Uuid, device: Uuid) -> Uuid {
+    let mut hash = blake3::Hasher::new_derive_key("atman paired model preference receipt v1");
+    hash.update(device.as_bytes());
+    hash.update(request.as_bytes());
+    uuid::Builder::from_custom_bytes(hash.finalize().as_bytes()[..16].try_into().unwrap())
+        .into_uuid()
 }
 
 fn response(
@@ -155,10 +183,38 @@ pub(super) async fn prepare(
     service: &super::SessionService,
     request: atman_proto::flows::FlowRequest,
 ) -> anyhow::Result<Value> {
-    use atman_runtime::flow_store::SessionConfiguration;
     let _host_operation = service.host.retain_host_operation()?;
     let flow = super::core_address(request.flow.clone());
     let session = service.session(flow.session_id.0)?;
+    let _owner = session.retain_operation().await?;
+    prepare_session(state, service, request, session, flow).await
+}
+
+pub(crate) async fn prepare_device(
+    state: &Arc<DaemonState>,
+    request: atman_proto::flows::FlowRequest,
+    forwarded: bool,
+) -> anyhow::Result<Value> {
+    anyhow::ensure!(!state.is_stopping(), "daemon is stopping");
+    let service = super::service(state);
+    let _host_operation = service.host.retain_host_operation()?;
+    let flow = super::core_address(request.flow.clone());
+    let session = match service.host.session(flow.session_id.0) {
+        Ok(session) => session,
+        Err(error) if forwarded => return Err(error.into()),
+        Err(_) => service.attach(flow.session_id.0, None).await?,
+    };
+    let _owner = session.retain_operation().await?;
+    prepare_session(state, service, request, session, flow).await
+}
+
+async fn prepare_session(
+    state: &Arc<DaemonState>,
+    service: &super::SessionService,
+    request: atman_proto::flows::FlowRequest,
+    session: atman_runtime::flow_runtime::host::SessionHandle,
+    flow: FlowRef,
+) -> anyhow::Result<Value> {
     let owner = session.snapshot().await?.catalog;
     anyhow::ensure!(
         matches!(
@@ -199,7 +255,7 @@ pub(super) async fn prepare(
     .await
 }
 
-pub(super) fn validate(request: &FlowComposerRequest) -> Result<(), JsonRpcError> {
+pub(crate) fn validate(request: &FlowComposerRequest) -> Result<(), JsonRpcError> {
     if let Some(model) = &request.model
         && (model.trim().is_empty() || model.len() > 512)
     {
@@ -235,7 +291,7 @@ pub(super) fn validate(request: &FlowComposerRequest) -> Result<(), JsonRpcError
     Ok(())
 }
 
-pub(super) async fn snapshot(
+pub(crate) async fn snapshot(
     state: &DaemonState,
     request: FlowComposerRequest,
 ) -> anyhow::Result<Value> {

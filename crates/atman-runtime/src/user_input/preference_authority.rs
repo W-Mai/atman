@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    config_hub::ConfigHub, flow_runtime::FlowWorker, model_registry::ModelRegistrySnapshot,
-    provider::ProviderRegistry, trust::TrustMode,
+    config_hub::ConfigHub, flow_runtime::FlowWorker, flow_store::FlowRef,
+    model_registry::ModelRegistrySnapshot, provider::ProviderRegistry, trust::TrustMode,
 };
 
 use super::{
@@ -93,7 +93,10 @@ pub(crate) struct BoundPreferenceEdit {
     pub worker: FlowWorker,
     pub intent: PreferenceIntent,
     pub providers: Option<ProviderRegistry>,
+    pub authorize_session_only: Option<PreferenceAuthorization>,
 }
+
+pub(crate) type PreferenceAuthorization = Box<dyn Fn(&FlowRef) -> io::Result<()> + Send + Sync>;
 
 /// Inspect previously recorded acknowledgements without attaching or repairing a Session.
 pub async fn read_preference_outcome(

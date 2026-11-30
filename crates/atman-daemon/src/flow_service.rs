@@ -34,7 +34,7 @@ pub(crate) mod catalog;
 pub(crate) mod events;
 mod execution;
 pub(crate) use execution::launch_run;
-mod composer;
+pub(crate) mod composer;
 pub(crate) mod controls;
 mod conversation;
 pub(crate) mod fork;
@@ -148,7 +148,7 @@ pub(crate) async fn dispatch(
             .map_err(wire::application_error);
     }
     if let Request::ComposerPreferenceStatus(request) = request {
-        return composer::status(&state, request)
+        return composer::status(&state, request, None)
             .await
             .map_err(wire::application_error);
     }
@@ -1095,7 +1095,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::Composer(_) => {
             unreachable!("read-only composer settings are dispatched without ownership")
         }
-        Request::SetComposerPreference(request) => composer::set(state, request).await,
+        Request::SetComposerPreference(request) => {
+            composer::set(state, request, None, |_| Ok(())).await
+        }
         Request::PrepareComposer(request) => composer::prepare(state, service, request).await,
         Request::ComposerPreferenceStatus(_) => {
             unreachable!("read-only preference status is dispatched without ownership")

@@ -29,6 +29,7 @@ export interface DeviceRegistration {
     readonly work_details?: boolean;
     readonly inbox_insert?: boolean;
     readonly overview?: boolean;
+    readonly model_settings?: boolean;
   };
   readonly expires_at: string;
   readonly status: "active";
@@ -239,7 +240,8 @@ export function devicePairing(value: unknown): DevicePairing {
       (scope.work_details !== undefined && typeof scope.work_details !== "boolean") ||
       (scope.inbox_insert !== undefined && typeof scope.inbox_insert !== "boolean") ||
       (scope.overview !== undefined && typeof scope.overview !== "boolean") ||
-      ((scope.image_input === true || scope.inbox_insert === true) &&
+      (scope.model_settings !== undefined && typeof scope.model_settings !== "boolean") ||
+      ((scope.image_input === true || scope.inbox_insert === true || scope.model_settings === true) &&
         scope.permission !== "send" && scope.permission !== "send_and_approve")) {
     throw new Error("Expected device pairing details");
   }
@@ -252,7 +254,8 @@ export function devicePairing(value: unknown): DevicePairing {
       ...(scope.live_output === true ? { live_output: true } : {}),
       ...(scope.work_details === true ? { work_details: true } : {}),
       ...(scope.inbox_insert === true ? { inbox_insert: true } : {}),
-      ...(scope.overview === true ? { overview: true } : {}) }) });
+      ...(scope.overview === true ? { overview: true } : {}),
+      ...(scope.model_settings === true ? { model_settings: true } : {}) }) });
 }
 
 export function deviceView(value: unknown): DeviceView {
@@ -285,7 +288,8 @@ export function sameDeviceScope(left: DeviceRegistration["scope"], right: Device
     !!left.history === !!right.history && !!left.image_input === !!right.image_input &&
     !!left.execution_control === !!right.execution_control && !!left.interactions === !!right.interactions &&
     !!left.live_output === !!right.live_output && !!left.work_details === !!right.work_details &&
-    !!left.inbox_insert === !!right.inbox_insert && !!left.overview === !!right.overview;
+    !!left.inbox_insert === !!right.inbox_insert && !!left.overview === !!right.overview &&
+    !!left.model_settings === !!right.model_settings;
 }
 
 function sameDevice(expected: DeviceRegistration, actual: DeviceRegistration, outcome: CommandOutcome): void {

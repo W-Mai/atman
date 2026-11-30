@@ -2070,7 +2070,7 @@ impl ConfigHub {
         Ok(crate::model_registry::ModelMigrationOutcome::Migrated { backup })
     }
 
-    fn lock_config_file(&self) -> Result<std::fs::File, ConfigError> {
+    pub(crate) fn lock_config_file(&self) -> Result<std::fs::File, ConfigError> {
         lock_file(&self.config_dir.join(".config.toml.lock"))
     }
 

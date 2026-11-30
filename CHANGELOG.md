@@ -15,6 +15,7 @@ All notable changes to atman are documented in this file.
 - Open tool results, Bash logs, diffs and usage on paired devices with the tool details grant.
 - Grant a paired sender Insert and Undo insert for its own queued messages.
 - View the current model, context usage and MCP status in paired Overview.
+- Choose a model and reasoning strength for a shared Session from a paired Console.
 - Keep a replacement browser pairing active when an older tab signs out.
 - Release the local Web Push subscription when turning off notifications during browser setup.
 - Keep the iOS Workbench and Send control visible above the software keyboard.

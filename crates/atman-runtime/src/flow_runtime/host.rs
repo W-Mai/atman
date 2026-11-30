@@ -55,7 +55,8 @@ use crate::flow_store::transient::{TransientBudget, TransientLimits, TransientRe
 mod fork;
 use crate::retained_file::StagingCapacity;
 use crate::user_input::preference_authority::{
-    BoundPreferenceEdit, PreferenceIntent, PreferenceOutcome, PreferenceRejection,
+    BoundPreferenceEdit, PreferenceAuthorization, PreferenceIntent, PreferenceOutcome,
+    PreferenceRejection,
 };
 use crate::user_input::preferences::{EffectiveInputPreferences, PreferenceEdit};
 pub use fork::{ForkDestinationReceipt, ForkPublicationRequest};
@@ -1463,6 +1464,37 @@ impl SessionHandle {
         expected: String,
         edit: PreferenceEdit,
     ) -> io::Result<PreferenceOutcome> {
+        self.set_bound_preference(id, request, expected, edit, None)
+            .await
+    }
+
+    /// Set model or reasoning on this Session under scoped authority at the catalog writer.
+    pub async fn set_session_model_preference(
+        &self,
+        id: FlowInstanceId,
+        request: Uuid,
+        expected: String,
+        edit: PreferenceEdit,
+        authorize: impl Fn(&FlowRef) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<PreferenceOutcome> {
+        if !matches!(
+            edit,
+            PreferenceEdit::Model(_) | PreferenceEdit::Reasoning(_)
+        ) {
+            return Ok(PreferenceRejection::InvalidSelection.into());
+        }
+        self.set_bound_preference(id, request, expected, edit, Some(Box::new(authorize)))
+            .await
+    }
+
+    async fn set_bound_preference(
+        &self,
+        id: FlowInstanceId,
+        request: Uuid,
+        expected: String,
+        edit: PreferenceEdit,
+        authorize_session_only: Option<PreferenceAuthorization>,
+    ) -> io::Result<PreferenceOutcome> {
         let intent = PreferenceIntent {
             flow: id.clone(),
             expected,
@@ -1498,6 +1530,7 @@ impl SessionHandle {
                 worker,
                 intent,
                 providers,
+                authorize_session_only,
             }),
         ));
         self.request(|reply| CatalogCommand::SetInputPreference { edit, bound, reply })
