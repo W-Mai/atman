@@ -753,7 +753,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
         input = sharedConsole(composer, openApprovals);
         if (supports("flow.inbox")) {
-          current.inbox = { pending: new Map(), edits: supports("flow.inbox_edit"), insertion: false };
+          current.inbox = { pending: new Map(), edits: supports("flow.inbox_edit"), insertion: device.scope.inbox_insert === true };
         }
       }
       if ((permission === "approve" || permission === "send_and_approve") && supports("flow.approval_queue") &&

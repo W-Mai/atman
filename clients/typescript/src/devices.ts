@@ -27,6 +27,7 @@ export interface DeviceRegistration {
     readonly interactions?: boolean;
     readonly live_output?: boolean;
     readonly work_details?: boolean;
+    readonly inbox_insert?: boolean;
   };
   readonly expires_at: string;
   readonly status: "active";
@@ -235,7 +236,9 @@ export function devicePairing(value: unknown): DevicePairing {
       (scope.interactions !== undefined && typeof scope.interactions !== "boolean") ||
       (scope.live_output !== undefined && typeof scope.live_output !== "boolean") ||
       (scope.work_details !== undefined && typeof scope.work_details !== "boolean") ||
-      (scope.image_input === true && scope.permission !== "send" && scope.permission !== "send_and_approve")) {
+      (scope.inbox_insert !== undefined && typeof scope.inbox_insert !== "boolean") ||
+      ((scope.image_input === true || scope.inbox_insert === true) &&
+        scope.permission !== "send" && scope.permission !== "send_and_approve")) {
     throw new Error("Expected device pairing details");
   }
   return Object.freeze({ id: uuid(raw.id), label: raw.label, expires_at: timestamp(raw.expires_at),
@@ -245,7 +248,8 @@ export function devicePairing(value: unknown): DevicePairing {
       ...(scope.execution_control === true ? { execution_control: true } : {}),
       ...(scope.interactions === true ? { interactions: true } : {}),
       ...(scope.live_output === true ? { live_output: true } : {}),
-      ...(scope.work_details === true ? { work_details: true } : {}) }) });
+      ...(scope.work_details === true ? { work_details: true } : {}),
+      ...(scope.inbox_insert === true ? { inbox_insert: true } : {}) }) });
 }
 
 export function deviceView(value: unknown): DeviceView {
@@ -277,7 +281,8 @@ export function sameDeviceScope(left: DeviceRegistration["scope"], right: Device
   return left.session_id === right.session_id && left.permission === right.permission &&
     !!left.history === !!right.history && !!left.image_input === !!right.image_input &&
     !!left.execution_control === !!right.execution_control && !!left.interactions === !!right.interactions &&
-    !!left.live_output === !!right.live_output && !!left.work_details === !!right.work_details;
+    !!left.live_output === !!right.live_output && !!left.work_details === !!right.work_details &&
+    !!left.inbox_insert === !!right.inbox_insert;
 }
 
 function sameDevice(expected: DeviceRegistration, actual: DeviceRegistration, outcome: CommandOutcome): void {

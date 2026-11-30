@@ -11,6 +11,7 @@
   function describeAccess(scope: DeviceView["scope"]): string {
     return [permissions[scope.permission],
       ...(scope.image_input ? ["Image attachments"] : []),
+      ...(scope.inbox_insert ? ["Insert into current turn"] : []),
       ...(scope.execution_control ? ["Stop and recover"] : []),
       ...(scope.interactions ? ["Forms and compaction"] : []),
       ...(scope.live_output ? ["Live output"] : []),
@@ -36,11 +37,12 @@
   let permission = $state<DevicePermission>("read");
   let history = $state(false);
   let imageInput = $state(false);
+  let inboxInsert = $state(false);
   let executionControl = $state(false);
   let interactions = $state(false);
   let liveOutput = $state(false);
   let workDetails = $state(false);
-  const canGrantImageInput = $derived(permission === "send" || permission === "send_and_approve");
+  const canSend = $derived(permission === "send" || permission === "send_and_approve");
   let busy = $state(false);
   let unavailable = $state(false);
   let error = $state("");
@@ -62,6 +64,7 @@
     permission = "read";
     history = false;
     imageInput = false;
+    inboxInsert = false;
     executionControl = false;
     interactions = false;
     liveOutput = false;
@@ -122,6 +125,7 @@
     clearInvitation();
     pairedDevice = undefined;
     imageInput = false;
+    inboxInsert = false;
     executionControl = false;
     interactions = false;
     liveOutput = false;
@@ -240,7 +244,8 @@
       const result = await owner.admin.invite({
         session_id: owner.session.id, permission,
         ...(history ? { history } : {}),
-        ...(canGrantImageInput && imageInput ? { image_input: true } : {}),
+        ...(canSend && imageInput ? { image_input: true } : {}),
+        ...(canSend && inboxInsert ? { inbox_insert: true } : {}),
         ...(executionControl ? { execution_control: true } : {}),
         ...(interactions ? { interactions: true } : {}),
         ...(liveOutput ? { live_output: true } : {}),
@@ -367,10 +372,14 @@
               {/each}
             </select>
           </label>
-          {#if canGrantImageInput}
+          {#if canSend}
             <label class="history-scope">
               <input type="checkbox" bind:checked={imageInput} disabled={busy} />
               Send image attachments
+            </label>
+            <label class="history-scope">
+              <input type="checkbox" bind:checked={inboxInsert} disabled={busy} />
+              Insert queued messages into the current turn
             </label>
           {/if}
           <label class="history-scope">

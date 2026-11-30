@@ -75,7 +75,7 @@ pub(crate) async fn device_snapshot(
         .and_then(|service| service.session(target.session_id.0).ok())
         .and_then(|session| session.loaded_flow(&target.instance_id))
         .is_some();
-    view.insertion_available = false;
+    view.insertion_available &= view.edits_available;
     Ok(view)
 }
 

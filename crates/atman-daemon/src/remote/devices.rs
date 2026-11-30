@@ -67,6 +67,8 @@ pub(super) struct Scope {
     pub live_output: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub work_details: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inbox_insert: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +76,7 @@ pub(super) enum RequiredScope {
     Permission(Permission),
     History,
     ImageInput,
+    InboxInsert,
     ExecutionControl,
     Interactions,
 }
@@ -91,6 +94,9 @@ impl Scope {
             RequiredScope::History => self.history,
             RequiredScope::ImageInput => {
                 self.image_input && self.permission.allows(Permission::Send)
+            }
+            RequiredScope::InboxInsert => {
+                self.inbox_insert && self.permission.allows(Permission::Send)
             }
             RequiredScope::ExecutionControl => self.execution_control,
             RequiredScope::Interactions => self.interactions,
@@ -392,6 +398,7 @@ impl Registry {
             || label.chars().any(char::is_control)
             || scope.session_id.is_nil()
             || (scope.image_input && !scope.allows(RequiredScope::ImageInput))
+            || (scope.inbox_insert && !scope.allows(RequiredScope::InboxInsert))
         {
             return Err(DeviceError::Invalid);
         }
@@ -986,6 +993,7 @@ mod tests {
             interactions: false,
             live_output: false,
             work_details: false,
+            inbox_insert: false,
         };
         let cancel = registry.invite("Cancel".into(), scope, now).unwrap();
         let claim = registry.invite("Claim".into(), scope, now).unwrap();
@@ -1027,6 +1035,7 @@ mod tests {
             interactions: false,
             live_output: false,
             work_details: false,
+            inbox_insert: false,
         };
         let other = registry.invite("Phone".into(), scope, now).unwrap();
         let invite = registry.invite("Phone".into(), scope, now).unwrap();
@@ -1062,6 +1071,7 @@ mod tests {
             interactions: false,
             live_output: false,
             work_details: false,
+            inbox_insert: false,
         };
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
@@ -1127,6 +1137,7 @@ mod tests {
             interactions: false,
             live_output: false,
             work_details: false,
+            inbox_insert: false,
         };
         let ticket = registry.invite("Browser".into(), scope, now).unwrap();
         let first = registry.pair(&ticket.code, now).unwrap();
@@ -1179,6 +1190,7 @@ mod tests {
             interactions: false,
             live_output: false,
             work_details: false,
+            inbox_insert: false,
         };
         let invite = registry.invite("Send device".into(), scope, now).unwrap();
         let issued = registry.pair(&invite.code, now).unwrap();
@@ -1242,6 +1254,7 @@ mod tests {
             interactions: false,
             live_output: false,
             work_details: false,
+            inbox_insert: false,
         };
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();
         fs::create_dir(&registry.file).unwrap();

@@ -143,18 +143,11 @@ impl DeviceRequest {
             Method::FlowInboxEdit => {
                 let edit: EditFlowInboxRequest = serde_json::from_value(params).map_err(invalid)?;
                 inbox::validate(&edit)?;
-                match &edit.change {
-                    FlowInboxChange::SetDelivery { .. } => {
-                        return Err(JsonRpcError::invalid_params(
-                            "device queue edits keep the original delivery mode",
-                        ));
-                    }
-                    FlowInboxChange::EditText { text } if text.trim_start().starts_with('/') => {
-                        return Err(JsonRpcError::invalid_params(
-                            "slash commands require the local workbench",
-                        ));
-                    }
-                    _ => (),
+                if matches!(&edit.change, FlowInboxChange::EditText { text } if text.trim_start().starts_with('/'))
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "slash commands require the local workbench",
+                    ));
                 }
                 Ok(Self::InboxEdit(edit))
             }
@@ -272,12 +265,20 @@ async fn route(
 ) -> Result<JsonRpcResponse, JsonRpcError> {
     let method = Method::from_name(&input.request.method)
         .ok_or_else(|| JsonRpcError::method_not_found(&input.request.method))?;
-    let mut required = required_scope(method)
+    let method_scope = required_scope(method)
         .ok_or_else(|| JsonRpcError::invalid_params("expected a device method"))?;
     let command = DeviceRequest::parse(&input.request, method)?;
-    if matches!(&command, DeviceRequest::Submit(request) if !request.user.images.is_empty()) {
-        required = RequiredScope::ImageInput;
-    }
+    let required = match &command {
+        DeviceRequest::Submit(request) if !request.user.images.is_empty() => {
+            RequiredScope::ImageInput
+        }
+        DeviceRequest::InboxEdit(request)
+            if matches!(request.change, FlowInboxChange::SetDelivery { .. }) =>
+        {
+            RequiredScope::InboxInsert
+        }
+        _ => method_scope,
+    };
     let destination = command.target();
     let session = destination.session_id.0;
     if session != input.authority.session_id || session.is_nil() || destination.instance_id.is_nil()
@@ -365,9 +366,12 @@ async fn route(
         DeviceRequest::Inbox(request) => {
             let operator = LocalOperator::new(authority.device_id);
             let result = inbox::device_snapshot(&state, request, operator).await;
-            check(authority, data, session, required).await?;
+            let scope = check(authority, data, session, required).await?;
             result
-                .and_then(|value| Ok(serde_json::to_value(value)?))
+                .and_then(|mut value| {
+                    value.insertion_available &= scope.allows(RequiredScope::InboxInsert);
+                    Ok(serde_json::to_value(value)?)
+                })
                 .map_err(|_| JsonRpcError::application("device queue observation is unavailable"))
         }
         DeviceRequest::InboxEdit(request) => {
