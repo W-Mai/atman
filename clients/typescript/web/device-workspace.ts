@@ -80,6 +80,7 @@ type Binding = {
   revalidate: () => Promise<void>;
   approvals?: true;
   history?: true;
+  images?: true;
   ready?: true;
 };
 
@@ -494,6 +495,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       ...(cached ? { cached } : {}),
       reading: { archive: reading, scope: source.device.id },
       active: () => read === view && binding === source,
+      ...(source.images ? { images: true } : {}),
       ...(source.history ? { history: historyUI.controller } : {}),
       ...(console ? {
         deviceInput: true,
@@ -676,28 +678,27 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       current = { device, info: open, client, revalidate, key: `atman.device.flow.${device.id}.${open.session_id}` };
       binding = current;
       const permission = device.scope.permission;
-      if (permission !== "read" || device.scope.history) {
-        const capabilities = await client.capabilities({ signal });
-        if (!valid() || binding !== current) return;
-        const supports = (name: keyof typeof methods) => {
-          const supported = capabilities.methods[name];
-          const expected = methods[name];
-          return supported?.revision === expected.revision && supported.request_schema === expected.request_schema &&
-            supported.response_schema === expected.response_schema;
-        };
-        if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
-          input = sharedConsole(composer, openApprovals);
-        }
-        if ((permission === "approve" || permission === "send_and_approve") && supports("flow.approval_queue") &&
-            supports("flow.approval_apply") && supports("flow.approval_status")) {
-          current.approvals = true;
-          approvals.connect(new ApprovalReceipts(device.id, open.session_id, storage));
-        }
-        if (device.scope.history && (["flow.history_branches", "flow.history_review", "flow.history_begin",
-          "flow.history_stop", "flow.history_apply", "flow.history_abort", "flow.history_status"] as const).every(supports)) {
-          current.history = true;
-          historyUI.controller.connect(device.id, signal, input !== undefined && supports("flow.history_recover_input"));
-        }
+      const capabilities = await client.capabilities({ signal });
+      if (!valid() || binding !== current) return;
+      const supports = (name: keyof typeof methods) => {
+        const supported = capabilities.methods[name];
+        const expected = methods[name];
+        return supported?.revision === expected.revision && supported.request_schema === expected.request_schema &&
+          supported.response_schema === expected.response_schema;
+      };
+      if (supports("flow.conversation_image")) current.images = true;
+      if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
+        input = sharedConsole(composer, openApprovals);
+      }
+      if ((permission === "approve" || permission === "send_and_approve") && supports("flow.approval_queue") &&
+          supports("flow.approval_apply") && supports("flow.approval_status")) {
+        current.approvals = true;
+        approvals.connect(new ApprovalReceipts(device.id, open.session_id, storage));
+      }
+      if (device.scope.history && (["flow.history_branches", "flow.history_review", "flow.history_begin",
+        "flow.history_stop", "flow.history_apply", "flow.history_abort", "flow.history_status"] as const).every(supports)) {
+        current.history = true;
+        historyUI.controller.connect(device.id, signal, input !== undefined && supports("flow.history_recover_input"));
       }
       if (native) {
         await loadDirectory(false, signal);

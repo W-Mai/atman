@@ -22,7 +22,7 @@ use std::{
 use anyhow::{Context, Result};
 use atman_proto::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse,
-    conversation::ReadConversationRequest,
+    conversation::{ReadConversationImageRequest, ReadConversationRequest},
     flows::{ListFlowsRequest, ReadFlowEventsRequest},
     methods::Method,
 };
@@ -518,7 +518,11 @@ async fn shared_session(
 fn permits(scope: Scope, method: Method) -> bool {
     matches!(
         method,
-        Method::Capabilities | Method::SessionFlows | Method::FlowConversation | Method::FlowEvents
+        Method::Capabilities
+            | Method::SessionFlows
+            | Method::FlowConversation
+            | Method::FlowConversationImage
+            | Method::FlowEvents
     ) || device_rpc::required_scope(method).is_some_and(|required| scope.allows(required))
 }
 
@@ -528,7 +532,8 @@ async fn rpc(
     Json(request): Json<JsonRpcRequest>,
 ) -> Result<Json<JsonRpcResponse>, DeviceError> {
     let method = Method::from_name(&request.method);
-    let bound = method.and_then(device_rpc::required_scope).is_some();
+    let bound = method.and_then(device_rpc::required_scope).is_some()
+        || method == Some(Method::FlowConversationImage);
     let grant = authorized(state.clone(), &headers, &HttpMethod::POST, bound).await?;
     let id = request.id.clone();
     let reject = || {
@@ -576,6 +581,14 @@ async fn rpc(
                     || target
                         .before
                         .is_some_and(|before| before.source.flow != target.flow)
+            }) {
+                return Ok(Json(reject()));
+            }
+        }
+        Method::FlowConversationImage => {
+            let target = serde_json::from_value::<ReadConversationImageRequest>(params).ok();
+            if target.is_none_or(|target| {
+                target.locator.source.flow.session_id.0 != grant.device.scope.session_id
             }) {
                 return Ok(Json(reject()));
             }

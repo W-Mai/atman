@@ -39,6 +39,8 @@ The operator API lists unexpired invitations at `GET /devices/invite`. Each row 
 
 Use the access bearer for `GET /devices/me`, `GET /devices/session`, `POST /rpc`, and `GET /events`. The device RPC endpoint advertises `capabilities`, `session.flows`, `flow.conversation`, and `flow.events`. The registered grant supplies the allowed Session. Access tokens expire after 15 minutes, and the device grant expires 30 days after pairing.
 
+Paired Web and native clients can open images already attached to messages in the shared Session. The `flow.conversation_image` request must identify an original image part in an observed conversation page. Cookie callers include the bound `X-Atman-Device-Id` header.
+
 `GET /devices/session` returns the authorized `session_id`, display `title`, project name and `default_flow`. An empty Session has a null `default_flow`. The read works for recorded Sessions and leaves their execution owners unloaded.
 
 To renew an access token, post `{"request_id":"<uuid>"}` to `/devices/refresh` with the current refresh bearer. A successful refresh rotates both tokens and closes observations authorized by the old access token. If the response is lost, submit the same request ID and original refresh bearer to recover the latest rotation response. Install the returned credentials as a pair.
