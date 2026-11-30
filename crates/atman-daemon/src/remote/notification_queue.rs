@@ -395,6 +395,7 @@ mod tests {
                 live_output: false,
                 work_details: false,
                 inbox_insert: false,
+                overview: false,
             },
             enrollment: Enrollment {
                 id: Uuid::new_v4(),

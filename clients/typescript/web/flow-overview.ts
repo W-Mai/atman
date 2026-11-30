@@ -4,11 +4,12 @@ export type OverviewView = {
   key: string;
   snapshot: Dtos["FlowOverviewResponse"] | undefined;
   resources?: Dtos["FlowOverviewResourcesResponse"] | undefined;
+  resourcesOnly?: true;
   reading: boolean;
   failed: boolean;
 };
 
-type Target = { flow: FlowClient; label: string };
+type Target = { flow: FlowClient; label: string; resourcesOnly?: true };
 
 export class FlowOverview {
   #target: Target | undefined;
@@ -42,7 +43,8 @@ export class FlowOverview {
     this.#cancel();
     this.#target = target;
     this.#install(target && { key: `${target.flow.address.session_id}/${target.flow.address.instance_id}`,
-      snapshot: undefined, reading: true, failed: false });
+      snapshot: undefined, reading: true, failed: false,
+      ...(target.resourcesOnly ? { resourcesOnly: true } : {}) });
     this.refresh();
   }
 
@@ -60,6 +62,7 @@ export class FlowOverview {
   refresh(): void {
     if (!this.#visible || !this.#target) return;
     this.#refreshResources();
+    if (this.#target.resourcesOnly) return;
     this.#dirty = true;
     if (this.#read || this.#timer !== undefined) return;
     this.#timer = setTimeout(() => {
@@ -97,10 +100,13 @@ export class FlowOverview {
     this.#resourcesRead = read;
     void target.flow.overviewResources({ signal: read.signal }).then(
       ({ result }) => {
-        if (this.#resourcesRead === read && this.#view) this.#install({ ...this.#view, resources: result });
+        if (this.#resourcesRead === read && this.#view) this.#install({ ...this.#view, resources: result,
+          ...(target.resourcesOnly ? { reading: false, failed: false } : {}) });
       },
       () => {
-        if (this.#resourcesRead === read && this.#view?.resources) this.#install({ ...this.#view, resources: undefined });
+        if (this.#resourcesRead !== read || !this.#view) return;
+        if (target.resourcesOnly) this.#install({ ...this.#view, reading: false, failed: true });
+        else if (this.#view.resources) this.#install({ ...this.#view, resources: undefined });
       },
     ).finally(() => {
       if (this.#resourcesRead !== read) return;

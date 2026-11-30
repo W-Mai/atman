@@ -45,7 +45,7 @@ pub(super) async fn snapshot(state: &DaemonState, request: FlowRequest) -> Resul
     Ok(serde_json::to_value(response)?)
 }
 
-pub(super) fn resources(state: &DaemonState, request: FlowRequest) -> Result<Value> {
+pub(crate) fn resources(state: &DaemonState, request: FlowRequest) -> Result<Value> {
     let address = super::core_address(request.flow.clone());
     let (context, mcp) = catalog(state)
         .flow_context(&address, |snapshot| {

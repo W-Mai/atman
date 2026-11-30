@@ -46,7 +46,7 @@ pub(crate) mod inbox;
 pub(crate) mod interactions;
 mod live;
 mod management;
-mod overview;
+pub(crate) mod overview;
 mod preview;
 mod questions;
 mod wire;

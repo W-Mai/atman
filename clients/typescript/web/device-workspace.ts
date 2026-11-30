@@ -8,6 +8,7 @@ import { showConversation } from "./conversation.ts";
 import type { ConversationDraftView, ConversationMemory } from "./conversation.ts";
 import { ConversationReading } from "./conversation-reading.ts";
 import { ExecutionActivity } from "./execution-activity.ts";
+import { FlowOverview } from "./flow-overview.ts";
 import { historyDialog } from "./history-dialog.ts";
 import type { InboxControls } from "./inbox.ts";
 import { InteractionActivity } from "./interaction-activity.ts";
@@ -80,6 +81,7 @@ type Binding = {
   revalidate: () => Promise<void>;
   approvals?: true;
   execution?: true;
+  overview?: true;
   interactions?: true;
   live?: true;
   workDetails?: { artifacts: boolean; workDiffs: boolean; workLogs: boolean; workUsage: boolean };
@@ -116,7 +118,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const { shell, sidebarToggle, sidebar, sessions, search, targetTitle, tabs, content, composer, status,
     connectionState, disconnectButton, settingsButton, refreshButton, presentFlowMap, showConversationTarget,
     openApprovals, openApprovalQueue, presentApprovals, bindApprovalActions, presentActivity, bindActivityActions,
-    presentInteractions, bindInteractionActions, presentUsage, presentLogs } = elements;
+    presentInteractions, bindInteractionActions, presentUsage, presentLogs, presentOverview, bindOverviewActions } = elements;
   const life = new AbortController();
   const listener = { signal: life.signal };
   const auth = native ? undefined : new BrowserDeviceClient({ origin: location.origin });
@@ -129,10 +131,12 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   let input: ReturnType<typeof sharedConsole> | undefined;
   let browserNotifications: ReturnType<typeof bindBrowserNotifications> | undefined;
   let nativeNotifications: NativeNotificationControls | undefined;
-  let activityTarget: { flow: FlowClient; label: string } | undefined;
+  let activityTarget: { flow: FlowClient; label: string; resourcesOnly: true } | undefined;
   let approvalView: ApprovalView | undefined;
   let noticeApproval: string | undefined;
   const approvalChanges = new EventTarget();
+  const overview = new FlowOverview(presentOverview);
+  bindOverviewActions({ refresh: () => overview.refresh(), visible: (value) => overview.visible(value) });
   const activity = new ExecutionActivity(presentActivity, storage);
   bindActivityActions({
     refresh: () => activity.refresh(),
@@ -263,6 +267,8 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     read = undefined;
     previous?.abort();
     activityTarget = undefined;
+    overview.select(undefined);
+    overview.resourcesSupported(false);
     activity.disconnect();
     approvals.disconnect();
     interactions.disconnect();
@@ -412,6 +418,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     activity.select(target);
     approvals.select(target);
     interactions.select(target, conversation?.head());
+    overview.select(binding?.overview ? activityTarget : undefined);
     syncWorkDetails();
   }
 
@@ -541,6 +548,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       executionChanged: () => {
         activity.invalidate(flow);
         approvals.invalidate(flow);
+        overview.invalidate(flow);
         if (read === view && binding === source && source.interactions) {
           interactions.select(document.visibilityState === "hidden" ? undefined : activityTarget, conversation?.head());
           interactions.invalidate(flow);
@@ -562,9 +570,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         if (read !== view || binding !== source) return;
         conversation = verified;
         savedFlow(storage, source.key, id);
-        if (source.approvals || source.execution || source.interactions) {
+        if (source.approvals || source.execution || source.interactions || source.overview) {
           const entry = page?.instances.find(({ flow }) => flow.instance_id === id);
-          activityTarget = { flow, label: flowLabel(source.info, id, entry?.entry) };
+          activityTarget = { flow, label: flowLabel(source.info, id, entry?.entry), resourcesOnly: true };
           syncActivity();
         }
       },
@@ -745,6 +753,10 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         current.execution = true;
         activity.connect(device.id, canControl);
       }
+      if (device.scope.overview && supports("flow.overview_resources")) {
+        current.overview = true;
+        overview.resourcesSupported(true);
+      }
       if (device.scope.interactions && supports("flow.interactions")) {
         current.interactions = true;
         interactions.connect(device.id, signal, supports("flow.interaction_reply") && supports("flow.interaction_status"),
@@ -873,6 +885,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     else void followNotification();
     void loadDirectory();
     void conversation?.check().catch(() => { /* The conversation already presents its read error. */ });
+    overview.refresh();
     activity.refresh();
     approvals.refresh();
     interactions.refresh();
@@ -896,6 +909,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   }
   if (native) window.addEventListener("online", wakeRecovery, listener);
   document.addEventListener("visibilitychange", () => {
+    overview.documentVisibilityChanged();
     if (document.visibilityState !== "hidden") {
       wakeRecovery();
       const check = verifyOnReturn();

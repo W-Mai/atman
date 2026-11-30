@@ -69,6 +69,8 @@ Resume the stream using the last processed SSE ID in `Last-Event-ID` or the `aft
 
 Open **Activity** in the paired Web workbench or mobile app to see the selected Flow's execution state. The read-only `flow.execution` observation also works for recorded Flows without opening an execution owner. Cookie requests include `X-Atman-Device-Id`.
 
+Select **See model, context usage, and MCP status** to share the selected Flow's model, context window, usage and MCP connection states in **Overview**. The API uses `"overview": true` inside `scope` and returns the current owner's observation through `flow.overview_resources`.
+
 Select **See live output and thinking** to share in-progress text, thinking, and Work previews. The API uses `"live_output": true` inside `scope`. The workbench follows `flow.drafts` for the selected Flow's observed head and pauses the read in the background. The published conversation replaces each matching preview when the original output commits.
 
 Select **Read tool output, logs, diffs, and usage** to let a device open tool results and Work details. The API uses `"work_details": true` inside `scope`. Reads use the original conversation locator and a bounded page or byte range. Bash logs and usage are also available in **Activity** for the selected Flow.

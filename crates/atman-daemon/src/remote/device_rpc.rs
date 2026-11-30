@@ -4,7 +4,10 @@ use atman_proto::{
     JSONRPC_VERSION, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
     approvals::{ApplyFlowApprovalRequest, FlowApprovalOperation, ReadFlowApprovalQueueRequest},
     execution::FlowExecutionRequest,
-    flows::{ControlFlowRequest, FlowAddress, FlowControl, InputStatusRequest, SubmitFlowRequest},
+    flows::{
+        ControlFlowRequest, FlowAddress, FlowControl, FlowRequest, InputStatusRequest,
+        SubmitFlowRequest,
+    },
     inbox::{EditFlowInboxRequest, FlowInboxChange, ReadFlowInboxRequest},
     interactions::{
         FlowInteractionKind, FlowInteractionOperation, ReadFlowInteractionsRequest,
@@ -21,7 +24,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     DaemonState,
-    flow_service::{self, controls, history::DeviceHistory, inbox, interactions},
+    flow_service::{self, controls, history::DeviceHistory, inbox, interactions, overview},
     host_gateway,
     http::HttpState,
 };
@@ -43,6 +46,7 @@ enum DeviceRequest {
     Submit(SubmitFlowRequest),
     InputStatus(InputStatusRequest),
     Execution(FlowExecutionRequest),
+    Overview(FlowRequest),
     Control(ControlFlowRequest),
     Inbox(ReadFlowInboxRequest),
     InboxEdit(EditFlowInboxRequest),
@@ -59,6 +63,7 @@ enum DeviceRequest {
 pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
         Method::FlowExecution => Some(Permission::Read.into()),
+        Method::FlowOverviewResources => Some(RequiredScope::Overview),
         Method::FlowControl => Some(RequiredScope::ExecutionControl),
         Method::FlowInteractions
         | Method::FlowInteractionReply
@@ -123,6 +128,9 @@ impl DeviceRequest {
                 }
                 Ok(Self::Execution(status))
             }
+            Method::FlowOverviewResources => serde_json::from_value(params)
+                .map(Self::Overview)
+                .map_err(invalid),
             Method::FlowControl => {
                 let control: ControlFlowRequest =
                     serde_json::from_value(params).map_err(invalid)?;
@@ -201,6 +209,7 @@ impl DeviceRequest {
             Self::Submit(request) => &request.flow,
             Self::InputStatus(request) => &request.flow,
             Self::Execution(request) => &request.flow,
+            Self::Overview(request) => &request.flow,
             Self::Control(request) => &request.flow,
             Self::Inbox(request) => &request.flow,
             Self::InboxEdit(request) => &request.flow,
@@ -344,6 +353,11 @@ async fn route(
                 .map_err(|_| {
                     JsonRpcError::application("device execution observation is unavailable")
                 })
+        }
+        DeviceRequest::Overview(request) => {
+            let result = overview::resources(&state, request);
+            check(authority, data, session, required).await?;
+            result.map_err(|_| JsonRpcError::application("device overview is unavailable"))
         }
         DeviceRequest::Control(request) => {
             let slot = CONTROL_SLOTS

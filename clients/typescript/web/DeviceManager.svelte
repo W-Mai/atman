@@ -16,6 +16,7 @@
       ...(scope.interactions ? ["Forms and compaction"] : []),
       ...(scope.live_output ? ["Live output"] : []),
       ...(scope.work_details ? ["Tool details"] : []),
+      ...(scope.overview ? ["Overview"] : []),
       ...(scope.history ? ["History changes"] : []),
     ].join(" · ");
   }
@@ -42,6 +43,7 @@
   let interactions = $state(false);
   let liveOutput = $state(false);
   let workDetails = $state(false);
+  let overview = $state(false);
   const canSend = $derived(permission === "send" || permission === "send_and_approve");
   let busy = $state(false);
   let unavailable = $state(false);
@@ -69,6 +71,7 @@
     interactions = false;
     liveOutput = false;
     workDetails = false;
+    overview = false;
     dialog.showModal();
     void refresh();
   }
@@ -130,6 +133,7 @@
     interactions = false;
     liveOutput = false;
     workDetails = false;
+    overview = false;
     feedback = "";
     await tick();
     if (current(owner)) deviceNameInput?.focus();
@@ -250,6 +254,7 @@
         ...(interactions ? { interactions: true } : {}),
         ...(liveOutput ? { live_output: true } : {}),
         ...(workDetails ? { work_details: true } : {}),
+        ...(overview ? { overview: true } : {}),
       }, label, owner.controller.signal);
       if (current(owner)) {
         const remaining = Date.parse(result.expires_at) - Date.now();
@@ -397,6 +402,10 @@
           <label class="history-scope">
             <input type="checkbox" bind:checked={workDetails} disabled={busy} />
             Read tool output, logs, diffs, and usage
+          </label>
+          <label class="history-scope">
+            <input type="checkbox" bind:checked={overview} disabled={busy} />
+            See model, context usage, and MCP status
           </label>
           <label class="history-scope">
             <input type="checkbox" bind:checked={history} disabled={busy} />

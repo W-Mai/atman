@@ -101,7 +101,7 @@
     {/if}
     {#if view.failed}
       <div class="overview-feedback">
-        <span role="status">{snapshot ? "Overview could not refresh" : "Overview unavailable"}</span>
+        <span role="status">{snapshot || view.resources ? "Overview could not refresh" : "Overview unavailable"}</span>
         <button type="button" onclick={refresh}>Retry</button>
       </div>
     {:else if view.reading && !snapshot}
@@ -133,6 +133,11 @@
         {#if context.memory_recent_count}<dt>Recent memory</dt><dd>{number.format(context.memory_recent_count)}</dd>{/if}
       </dl>
     </details>
+  {:else if view?.resourcesOnly && view.resources}
+    <section class="workspace-summary" aria-label="Context">
+      <h3>Context</h3>
+      <p class="muted">This Flow has no model or context usage to show yet.</p>
+    </section>
   {/if}
   {#if mcp}
     <details class="overview-section overview-resource" open>
@@ -144,6 +149,11 @@
       </ul>
       {#if mcp.servers.length < mcp.total}<p class="muted limit">Showing {mcp.servers.length} of {mcp.total} servers</p>{/if}
     </details>
+  {:else if view?.resourcesOnly && view.resources}
+    <section class="workspace-summary" aria-label="MCP">
+      <h3>MCP</h3>
+      <p class="muted">No MCP status reported.</p>
+    </section>
   {/if}
 {/key}
 
