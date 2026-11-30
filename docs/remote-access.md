@@ -17,7 +17,9 @@ The listener opens on daemon startup when `remote.toml` is present. Device admin
 
 ## Pair a device
 
-On the host, set `ATMAN_DEVICE_ADMIN_TOKEN` to the operator bearer and `ATMAN_DEVICE_SESSION` to the ID of the Session to share. Request an invitation from the loopback port.
+In the local Workbench, open the Session you want to share and select **Devices**. Enter a device name, choose its access, and select **Create invitation**. Copy the link and paste it into the paired Web page or mobile app.
+
+To request an invitation through the API, set `ATMAN_DEVICE_ADMIN_TOKEN` to the operator bearer and `ATMAN_DEVICE_SESSION` to the ID of the Session to share.
 
 ```sh
 curl --fail-with-body "http://127.0.0.1:65099/devices/invite" \
@@ -72,6 +74,8 @@ In the paired browser, open **Activity** to review the selected Flow's approvals
 Call `flow.approval_apply` with the exact request or group revision and a new operation UUID. If the response is lost, query `flow.approval_status` with the same Flow and UUID. The active broker retains its most recent 128 operations. After a host handoff or restart, the query can recover the original decision IDs from a complete committed audit batch in the Flow journal. A missing receipt leaves the outcome unconfirmed. Cookie-authenticated calls to all three methods require `X-Atman-Device-Id`.
 
 ## Manage devices
+
+Open **Devices** in the local Workbench to view device access, the shared Session, and expiration. Use **Refresh** after pairing a new device. Select **Revoke…** and confirm to end that device’s access.
 
 On the loopback port use `GET /devices` to list device IDs, labels, scopes, and status. Use `DELETE /devices/<id>` to revoke both tokens for a device and close its open observations. Other devices retain their own access to the Session. An expired access token also closes its observations. Revocation and device records survive daemon restarts.
 

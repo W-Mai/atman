@@ -11,6 +11,8 @@ import { flushSync, mount, unmount } from "svelte";
 import ConversationHistory from "./ConversationHistory.svelte";
 import SessionFork from "./SessionFork.svelte";
 import WorkspacePicker from "./WorkspacePicker.svelte";
+import DeviceManager from "./DeviceManager.svelte";
+import { deviceAdmin } from "./device-admin.ts";
 import { HistoryController, sameHistoryHead } from "./history-controller.ts";
 import { showConversation } from "./conversation.ts";
 import { FlowOverview } from "./flow-overview.ts";
@@ -95,6 +97,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     status,
     disconnectButton,
     settingsButton,
+    devicesButton,
     forkStatusButton,
     newProjectButton,
     refreshButton,
@@ -1801,6 +1804,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   const auth = dialog("Connect to this host");
   const settings = dialog("Settings");
+  const deviceManager = mount(DeviceManager, { target: document.body });
   settings.node.setAttribute("aria-label", "Settings");
   const coAuthorRow = element("div", "setting-switch-row");
   const coAuthor = button("…", "Commit co-author", () => {
@@ -1914,6 +1918,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       }
       remember("draftScope", draftScope);
       api = source;
+      devicesButton.hidden = false;
       flowCatalog = new SessionCatalog(source, connection.signal);
       remember("token", token);
       conversationSupported =
@@ -2067,6 +2072,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     retireProjectPreviews();
     workspacePicker.unbind(!reason);
     newProjectButton.hidden = true;
+    devicesButton.hidden = true;
     settingsRequest?.abort();
     settingsRequest = undefined;
     coAuthorValue = undefined;
@@ -2185,6 +2191,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     else focusProjectSearch();
   }, listener);
   disconnectButton.addEventListener("click", () => disconnect(), listener);
+  devicesButton.addEventListener("click", () => {
+    if (!api || !originalCredential || !connectionRead) return;
+    const read = activeWindow === undefined ? undefined : windowReads.get(activeWindow);
+    const view = openingSession ? undefined : activeWindow === undefined
+      ? selected : read && activityTargets.get(read)?.view;
+    const session = view && { id: view.session_id, label: view.title || view.session_id.slice(0, 8) };
+    deviceManager.open(deviceAdmin(originalCredential), session, connectionRead.signal);
+  }, listener);
   settingsButton.addEventListener("click", () => {
     if (settings.node.open) return;
     settings.node.showModal();
@@ -2236,6 +2250,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     fork.unbind(false);
     void unmount(fork);
     void unmount(workspacePicker);
+    void unmount(deviceManager);
     if (historyPanel) void unmount(historyPanel);
     historyDialog.remove();
     views.clear();

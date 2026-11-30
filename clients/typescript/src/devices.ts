@@ -23,6 +23,8 @@ export interface DeviceRegistration {
   readonly status: "active";
 }
 
+export type DeviceView = Omit<DeviceRegistration, "status"> & { readonly status: "active" | "expired" | "revoked" };
+
 /** An origin-bound credential pair for platform secure storage. */
 export interface DeviceCredentials {
   readonly origin: string;
@@ -211,16 +213,23 @@ function token(value: unknown): string {
   return value;
 }
 
-function registration(value: unknown): DeviceRegistration {
+export function deviceView(value: unknown): DeviceView {
   const raw = object(value);
   const scope = object(raw.scope);
   if (typeof raw.label !== "string" || raw.label.length === 0 ||
       (scope.permission !== "read" && scope.permission !== "send" &&
-        scope.permission !== "approve" && scope.permission !== "send_and_approve") || raw.status !== "active") {
-    throw new Error("Expected an active device registration");
+        scope.permission !== "approve" && scope.permission !== "send_and_approve") ||
+      (raw.status !== "active" && raw.status !== "expired" && raw.status !== "revoked")) {
+    throw new Error("Expected a device registration");
   }
   return Object.freeze({ id: uuid(raw.id), label: raw.label, expires_at: timestamp(raw.expires_at), status: raw.status,
     scope: Object.freeze({ session_id: uuid(scope.session_id), permission: scope.permission }) });
+}
+
+function registration(value: unknown): DeviceRegistration {
+  const device = deviceView(value);
+  if (device.status !== "active") throw new Error("Expected an active device registration");
+  return Object.freeze({ ...device, status: device.status });
 }
 
 function credentials(origin: string, value: unknown): DeviceCredentials {
