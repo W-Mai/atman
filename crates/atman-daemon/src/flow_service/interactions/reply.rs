@@ -5,9 +5,10 @@ use std::{collections::VecDeque, io, sync::Mutex};
 use atman_proto::{JsonRpcError, interactions::*};
 use atman_runtime::{
     flow_runtime::{FlowWorker, catalog::SessionCatalog},
+    flow_store::FlowRef,
     form::{
-        DeferredFormReceipt, FormAnswer, FormAnswerTiming, FormKind, FormReplyLookup,
-        FormReplyOperation, FormSubmission, ObservedFormAnswer, PendingForm,
+        DeferredFormReceipt, FlowFormReply, FormAnswer, FormAnswerTiming, FormKind,
+        FormReplyLookup, FormReplyOperation, FormSubmission, ObservedFormAnswer, PendingForm,
     },
     redact::Redactor,
     session::{CompactReviewDecision, CompactReviewReceipt, CompactReviewResult},
@@ -151,9 +152,7 @@ fn conflict() -> JsonRpcError {
     JsonRpcError::invalid_params("Interaction request ID was reused with different data")
 }
 
-pub(in crate::flow_service) fn validate_operation(
-    operation: &FlowInteractionOperation,
-) -> Result<(), JsonRpcError> {
+pub(crate) fn validate_operation(operation: &FlowInteractionOperation) -> Result<(), JsonRpcError> {
     if [
         operation.flow.session_id.0,
         operation.flow.instance_id,
@@ -173,9 +172,7 @@ pub(in crate::flow_service) fn validate_operation(
     Ok(())
 }
 
-pub(in crate::flow_service) fn validate_reply(
-    request: &ReplyFlowInteractionRequest,
-) -> Result<(), JsonRpcError> {
+pub(crate) fn validate_reply(request: &ReplyFlowInteractionRequest) -> Result<(), JsonRpcError> {
     use FlowInteractionKind::*;
     use FlowInteractionReply::*;
 
@@ -209,20 +206,42 @@ fn answer_bytes(answers: &[FlowFormAnswer]) -> Option<usize> {
         })
 }
 
-pub(in crate::flow_service) async fn status(
+// Scope the original receipt ID within the existing FormReply storage namespace.
+fn receipt_key(
+    operation: &FlowInteractionOperation,
+    device: Option<Uuid>,
+) -> FlowInteractionOperation {
+    let mut key = operation.clone();
+    if let Some(device) = device {
+        let mut hasher = blake3::Hasher::new_derive_key("atman paired interaction receipt v1");
+        hasher.update(device.as_bytes());
+        hasher.update(operation.request_id.as_bytes());
+        key.request_id = uuid::Builder::from_custom_bytes(
+            hasher.finalize().as_bytes()[..16].try_into().unwrap(),
+        )
+        .into_uuid();
+    }
+    key
+}
+
+pub(crate) async fn status(
     state: &DaemonState,
     operation: FlowInteractionOperation,
+    device: Option<Uuid>,
 ) -> Result<serde_json::Value, JsonRpcError> {
-    let known = status_outcome(state, &operation, None).await?;
+    let known = status_outcome(state, &receipt_key(&operation, device), None).await?;
     response(operation, known.unwrap_or(FlowInteractionOutcome::Unknown))
 }
 
-pub(in crate::flow_service) fn compact_result(
+pub(crate) fn compact_result(
     state: &DaemonState,
     operation: FlowInteractionOperation,
+    device: Option<Uuid>,
 ) -> Result<serde_json::Value, JsonRpcError> {
     let result = if let Some(service) = state.session_service.get()
-        && let Some(receipt) = service.interaction_replies.compact(&operation)?
+        && let Some(receipt) = service
+            .interaction_replies
+            .compact(&receipt_key(&operation, device))?
     {
         match receipt.result() {
             None => FlowCompactResult::Applying,
@@ -240,9 +259,11 @@ pub(in crate::flow_service) fn compact_result(
         .map_err(|_| JsonRpcError::internal("Compact result could not be encoded"))
 }
 
-pub(in crate::flow_service) async fn submit(
+pub(crate) async fn submit(
     state: &DaemonState,
     request: ReplyFlowInteractionRequest,
+    device: Option<Uuid>,
+    authorize: impl FnOnce(&FlowRef) -> io::Result<()> + Send + 'static,
 ) -> Result<serde_json::Value, JsonRpcError> {
     use FlowInteractionOutcome::*;
 
@@ -250,7 +271,8 @@ pub(in crate::flow_service) async fn submit(
         .map_err(|_| JsonRpcError::internal("Interaction reply could not be encoded"))?;
     let fingerprint = blake3::hash(&encoded);
     let ReplyFlowInteractionRequest { operation, reply } = request;
-    if let Some(outcome) = status_outcome(state, &operation, Some(fingerprint)).await? {
+    let key = receipt_key(&operation, device);
+    if let Some(outcome) = status_outcome(state, &key, Some(fingerprint)).await? {
         return response(operation, outcome);
     }
     if operation.host_generation != state.daemon_generation() {
@@ -266,12 +288,12 @@ pub(in crate::flow_service) async fn submit(
         .host
         .retain_host_operation()
         .map_err(|_| JsonRpcError::application("The interaction owner is unavailable"))?;
-    let attempt = match service.interaction_replies.begin(&operation, fingerprint)? {
+    let attempt = match service.interaction_replies.begin(&key, fingerprint)? {
         Ok(attempt) => attempt,
         Err(outcome) => return response(operation, outcome),
     };
     let (outcome, compact) = match session.retain_operation().await {
-        Ok(_owner) => apply(state, service, &worker, &operation, fingerprint, reply)
+        Ok(_owner) => apply(state, service, &worker, &key, fingerprint, reply, authorize)
             .await
             .unwrap_or((Unknown, None)),
         Err(_) => (Unavailable, None),
@@ -346,6 +368,7 @@ async fn apply(
     operation: &FlowInteractionOperation,
     fingerprint: blake3::Hash,
     reply: FlowInteractionReply,
+    authorize: impl FnOnce(&FlowRef) -> io::Result<()> + Send + 'static,
 ) -> io::Result<(FlowInteractionOutcome, Option<CompactReviewReceipt>)> {
     use FlowInteractionOutcome::*;
     use FlowInteractionReply::*;
@@ -393,13 +416,16 @@ async fn apply(
                 fingerprint: *fingerprint.as_bytes(),
             };
             let outcome = match registry
-                .submit_for_flow_with_operation(
+                .submit_flow_reply(
                     worker,
-                    &id,
-                    head,
-                    timing,
-                    submission,
-                    Some(operation),
+                    FlowFormReply {
+                        form_id: &id,
+                        head,
+                        timing,
+                        submission,
+                        operation: Some(operation),
+                    },
+                    authorize,
                 )
                 .await?
             {
@@ -412,7 +438,7 @@ async fn apply(
         }
     };
     if let Some(receipt) = worker
-        .decide_compact_review_with_receipt(id, head, decision)
+        .decide_compact_review_authorized(id, head, decision, authorize)
         .await?
     {
         Ok((Decided, Some(receipt)))

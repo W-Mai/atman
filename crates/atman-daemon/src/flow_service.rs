@@ -43,7 +43,7 @@ pub(crate) mod history;
 mod history_wire;
 mod human;
 pub(crate) mod inbox;
-mod interactions;
+pub(crate) mod interactions;
 mod live;
 mod management;
 mod overview;
@@ -274,15 +274,17 @@ pub(crate) async fn dispatch(
         return interactions::snapshot(&state, request);
     }
     if let Request::InteractionStatus(operation) = request {
-        return interactions::status(&state, operation).await;
+        return interactions::status(&state, operation, None).await;
     }
     if let Request::CompactResult(operation) = request {
-        return interactions::compact_result(&state, operation);
+        return interactions::compact_result(&state, operation, None);
     }
     if let Request::InteractionReply(request) = request {
-        return tokio::spawn(async move { interactions::submit(&state, request).await })
-            .await
-            .map_err(|_| JsonRpcError::application("Interaction outcome is unknown"))?;
+        return tokio::spawn(async move {
+            interactions::submit(&state, request, None, |_| Ok(())).await
+        })
+        .await
+        .map_err(|_| JsonRpcError::application("Interaction outcome is unknown"))?;
     }
     if let Request::Preview(request) = request {
         return preview::read(&state, request).await;

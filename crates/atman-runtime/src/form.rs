@@ -122,6 +122,15 @@ pub struct FormReplyOperation {
     pub fingerprint: [u8; 32],
 }
 
+/// An answer to the displayed phase of one Flow's original form.
+pub struct FlowFormReply<'a> {
+    pub form_id: &'a str,
+    pub head: crate::flow_store::branches::HistoryHead,
+    pub timing: FormAnswerTiming,
+    pub submission: FormSubmission,
+    pub operation: Option<FormReplyOperation>,
+}
+
 pub struct DeferredFormReceipt {
     pub operation: FormReplyOperation,
     pub acceptance: crate::flow_store::inbox::Acceptance,

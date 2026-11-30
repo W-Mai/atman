@@ -61,6 +61,8 @@ pub(super) struct Scope {
     pub image_input: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub execution_control: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactions: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +71,7 @@ pub(super) enum RequiredScope {
     History,
     ImageInput,
     ExecutionControl,
+    Interactions,
 }
 
 impl From<Permission> for RequiredScope {
@@ -86,6 +89,7 @@ impl Scope {
                 self.image_input && self.permission.allows(Permission::Send)
             }
             RequiredScope::ExecutionControl => self.execution_control,
+            RequiredScope::Interactions => self.interactions,
         }
     }
 }
@@ -975,6 +979,7 @@ mod tests {
             history: false,
             image_input: false,
             execution_control: false,
+            interactions: false,
         };
         let cancel = registry.invite("Cancel".into(), scope, now).unwrap();
         let claim = registry.invite("Claim".into(), scope, now).unwrap();
@@ -1013,6 +1018,7 @@ mod tests {
             history: false,
             image_input: false,
             execution_control: false,
+            interactions: false,
         };
         let other = registry.invite("Phone".into(), scope, now).unwrap();
         let invite = registry.invite("Phone".into(), scope, now).unwrap();
@@ -1045,6 +1051,7 @@ mod tests {
             history: false,
             image_input: false,
             execution_control: false,
+            interactions: false,
         };
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
@@ -1107,6 +1114,7 @@ mod tests {
             history: false,
             image_input: false,
             execution_control: false,
+            interactions: false,
         };
         let ticket = registry.invite("Browser".into(), scope, now).unwrap();
         let first = registry.pair(&ticket.code, now).unwrap();
@@ -1156,6 +1164,7 @@ mod tests {
             history: false,
             image_input: false,
             execution_control: false,
+            interactions: false,
         };
         let invite = registry.invite("Send device".into(), scope, now).unwrap();
         let issued = registry.pair(&invite.code, now).unwrap();
@@ -1216,6 +1225,7 @@ mod tests {
             history: false,
             image_input: false,
             execution_control: false,
+            interactions: false,
         };
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();
         fs::create_dir(&registry.file).unwrap();

@@ -93,6 +93,12 @@ In the paired browser, open **Activity** to review the selected Flow's approvals
 
 Call `flow.approval_apply` with the exact request or group revision and a new operation UUID. If the response is lost, query `flow.approval_status` with the same Flow and UUID. The active broker retains its most recent 128 operations. After a host handoff or restart, the query can recover the original decision IDs from a complete committed audit batch in the Flow journal. A missing receipt leaves the outcome unconfirmed. Cookie-authenticated calls to all three methods require `X-Atman-Device-Id`.
 
+### Forms and compaction
+
+Select **Answer forms and review compaction** when creating an invitation. With this grant, open **Activity** on the paired device to answer a pending form or accept, edit, or reject a proposed context summary. The panel distinguishes a reply that resumes the current Flow from a late answer accepted into its queue, and reports when the original compaction checkpoint is applied.
+
+The API grants these operations with `"interactions": true` in `scope`. Read pending interactions with `flow.interactions` on the observed history head. Submit a decision with `flow.interaction_reply` and use the original operation ID with `flow.interaction_status` or `flow.compact_result` to check what happened after a disconnect.
+
 ### Conversation history
 
 On a device with history access, use the menu on a user message to review a Revert. Open **Branches** to review a Restore. The original Flow owner holds new turns during preparation. Stopping a reviewed turn and applying a branch change each require a separate action. The saved branches remain available, and files and external changes stay as they are.

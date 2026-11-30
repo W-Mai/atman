@@ -15,9 +15,8 @@ use super::{SessionService, core_address, wire};
 use crate::DaemonState;
 
 mod reply;
-pub(super) use reply::{
-    ReplyReceipts, compact_result, status, submit, validate_operation, validate_reply,
-};
+pub(super) use reply::ReplyReceipts;
+pub(crate) use reply::{compact_result, status, submit, validate_operation, validate_reply};
 
 const MAX_FORMS: usize = 8;
 const MAX_QUESTIONS: usize = 24;
@@ -29,7 +28,7 @@ const MAX_SUMMARY_BYTES: usize = 64 * 1024;
 const MAX_PREVIEW_BYTES: usize = 16 * 1024;
 static BUILTIN_REDACTOR: OnceLock<Redactor> = OnceLock::new();
 
-pub(super) fn snapshot(
+pub(crate) fn snapshot(
     state: &DaemonState,
     request: ReadFlowInteractionsRequest,
 ) -> Result<serde_json::Value, JsonRpcError> {

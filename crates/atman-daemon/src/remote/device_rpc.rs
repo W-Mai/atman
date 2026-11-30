@@ -6,6 +6,10 @@ use atman_proto::{
     execution::FlowExecutionRequest,
     flows::{ControlFlowRequest, FlowAddress, FlowControl, InputStatusRequest, SubmitFlowRequest},
     inbox::{EditFlowInboxRequest, FlowInboxChange, ReadFlowInboxRequest},
+    interactions::{
+        FlowInteractionKind, FlowInteractionOperation, ReadFlowInteractionsRequest,
+        ReplyFlowInteractionRequest,
+    },
     methods::Method,
 };
 use atman_runtime::flow_store::local_operator::LocalOperator;
@@ -17,7 +21,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     DaemonState,
-    flow_service::{self, controls, history::DeviceHistory, inbox},
+    flow_service::{self, controls, history::DeviceHistory, inbox, interactions},
     host_gateway,
     http::HttpState,
 };
@@ -26,6 +30,7 @@ use super::devices::{DeviceAuthority, Permission, RequiredScope, Scope};
 
 static SUBMISSION_SLOTS: Semaphore = Semaphore::const_new(16);
 static CONTROL_SLOTS: Semaphore = Semaphore::const_new(16);
+static INTERACTION_SLOTS: Semaphore = Semaphore::const_new(16);
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +46,10 @@ enum DeviceRequest {
     Control(ControlFlowRequest),
     Inbox(ReadFlowInboxRequest),
     InboxEdit(EditFlowInboxRequest),
+    Interactions(ReadFlowInteractionsRequest),
+    InteractionReply(ReplyFlowInteractionRequest),
+    InteractionStatus(FlowInteractionOperation),
+    CompactResult(FlowInteractionOperation),
     ApprovalQueue(ReadFlowApprovalQueueRequest),
     ApprovalApply(ApplyFlowApprovalRequest),
     ApprovalStatus(FlowApprovalOperation),
@@ -51,6 +60,10 @@ pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
         Method::FlowExecution => Some(Permission::Read.into()),
         Method::FlowControl => Some(RequiredScope::ExecutionControl),
+        Method::FlowInteractions
+        | Method::FlowInteractionReply
+        | Method::FlowInteractionStatus
+        | Method::FlowCompactResult => Some(RequiredScope::Interactions),
         Method::FlowSubmit
         | Method::FlowInputStatus
         | Method::FlowInbox
@@ -145,6 +158,35 @@ impl DeviceRequest {
                 }
                 Ok(Self::InboxEdit(edit))
             }
+            Method::FlowInteractions => {
+                let read: ReadFlowInteractionsRequest =
+                    serde_json::from_value(params).map_err(invalid)?;
+                if read.head.branch.is_nil() {
+                    return Err(JsonRpcError::invalid_params(
+                        "expected an observed history head",
+                    ));
+                }
+                Ok(Self::Interactions(read))
+            }
+            Method::FlowInteractionReply => {
+                let reply = serde_json::from_value(params).map_err(invalid)?;
+                interactions::validate_reply(&reply)?;
+                Ok(Self::InteractionReply(reply))
+            }
+            Method::FlowInteractionStatus | Method::FlowCompactResult => {
+                let operation: FlowInteractionOperation =
+                    serde_json::from_value(params).map_err(invalid)?;
+                interactions::validate_operation(&operation)?;
+                if method == Method::FlowInteractionStatus {
+                    Ok(Self::InteractionStatus(operation))
+                } else if operation.kind == FlowInteractionKind::CompactReview {
+                    Ok(Self::CompactResult(operation))
+                } else {
+                    Err(JsonRpcError::invalid_params(
+                        "expected a compact review operation",
+                    ))
+                }
+            }
             Method::FlowApprovalQueue => serde_json::from_value(params)
                 .map(Self::ApprovalQueue)
                 .map_err(invalid),
@@ -169,10 +211,22 @@ impl DeviceRequest {
             Self::Control(request) => &request.flow,
             Self::Inbox(request) => &request.flow,
             Self::InboxEdit(request) => &request.flow,
+            Self::Interactions(request) => &request.flow,
+            Self::InteractionReply(request) => &request.operation.flow,
+            Self::InteractionStatus(operation) | Self::CompactResult(operation) => &operation.flow,
             Self::ApprovalQueue(request) => &request.flow,
             Self::ApprovalApply(request) => &request.operation.flow,
             Self::ApprovalStatus(request) => &request.flow,
             Self::History(request) => request.target(),
+        }
+    }
+
+    fn receipt_host(&self) -> Option<&str> {
+        match self {
+            Self::InteractionStatus(operation) | Self::CompactResult(operation) => {
+                Some(&operation.host_generation)
+            }
+            _ => None,
         }
     }
 }
@@ -235,13 +289,18 @@ async fn route(
     let data = state.data_dir().to_path_buf();
     let authority = input.authority;
     check(authority, data.clone(), session, required).await?;
-    if forwarded && !state.runtime_host().sessions().contains(&session) {
+    if forwarded
+        && command.receipt_host() != Some(state.daemon_generation())
+        && !state.runtime_host().sessions().contains(&session)
+    {
         return Err(JsonRpcError::application(
             "execution owner changed; refresh host discovery",
         ));
     }
     if !forwarded
-        && let Some(response) = host_gateway::forward_device_rpc(&state, session, &input).await?
+        && let Some(response) =
+            host_gateway::forward_device_rpc(&state, session, command.receipt_host(), &input)
+                .await?
     {
         return Ok(response);
     }
@@ -325,6 +384,35 @@ async fn route(
             })
             .await
             .map_err(|_| JsonRpcError::application("device queue edit outcome is unknown"))?
+        }
+        DeviceRequest::Interactions(request) => {
+            let result = interactions::snapshot(&state, request);
+            check(authority, data, session, required).await?;
+            result
+        }
+        DeviceRequest::InteractionReply(request) => {
+            let slot = INTERACTION_SLOTS
+                .try_acquire()
+                .map_err(|_| JsonRpcError::application("device interaction replies are busy"))?;
+            tokio::spawn(async move {
+                let _slot = slot;
+                interactions::submit(&state, request, Some(authority.device_id), move |target| {
+                    authority.check(&data, target.session_id.0, required, Utc::now())
+                })
+                .await
+            })
+            .await
+            .map_err(|_| JsonRpcError::application("device interaction outcome is unknown"))?
+        }
+        DeviceRequest::InteractionStatus(operation) => {
+            let result = interactions::status(&state, operation, Some(authority.device_id)).await;
+            check(authority, data, session, required).await?;
+            result
+        }
+        DeviceRequest::CompactResult(operation) => {
+            let result = interactions::compact_result(&state, operation, Some(authority.device_id));
+            check(authority, data, session, required).await?;
+            result
         }
         DeviceRequest::ApprovalQueue(request) => {
             let result = flow_service::approvals::device_snapshot(&state, request);

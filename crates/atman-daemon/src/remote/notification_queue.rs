@@ -391,6 +391,7 @@ mod tests {
                 history: false,
                 image_input: false,
                 execution_control: false,
+                interactions: false,
             },
             enrollment: Enrollment {
                 id: Uuid::new_v4(),

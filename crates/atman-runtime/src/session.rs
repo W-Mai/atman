@@ -1022,6 +1022,34 @@ impl FormRegistry {
         submission: FormSubmission,
         operation: Option<FormReplyOperation>,
     ) -> std::io::Result<ObservedFormAnswer> {
+        self.submit_flow_reply(
+            worker,
+            crate::form::FlowFormReply {
+                form_id,
+                head,
+                timing,
+                submission,
+                operation,
+            },
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    /// Revalidate access under the original writer before delivery or durable late admission.
+    pub async fn submit_flow_reply(
+        self: &std::sync::Arc<Self>,
+        worker: &crate::flow_runtime::FlowWorker,
+        reply: crate::form::FlowFormReply<'_>,
+        authorize: impl FnOnce(&crate::flow_store::FlowRef) -> std::io::Result<()> + Send + 'static,
+    ) -> std::io::Result<ObservedFormAnswer> {
+        let crate::form::FlowFormReply {
+            form_id,
+            head,
+            timing,
+            submission,
+            operation,
+        } = reply;
         let inbox = worker.context().deferred_form_inbox();
         let Some(guard) = self.submission_guard(form_id, |entry| {
             entry.belongs_to(&inbox, &head) && entry.timing() == Some(timing)
@@ -1034,6 +1062,7 @@ impl FormRegistry {
         worker
             .request(move |store| {
                 let _locked = locked;
+                authorize(store.state().address())?;
                 if head != store.history_head() {
                     return Ok(ObservedFormAnswer::Unavailable);
                 }

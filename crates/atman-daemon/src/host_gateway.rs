@@ -547,6 +547,21 @@ async fn destination(
     Ok(selected)
 }
 
+async fn record_for_generation(state: &DaemonState, generation: &str) -> Option<HostRecord> {
+    let generation = Uuid::parse_str(generation).ok()?;
+    let data = state.data_dir().to_owned();
+    let records = tokio::task::spawn_blocking(move || crate::host_directory::discover(&data))
+        .await
+        .ok()?
+        .ok()?;
+    if records.len() > 64 {
+        return None;
+    }
+    records
+        .into_iter()
+        .find(|record| record.generation == generation)
+}
+
 /// Route only authenticated, typed targets. A failed write is never sent a second time.
 pub(crate) async fn rpc(
     state: &Arc<DaemonState>,
@@ -569,22 +584,11 @@ pub(crate) async fn rpc(
         if forwarded || operation.host_generation == state.daemon_generation() {
             return None;
         }
-        if let (Some(routing), Ok(generation)) = (
-            state.host_routing.get(),
-            Uuid::parse_str(&operation.host_generation),
-        ) {
-            let data = state.data_dir().to_owned();
-            if let Ok(Ok(records)) =
-                tokio::task::spawn_blocking(move || crate::host_directory::discover(&data)).await
-                && records.len() <= 64
-                && let Some(record) = records
-                    .into_iter()
-                    .find(|record| record.generation == generation)
-            {
-                if let Ok(response) = forward_rpc(routing, &record, request).await {
-                    return Some(response);
-                }
-            }
+        if let Some(routing) = state.host_routing.get()
+            && let Some(record) = record_for_generation(state, &operation.host_generation).await
+            && let Ok(response) = forward_rpc(routing, &record, request).await
+        {
+            return Some(response);
         }
     }
     if !forwarded
@@ -701,23 +705,44 @@ pub(crate) async fn notification_events_page(
 pub(crate) async fn forward_device_rpc(
     state: &DaemonState,
     session: Uuid,
+    receipt_host: Option<&str>,
     input: &crate::remote::device_rpc::ForwardedDeviceRpc,
 ) -> Result<Option<JsonRpcResponse>, JsonRpcError> {
     let Some(routing) = state.host_routing.get() else {
         return Ok(None);
     };
+    if let Some(generation) = receipt_host {
+        if generation == state.daemon_generation() {
+            return Ok(None);
+        }
+        if let Some(record) = record_for_generation(state, generation).await
+            && let Ok(response) = forward_device_rpc_to(routing, &record, input).await
+        {
+            return Ok(Some(response));
+        }
+    }
     let Some(record) = destination(state, Target::Session(session), false, true).await? else {
         return Ok(None);
     };
+    forward_device_rpc_to(routing, &record, input)
+        .await
+        .map(Some)
+}
+
+async fn forward_device_rpc_to(
+    routing: &HostRouting,
+    record: &HostRecord,
+    input: &crate::remote::device_rpc::ForwardedDeviceRpc,
+) -> Result<JsonRpcResponse, JsonRpcError> {
     let response = routing
-        .request(&record, &routing.rpc, "/rpc/device-input")
+        .request(record, &routing.rpc, "/rpc/device-input")
         .json(input)
         .send()
         .await
         .map_err(|_| {
             unavailable("forwarded device request outcome is unknown; query its original identity")
         })?;
-    decode(response, &record, &input.request).await.map(Some)
+    decode(response, record, &input.request).await
 }
 
 pub(crate) enum EventProjection {

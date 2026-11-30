@@ -12,6 +12,7 @@
     return [permissions[scope.permission],
       ...(scope.image_input ? ["Image attachments"] : []),
       ...(scope.execution_control ? ["Stop and recover"] : []),
+      ...(scope.interactions ? ["Forms and compaction"] : []),
       ...(scope.history ? ["History changes"] : []),
     ].join(" · ");
   }
@@ -34,6 +35,7 @@
   let history = $state(false);
   let imageInput = $state(false);
   let executionControl = $state(false);
+  let interactions = $state(false);
   const canGrantImageInput = $derived(permission === "send" || permission === "send_and_approve");
   let busy = $state(false);
   let unavailable = $state(false);
@@ -57,6 +59,7 @@
     history = false;
     imageInput = false;
     executionControl = false;
+    interactions = false;
     dialog.showModal();
     void refresh();
   }
@@ -114,6 +117,7 @@
     pairedDevice = undefined;
     imageInput = false;
     executionControl = false;
+    interactions = false;
     feedback = "";
     await tick();
     if (current(owner)) deviceNameInput?.focus();
@@ -230,6 +234,7 @@
         ...(history ? { history } : {}),
         ...(canGrantImageInput && imageInput ? { image_input: true } : {}),
         ...(executionControl ? { execution_control: true } : {}),
+        ...(interactions ? { interactions: true } : {}),
       }, label, owner.controller.signal);
       if (current(owner)) {
         const remaining = Date.parse(result.expires_at) - Date.now();
@@ -361,6 +366,10 @@
           <label class="history-scope">
             <input type="checkbox" bind:checked={executionControl} disabled={busy} />
             Stop and recover turns
+          </label>
+          <label class="history-scope">
+            <input type="checkbox" bind:checked={interactions} disabled={busy} />
+            Answer forms and review compaction
           </label>
           <label class="history-scope">
             <input type="checkbox" bind:checked={history} disabled={busy} />
