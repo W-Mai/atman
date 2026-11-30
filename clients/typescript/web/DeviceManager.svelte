@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { ClientError } from "../src/index.ts";
   import type { DeviceView } from "../src/devices.ts";
   import type { DeviceAdmin, DevicePermission, Invitation, PairingSession } from "./device-admin.ts";
+  import { pairingCode } from "./pairing-code.ts";
 
   const permissions: Record<DevicePermission, string> = {
     read: "Read only", send: "Read and send", approve: "Read and approve", send_and_approve: "Read, send and approve",
@@ -14,6 +15,10 @@
   let devices = $state.raw<DeviceView[]>();
   let confirmation = $state.raw<DeviceView>();
   let invitation = $state.raw<Invitation>();
+  let codeUrl = $state<string>();
+  let inviteExpiry: ReturnType<typeof setTimeout> | undefined;
+  let invitationInput = $state<HTMLInputElement>();
+  let deviceNameInput = $state<HTMLInputElement>();
   let name = $state("");
   let permission = $state<DevicePermission>("read");
   let history = $state(false);
@@ -27,7 +32,8 @@
     const controller = new AbortController();
     binding = { admin, session, controller };
     signal.addEventListener("abort", close, { once: true, signal: controller.signal });
-    devices = confirmation = invitation = undefined;
+    clearInvitation();
+    devices = confirmation = undefined;
     name = error = feedback = "";
     unavailable = busy = false;
     permission = "read";
@@ -39,10 +45,32 @@
   function close(): void {
     binding?.controller.abort();
     binding = undefined;
-    invitation = undefined;
+    clearInvitation();
     if (dialog?.open) dialog.close();
   }
   onDestroy(close);
+
+  function clearInvitation(): void {
+    clearTimeout(inviteExpiry);
+    inviteExpiry = undefined;
+    if (codeUrl) URL.revokeObjectURL(codeUrl);
+    codeUrl = undefined;
+    invitation = undefined;
+  }
+
+  function expireInvitation(): void {
+    clearInvitation();
+    feedback = "Invitation expired. Create a new one.";
+  }
+
+  async function newInvitation(): Promise<void> {
+    const owner = binding;
+    if (!owner) return;
+    clearInvitation();
+    feedback = "";
+    await tick();
+    if (current(owner)) deviceNameInput?.focus();
+  }
 
   function current(owner: Binding): boolean {
     return binding === owner && dialog.open && !owner.controller.signal.aborted;
@@ -82,12 +110,22 @@
     }
     busy = true;
     error = feedback = "";
-    invitation = undefined;
+    clearInvitation();
     try {
       const result = await owner.admin.invite(owner.session.id, label, permission, history, owner.controller.signal);
       if (current(owner)) {
+        const remaining = Date.parse(result.expires_at) - Date.now();
+        if (remaining <= 0) { expireInvitation(); return; }
+        try {
+          codeUrl = URL.createObjectURL(pairingCode(result.url));
+        } catch {
+          // Copying the same link is available if the image cannot be created.
+        }
         invitation = result;
+        inviteExpiry = setTimeout(expireInvitation, remaining);
         feedback = "Invitation created.";
+        await tick();
+        if (current(owner) && invitation === result) invitationInput?.focus({ preventScroll: true });
       }
     } catch {
       if (current(owner)) error = "Could not get an invitation for this Session.";
@@ -122,6 +160,7 @@
     const owner = binding;
     const link = invitation;
     if (!owner || !link) return;
+    if (Date.parse(link.expires_at) <= Date.now()) { expireInvitation(); return; }
     try {
       await navigator.clipboard.writeText(link.url);
       if (current(owner) && invitation === link) feedback = "Invitation copied.";
@@ -138,10 +177,23 @@
       <button type="button" class="icon" aria-label="Close" onclick={close}>×</button>
     </div>
     {#if devices && !unavailable}
-      {#if binding?.session}
+      {#if invitation}
+        <div class="invitation">
+          {#if codeUrl}
+            <p class="dialog-copy">Scan in Atman under <strong>Pair this device</strong>.</p>
+            <img class="pairing-code" src={codeUrl} alt="Pairing invitation QR code" draggable="false" />
+          {/if}
+          <label>Invitation link <input bind:this={invitationInput} value={invitation.url} readonly onclick={(event) => event.currentTarget.select()} /></label>
+          <small>Single use. Expires at <time datetime={invitation.expires_at}>{new Date(invitation.expires_at).toLocaleTimeString()}</time>.</small>
+          <div class="invitation-actions">
+            <button type="button" onclick={copyLink}>Copy link</button>
+            <button type="button" disabled={busy} onclick={newInvitation}>New invitation</button>
+          </div>
+        </div>
+      {:else if binding?.session}
         <form onsubmit={issue}>
           <p class="dialog-copy">Pair a device with <strong>{binding.session.label}</strong></p>
-          <label>Device name <input bind:value={name} autocomplete="off" required maxlength="80" disabled={busy} /></label>
+          <label>Device name <input bind:this={deviceNameInput} bind:value={name} autocomplete="off" required maxlength="80" disabled={busy} /></label>
           <label>Access
             <select bind:value={permission} disabled={busy}>
               {#each Object.entries(permissions) as [value, label] (value)}
@@ -157,13 +209,6 @@
         </form>
       {:else}
         <p class="dialog-copy">Open a Session to create a pairing invitation.</p>
-      {/if}
-      {#if invitation}
-        <div class="invitation">
-          <label>Invitation link <input value={invitation.url} readonly onclick={(event) => event.currentTarget.select()} /></label>
-          <button type="button" onclick={copyLink}>Copy link</button>
-          <small>Single use. Expires at <time datetime={invitation.expires_at}>{new Date(invitation.expires_at).toLocaleTimeString()}</time>.</small>
-        </div>
       {/if}
     {/if}
     <section aria-label="Paired devices" aria-busy={busy}>
@@ -207,7 +252,9 @@
   dialog { width: min(32rem, calc(100vw - 2rem)); }
   .dialog-form { gap: 1rem; }
   form, section, .invitation, label { display: grid; gap: .5rem; }
-  form > button, .invitation > button { justify-self: start; }
+  form > button { justify-self: start; }
+  .invitation-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+  .pairing-code { display: block; max-inline-size: min(100%, 15rem); block-size: auto; image-rendering: pixelated; }
   input, select { width: 100%; }
   .history-scope { display: flex; align-items: baseline; }
   .history-scope input { width: auto; }

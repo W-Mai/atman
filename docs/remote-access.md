@@ -17,7 +17,7 @@ The listener opens on daemon startup when `remote.toml` is present. Device admin
 
 ## Pair a device
 
-In the local Workbench, open the Session you want to share and select **Devices**. Enter a device name, choose its access, and select **Create invitation**. Copy the link and paste it into the paired Web page or mobile app.
+In the local Workbench, open the Session you want to share and select **Devices**. Enter a device name, choose its access, and select **Create invitation**. Scan the displayed QR code in the mobile app under **Pair this device**, or copy the invitation link for the app or paired Web page.
 
 Select **Revert and restore history** when the device should also be allowed to switch conversation branches or stop a reviewed turn. The invitation API enables the same option with `"history": true` inside `scope`. Existing invitations and pairings keep their original permissions.
 
