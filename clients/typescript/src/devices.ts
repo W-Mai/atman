@@ -25,6 +25,7 @@ export interface DeviceRegistration {
     readonly image_input?: boolean;
     readonly execution_control?: boolean;
     readonly interactions?: boolean;
+    readonly live_output?: boolean;
   };
   readonly expires_at: string;
   readonly status: "active";
@@ -231,6 +232,7 @@ export function devicePairing(value: unknown): DevicePairing {
       (scope.image_input !== undefined && typeof scope.image_input !== "boolean") ||
       (scope.execution_control !== undefined && typeof scope.execution_control !== "boolean") ||
       (scope.interactions !== undefined && typeof scope.interactions !== "boolean") ||
+      (scope.live_output !== undefined && typeof scope.live_output !== "boolean") ||
       (scope.image_input === true && scope.permission !== "send" && scope.permission !== "send_and_approve")) {
     throw new Error("Expected device pairing details");
   }
@@ -239,7 +241,8 @@ export function devicePairing(value: unknown): DevicePairing {
       ...(scope.history === true ? { history: true } : {}),
       ...(scope.image_input === true ? { image_input: true } : {}),
       ...(scope.execution_control === true ? { execution_control: true } : {}),
-      ...(scope.interactions === true ? { interactions: true } : {}) }) });
+      ...(scope.interactions === true ? { interactions: true } : {}),
+      ...(scope.live_output === true ? { live_output: true } : {}) }) });
 }
 
 export function deviceView(value: unknown): DeviceView {
@@ -270,7 +273,8 @@ function credentials(origin: string, value: unknown): DeviceCredentials {
 export function sameDeviceScope(left: DeviceRegistration["scope"], right: DeviceRegistration["scope"]): boolean {
   return left.session_id === right.session_id && left.permission === right.permission &&
     !!left.history === !!right.history && !!left.image_input === !!right.image_input &&
-    !!left.execution_control === !!right.execution_control && !!left.interactions === !!right.interactions;
+    !!left.execution_control === !!right.execution_control && !!left.interactions === !!right.interactions &&
+    !!left.live_output === !!right.live_output;
 }
 
 function sameDevice(expected: DeviceRegistration, actual: DeviceRegistration, outcome: CommandOutcome): void {

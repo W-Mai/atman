@@ -244,6 +244,7 @@ export function showConversation(
   let frame = 0;
   let readingAnchor: { node: HTMLElement; top: number; manual: boolean } | undefined;
   const live = options.live ? createDraftObserver({ flow, signal: closed, onState: newDraftState }) : undefined;
+  if (options.pauseWhenHidden && document.visibilityState === "hidden") live?.pause();
 
   const inbox = options.inbox && observeInbox(flow, closed, () => verified && options.active(),
     options.inbox, syncComposer);
@@ -816,10 +817,12 @@ export function showConversation(
       // A backgrounded WebView can be suspended before the edit timer fires.
       if (saveTimer !== undefined) saveDraft();
       saveReading();
+      live?.pause();
       observation?.abort();
       observation = undefined;
       return;
     }
+    live?.resume();
     if (observation || !observationAfter || closed.aborted) return;
     const read = new AbortController();
     observation = read;

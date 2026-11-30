@@ -81,6 +81,7 @@ type Binding = {
   approvals?: true;
   execution?: true;
   interactions?: true;
+  live?: true;
   history?: true;
   images?: true;
   inbox?: InboxControls;
@@ -517,6 +518,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       ...(cached ? { cached } : {}),
       reading: { archive: reading, scope: source.device.id },
       active: () => read === view && binding === source,
+      ...(source.live ? { live: true } : {}),
       ...(source.images ? { images: true } : {}),
       ...(source.history ? { history: historyUI.controller } : {}),
       ...(source.inbox ? { inbox: source.inbox } : {}),
@@ -718,6 +720,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
           supported.response_schema === expected.response_schema;
       };
       if (supports("flow.conversation_image")) current.images = true;
+      if (device.scope.live_output && supports("flow.drafts")) current.live = true;
       const canControl = device.scope.execution_control === true && supports("flow.control");
       if (supports("flow.execution")) {
         current.execution = true;

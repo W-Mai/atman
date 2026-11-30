@@ -24,6 +24,7 @@ use atman_proto::{
     JsonRpcError, JsonRpcRequest, JsonRpcResponse,
     conversation::{ReadConversationImageRequest, ReadConversationRequest},
     flows::{ListFlowsRequest, ReadFlowEventsRequest},
+    live::ReadFlowDraftsRequest,
     methods::Method,
 };
 use atman_runtime::{flow_runtime::catalog::SessionCatalog, flow_store::RuntimeStore};
@@ -76,6 +77,7 @@ struct RemoteState {
     devices: Registry,
     requests: Arc<Semaphore>,
     observations: Arc<Semaphore>,
+    drafts: Semaphore,
     notification_queue: Option<notification_queue::Queue>,
     notifications: notification_delivery::Channels,
 }
@@ -134,6 +136,7 @@ impl RemoteAccess {
                 devices,
                 requests: Arc::new(Semaphore::new(MAX_DEVICE_REQUESTS)),
                 observations: Arc::new(Semaphore::new(MAX_DEVICE_OBSERVATIONS)),
+                drafts: Semaphore::new(MAX_DEVICE_OBSERVATIONS),
                 notification_queue,
                 notifications,
             }),
@@ -516,6 +519,9 @@ async fn shared_session(
 }
 
 fn permits(scope: Scope, method: Method) -> bool {
+    if method == Method::FlowDrafts {
+        return scope.live_output;
+    }
     matches!(
         method,
         Method::Capabilities
@@ -533,7 +539,10 @@ async fn rpc(
 ) -> Result<Json<JsonRpcResponse>, DeviceError> {
     let method = Method::from_name(&request.method);
     let bound = method.and_then(device_rpc::required_scope).is_some()
-        || method == Some(Method::FlowConversationImage);
+        || matches!(
+            method,
+            Some(Method::FlowConversationImage | Method::FlowDrafts)
+        );
     let grant = authorized(state.clone(), &headers, &HttpMethod::POST, bound).await?;
     let id = request.id.clone();
     let reject = || {
@@ -556,6 +565,7 @@ async fn rpc(
         .params
         .clone()
         .unwrap_or_else(|| serde_json::json!({}));
+    let mut draft_permit = None;
     match method {
         Method::Capabilities => {
             let response = crate::capabilities::query_scoped(&state.daemon, params, allow)
@@ -593,6 +603,22 @@ async fn rpc(
                 return Ok(Json(reject()));
             }
         }
+        Method::FlowDrafts => {
+            let target = serde_json::from_value::<ReadFlowDraftsRequest>(params).ok();
+            if target.is_none_or(|target| {
+                target.flow.session_id.0 != grant.device.scope.session_id
+                    || target.flow.instance_id.is_nil()
+                    || target.head.branch.is_nil()
+            }) {
+                return Ok(Json(reject()));
+            }
+            draft_permit = Some(
+                state
+                    .drafts
+                    .try_acquire()
+                    .map_err(|_| DeviceError::Capacity)?,
+            );
+        }
         Method::FlowEvents => {
             let target = serde_json::from_value::<ReadFlowEventsRequest>(params).ok();
             if target.is_none_or(|target| target.flow.session_id.0 != grant.device.scope.session_id)
@@ -616,6 +642,7 @@ async fn rpc(
         }
         _ => return Ok(Json(reject())),
     }
+    let _draft_permit = draft_permit;
     tokio::select! {
         biased;
         _ = grant.retired() => Err(DeviceError::Unauthorized),

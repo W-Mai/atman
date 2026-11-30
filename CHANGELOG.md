@@ -11,6 +11,7 @@ All notable changes to atman are documented in this file.
 - Show live Flow execution in paired Activity and optionally grant Stop and Recover when pairing.
 - View, edit, cancel and reorder a paired device's queued messages from its Console.
 - Answer forms and review context compaction from paired Activity with an explicit invitation grant.
+- View live text, thinking and Work previews on paired devices with the live output grant.
 - Keep a replacement browser pairing active when an older tab signs out.
 - Release the local Web Push subscription when turning off notifications during browser setup.
 - Keep the iOS Workbench and Send control visible above the software keyboard.

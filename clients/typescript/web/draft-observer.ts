@@ -23,6 +23,11 @@ type Binding = {
   readonly key: string;
   readonly head: Dtos["HistoryHead"];
   readonly stop: AbortController;
+  readonly progress: {
+    known: Edition | undefined;
+    lastCursor: Readonly<DurableCursor> | undefined;
+    detached: boolean;
+  };
 };
 
 const minimumRequestInterval = 75;
@@ -105,6 +110,7 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
   const source = flowSource(flow.address);
   let current: Binding | undefined;
   let closed = false;
+  let paused = false;
   const valid = (binding: Binding) => current === binding && !closed && !binding.stop.signal.aborted;
 
   function close(): void {
@@ -120,11 +126,9 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
 
   async function observe(binding: Binding): Promise<void> {
     const requestSignal = binding.stop.signal;
-    let known: Edition | undefined;
-    let lastCursor: Readonly<DurableCursor> | undefined;
+    const progress = binding.progress;
     let retries = 0;
     let phase: Phase | undefined;
-    let detached = false;
 
     const report = (state: Phase) => {
       if (valid(binding) && phase !== state) {
@@ -146,6 +150,7 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
       const started = performance.now();
       let result: Dtos["ReadFlowDraftsResponse"];
       try {
+        const known = progress.known;
         ({ result } = await flow.drafts(
           { head: binding.head, ...(known === undefined ? {} : { known }) },
           { signal: requestSignal },
@@ -164,8 +169,8 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
         return;
       }
       if (result.state === "unavailable") {
-        detached = true;
-        known = undefined;
+        progress.detached = true;
+        progress.known = undefined;
         if (!await retry("detached")) return;
         continue;
       }
@@ -173,6 +178,7 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
         const { snapshot } = result;
         const next = edition(snapshot);
         const after = durableCursor(snapshot.after, source);
+        const { known, lastCursor } = progress;
         const isSame = known !== undefined && sameOwner(known, next);
         const duplicate = isSame && known?.revision === next.revision;
         const olderReceipt = lastCursor !== undefined && (after.sequence < lastCursor.sequence ||
@@ -182,10 +188,10 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
           stop("source");
           return;
         }
-        const reset = detached || known !== undefined && !isSame;
-        detached = false;
-        known = next;
-        lastCursor = after;
+        const reset = progress.detached || known !== undefined && !isSame;
+        progress.detached = false;
+        progress.known = next;
+        progress.lastCursor = after;
         if (!duplicate) {
           phase = "connected";
           onState({ state: "ready", snapshot, reset });
@@ -207,14 +213,33 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
     const key = `${head.branch}:${head.version}`;
     if (current?.key === key) return;
     const previous = current;
-    const binding = { head, key, stop: new AbortController() };
+    const binding: Binding = { head, key, stop: new AbortController(),
+      progress: { known: undefined, lastCursor: undefined, detached: false } };
     current = binding;
     previous?.stop.abort();
     if (previous !== undefined) onState({ state: "head_reset" });
+    if (!paused) start(binding);
+  }
+
+  function start(binding: Binding): void {
     void observe(binding).catch(() => {
       if (valid(binding)) onState({ state: "stopped", reason: "source" });
     });
   }
 
-  return Object.freeze({ bind, close });
+  function pause(): void {
+    paused = true;
+    current?.stop.abort();
+  }
+
+  function resume(): void {
+    if (closed || !paused) return;
+    paused = false;
+    if (current) {
+      current = { ...current, stop: new AbortController() };
+      start(current);
+    }
+  }
+
+  return Object.freeze({ bind, close, pause, resume });
 }
