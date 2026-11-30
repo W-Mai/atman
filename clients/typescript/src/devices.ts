@@ -27,7 +27,8 @@ export interface DeviceRegistration {
   readonly status: "active";
 }
 
-export type DeviceView = Omit<DeviceRegistration, "status"> & { readonly status: "active" | "expired" | "revoked" };
+export type DevicePairing = Omit<DeviceRegistration, "status">;
+export type DeviceView = DevicePairing & { readonly status: "active" | "expired" | "revoked" };
 
 /** An origin-bound credential pair for platform secure storage. */
 export interface DeviceCredentials {
@@ -217,19 +218,25 @@ function token(value: unknown): string {
   return value;
 }
 
-export function deviceView(value: unknown): DeviceView {
+export function devicePairing(value: unknown): DevicePairing {
   const raw = object(value);
   const scope = object(raw.scope);
   if (typeof raw.label !== "string" || raw.label.length === 0 ||
       (scope.permission !== "read" && scope.permission !== "send" &&
         scope.permission !== "approve" && scope.permission !== "send_and_approve") ||
-      (raw.status !== "active" && raw.status !== "expired" && raw.status !== "revoked") ||
       (scope.history !== undefined && typeof scope.history !== "boolean")) {
-    throw new Error("Expected a device registration");
+    throw new Error("Expected device pairing details");
   }
-  return Object.freeze({ id: uuid(raw.id), label: raw.label, expires_at: timestamp(raw.expires_at), status: raw.status,
+  return Object.freeze({ id: uuid(raw.id), label: raw.label, expires_at: timestamp(raw.expires_at),
     scope: Object.freeze({ session_id: uuid(scope.session_id), permission: scope.permission,
       ...(scope.history === true ? { history: true } : {}) }) });
+}
+
+export function deviceView(value: unknown): DeviceView {
+  const raw = object(value);
+  const status = raw.status;
+  if (status !== "active" && status !== "expired" && status !== "revoked") throw new Error("Expected a device status");
+  return Object.freeze({ ...devicePairing(raw), status });
 }
 
 function registration(value: unknown): DeviceRegistration {

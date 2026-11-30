@@ -31,6 +31,10 @@ curl --fail-with-body "http://127.0.0.1:65099/devices/invite" \
 
 The invitation contains an HTTPS URL and a five-minute expiration. A device client posts `{"code":"…"}` to `/devices/pair` on that origin, using the `pair` value from the link fragment. A successful exchange consumes the invitation and returns `device`, `access_token`, `access_expires_at`, and `refresh_token`. Treat the link and returned tokens as credentials.
 
+Use **Cancel invitation** below the pairing QR code to withdraw the link immediately. In **Devices**, **Pending invitations** also lets you withdraw links from earlier visits. If pairing has already finished, the device appears in **Paired devices**, where you can revoke its access separately.
+
+The operator API lists unexpired invitations at `GET /devices/invite`. Each row contains the invitation ID, label, scope, and expiration. Send `DELETE /devices/invite/<id>` to withdraw it. The response includes the same ID and `revoked: true` when the host invalidated a pending invitation, or `false` if the invitation had already been used, expired, or withdrawn.
+
 Use the access bearer for `GET /devices/me`, `GET /devices/session`, `POST /rpc`, and `GET /events`. The device RPC endpoint advertises `capabilities`, `session.flows`, `flow.conversation`, and `flow.events`. The registered grant supplies the allowed Session. Access tokens expire after 15 minutes, and the device grant expires 30 days after pairing.
 
 `GET /devices/session` returns the authorized `session_id`, display `title`, project name and `default_flow`. An empty Session has a null `default_flow`. The read works for recorded Sessions and leaves their execution owners unloaded.

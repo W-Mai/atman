@@ -48,7 +48,8 @@ use crate::{
     http::{ListenerShutdown, SseQuery, flow_events},
 };
 use devices::{
-    DeviceError, DeviceGrant, DeviceView, IssuedCredentials, Permission, Registry, Scope,
+    DeviceError, DeviceGrant, DeviceView, InvitationView, IssuedCredentials, Permission, Registry,
+    Scope,
 };
 
 const MAX_DEVICE_REQUESTS: usize = 16;
@@ -143,7 +144,8 @@ impl RemoteAccess {
     pub fn operator_routes(&self, auth_token: String) -> Router {
         Router::new()
             .route("/devices", get(list))
-            .route("/devices/invite", post(invite))
+            .route("/devices/invite", get(list_invites).post(invite))
+            .route("/devices/invite/{id}", delete(revoke_invite))
             .route("/devices/{id}", delete(revoke))
             .route_layer(middleware::from_fn_with_state(auth_token, require_operator))
             .layer(DefaultBodyLimit::max(8192))
@@ -309,7 +311,8 @@ struct InviteRequest {
 #[derive(Serialize)]
 struct InviteResponse {
     url: String,
-    expires_at: chrono::DateTime<Utc>,
+    #[serde(flatten)]
+    view: InvitationView,
 }
 
 async fn invite(
@@ -334,7 +337,35 @@ async fn invite(
             .invite(request.label, request.scope, Utc::now())?;
         Ok(Json(InviteResponse {
             url: format!("{}/#pair={}", state.origin, invite.code),
-            expires_at: invite.expires_at,
+            view: invite.view,
+        }))
+    })
+    .await
+}
+
+async fn list_invites(
+    State(state): State<Arc<RemoteState>>,
+) -> Result<Json<Vec<InvitationView>>, DeviceError> {
+    run(state, |state| {
+        Ok(Json(state.devices.list_invites(Utc::now())))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct RevokeInviteResponse {
+    id: Uuid,
+    revoked: bool,
+}
+
+async fn revoke_invite(
+    State(state): State<Arc<RemoteState>>,
+    RoutePath(id): RoutePath<Uuid>,
+) -> Result<Json<RevokeInviteResponse>, DeviceError> {
+    run(state, move |state| {
+        Ok(Json(RevokeInviteResponse {
+            id,
+            revoked: state.devices.revoke_invite(id, Utc::now()),
         }))
     })
     .await

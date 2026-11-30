@@ -168,6 +168,14 @@ pub(super) enum DeviceError {
 
 pub(super) struct IssuedInvite {
     pub code: String,
+    pub view: InvitationView,
+}
+
+#[derive(Serialize)]
+pub(super) struct InvitationView {
+    pub id: Uuid,
+    pub label: String,
+    pub scope: Scope,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -354,19 +362,38 @@ impl Registry {
         let id = Uuid::new_v4();
         let secret = secret()?;
         let expires_at = now + INVITE_LIFETIME;
-        state.invitations.insert(
-            id,
-            Invitation {
-                label: label.to_owned(),
-                scope,
-                digest: digest(&secret),
-                expires_at,
-            },
-        );
+        let invitation = Invitation {
+            label: label.to_owned(),
+            scope,
+            digest: digest(&secret),
+            expires_at,
+        };
+        let view = invitation.view(id);
+        state.invitations.insert(id, invitation);
         Ok(IssuedInvite {
             code: encode("pair-v1", id, &secret),
-            expires_at,
+            view,
         })
+    }
+
+    pub(super) fn list_invites(&self, now: DateTime<Utc>) -> Vec<InvitationView> {
+        self.state
+            .lock()
+            .unwrap()
+            .invitations
+            .iter()
+            .filter(|(_, invitation)| invitation.expires_at > now)
+            .map(|(&id, invitation)| invitation.view(id))
+            .collect()
+    }
+
+    pub(super) fn revoke_invite(&self, id: Uuid, now: DateTime<Utc>) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .invitations
+            .remove(&id)
+            .is_some_and(|invitation| invitation.expires_at > now)
     }
 
     pub(super) fn pair(
@@ -756,6 +783,17 @@ impl DeviceState {
     }
 }
 
+impl Invitation {
+    fn view(&self, id: Uuid) -> InvitationView {
+        InvitationView {
+            id,
+            label: self.label.clone(),
+            scope: self.scope,
+            expires_at: self.expires_at,
+        }
+    }
+}
+
 fn ensure_regular(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => Ok(()),
@@ -871,6 +909,42 @@ fn decode(kind: &str, encoded: &str) -> Result<(Uuid, [u8; 32]), DeviceError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn revoking_a_pending_invitation_preserves_claimed_devices() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::open(root.path()).unwrap();
+        let now = Utc::now();
+        let scope = Scope {
+            session_id: Uuid::new_v4(),
+            permission: Permission::Read,
+            history: false,
+        };
+        let cancel = registry.invite("Cancel".into(), scope, now).unwrap();
+        let claim = registry.invite("Claim".into(), scope, now).unwrap();
+        let pending = registry.list_invites(now);
+        assert_eq!(pending.len(), 2);
+        assert!(registry.list_invites(cancel.view.expires_at).is_empty());
+        let row = pending
+            .iter()
+            .find(|entry| entry.id == cancel.view.id)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(row).unwrap(),
+            serde_json::json!({"id": cancel.view.id, "label": "Cancel", "scope": scope, "expires_at": cancel.view.expires_at})
+        );
+
+        assert!(registry.revoke_invite(cancel.view.id, now));
+        assert!(!registry.revoke_invite(cancel.view.id, now));
+        assert!(matches!(
+            registry.pair(&cancel.code, now),
+            Err(DeviceError::Unauthorized)
+        ));
+        let paired = registry.pair(&claim.code, now).unwrap();
+        assert!(!registry.revoke_invite(claim.view.id, now));
+        assert!(registry.authorize(&paired.access_token, now).is_ok());
+        assert!(registry.list_invites(now).is_empty());
+    }
+
     #[tokio::test]
     async fn expiry_and_revocation_fence_the_original_device_grant() {
         let root = tempfile::tempdir().unwrap();
@@ -883,7 +957,7 @@ mod tests {
         };
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
-            registry.pair(&ticket.code, ticket.expires_at),
+            registry.pair(&ticket.code, ticket.view.expires_at),
             Err(DeviceError::Unauthorized)
         ));
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();

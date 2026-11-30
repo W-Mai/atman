@@ -1,9 +1,10 @@
 import { requestJson, transportSettings } from "../src/client.ts";
-import { deviceInvitationOrigin, deviceView, type DeviceView } from "../src/devices.ts";
+import { canonicalUuid } from "../src/cursor.ts";
+import { deviceInvitationOrigin, devicePairing, deviceView, type DevicePairing, type DeviceView } from "../src/devices.ts";
 
 export type DevicePermission = DeviceView["scope"]["permission"];
 export type PairingSession = Readonly<{ id: string; label: string }>;
-export type Invitation = Readonly<{ url: string; expires_at: string }>;
+export type Invitation = Readonly<{ url: string; expires_at: string; pending?: DevicePairing }>;
 
 export function deviceAdmin(token: string, origin = location.origin) {
   const transport = transportSettings({ maxResponseBytes: 256 * 1024 });
@@ -21,14 +22,30 @@ export function deviceAdmin(token: string, origin = location.origin) {
       if (!Array.isArray(reply)) throw new Error("Expected a device list.");
       return reply.map(deviceView);
     },
+    async invitations(signal: AbortSignal): Promise<DevicePairing[]> {
+      const reply = await request("/invite", "GET", signal);
+      if (!Array.isArray(reply)) throw new Error("Expected a list of pending invitations.");
+      return reply.map(devicePairing);
+    },
     async invite(session: string, label: string, permission: DevicePermission, history: boolean, signal: AbortSignal): Promise<Invitation> {
       const scope = { session_id: session, permission, ...(history ? { history } : {}) };
       const reply = await request("/invite", "POST", signal, { label, scope });
-      const value = reply as Partial<Invitation> | null;
+      const value = reply as Partial<Invitation & { id: string }> | null;
       if (typeof value?.url !== "string" || typeof value.expires_at !== "string" ||
           !Number.isFinite(Date.parse(value.expires_at))) throw new Error("Expected a pairing invitation.");
       deviceInvitationOrigin(value.url);
-      return { url: value.url, expires_at: value.expires_at };
+      const pending = value.id === undefined ? undefined : devicePairing(value);
+      if (pending && (pending.scope.session_id !== canonicalUuid(session) || pending.scope.permission !== permission ||
+          !!pending.scope.history !== history || pending.label !== label)) {
+        throw new Error("Invitation differs from the requested device access.");
+      }
+      return { url: value.url, expires_at: value.expires_at, ...(pending ? { pending } : {}) };
+    },
+    async cancelInvitation(invitation: DevicePairing, signal: AbortSignal): Promise<boolean> {
+      const id = canonicalUuid(invitation.id);
+      const reply = await request("/invite/" + id, "DELETE", signal) as { id?: unknown; revoked?: unknown } | null;
+      if (reply?.id !== id || typeof reply.revoked !== "boolean") throw new Error("Expected an invitation cancellation receipt.");
+      return reply.revoked;
     },
     async revoke(expected: DeviceView, signal: AbortSignal): Promise<DeviceView> {
       const result = deviceView(await request("/" + expected.id, "DELETE", signal));

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { ClientError } from "../src/index.ts";
-  import type { DeviceView } from "../src/devices.ts";
+  import type { DevicePairing, DeviceView } from "../src/devices.ts";
   import type { DeviceAdmin, DevicePermission, Invitation, PairingSession } from "./device-admin.ts";
   import { pairingCode } from "./pairing-code.ts";
 
@@ -13,6 +13,7 @@
   let dialog!: HTMLDialogElement;
   let binding = $state.raw<Binding>();
   let devices = $state.raw<DeviceView[]>();
+  let pendingInvitations = $state.raw<DevicePairing[]>();
   let confirmation = $state.raw<DeviceView>();
   let invitation = $state.raw<Invitation>();
   let codeUrl = $state<string>();
@@ -26,6 +27,9 @@
   let unavailable = $state(false);
   let error = $state("");
   let feedback = $state("");
+  const otherInvitations = $derived(
+    pendingInvitations?.filter(item => item.id !== invitation?.pending?.id) ?? []
+  );
 
   export function open(admin: DeviceAdmin, session: PairingSession | undefined, signal: AbortSignal): void {
     if (dialog.open || signal.aborted) return;
@@ -33,6 +37,7 @@
     binding = { admin, session, controller };
     signal.addEventListener("abort", close, { once: true, signal: controller.signal });
     clearInvitation();
+    pendingInvitations = undefined;
     devices = confirmation = undefined;
     name = error = feedback = "";
     unavailable = busy = false;
@@ -45,14 +50,15 @@
   function close(): void {
     binding?.controller.abort();
     binding = undefined;
+    clearTimeout(inviteExpiry);
+    inviteExpiry = undefined;
+    pendingInvitations = undefined;
     clearInvitation();
     if (dialog?.open) dialog.close();
   }
   onDestroy(close);
 
   function clearInvitation(): void {
-    clearTimeout(inviteExpiry);
-    inviteExpiry = undefined;
     if (codeUrl) URL.revokeObjectURL(codeUrl);
     codeUrl = undefined;
     invitation = undefined;
@@ -61,6 +67,19 @@
   function expireInvitation(): void {
     clearInvitation();
     feedback = "Invitation expired. Create a new one.";
+  }
+
+  function scheduleExpiry(): void {
+    clearTimeout(inviteExpiry);
+    inviteExpiry = undefined;
+    const now = Date.now();
+    if (invitation && Date.parse(invitation.expires_at) <= now) expireInvitation();
+    pendingInvitations = pendingInvitations?.filter(item => Date.parse(item.expires_at) > now);
+    const deadlines = (pendingInvitations ?? []).map(item => Date.parse(item.expires_at));
+    if (invitation) deadlines.push(Date.parse(invitation.expires_at));
+    if (deadlines.length > 0) {
+      inviteExpiry = setTimeout(scheduleExpiry, Math.min(...deadlines) - now);
+    }
   }
 
   async function newInvitation(): Promise<void> {
@@ -84,10 +103,23 @@
     feedback = "Loading devices…";
     confirmation = undefined;
     try {
-      const rows = await owner.admin.list(owner.controller.signal);
+      const [paired, pending] = await Promise.allSettled([
+        owner.admin.list(owner.controller.signal), owner.admin.invitations(owner.controller.signal),
+      ]);
       if (!current(owner)) return;
-      devices = rows.sort((a, b) => a.label.localeCompare(b.label));
+      if (paired.status === "rejected") throw paired.reason;
+      devices = paired.value.sort((a, b) => a.label.localeCompare(b.label));
       unavailable = false;
+      if (pending.status === "fulfilled") {
+        pendingInvitations = pending.value;
+        if (invitation?.pending && !pending.value.some(item => item.id === invitation?.pending?.id)) {
+          clearInvitation();
+          feedback = "Invitation already used or expired.";
+        }
+        scheduleExpiry();
+      } else if (!(pending.reason instanceof ClientError && (pending.reason.status === 404 || pending.reason.status === 405))) {
+        error = "Could not load pending invitations.";
+      }
     } catch (failure) {
       if (!current(owner)) return;
       unavailable = failure instanceof ClientError && failure.status === 404;
@@ -95,7 +127,10 @@
         ? "Device access is disabled on this host. Enable it in remote.toml on the standalone daemon."
         : "Could not load paired devices.";
     } finally {
-      if (current(owner)) { busy = false; feedback = ""; }
+      if (current(owner)) {
+        busy = false;
+        if (feedback === "Loading devices…") feedback = "";
+      }
     }
   }
 
@@ -122,13 +157,37 @@
           // Copying the same link is available if the image cannot be created.
         }
         invitation = result;
-        inviteExpiry = setTimeout(expireInvitation, remaining);
+        if (result.pending) pendingInvitations = [result.pending, ...(pendingInvitations ?? [])];
+        scheduleExpiry();
         feedback = "Invitation created.";
         await tick();
         if (current(owner) && invitation === result) invitationInput?.focus({ preventScroll: true });
       }
     } catch {
       if (current(owner)) error = "Could not get an invitation for this Session.";
+    } finally {
+      if (current(owner)) busy = false;
+    }
+  }
+
+  async function cancelInvitation(target: DevicePairing): Promise<void> {
+    const owner = binding;
+    if (!owner || busy || unavailable) return;
+    if (invitation?.pending?.id === target.id) clearInvitation();
+    busy = true;
+    error = "";
+    feedback = "Cancelling invitation…";
+    try {
+      const cancelled = await owner.admin.cancelInvitation(target, owner.controller.signal);
+      if (!current(owner)) return;
+      pendingInvitations = pendingInvitations?.filter(item => item.id !== target.id);
+      scheduleExpiry();
+      feedback = cancelled ? "Invitation cancelled." : "Invitation already used or expired.";
+    } catch {
+      if (current(owner)) {
+        feedback = "";
+        error = "Cancellation unconfirmed. Refresh the pending invitations to check.";
+      }
     } finally {
       if (current(owner)) busy = false;
     }
@@ -186,8 +245,12 @@
           <label>Invitation link <input bind:this={invitationInput} value={invitation.url} readonly onclick={(event) => event.currentTarget.select()} /></label>
           <small>Single use. Expires at <time datetime={invitation.expires_at}>{new Date(invitation.expires_at).toLocaleTimeString()}</time>.</small>
           <div class="invitation-actions">
-            <button type="button" onclick={copyLink}>Copy link</button>
+            <button type="button" disabled={busy} onclick={copyLink}>Copy link</button>
             <button type="button" disabled={busy} onclick={newInvitation}>New invitation</button>
+            {#if invitation.pending}
+              {@const target = invitation.pending}
+              <button type="button" class="danger" disabled={busy} onclick={() => cancelInvitation(target)}>Cancel invitation</button>
+            {/if}
           </div>
         </div>
       {:else if binding?.session}
@@ -211,10 +274,30 @@
         <p class="dialog-copy">Open a Session to create a pairing invitation.</p>
       {/if}
     {/if}
+    {#if otherInvitations.length > 0}
+      <section aria-label="Pending invitations">
+        <h3>Pending invitations</h3>
+        <ul>
+          {#each otherInvitations as item (item.id)}
+            <li>
+              <div>
+                <strong>{item.label}</strong>
+                <small>{permissions[item.scope.permission]}{#if item.scope.history} · History changes{/if}</small>
+                <small title={item.scope.session_id}>Session {binding?.session?.id === item.scope.session_id
+                  ? binding.session.label : item.scope.session_id.slice(0, 8)}
+                  · Expires <time datetime={item.expires_at}>{new Date(item.expires_at).toLocaleTimeString()}</time></small>
+              </div>
+              <button type="button" class="danger" disabled={busy || unavailable}
+                aria-label={"Cancel invitation for " + item.label} onclick={() => cancelInvitation(item)}>Cancel</button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     <section aria-label="Paired devices" aria-busy={busy}>
       <div class="dialog-heading">
         <h3>Paired devices</h3>
-        <button type="button" disabled={busy} onclick={refresh}>Refresh</button>
+        <button type="button" aria-label="Refresh devices and invitations" disabled={busy} onclick={refresh}>Refresh</button>
       </div>
       {#if devices?.length}
         <ul>
