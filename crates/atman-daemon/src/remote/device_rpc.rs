@@ -71,11 +71,10 @@ impl DeviceRequest {
                 if submit.request_id.is_nil()
                     || submit.expected_head.is_none()
                     || !submit.invocation.is_empty()
-                    || !submit.user.images.is_empty()
                     || submit.user.text.trim_start().starts_with('/')
                 {
                     return Err(JsonRpcError::invalid_params(
-                        "device input requires an observed head and supports text and quotes",
+                        "device input requires an observed head and cannot call slash commands or override invocation",
                     ));
                 }
                 Ok(Self::Submit(submit))
@@ -158,9 +157,12 @@ async fn route(
 ) -> Result<JsonRpcResponse, JsonRpcError> {
     let method = Method::from_name(&input.request.method)
         .ok_or_else(|| JsonRpcError::method_not_found(&input.request.method))?;
-    let required = required_scope(method)
+    let mut required = required_scope(method)
         .ok_or_else(|| JsonRpcError::invalid_params("expected a device method"))?;
     let command = DeviceRequest::parse(&input.request, method)?;
+    if matches!(&command, DeviceRequest::Submit(request) if !request.user.images.is_empty()) {
+        required = RequiredScope::ImageInput;
+    }
     let destination = command.target();
     let session = destination.session_id.0;
     if session != input.authority.session_id || session.is_nil() || destination.instance_id.is_nil()
@@ -188,7 +190,7 @@ async fn route(
                 .try_acquire()
                 .map_err(|_| JsonRpcError::application("device submissions are busy"))?;
             let authorize = Arc::new(move |target: &atman_runtime::flow_store::FlowRef| {
-                authority.check(&data, target.session_id.0, Permission::Send, Utc::now())
+                authority.check(&data, target.session_id.0, required, Utc::now())
             });
             tokio::spawn(async move {
                 let _slot = slot;
@@ -225,6 +227,7 @@ async fn route(
         }
         DeviceRequest::History(command) => {
             let authorization_root = data.clone();
+            let image_root = data.clone();
             let authorize = Arc::new(move |target: &atman_runtime::flow_store::FlowRef| {
                 authority.check(
                     &authorization_root,
@@ -233,8 +236,22 @@ async fn route(
                     Utc::now(),
                 )
             });
+            let authorize_images = Arc::new(move |target: &atman_runtime::flow_store::FlowRef| {
+                authority.check(
+                    &image_root,
+                    target.session_id.0,
+                    RequiredScope::ImageInput,
+                    Utc::now(),
+                )
+            });
             let result = command
-                .dispatch(&state, authority.device_id, authorize, forwarded)
+                .dispatch(
+                    &state,
+                    authority.device_id,
+                    authorize,
+                    authorize_images,
+                    forwarded,
+                )
                 .await;
             check(authority, data, session, required).await?;
             result.map_err(crate::permission_error)

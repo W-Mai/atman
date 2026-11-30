@@ -1,6 +1,6 @@
 import { BrowserDeviceClient, canonicalUuid, ClientError, methods } from "../src/index.ts";
 import type { BrowserDeviceSession, DeviceRegistration, Dtos, Fetch, NativeDeviceSession, PairedDeviceClient, SharedSession } from "../src/index.ts";
-import { deviceInvitationOrigin } from "../src/devices.ts";
+import { deviceInvitationOrigin, sameDeviceScope } from "../src/devices.ts";
 import { ApprovalActivity, type ApprovalTarget, type ApprovalView } from "./approval-activity.ts";
 import { ApprovalReceipts } from "./approval-receipts.ts";
 import { bindBrowserNotifications } from "./browser-notifications.ts";
@@ -43,10 +43,7 @@ function transientFailure(error: unknown): boolean {
 }
 
 function checkDevice(expected: BrowserDeviceSession | undefined, actual: BrowserDeviceSession): void {
-  if (expected && (actual.device.id !== expected.device.id ||
-      actual.device.scope.session_id !== expected.device.scope.session_id ||
-      actual.device.scope.permission !== expected.device.scope.permission ||
-      !!actual.device.scope.history !== !!expected.device.scope.history)) {
+  if (expected && (actual.device.id !== expected.device.id || !sameDeviceScope(actual.device.scope, expected.device.scope))) {
     throw new ClientError("source", pairingChanged);
   }
 }
@@ -499,6 +496,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       ...(source.history ? { history: historyUI.controller } : {}),
       ...(console ? {
         deviceInput: true,
+        ...(source.device.scope.image_input ? { deviceImageInput: true } : {}),
         draftFor: (page: Dtos["ConversationPage"]) => drafts.get(source.device.id, flow.address, page),
         console: (snapshot, actions) => console.publish(view, snapshot, actions),
       } : {}),

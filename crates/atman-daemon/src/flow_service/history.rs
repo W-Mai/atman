@@ -14,6 +14,7 @@ use serde_json::Value;
 pub(super) struct HistoryActor {
     id: uuid::Uuid,
     authorize: Option<HumanInputAuthorization>,
+    authorize_images: Option<HumanInputAuthorization>,
 }
 
 impl HistoryActor {
@@ -21,6 +22,7 @@ impl HistoryActor {
         Self {
             id,
             authorize: None,
+            authorize_images: None,
         }
     }
 
@@ -140,9 +142,10 @@ pub(super) async fn recover_input(
             .map(|service| service.host.clone()),
         Some(state.data_dir().to_path_buf()),
     );
+    let flow = core_address(request.flow.clone());
     let value = catalog
         .recover_operator_history_input(
-            &core_address(request.flow.clone()),
+            &flow,
             LocalOperator::new(actor.id),
             request.request_id,
             request.input,
@@ -156,10 +159,11 @@ pub(super) async fn recover_input(
     );
     // Bound the aggregate decoded attachment bytes and return no host paths or executable settings.
     let response = tokio::task::spawn_blocking(move || -> Result<_> {
-        anyhow::ensure!(
-            actor.authorize.is_none() || value.content.images.is_empty(),
-            "Input contains attachments that cannot be recovered on a paired device"
-        );
+        if !value.content.images.is_empty()
+            && let Some(authorize) = actor.authorize_images
+        {
+            authorize(&flow)?;
+        }
         let images = value
             .retained_images(4 * 1024 * 1024)?
             .into_iter()
@@ -260,11 +264,13 @@ impl DeviceHistory {
         state: &crate::DaemonState,
         id: uuid::Uuid,
         authorize: HumanInputAuthorization,
+        authorize_images: HumanInputAuthorization,
         forwarded: bool,
     ) -> Result<Value> {
         let actor = HistoryActor {
             id,
             authorize: Some(authorize),
+            authorize_images: Some(authorize_images),
         };
         let session_id = self.target().session_id.0;
         match self.0 {

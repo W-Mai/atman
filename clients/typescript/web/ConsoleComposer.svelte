@@ -49,6 +49,7 @@
   let editor = $state<HTMLTextAreaElement>();
   let filePicker = $state<HTMLInputElement>();
   let readingImages = $state(false);
+  const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
   let composing = false;
   const cells = Array.from({ length: 8 }, (_, index) => index);
@@ -114,7 +115,7 @@
   }
 
   async function attach(files: File[]): Promise<void> {
-    if (!files.length || !view.editable) return;
+    if (!files.length || !view.editable || !canAttachImages) return;
     if (readingImages || view.hasPending) {
       imageFeedback = readingImages ? "Wait for the current image selection." : "Resolve delivery before adding images.";
       return;
@@ -123,9 +124,10 @@
     readingImages = true;
     imageFeedback = "";
     const mounted = () => binding === identity && editor?.isConnected === true;
-    const stillCurrent = () => mounted() && view.editable && !view.hasPending;
+    const stillCurrent = () => mounted() && view.editable && !view.hasPending && canAttachImages;
     try {
-      const images = await readComposerImages(files, view.attachments?.images ?? [], stillCurrent);
+      const deviceDraft = view.deviceInput ? { text: view.text, quote: view.attachments?.quote } : undefined;
+      const images = await readComposerImages(files, view.attachments?.images ?? [], stillCurrent, deviceDraft);
       if (stillCurrent()) {
         const issue = addImages(identity, images);
         if (issue) imageFeedback = issue;
@@ -139,7 +141,7 @@
   }
 
   function paste(event: ClipboardEvent): void {
-    if (view.deviceInput || !current(event) || !view.editable || !event.clipboardData) return;
+    if (!canAttachImages || !current(event) || !view.editable || !event.clipboardData) return;
     const files = clipboardImages(event.clipboardData);
     if (!files.length) return;
     event.preventDefault();
@@ -256,7 +258,8 @@
           <button type="button" class="console-button" aria-label="Add quote" title="Add quote" aria-haspopup="dialog"
             disabled={!view.editable || view.hasPending} data-binding={binding} onclick={openQuote}>❝</button>
         {/if}
-      {:else}
+      {/if}
+      {#if canAttachImages}
         <button type="button" class="console-button" aria-label="Attach images" title="Attach images"
           disabled={!view.editable || view.hasPending || readingImages} data-binding={binding}
           onclick={(event) => { if (current(event)) filePicker?.click(); }}>+</button>
@@ -264,8 +267,10 @@
     </div>
   </div>
 
-  {#if !view.deviceInput}
-    <input type="file" hidden multiple accept={imageMimeTypes} bind:this={filePicker} data-binding={binding} onchange={chooseFiles} />
+  {#if canAttachImages}
+    {#key binding}
+      <input type="file" hidden multiple accept={imageMimeTypes} bind:this={filePicker} data-binding={binding} onchange={chooseFiles} />
+    {/key}
   {/if}
   <textarea bind:this={editor} data-binding={binding} rows="4" aria-label="Message" placeholder="Message" value={view.text}
     readonly={!view.editable} enterkeyhint={view.deviceInput ? "send" : undefined}

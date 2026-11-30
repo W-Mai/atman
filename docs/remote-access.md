@@ -21,6 +21,8 @@ In the local Workbench, open the Session you want to share and select **Devices*
 
 Select **Revert and restore history** when the device should also be allowed to switch conversation branches or stop a reviewed turn. The invitation API enables the same option with `"history": true` inside `scope`. Existing invitations and pairings keep their original permissions.
 
+For a device with send access, select **Send image attachments** to allow image uploads. The API uses `"image_input": true` inside `scope` together with `send` or `send_and_approve`.
+
 To request an invitation through the API, set `ATMAN_DEVICE_ADMIN_TOKEN` to the operator bearer and `ATMAN_DEVICE_SESSION` to the ID of the Session to share.
 
 ```sh
@@ -67,11 +69,13 @@ Resume the stream using the last processed SSE ID in `Last-Event-ID` or the `aft
 
 ## Grant message submission
 
-Set `scope.permission` to `send` when issuing an invitation to enable text and quote submissions to the shared Session. This grant adds `flow.submit` and `flow.input_status` to the device API. Submit with the selected Flow address, the conversation's displayed `head` as `expected_head`, and a caller-generated request UUID. The original host admits the input under the device's own identity and uses the Session's configured text routes. The API accepts text and quotes. Invocation overrides, inline attachments, and explicit slash commands require the local operator API.
+Set `scope.permission` to `send` when issuing an invitation to enable text and quote submissions to the shared Session. This grant adds `flow.submit` and `flow.input_status` to the device API. Submit with the selected Flow address, the conversation's displayed `head` as `expected_head`, and a caller-generated request UUID. The original host admits the input under the device's own identity and uses the Session's configured text routes. Invocation overrides and explicit slash commands require the local operator API.
 
 For Cookie-authenticated submission and status calls, send the current device UUID in `X-Atman-Device-Id`. The TypeScript browser client sends this header on bound requests. A changed pairing returns HTTP 409 before the call reaches the Session.
 
 In the HTTPS workbench, a `send` invitation enables the Console for text and quotes. Drafts stay in the browser tab and follow the selected Flow and branch. If the page reloads during delivery, the Console checks the original request and keeps any newer draft.
+
+With image access, select **Attach images** in the paired Web workbench or mobile app to add PNG, JPEG, GIF, or WebP files. The complete encoded RPC request must fit within 256 KiB. The composer can resize JPEG and PNG photos to fit, and keeps GIF and WebP files intact.
 
 After losing a submission response, query `flow.input_status` with the same Flow and UUID. The device can recover only its own receipt. An exact retry returns the same acceptance identity. Revocation closes the device's access while the host continues input it has already accepted.
 
@@ -87,7 +91,7 @@ Call `flow.approval_apply` with the exact request or group revision and a new op
 
 On a device with history access, use the menu on a user message to review a Revert. Open **Branches** to review a Restore. The original Flow owner holds new turns during preparation. Stopping a reviewed turn and applying a branch change each require a separate action. The saved branches remain available, and files and external changes stay as they are.
 
-The device uses the original operation ID to check progress after reconnecting. New actions require a current grant, and only the originating device can look up its receipt from the paired entry point. A paired sender can recover text and quotes from the reverted input. Inputs with local image attachments require the original conversation to read those attachments.
+The device uses the original operation ID to check progress after reconnecting. New actions require a current grant, and only the originating device can look up its receipt from the paired entry point. A paired sender can recover text and quotes from the reverted input. With image access, the device can also recover the original image bytes into its draft. If those attachments exceed the paired upload limit, remove or reattach them at a smaller size before sending.
 
 If a device is revoked or lost during preparation, open the Flow's **Conversation branches** in the local Workbench and confirm **Release history hold**. The host checks the observed branch and receipt before ending that preparation. Any completed stop stays in effect.
 

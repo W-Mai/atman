@@ -5,7 +5,7 @@ import ConversationPane from "./ConversationPane.svelte";
 import type { ConversationReading, ReadingPosition, WorkOverrides } from "./conversation-reading.ts";
 import type { ApprovalView } from "./approval-activity.ts";
 import type { PendingApproval } from "../src/approvals.ts";
-import { fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
+import { deviceImageSizeMessage, fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
 import type { ConsoleSettings } from "./composer-settings.ts";
 import { createDraftObserver } from "./draft-observer.ts";
 import type { DraftObservationState } from "./draft-observer.ts";
@@ -46,6 +46,7 @@ export type ConsoleSnapshot = Readonly<{
   hasPending: boolean;
   hasEarlierView: boolean;
   deviceInput?: true;
+  deviceImageInput?: true;
   canShowHistory?: boolean;
   canAskQuestion?: boolean;
   inbox?: InboxView;
@@ -130,6 +131,7 @@ type ConversationOptions = {
   retain?: (memory: ConversationMemory) => void;
   draftFor?: (page: Page) => Draft;
   deviceInput?: true;
+  deviceImageInput?: true;
   console?: (snapshot: ConsoleSnapshot, actions: ConversationConsole) => void;
 };
 
@@ -473,6 +475,8 @@ export function showConversation(
       progress(result);
     }
   };
+  const uploadSizeMessage = options.deviceInput ? deviceImageSizeMessage : imageSizeMessage;
+
   function syncActions(): ConversationConsole {
     const owner = draft;
     const isCurrent = () => !closed.aborted && verified && owner === draft;
@@ -495,9 +499,10 @@ export function showConversation(
         if (isCurrent() && options.active() && page) options.askQuestion?.(page, trigger);
       },
       addImages: (images) => {
-        if (options.deviceInput || !isCurrent() || !options.active() || owner.pending || owner.busy || !images.length) return;
+        if ((options.deviceInput && !options.deviceImageInput) || !isCurrent() || !options.active() ||
+            owner.pending || owner.busy || !images.length) return;
         const attachments = { ...owner.attachments, images: [...(owner.attachments?.images ?? []), ...images] };
-        if (!fitsImageSubmission(owner.text, attachments)) return imageSizeMessage;
+        if (!fitsImageSubmission(owner.text, attachments, options.deviceInput)) return uploadSizeMessage;
         owner.attachments = attachments;
         owner.edit++;
         saveDraft();
@@ -569,6 +574,7 @@ export function showConversation(
       hasPending: draft.pending !== undefined,
       hasEarlierView: page !== undefined && !followingTail,
       ...(options.deviceInput ? { deviceInput: true } : {}),
+      ...(options.deviceImageInput ? { deviceImageInput: true } : {}),
       canShowHistory: verified && options.history !== undefined,
       canAskQuestion: verified && options.askQuestion !== undefined,
       ...(queue === undefined ? {} : { inbox: queue }),
@@ -594,7 +600,7 @@ export function showConversation(
     if (draft.busy || draft.pending) return "Resolve the current delivery before editing the quote.";
     const images = draft.attachments?.images;
     const attachments = { ...(images?.length ? { images } : {}), ...(text.trim() ? { quote: text } : {}) };
-    if (!fitsImageSubmission(draft.text, attachments)) return imageSizeMessage;
+    if (attachments.quote !== undefined && !fitsImageSubmission(draft.text, attachments, options.deviceInput)) return uploadSizeMessage;
     if (attachments.quote !== undefined || images?.length) draft.attachments = attachments;
     else delete draft.attachments;
     draft.edit++;
@@ -1096,8 +1102,14 @@ export function showConversation(
       syncComposer();
       return;
     }
-    if (original.attachments?.images?.length && !fitsImageSubmission(text, original.attachments)) {
-      owner.feedback = imageSizeMessage;
+    if (options.deviceInput && !options.deviceImageInput && original.attachments?.images?.length) {
+      owner.feedback = "This device does not have permission to send images.";
+      syncComposer();
+      return;
+    }
+    if ((options.deviceInput || original.attachments?.images?.length) &&
+        !fitsImageSubmission(text, original.attachments ?? {}, options.deviceInput)) {
+      owner.feedback = uploadSizeMessage;
       syncComposer();
       return;
     }
@@ -1125,7 +1137,7 @@ export function showConversation(
         owner.persist?.();
         if (owner === draft) schedule();
       }
-      if (oversized) owner.feedback = "Message and quote exceed the device upload limit.";
+      if (oversized) owner.feedback = uploadSizeMessage;
       else if (rejected) owner.feedback = error instanceof Error ? error.message : "Send rejected";
       else owner.feedback = error instanceof RemoteError ? error.message + " · Check delivery" : "Delivery unknown";
     } finally {

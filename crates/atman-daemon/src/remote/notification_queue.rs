@@ -389,6 +389,7 @@ mod tests {
                 session_id: flow.session_id.0,
                 permission,
                 history: false,
+                image_input: false,
             },
             enrollment: Enrollment {
                 id: Uuid::new_v4(),

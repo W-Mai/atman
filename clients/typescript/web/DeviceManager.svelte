@@ -25,6 +25,8 @@
   let name = $state("");
   let permission = $state<DevicePermission>("read");
   let history = $state(false);
+  let imageInput = $state(false);
+  const canGrantImageInput = $derived(permission === "send" || permission === "send_and_approve");
   let busy = $state(false);
   let unavailable = $state(false);
   let error = $state("");
@@ -45,6 +47,7 @@
     unavailable = busy = false;
     permission = "read";
     history = false;
+    imageInput = false;
     dialog.showModal();
     void refresh();
   }
@@ -100,6 +103,7 @@
     if (!owner) return;
     clearInvitation();
     pairedDevice = undefined;
+    imageInput = false;
     feedback = "";
     await tick();
     if (current(owner)) deviceNameInput?.focus();
@@ -211,7 +215,11 @@
     error = feedback = "";
     clearInvitation();
     try {
-      const result = await owner.admin.invite(owner.session.id, label, permission, history, owner.controller.signal);
+      const result = await owner.admin.invite({
+        session_id: owner.session.id, permission,
+        ...(history ? { history } : {}),
+        ...(canGrantImageInput && imageInput ? { image_input: true } : {}),
+      }, label, owner.controller.signal);
       if (current(owner)) {
         const remaining = Date.parse(result.expires_at) - Date.now();
         if (remaining <= 0) { expireInvitation(); return; }
@@ -333,6 +341,12 @@
               {/each}
             </select>
           </label>
+          {#if canGrantImageInput}
+            <label class="history-scope">
+              <input type="checkbox" bind:checked={imageInput} disabled={busy} />
+              Send image attachments
+            </label>
+          {/if}
           <label class="history-scope">
             <input type="checkbox" bind:checked={history} disabled={busy} />
             Revert and restore history, including stopping a reviewed turn
@@ -351,7 +365,7 @@
             <li>
               <div>
                 <strong>{item.label}</strong>
-                <small>{permissions[item.scope.permission]}{#if item.scope.history} · History changes{/if}</small>
+                <small>{permissions[item.scope.permission]}{#if item.scope.image_input} · Image attachments{/if}{#if item.scope.history} · History changes{/if}</small>
                 <small title={item.scope.session_id}>Session {binding?.session?.id === item.scope.session_id
                   ? binding.session.label : item.scope.session_id.slice(0, 8)}
                   · Expires <time datetime={item.expires_at}>{new Date(item.expires_at).toLocaleTimeString()}</time></small>
@@ -374,7 +388,7 @@
             <li>
               <div>
                 <strong>{device.label}</strong>
-                <small>{permissions[device.scope.permission]}{#if device.scope.history} · History changes{/if} · {device.status}</small>
+                <small>{permissions[device.scope.permission]}{#if device.scope.image_input} · Image attachments{/if}{#if device.scope.history} · History changes{/if} · {device.status}</small>
                 <small title={device.scope.session_id}>Session {binding?.session?.id === device.scope.session_id
                   ? binding.session.label : device.scope.session_id.slice(0, 8)}
                   {#if device.status === "active"} · Expires <time datetime={device.expires_at}>{new Date(device.expires_at).toLocaleDateString()}</time>{/if}</small>

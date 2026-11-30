@@ -1,6 +1,6 @@
 import { requestJson, transportSettings } from "../src/client.ts";
 import { canonicalUuid } from "../src/cursor.ts";
-import { deviceInvitationOrigin, devicePairing, deviceView, type DevicePairing, type DeviceView } from "../src/devices.ts";
+import { deviceInvitationOrigin, devicePairing, deviceView, sameDeviceScope, type DevicePairing, type DeviceView } from "../src/devices.ts";
 
 export type DevicePermission = DeviceView["scope"]["permission"];
 export type PairingSession = Readonly<{ id: string; label: string }>;
@@ -28,16 +28,15 @@ export function deviceAdmin(token: string, origin = location.origin) {
       if (!Array.isArray(reply)) throw new Error("Expected a list of pending invitations.");
       return reply.map(devicePairing);
     },
-    async invite(session: string, label: string, permission: DevicePermission, history: boolean, signal: AbortSignal): Promise<Invitation> {
-      const scope = { session_id: session, permission, ...(history ? { history } : {}) };
+    async invite(scope: DeviceView["scope"], label: string, signal: AbortSignal): Promise<Invitation> {
+      scope = { ...scope, session_id: canonicalUuid(scope.session_id) };
       const reply = await request("/invite", "POST", signal, { label, scope });
       const value = reply as Partial<Invitation & { id: string }> | null;
       if (typeof value?.url !== "string" || typeof value.expires_at !== "string" ||
           !Number.isFinite(Date.parse(value.expires_at))) throw new Error("Expected a pairing invitation.");
       deviceInvitationOrigin(value.url);
       const pending = value.id === undefined ? undefined : devicePairing(value);
-      if (pending && (pending.scope.session_id !== canonicalUuid(session) || pending.scope.permission !== permission ||
-          !!pending.scope.history !== history || pending.label !== label)) {
+      if ((pending && (!sameDeviceScope(pending.scope, scope) || pending.label !== label)) || (scope.image_input && !pending)) {
         throw new Error("Invitation differs from the requested device access.");
       }
       return { url: value.url, expires_at: value.expires_at, ...(pending ? { pending } : {}) };
@@ -56,18 +55,14 @@ export function deviceAdmin(token: string, origin = location.origin) {
         if (reply.state === "pending" || reply.state === "unavailable") return { state: reply.state };
         if (reply.state === "paired") {
           const device = deviceView(reply.device);
-          if (invitation.label === device.label && invitation.scope.session_id === device.scope.session_id &&
-              invitation.scope.permission === device.scope.permission &&
-              !!invitation.scope.history === !!device.scope.history) return { state: "paired", device };
+          if (invitation.label === device.label && sameDeviceScope(invitation.scope, device.scope)) return { state: "paired", device };
         }
       }
       throw new Error("Expected a pairing status for this invitation.");
     },
     async revoke(expected: DeviceView, signal: AbortSignal): Promise<DeviceView> {
       const result = deviceView(await request("/" + expected.id, "DELETE", signal));
-      if (result.id !== expected.id || result.scope.session_id !== expected.scope.session_id ||
-          result.scope.permission !== expected.scope.permission || !!result.scope.history !== !!expected.scope.history ||
-          result.status !== "revoked") {
+      if (result.id !== expected.id || !sameDeviceScope(result.scope, expected.scope) || result.status !== "revoked") {
         throw new Error("Unexpected response from the device host.");
       }
       return result;

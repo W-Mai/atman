@@ -1,5 +1,5 @@
 import { canonicalUuid } from "./cursor.ts";
-import { DeviceClient } from "./devices.ts";
+import { DeviceClient, sameDeviceScope } from "./devices.ts";
 import type { DeviceClientOptions, DeviceCredentials, PairedDeviceClient } from "./devices.ts";
 import { ClientError } from "./errors.ts";
 import type { Fetch, RequestOptions } from "./client.ts";
@@ -47,9 +47,7 @@ function expiry(value: StoredDevice): number {
 
 function sameGrant(left: DeviceCredentials, right: DeviceCredentials): boolean {
   return left.origin === right.origin && left.device.id === right.device.id &&
-    left.device.scope.session_id === right.device.scope.session_id &&
-    left.device.scope.permission === right.device.scope.permission &&
-    !!left.device.scope.history === !!right.device.scope.history;
+    sameDeviceScope(left.device.scope, right.device.scope);
 }
 
 /** Own the secure record and the lifetime of the native installation's paired SDK connection. */

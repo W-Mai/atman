@@ -57,12 +57,15 @@ pub(super) struct Scope {
     pub permission: Permission,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_input: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum RequiredScope {
     Permission(Permission),
     History,
+    ImageInput,
 }
 
 impl From<Permission> for RequiredScope {
@@ -76,6 +79,9 @@ impl Scope {
         match required {
             RequiredScope::Permission(permission) => self.permission.allows(permission),
             RequiredScope::History => self.history,
+            RequiredScope::ImageInput => {
+                self.image_input && self.permission.allows(Permission::Send)
+            }
         }
     }
 }
@@ -361,6 +367,7 @@ impl Registry {
             || label.len() > 80
             || label.chars().any(char::is_control)
             || scope.session_id.is_nil()
+            || (scope.image_input && !scope.allows(RequiredScope::ImageInput))
         {
             return Err(DeviceError::Invalid);
         }
@@ -950,6 +957,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             permission: Permission::Read,
             history: false,
+            image_input: false,
         };
         let cancel = registry.invite("Cancel".into(), scope, now).unwrap();
         let claim = registry.invite("Claim".into(), scope, now).unwrap();
@@ -986,6 +994,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             permission: Permission::Read,
             history: false,
+            image_input: false,
         };
         let other = registry.invite("Phone".into(), scope, now).unwrap();
         let invite = registry.invite("Phone".into(), scope, now).unwrap();
@@ -1016,6 +1025,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             permission: Permission::Read,
             history: false,
+            image_input: false,
         };
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
@@ -1076,6 +1086,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             permission: Permission::Read,
             history: false,
+            image_input: false,
         };
         let ticket = registry.invite("Browser".into(), scope, now).unwrap();
         let first = registry.pair(&ticket.code, now).unwrap();
@@ -1123,6 +1134,7 @@ mod tests {
             session_id,
             permission: Permission::Send,
             history: false,
+            image_input: false,
         };
         let invite = registry.invite("Send device".into(), scope, now).unwrap();
         let issued = registry.pair(&invite.code, now).unwrap();
@@ -1181,6 +1193,7 @@ mod tests {
             session_id: Uuid::new_v4(),
             permission: Permission::Read,
             history: false,
+            image_input: false,
         };
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();
         fs::create_dir(&registry.file).unwrap();
