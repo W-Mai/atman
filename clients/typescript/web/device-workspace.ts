@@ -6,6 +6,7 @@ import { ApprovalReceipts } from "./approval-receipts.ts";
 import { bindBrowserNotifications } from "./browser-notifications.ts";
 import { showConversation } from "./conversation.ts";
 import type { ConversationDraftView, ConversationMemory } from "./conversation.ts";
+import { ConversationReading } from "./conversation-reading.ts";
 import { mergeFlowPages } from "./session-catalog.ts";
 import { sharedConsole } from "./shared-console.ts";
 import type { WorkbenchElements } from "./shell-elements.ts";
@@ -113,6 +114,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const memory = new Map<string, ConversationMemory>();
   const storage = viewStorage(native !== undefined);
   const drafts = new ConversationDrafts(storage);
+  const reading = new ConversationReading(storage);
   let input: ReturnType<typeof sharedConsole> | undefined;
   let browserNotifications: ReturnType<typeof bindBrowserNotifications> | undefined;
   let nativeNotifications: NativeNotificationControls | undefined;
@@ -484,6 +486,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     }, view.signal, {
       pauseWhenHidden: true,
       ...(cached ? { cached } : {}),
+      reading: { archive: reading, scope: source.device.id },
       active: () => read === view && binding === source,
       ...(console ? {
         deviceInput: true,

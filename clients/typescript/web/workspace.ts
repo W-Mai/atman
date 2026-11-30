@@ -25,6 +25,7 @@ import type { ProjectSort } from "./project-directory.ts";
 import type { PendingInbox } from "./inbox.ts";
 import { sharedConsole } from "./shared-console.ts";
 import type { ConversationDraftView, ConversationMemory, ConversationSeed } from "./conversation.ts";
+import { ConversationReading } from "./conversation-reading.ts";
 import { SessionCatalog, initialFlow, mergeFlowPages } from "./session-catalog.ts";
 import type { SessionEdition } from "./session-catalog.ts";
 import type { WorkbenchElements } from "./shell-elements.ts";
@@ -166,6 +167,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let openingSession = false;
   const loadingFlowPages = new WeakSet<SessionEdition>();
   const views = new Map<string, ConversationMemory>();
+  const reading = new ConversationReading(tabStorage());
   let conversationRead: AbortController | undefined;
   let conversationSupported = false;
   let overviewSupported = false;
@@ -1654,6 +1656,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     read.signal.addEventListener("abort", () => { activityTargets.delete(read); }, { once: true });
     showConversation(flow, pane, notify, read.signal, {
       ...(seed === undefined ? (cached === undefined ? {} : { cached }) : { seed }),
+      ...(draftScope ? { reading: { archive: reading, scope: draftScope } } : {}),
       verified: (draftView) => {
         if (read.signal.aborted) return;
         activityTargets.set(read, { flow, label, pane, draft: draftView, ...(view === undefined ? {} : { view }) });

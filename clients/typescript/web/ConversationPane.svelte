@@ -13,6 +13,7 @@
   import type { DiffTargets, ReadDiff } from "./work-diff.ts";
   import type { LogObservation, LogTargets, ReadLog } from "./work-log.ts";
   import type { UsageObservation } from "./work-usage.ts";
+  import { maxWorkOverrides, type WorkOverrides } from "./conversation-reading.ts";
 
   type View = {
     rows: readonly Row[];
@@ -79,7 +80,15 @@
     return requests;
   });
 
-  let overrides = $state.raw(new Map<string, { folded: boolean; open: boolean }>());
+  let overrides = $state.raw<WorkOverrides>(new Map());
+
+  export function workOverrides(): WorkOverrides {
+    return overrides;
+  }
+
+  export function restoreWorkOverrides(next: WorkOverrides): void {
+    overrides = next;
+  }
 
   function isOpen(row: Extract<Row, { kind: "work" }>): boolean {
     const override = overrides.get(row.key);
@@ -92,7 +101,7 @@
     const next = new Map(overrides);
     next.delete(row.key);
     next.set(row.key, { folded: row.folded, open: !isOpen(row) });
-    if (next.size > 32) next.delete(next.keys().next().value!);
+    if (next.size > maxWorkOverrides) next.delete(next.keys().next().value!);
     overrides = next;
   }
 
@@ -223,7 +232,7 @@
           {@const logs = view.logs?.targets.get(leaseKey(row.lease)) ?? []}
           {@const usage = view.usage?.(row.lease)}
           {@const count = row.units.length + diffs.length + logs.length}
-          <article data-conversation-item class="entry work" style:--work-duration={`${Math.min(700, 400 + count * 40)}ms`}>
+          <article data-conversation-item data-reading-key={row.key} class="entry work" style:--work-duration={`${Math.min(700, 400 + count * 40)}ms`}>
             <button type="button" class="work-toggle" aria-expanded={open} onclick={(event) => toggle(row, event)}>
               <span aria-hidden="true">⣿</span> Work
               <span class="work-count" aria-hidden="true">{count}</span>
@@ -251,7 +260,7 @@
           </article>
         {:else if row.kind === "final"}
           {@const answer = view.bring ? completeAnswer(row) : ""}
-          <article data-conversation-item class="entry final">
+          <article data-conversation-item data-reading-key={row.key} class="entry final">
             {#if answer.trim()}
               <button type="button" class="bring-answer" aria-label="Bring answer to source" title="Bring answer to source"
                 onclick={() => view.bring?.(answer)}>↩</button>
@@ -261,9 +270,9 @@
         {:else}
           {@const body = row.item.body}
           {#if body.kind === "deferred"}
-            <article data-conversation-item class="entry entry-muted">Message exceeds the browser page limit.</article>
+            <article data-conversation-item data-reading-key={row.key} class="entry entry-muted">Message exceeds the browser page limit.</article>
           {:else if row.units.length > 0}
-            <article data-conversation-item class="entry" class:authored={body.role === "user"}
+            <article data-conversation-item data-reading-key={row.key} class="entry" class:authored={body.role === "user"}
               class:entry-muted={body.role === "system" || body.role === "tool"}>
               {@render units(row.units, true, body.role === "user" ? row.item : undefined)}
             </article>

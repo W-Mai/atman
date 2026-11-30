@@ -2,6 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, DurableCursor, FlowClient } from "../src/index.ts";
 import ConversationPane from "./ConversationPane.svelte";
+import type { ConversationReading, ReadingPosition, WorkOverrides } from "./conversation-reading.ts";
 import type { ApprovalView } from "./approval-activity.ts";
 import type { PendingApproval } from "../src/approvals.ts";
 import { fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
@@ -80,6 +81,7 @@ export type ConversationMemory = {
   items: readonly Item[];
   scrollTop: number;
   followingTail: boolean;
+  work: WorkOverrides;
   artifactTargets: ArtifactTargets;
   imageTargets: ImageTargets;
   diffTargets: DiffTargets;
@@ -101,6 +103,7 @@ export type ConversationSeed = Pick<ConversationMemory, "page" | "followingTail"
 type ConversationOptions = {
   cached?: ConversationMemory;
   seed?: ConversationSeed;
+  reading?: { archive: ConversationReading; scope: string };
   verified?: (draft: ConversationDraftView) => void;
   executionChanged?: () => void;
   pauseWhenHidden?: boolean;
@@ -337,6 +340,19 @@ export function showConversation(
       },
     },
   });
+  if (cached) transcript.restoreWorkOverrides(cached.work);
+
+  function saveReading(): void {
+    if (!verified || !page || !options.reading || content.clientHeight === 0) return;
+    const node = followingTail ? undefined : visibleAnchor(content);
+    const key = node?.dataset.readingKey;
+    const anchor = node && key
+      ? { key, offset: node.getBoundingClientRect().top - content.getBoundingClientRect().top }
+      : undefined;
+    options.reading.archive.save(options.reading.scope, page, {
+      ...(anchor ? { anchor } : {}), work: transcript.workOverrides(),
+    });
+  }
   function refreshArtifactFocus(): void {
     const active = options.active();
     transcript.updateArtifactFocus(active);
@@ -698,7 +714,7 @@ export function showConversation(
     }
   }
 
-  function draw(scrollToTail: boolean, preserveAnchor: boolean): void {
+  function draw(scrollToTail: boolean, preserveAnchor: boolean, restored?: ReadingPosition["anchor"]): void {
     const manual = preserveAnchor && readingAnchor?.manual && readingAnchor.node.isConnected;
     const keepTail = scrollToTail && !manual;
     const anchor = !keepTail && preserveAnchor ? visibleAnchor(content) : undefined;
@@ -706,7 +722,14 @@ export function showConversation(
     else if (anchor && !readingAnchor?.node.isConnected)
       readingAnchor = { node: anchor, top: anchor.getBoundingClientRect().top, manual: false };
     flushSync(syncTranscript);
-    if (keepTail) {
+    const restoredNode = restored && Array.from(content.querySelectorAll<HTMLElement>("[data-reading-key]"))
+      .find(node => node.dataset.readingKey === restored.key);
+    if (restoredNode && restored) {
+      const rect = restoredNode.getBoundingClientRect();
+      const offset = Math.max(1 - rect.height, Math.min(restored.offset, content.clientHeight - 1));
+      content.scrollTop += rect.top - content.getBoundingClientRect().top - offset;
+      readingAnchor = { node: restoredNode, top: restoredNode.getBoundingClientRect().top, manual: false };
+    } else if (keepTail) {
       content.scrollTop = content.scrollHeight;
     } else if (readingAnchor?.node.isConnected) {
       content.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
@@ -781,6 +804,9 @@ export function showConversation(
 
   function observeVisible(): void {
     if (options.pauseWhenHidden && document.visibilityState === "hidden") {
+      // A backgrounded WebView can be suspended before the edit timer fires.
+      if (saveTimer !== undefined) saveDraft();
+      saveReading();
       observation?.abort();
       observation = undefined;
       return;
@@ -881,14 +907,17 @@ export function showConversation(
     }
   }
 
-  function installPage(next: Page): void {
+  function installPage(next: Page, restored?: ReadingPosition, earlier: readonly Page[] = []): void {
     const sameSource = page !== undefined && pageIdentity(page) === pageIdentity(next);
     if (!sameSource) {
+      saveReading();
+      transcript.restoreWorkOverrides(restored?.work ?? new Map());
       diffTargets.clear();
       diffIndexClipped = false;
       logTargets.clear();
       logIndexClipped = false;
     }
+    for (const previous of earlier) recordDetails(previous);
     recordDetails(next);
     const lastLoaded = items.at(-1);
     const lastKey = lastLoaded === undefined ? undefined : recordKey(lastLoaded.id);
@@ -897,8 +926,8 @@ export function showConversation(
     const seam = canMerge && first ? items.findIndex((item) => recordKey(item.id) === recordKey(first.id)) : -1;
     if (seam > 0) items = [...items.slice(0, seam), ...next.items];
     else {
-      before = next.before;
-      items = next.items;
+      before = (earlier[0] ?? next).before;
+      items = earlier.length ? [...earlier.flatMap(previous => previous.items), ...next.items] : next.items;
     }
     updateUsageWitnesses();
     if (!sameSource) checkpoints.clear();
@@ -907,7 +936,7 @@ export function showConversation(
       rememberCheckpoint(next.source.cursor);
       live.bind(next);
     }
-    draw(followingTail, sameSource);
+    draw(followingTail, sameSource, restored?.anchor);
     if (!verified) {
       verified = true;
       options.verified?.(draftView);
@@ -920,6 +949,36 @@ export function showConversation(
     observeVisible();
   }
 
+  async function readConversation(cursor?: Dtos["ConversationBefore"] | null, signal = closed) {
+    return (await flow.conversation({
+      ...(cursor == null ? {} : { before: cursor }),
+      ...(live || options.artifacts || options.images || options.workUsage ? { include_source_parts: true } : {}),
+      ...(options.workDiffs ? { include_work_diffs: true } : {}),
+      ...(options.workLogs ? { include_work_logs: true } : {}),
+    }, { signal })).result;
+  }
+
+  async function readToAnchor(next: Page, key: string): Promise<Page[]> {
+    const pages = [next];
+    // Restore within the normal retained-history window using the same verified pagination.
+    const signal = AbortSignal.any([closed, AbortSignal.timeout(3000)]);
+    for (;;) {
+      const { rows } = project({ flow: next.flow, head: next.head, cursor: next.source.cursor,
+        items: pages.flatMap(part => part.items) });
+      if (rows.some(row => row.key === key)) return pages.slice(0, -1);
+      const cursor = pages[0]!.before;
+      if (!cursor || signal.aborted || pages.length === 7) return [];
+      try {
+        const result = await readConversation(cursor, signal);
+        if (result.state !== "ready" || result.page.items.length === 0) return [];
+        pages.unshift(result.page);
+      } catch {
+        // The confirmed newest page remains usable when older history cannot be restored.
+        return [];
+      }
+    }
+  }
+
   async function readPage(older: boolean, propagate: boolean): Promise<Page | undefined> {
     if (closed.aborted) return;
     const cursor = older ? before : undefined;
@@ -928,15 +987,7 @@ export function showConversation(
     dirty = false;
     syncTranscript();
     try {
-      const result = (
-        await flow.conversation(
-          { ...(cursor == null ? {} : { before: cursor }),
-            ...(live || options.artifacts || options.images || options.workUsage ? { include_source_parts: true } : {}),
-            ...(options.workDiffs ? { include_work_diffs: true } : {}),
-            ...(options.workLogs ? { include_work_logs: true } : {}) },
-          { signal: closed },
-        )
-      ).result;
+      const result = await readConversation(cursor);
       if (closed.aborted) return;
       if (result.state === "capacity") {
         if (page === undefined)
@@ -955,7 +1006,12 @@ export function showConversation(
         items = [...next.items, ...items];
         updateUsageWitnesses();
         draw(false, true);
-      } else installPage(next);
+      } else {
+        const restored = !page && options.reading ? options.reading.archive.read(options.reading.scope, next) : undefined;
+        const earlier = restored?.anchor ? await readToAnchor(next, restored.anchor.key) : undefined;
+        if (closed.aborted) return;
+        installPage(next, restored, earlier);
+      }
       readError = "";
       syncStatus();
       return next;
@@ -1099,11 +1155,15 @@ export function showConversation(
   content.addEventListener("keydown", (event) => {
     if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(event.key)) releaseAnchor();
   }, { signal: closed });
-  window.addEventListener("pagehide", saveDraft, { signal: closed });
+  window.addEventListener("pagehide", () => {
+    saveDraft();
+    saveReading();
+  }, { signal: closed });
   closed.addEventListener(
     "abort",
     () => {
       saveDraft();
+      saveReading();
       if (verified && page && options.retain) {
         const retained = cacheable(items);
         if (retained || cacheable(page.items)) {
@@ -1113,6 +1173,7 @@ export function showConversation(
             items: retained ? items : page.items,
             scrollTop: retained ? content.scrollTop : 0,
             followingTail: !retained || followingTail,
+            work: transcript.workOverrides(),
             artifactTargets,
             imageTargets,
             diffTargets,
