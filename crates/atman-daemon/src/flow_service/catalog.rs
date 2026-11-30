@@ -51,6 +51,20 @@ pub(super) async fn execution_control(
     state: &DaemonState,
     request: atman_proto::execution::FlowExecutionRequest,
 ) -> Result<serde_json::Value> {
+    let operator = state
+        .session_service
+        .get()
+        .map_or(super::CONTROL_OPERATOR, |service| service.control_operator);
+    Ok(serde_json::to_value(
+        execution_control_for(state, request, operator).await?,
+    )?)
+}
+
+pub(crate) async fn execution_control_for(
+    state: &DaemonState,
+    request: atman_proto::execution::FlowExecutionRequest,
+    operator: uuid::Uuid,
+) -> Result<atman_proto::execution::FlowExecutionResponse> {
     use atman_proto::{execution::*, flows::FlowControl};
     use atman_rt::{InstanceActivity, InstanceState, Interruption, TurnPhase};
     use atman_runtime::flow_store::{control::ControlAction, inbox::SenderIdentity};
@@ -60,7 +74,6 @@ pub(super) async fn execution_control(
         service.map(|service| service.host.clone()),
         Some(state.data_dir().to_path_buf()),
     );
-    let operator = service.map_or(super::CONTROL_OPERATOR, |service| service.control_operator);
     let observed = catalog
         .observe_execution_control(
             &super::core_address(request.flow.clone()),
@@ -109,7 +122,7 @@ pub(super) async fn execution_control(
             })
         })
         .transpose()?;
-    Ok(serde_json::to_value(FlowExecutionResponse {
+    Ok(FlowExecutionResponse {
         flow: request.flow,
         cursor: super::wire::cursor(&observed.cursor)?,
         revision: observed.execution.revision(),
@@ -120,7 +133,7 @@ pub(super) async fn execution_control(
         allowed_actions,
         request_id: request.request_id,
         control,
-    })?)
+    })
 }
 
 pub(crate) async fn list(state: &DaemonState) -> Result<Vec<SessionSummary>> {

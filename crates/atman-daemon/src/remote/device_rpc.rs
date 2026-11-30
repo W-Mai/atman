@@ -3,6 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use atman_proto::{
     JSONRPC_VERSION, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
     approvals::{ApplyFlowApprovalRequest, FlowApprovalOperation, ReadFlowApprovalQueueRequest},
+    execution::FlowExecutionRequest,
     flows::{FlowAddress, InputStatusRequest, SubmitFlowRequest},
     methods::Method,
 };
@@ -34,6 +35,7 @@ pub(crate) struct ForwardedDeviceRpc {
 enum DeviceRequest {
     Submit(SubmitFlowRequest),
     InputStatus(InputStatusRequest),
+    Execution(FlowExecutionRequest),
     ApprovalQueue(ReadFlowApprovalQueueRequest),
     ApprovalApply(ApplyFlowApprovalRequest),
     ApprovalStatus(FlowApprovalOperation),
@@ -42,6 +44,7 @@ enum DeviceRequest {
 
 pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
+        Method::FlowExecution => Some(Permission::Read.into()),
         Method::FlowSubmit | Method::FlowInputStatus => Some(Permission::Send.into()),
         Method::FlowApprovalQueue | Method::FlowApprovalApply | Method::FlowApprovalStatus => {
             Some(Permission::Approve.into())
@@ -88,6 +91,16 @@ impl DeviceRequest {
                 }
                 Ok(Self::InputStatus(status))
             }
+            Method::FlowExecution => {
+                let status: FlowExecutionRequest =
+                    serde_json::from_value(params).map_err(invalid)?;
+                if status.request_id.is_some_and(|id| id.is_nil()) {
+                    return Err(JsonRpcError::invalid_params(
+                        "control identity must not be nil",
+                    ));
+                }
+                Ok(Self::Execution(status))
+            }
             Method::FlowApprovalQueue => serde_json::from_value(params)
                 .map(Self::ApprovalQueue)
                 .map_err(invalid),
@@ -108,6 +121,7 @@ impl DeviceRequest {
         match self {
             Self::Submit(request) => &request.flow,
             Self::InputStatus(request) => &request.flow,
+            Self::Execution(request) => &request.flow,
             Self::ApprovalQueue(request) => &request.flow,
             Self::ApprovalApply(request) => &request.operation.flow,
             Self::ApprovalStatus(request) => &request.flow,
@@ -207,6 +221,20 @@ async fn route(
             let result = flow_service::catalog::input_status_for(&state, request, operator).await;
             check(authority, data, session, required).await?;
             result.map_err(crate::permission_error)
+        }
+        DeviceRequest::Execution(request) => {
+            let result =
+                flow_service::catalog::execution_control_for(&state, request, authority.device_id)
+                    .await;
+            check(authority, data, session, required).await?;
+            result
+                .and_then(|mut value| {
+                    value.allowed_actions.clear();
+                    Ok(serde_json::to_value(value)?)
+                })
+                .map_err(|_| {
+                    JsonRpcError::application("device execution observation is unavailable")
+                })
         }
         DeviceRequest::ApprovalQueue(request) => {
             let result = flow_service::approvals::device_snapshot(&state, request);

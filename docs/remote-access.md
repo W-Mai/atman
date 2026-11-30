@@ -67,6 +67,8 @@ Use `GET /events?session_id=<uuid>&instance_id=<uuid>` with the access bearer. E
 
 Resume the stream using the last processed SSE ID in `Last-Event-ID` or the `after` query parameter. `Last-Event-ID` takes precedence. The ID encodes `journal_id:sequence:digest`. A Flow with a loaded execution owner follows new commits. A recorded Flow without a loaded owner returns a bounded catch-up page and closes the stream. Reconnect from the last processed receipt to catch up and discover an owner when one appears.
 
+Open **Activity** in the paired Web workbench or mobile app to see the selected Flow's execution state. The read-only `flow.execution` observation also works for recorded Flows without opening an execution owner. Cookie requests include `X-Atman-Device-Id`.
+
 ## Grant message submission
 
 Set `scope.permission` to `send` when issuing an invitation to enable text and quote submissions to the shared Session. This grant adds `flow.submit` and `flow.input_status` to the device API. Submit with the selected Flow address, the conversation's displayed `head` as `expected_head`, and a caller-generated request UUID. The original host admits the input under the device's own identity and uses the Session's configured text routes. Invocation overrides and explicit slash commands require the local operator API.

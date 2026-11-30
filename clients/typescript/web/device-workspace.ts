@@ -1,12 +1,13 @@
 import { BrowserDeviceClient, canonicalUuid, ClientError, methods } from "../src/index.ts";
-import type { BrowserDeviceSession, DeviceRegistration, Dtos, Fetch, NativeDeviceSession, PairedDeviceClient, SharedSession } from "../src/index.ts";
+import type { BrowserDeviceSession, DeviceRegistration, Dtos, Fetch, FlowClient, NativeDeviceSession, PairedDeviceClient, SharedSession } from "../src/index.ts";
 import { deviceInvitationOrigin, sameDeviceScope } from "../src/devices.ts";
-import { ApprovalActivity, type ApprovalTarget, type ApprovalView } from "./approval-activity.ts";
+import { ApprovalActivity, type ApprovalView } from "./approval-activity.ts";
 import { ApprovalReceipts } from "./approval-receipts.ts";
 import { bindBrowserNotifications } from "./browser-notifications.ts";
 import { showConversation } from "./conversation.ts";
 import type { ConversationDraftView, ConversationMemory } from "./conversation.ts";
 import { ConversationReading } from "./conversation-reading.ts";
+import { ExecutionActivity } from "./execution-activity.ts";
 import { historyDialog } from "./history-dialog.ts";
 import { mergeFlowPages } from "./session-catalog.ts";
 import { sharedConsole } from "./shared-console.ts";
@@ -76,6 +77,7 @@ type Binding = {
   key: string;
   revalidate: () => Promise<void>;
   approvals?: true;
+  execution?: true;
   history?: true;
   images?: true;
   ready?: true;
@@ -107,7 +109,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
 }): () => void {
   const { shell, sidebarToggle, sidebar, sessions, search, targetTitle, tabs, content, composer, status,
     connectionState, disconnectButton, settingsButton, refreshButton, presentFlowMap, showConversationTarget,
-    openApprovals, openApprovalQueue, presentApprovals, bindApprovalActions } = elements;
+    openApprovals, openApprovalQueue, presentApprovals, bindApprovalActions, presentActivity, bindActivityActions } = elements;
   const life = new AbortController();
   const listener = { signal: life.signal };
   const auth = native ? undefined : new BrowserDeviceClient({ origin: location.origin });
@@ -120,16 +122,22 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   let input: ReturnType<typeof sharedConsole> | undefined;
   let browserNotifications: ReturnType<typeof bindBrowserNotifications> | undefined;
   let nativeNotifications: NativeNotificationControls | undefined;
-  let approvalTarget: ApprovalTarget | undefined;
+  let activityTarget: { flow: FlowClient; label: string } | undefined;
   let approvalView: ApprovalView | undefined;
   let noticeApproval: string | undefined;
   const approvalChanges = new EventTarget();
+  const activity = new ExecutionActivity(presentActivity, storage);
+  bindActivityActions({
+    refresh: () => activity.refresh(),
+    issue: (view, action) => activity.issue(view, action),
+    retry: (view) => activity.retry(view),
+  });
   const approvals = new ApprovalActivity((view) => {
     approvalView = view;
     presentApprovals(view);
     input?.presentApprovals(view);
     approvalChanges.dispatchEvent(new Event("change"));
-    if (view && !view.reading && noticeApproval && approvalTarget?.flow.address.instance_id === noticeApproval) {
+    if (view && !view.reading && noticeApproval && activityTarget?.flow.address.instance_id === noticeApproval) {
       noticeApproval = undefined;
       openApprovalQueue(view);
     }
@@ -240,7 +248,8 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     const previous = read;
     read = undefined;
     previous?.abort();
-    approvalTarget = undefined;
+    activityTarget = undefined;
+    activity.disconnect();
     approvals.disconnect();
     historyUI.controller.disconnect();
     input?.activate();
@@ -382,8 +391,10 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     return id === info.default_flow ? "Main Flow" : entry || id.slice(0, 8);
   }
 
-  function syncApprovals(): void {
-    approvals.select(document.visibilityState === "hidden" ? undefined : approvalTarget);
+  function syncActivity(): void {
+    const target = document.visibilityState === "hidden" ? undefined : activityTarget;
+    activity.select(target);
+    approvals.select(target);
   }
 
   function selectFlow(id: string): void {
@@ -479,8 +490,8 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     historyUI.controller.focusChanged();
     active = id;
     conversation = undefined;
-    approvalTarget = undefined;
-    syncApprovals();
+    activityTarget = undefined;
+    syncActivity();
     const flow = source.client.flow(id);
     const cached = memory.get(id);
     const console = input;
@@ -500,11 +511,14 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         draftFor: (page: Dtos["ConversationPage"]) => drafts.get(source.device.id, flow.address, page),
         console: (snapshot, actions) => console.publish(view, snapshot, actions),
       } : {}),
+      executionChanged: () => {
+        activity.invalidate(flow);
+        approvals.invalidate(flow);
+      },
       ...(source.approvals ? {
-        executionChanged: () => approvals.invalidate(flow),
         approvals: {
           changes: approvalChanges,
-          current: () => read === view && approvalTarget?.flow === flow ? approvalView : undefined,
+          current: () => read === view && activityTarget?.flow === flow ? approvalView : undefined,
           review: (observed, request, trigger) => {
             if (read !== view || binding !== source) return;
             const next = approvals.reviewTool(flow, observed, request);
@@ -516,10 +530,10 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         if (read !== view || binding !== source) return;
         conversation = verified;
         savedFlow(storage, source.key, id);
-        if (source.approvals) {
+        if (source.approvals || source.execution) {
           const entry = page?.instances.find(({ flow }) => flow.instance_id === id);
-          approvalTarget = { flow, label: flowLabel(source.info, id, entry?.entry) };
-          syncApprovals();
+          activityTarget = { flow, label: flowLabel(source.info, id, entry?.entry) };
+          syncActivity();
         }
       },
       retain: (cachedPage) => {
@@ -685,6 +699,10 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
           supported.response_schema === expected.response_schema;
       };
       if (supports("flow.conversation_image")) current.images = true;
+      if (supports("flow.execution")) {
+        current.execution = true;
+        activity.connect(device.id, false);
+      }
       if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
         input = sharedConsole(composer, openApprovals);
       }
@@ -804,6 +822,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     else void followNotification();
     void loadDirectory();
     void conversation?.check().catch(() => { /* The conversation already presents its read error. */ });
+    activity.refresh();
     approvals.refresh();
     void (nativeNotifications ?? browserNotifications)?.check();
   }, listener);
@@ -835,7 +854,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         if (native) void discoverNativeNotice();
       });
     } else pauseRecovery();
-    syncApprovals();
+    syncActivity();
   }, listener);
   drawer(!narrow.matches);
   if (invitation) signedOut();
