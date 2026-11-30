@@ -6205,18 +6205,6 @@ mod tests {
         ));
     }
 
-    struct ModelConfigReset;
-
-    impl Drop for ModelConfigReset {
-        fn drop(&mut self) {
-            atman_runtime::model_registry::set_provider_config(
-                atman_runtime::model_registry::ProviderConfig::default(),
-            );
-            atman_runtime::model_registry::remove_provider_catalog("test-codex");
-            atman_runtime::model_registry::remove_provider_catalog("test-compatible");
-        }
-    }
-
     #[test]
     fn mcp_content_revision_tracks_only_canonical_changes() {
         use atman_runtime::mcp::{
@@ -6276,47 +6264,48 @@ mod tests {
         assert!(app.mcp_remove_armed.is_none());
     }
 
-    #[test]
-    fn smart_alias_preserves_unknown_effort_and_resets_known_unsupported_effort() {
-        use atman_runtime::model_registry::{AliasEntry, ProviderConfig};
+    #[tokio::test]
+    async fn smart_alias_preserves_unknown_effort_and_resets_known_unsupported_effort() {
+        use atman_runtime::model_registry::{AliasEntry, ModelRegistry, ProviderConfig};
         use atman_runtime::provider::{
             CapabilityKnowledge, DiscoveredModelDetails, ReasoningEffort, ReasoningSelection,
             ReasoningWireProfile,
         };
 
-        let _lock = atman_runtime::model_registry::MODEL_CONFIG_LOCK
-            .lock()
-            .unwrap();
-        let _reset = ModelConfigReset;
+        let registry = std::sync::Arc::new(ModelRegistry::new());
         let install_legacy_catalog = |provider_key: &str, wire_profile| {
-            let prepared = atman_runtime::model_registry::prepare_provider_catalog(
-                atman_runtime::model_registry::ProviderDescriptor {
-                    provider_key: provider_key.into(),
-                    provider_name: provider_key.into(),
-                    namespace: provider_key.into(),
-                    wire_profile,
-                },
-                &[DiscoveredModelDetails {
-                    slug: "legacy-model".into(),
-                    context_budget: Some(128_000),
-                    capability_knowledge: CapabilityKnowledge::Legacy { thinking: true },
-                }],
-            )
-            .unwrap();
-            atman_runtime::model_registry::commit_prepared_provider_catalog(prepared);
+            registry
+                .replace_provider_catalog(
+                    atman_runtime::model_registry::ProviderDescriptor {
+                        provider_key: provider_key.into(),
+                        provider_name: provider_key.into(),
+                        namespace: provider_key.into(),
+                        wire_profile,
+                    },
+                    &[DiscoveredModelDetails {
+                        slug: "legacy-model".into(),
+                        context_budget: Some(128_000),
+                        capability_knowledge: CapabilityKnowledge::Legacy { thinking: true },
+                    }],
+                )
+                .unwrap();
         };
-        atman_runtime::model_registry::set_provider_config(ProviderConfig {
-            aliases: std::collections::HashMap::from([(
-                "smart".into(),
-                AliasEntry {
-                    model: "test-codex:legacy-model".into(),
-                },
-            )]),
-            ..Default::default()
-        });
+        registry
+            .replace_config(ProviderConfig {
+                aliases: std::collections::HashMap::from([(
+                    "smart".into(),
+                    AliasEntry {
+                        model: "test-codex:legacy-model".into(),
+                    },
+                )]),
+                ..Default::default()
+            })
+            .unwrap();
         install_legacy_catalog("test-codex", ReasoningWireProfile::CodexResponses);
 
         let mut app = AppState::new("session".into(), None);
+        app.settings = crate::settings::SettingsSource::for_models(registry.clone());
+        app.settings.ready().await;
         app.input_reasoning = Some(ReasoningSelection::Effort {
             effort: ReasoningEffort::High,
             execution_mode: None,
@@ -6339,17 +6328,21 @@ mod tests {
             })
         );
 
-        atman_runtime::model_registry::remove_provider_catalog("test-codex");
-        atman_runtime::model_registry::set_provider_config(ProviderConfig {
-            aliases: std::collections::HashMap::from([(
-                "smart".into(),
-                AliasEntry {
-                    model: "test-compatible:legacy-model".into(),
-                },
-            )]),
-            ..Default::default()
-        });
+        assert!(registry.remove_provider_catalog("test-codex"));
+        registry
+            .replace_config(ProviderConfig {
+                aliases: std::collections::HashMap::from([(
+                    "smart".into(),
+                    AliasEntry {
+                        model: "test-compatible:legacy-model".into(),
+                    },
+                )]),
+                ..Default::default()
+            })
+            .unwrap();
         install_legacy_catalog("test-compatible", ReasoningWireProfile::CompatibleThinking);
+        app.settings.invalidate();
+        app.settings.ready().await;
 
         assert!(app.reconcile_input_reasoning());
         assert_eq!(app.input_reasoning, None);

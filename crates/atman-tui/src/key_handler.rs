@@ -1790,14 +1790,6 @@ mod tests {
         assert!(state.expanded_mcp_servers.contains("second"));
     }
 
-    struct ModelConfigReset;
-
-    impl Drop for ModelConfigReset {
-        fn drop(&mut self) {
-            atman_runtime::model_registry::set_provider_config(Default::default());
-        }
-    }
-
     const PNG_BYTES: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
     ];
@@ -2569,13 +2561,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn control_commands_preserve_unsubmitted_context_in_both_transports() {
+    #[tokio::test]
+    async fn control_commands_preserve_unsubmitted_context_in_both_transports() {
         use crate::control::ViewBinding;
         use atman_runtime::flow_store::{FlowInstanceId, FlowRef};
 
         for native in [false, true] {
             let mut state = crate::UiState::new(AppState::new("session".into(), None));
+            let _config = configure_execution_models(&mut state).await;
             let mut editor = InputEditor::default();
             let image = atman_runtime::Session::open_ephemeral()
                 .import_image_bytes(b"\x89PNG\r\n\x1a\n", None)
@@ -2862,54 +2855,56 @@ mod tests {
         assert_eq!(session.pending_image_count(), 1);
     }
 
-    #[test]
-    fn model_default_submission_captures_effective_reasoning() {
+    #[tokio::test]
+    async fn model_default_submission_captures_effective_reasoning() {
         use atman_runtime::model_registry::{
-            AliasEntry, ModelEntry, ProviderConfig, ProviderEntry,
+            AliasEntry, ModelEntry, ModelRegistry, ProviderConfig, ProviderEntry,
         };
         use atman_runtime::provider::{ReasoningEffort, ReasoningSelection};
         use atman_runtime::providers::openai::OpenAiReasoningFormat;
 
-        let _lock = atman_runtime::model_registry::MODEL_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _reset = ModelConfigReset;
-        atman_runtime::model_registry::set_provider_config(ProviderConfig {
-            providers: std::collections::HashMap::from([(
-                "gateway".into(),
-                ProviderEntry {
-                    kind: "openai".into(),
-                    reasoning_format: Some(OpenAiReasoningFormat::Official),
-                    ..Default::default()
-                },
-            )]),
-            models: std::collections::HashMap::from([(
-                "reasoning-model".into(),
-                ModelEntry {
-                    model: "vendor/reasoning-model".into(),
-                    provider: Some("gateway".into()),
-                    context_budget: Some(128_000),
-                    reasoning: Some("ultra".into()),
-                    ..Default::default()
-                },
-            )]),
-            aliases: std::collections::HashMap::from([
-                (
-                    "smart".into(),
-                    AliasEntry {
-                        model: "reasoning-model".into(),
+        let registry = std::sync::Arc::new(ModelRegistry::new());
+        registry
+            .replace_config(ProviderConfig {
+                providers: std::collections::HashMap::from([(
+                    "gateway".into(),
+                    ProviderEntry {
+                        kind: "openai".into(),
+                        reasoning_format: Some(OpenAiReasoningFormat::Official),
+                        ..Default::default()
                     },
-                ),
-                (
-                    "cheap".into(),
-                    AliasEntry {
-                        model: "smart".into(),
+                )]),
+                models: std::collections::HashMap::from([(
+                    "reasoning-model".into(),
+                    ModelEntry {
+                        model: "vendor/reasoning-model".into(),
+                        provider: Some("gateway".into()),
+                        context_budget: Some(128_000),
+                        reasoning: Some("ultra".into()),
+                        ..Default::default()
                     },
-                ),
-            ]),
-        });
+                )]),
+                aliases: std::collections::HashMap::from([
+                    (
+                        "smart".into(),
+                        AliasEntry {
+                            model: "reasoning-model".into(),
+                        },
+                    ),
+                    (
+                        "cheap".into(),
+                        AliasEntry {
+                            model: "smart".into(),
+                        },
+                    ),
+                ]),
+            })
+            .unwrap();
 
         let mut state = crate::UiState::new(AppState::new("session".into(), None));
+        state.app.settings = crate::settings::SettingsSource::for_models(registry);
+        state.app.settings.ready().await;
+        state.wm.modals.bind_settings(state.app.settings.clone());
         assert_eq!(state.app.input_reasoning, None);
         assert_eq!(
             state.app.effective_input_reasoning_badge().as_deref(),

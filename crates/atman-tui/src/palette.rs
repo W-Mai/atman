@@ -915,7 +915,7 @@ mod tests {
         };
         assert_eq!(
             palette.handle_mouse(&event),
-            Some(PaletteEntryId::SwitchSession)
+            Some(PaletteEntryId::RevertConversation)
         );
         assert!(!palette.open);
     }
@@ -952,11 +952,11 @@ mod tests {
     fn selected_returns_current_entry() {
         let mut p = CommandPalette::default();
         p.open();
-        assert_eq!(p.selected(), Some(PaletteEntryId::SwitchSession));
+        assert_eq!(p.selected(), Some(PaletteEntryId::RevertConversation));
         p.move_down();
-        assert_eq!(p.selected(), Some(PaletteEntryId::AutoNameSession));
+        assert_eq!(p.selected(), Some(PaletteEntryId::ConversationBranches));
         p.move_down();
-        assert_eq!(p.selected(), Some(PaletteEntryId::NewSession));
+        assert_eq!(p.selected(), Some(PaletteEntryId::QuickAskActions));
     }
 
     #[test]

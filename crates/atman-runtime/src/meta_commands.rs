@@ -44,6 +44,12 @@ pub const META_COMMANDS: &[MetaCommand] = &[
         aliases: &[],
     },
     MetaCommand {
+        name: "co-author",
+        desc: "configure the Git co-author trailer in the native TUI",
+        usage: ":co-author",
+        aliases: &[],
+    },
+    MetaCommand {
         name: "panel",
         desc: "open the command palette (Ctrl+P)",
         usage: ":panel",

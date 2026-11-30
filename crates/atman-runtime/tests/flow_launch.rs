@@ -2191,7 +2191,7 @@ async fn failed_activation_stays_prepared_and_abandoned_retry_finishes_without_n
     let checks = AtomicUsize::new(0);
     assert!(
         host.launch_flow(source_info.clone(), input.clone(), move |_, _| {
-            if checks.fetch_add(1, Ordering::SeqCst) == 3 {
+            if checks.fetch_add(1, Ordering::SeqCst) == 4 {
                 Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "activation denied",

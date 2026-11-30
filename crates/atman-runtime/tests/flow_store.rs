@@ -6324,6 +6324,8 @@ async fn committed_readiness_includes_inbox_arrival_without_spinning_on_reads_or
     assert!(resumed.state.can_start_turn());
     assert_eq!(resumed.pending, snapshot.pending);
     let store = worker.shutdown().await.unwrap();
+    observer.changed().await.unwrap();
+    assert_eq!(&*observer.borrow_and_update(), store.cursor());
     assert!(observer.changed().await.is_err());
     assert_eq!(store.cursor(), &resumed.cursor);
     drop(store);

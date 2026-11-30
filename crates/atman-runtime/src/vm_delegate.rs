@@ -359,7 +359,25 @@ struct ChildFlowLifecycle {
 
 impl ChildFlowLifecycle {
     fn finish(self, status: FlowStatus, ok: bool) {
-        drop(self.spawn_finish(status, ok));
+        if self
+            .lifecycle
+            .as_ref()
+            .and_then(|guard| guard.runtime_handle())
+            .is_some()
+        {
+            drop(self.spawn_finish(status, ok));
+        } else {
+            self.finish_unowned(status, ok);
+        }
+    }
+
+    fn finish_unowned(mut self, status: FlowStatus, ok: bool) {
+        if let Some(started) = self.started.take() {
+            let end = started.finish(status);
+            drop(self.lifecycle.take());
+            drop(self.blocked.take());
+            self.emit_end(end, ok);
+        }
     }
 
     fn spawn_finish(mut self, status: FlowStatus, ok: bool) -> Option<tokio::task::JoinHandle<()>> {
@@ -372,11 +390,7 @@ impl ChildFlowLifecycle {
             .and_then(|guard| guard.runtime_handle())
             .or_else(|| tokio::runtime::Handle::try_current().ok());
         let Some(runtime) = runtime else {
-            let started = self.started.take()?;
-            let end = started.finish(status);
-            drop(self.lifecycle.take());
-            drop(self.blocked.take());
-            self.emit_end(end, ok);
+            self.finish_unowned(status, ok);
             return None;
         };
         let cleanup = self

@@ -176,12 +176,12 @@ async fn empty_success_reaches_flow_without_transport_retry() {
     )));
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn managed_flows_continue_empty_responses_without_replaying_tools() {
     assert_managed(false).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn managed_empty_continuation_is_cancellable() {
     assert_managed(true).await;
 }
@@ -245,7 +245,7 @@ async fn assert_managed(cancel: bool) {
             ),
         )
         .await
-        .expect("flow must progress or honour cancellation");
+        .unwrap_or_else(|error| panic!("{entry} must progress or honour cancellation: {error}"));
         let requests = provider.requests.lock().unwrap();
         if cancel {
             assert!(

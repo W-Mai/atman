@@ -219,9 +219,17 @@ mod unix {
             let input = Input { file: slave };
             input.check().unwrap();
             drop(master);
-            assert_eq!(
-                input.check().unwrap_err().kind(),
-                io::ErrorKind::UnexpectedEof
+            assert!(
+                wait_for(Instant::now() + Duration::from_secs(2), || {
+                    match input.check() {
+                        Ok(()) => false,
+                        Err(error) => {
+                            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+                            true
+                        }
+                    }
+                }),
+                "the original terminal descriptor must report hangup"
             );
         }
 

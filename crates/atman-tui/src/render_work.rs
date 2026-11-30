@@ -86,7 +86,26 @@ pub(crate) fn subscribe() -> watch::Receiver<u64> {
     notifications().subscribe()
 }
 
+#[cfg(test)]
+thread_local! {
+    static FIXTURE_NOTIFICATIONS: std::cell::OnceCell<watch::Sender<u64>> = const { std::cell::OnceCell::new() };
+}
+
+#[cfg(test)]
+pub(crate) fn isolate_worker_notifications(sender: watch::Sender<u64>) {
+    FIXTURE_NOTIFICATIONS.with(|notifier| notifier.set(sender).unwrap());
+}
+
 pub(crate) fn notify() {
+    #[cfg(test)]
+    if FIXTURE_NOTIFICATIONS.with(|notifier| {
+        notifier.get().is_some_and(|sender| {
+            sender.send_modify(|revision| *revision = revision.wrapping_add(1));
+            true
+        })
+    }) {
+        return;
+    }
     notifications().send_modify(|revision| *revision = revision.wrapping_add(1));
 }
 

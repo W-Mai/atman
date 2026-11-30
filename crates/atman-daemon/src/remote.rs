@@ -565,36 +565,35 @@ async fn events(
     Extension(shutdown): Extension<ListenerShutdown>,
     Query(query): Query<SseQuery>,
     headers: HeaderMap,
-) -> Result<Response, Response> {
+) -> Result<Response, (StatusCode, String)> {
     let grant = authorized(state.clone(), &headers, &HttpMethod::GET, false)
         .await
-        .map_err(IntoResponse::into_response)?;
+        .map_err(DeviceError::response_parts)?;
     if query.session_id.0 != grant.device.scope.session_id
         || !permits(grant.device.scope.permission, Method::FlowEvents)
     {
         return Err((
             StatusCode::FORBIDDEN,
-            "event target is outside the device scope",
-        )
-            .into_response());
+            "event target is outside the device scope".into(),
+        ));
     }
     // Device callers supply only the durable continuation. Host routing headers are private to the gateway.
     let mut forwarded = HeaderMap::new();
     let last_id = axum::http::HeaderName::from_static("last-event-id");
     if headers.contains_key(&last_id) {
         let last = single_header(&headers, last_id.clone())
-            .ok_or_else(|| DeviceError::Invalid.into_response())?;
+            .ok_or_else(|| DeviceError::Invalid.response_parts())?;
         forwarded.insert(last_id, last.clone());
     }
     let permit = state
         .observations
         .clone()
         .try_acquire_owned()
-        .map_err(|_| DeviceError::Capacity.into_response())?;
+        .map_err(|_| DeviceError::Capacity.response_parts())?;
     let retirement = grant.retirement();
     let response = tokio::select! {
         biased;
-        _ = retirement.clone().wait() => return Err(DeviceError::Unauthorized.into_response()),
+        _ = retirement.clone().wait() => return Err(DeviceError::Unauthorized.response_parts()),
         response = flow_events::receipt_response(&state.daemon, query, &forwarded, shutdown.0) => {
             response.map_err(|(status, _)| {
                 let message = if status == StatusCode::BAD_REQUEST {
@@ -602,7 +601,7 @@ async fn events(
                 } else {
                     "Flow receipts are unavailable"
                 };
-                (status, message).into_response()
+                (status, message.into())
             })?
         }
     };
@@ -620,8 +619,8 @@ async fn events(
     Ok(response)
 }
 
-impl IntoResponse for DeviceError {
-    fn into_response(self) -> Response {
+impl DeviceError {
+    fn response_parts(self) -> (StatusCode, String) {
         let code = match self {
             Self::Invalid => StatusCode::BAD_REQUEST,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
@@ -632,6 +631,12 @@ impl IntoResponse for DeviceError {
             Self::Capacity => StatusCode::TOO_MANY_REQUESTS,
             Self::Storage(_) => StatusCode::SERVICE_UNAVAILABLE,
         };
-        (code, self.to_string()).into_response()
+        (code, self.to_string())
+    }
+}
+
+impl IntoResponse for DeviceError {
+    fn into_response(self) -> Response {
+        self.response_parts().into_response()
     }
 }

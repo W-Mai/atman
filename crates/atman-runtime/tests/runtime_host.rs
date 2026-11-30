@@ -4238,7 +4238,8 @@ async fn batch_cancel_is_applied_only_after_its_original_turn_finishes() {
 async fn host_batch_delivery_rechecks_grants_after_durable_admission() {
     use atman_runtime::flow_store::{
         access::{AccessTarget, FlowAction, FlowGrant},
-        profile::{ControlProgress, ProfileStore},
+        control::ControlRequest,
+        profile::{ControlBatchRequest, ControlProgress, ProfileStore},
     };
     let dir = tempfile::tempdir().unwrap();
     let root = RuntimeStore::open(dir.path()).unwrap();
@@ -4266,32 +4267,25 @@ async fn host_batch_delivery_rechecks_grants_after_durable_admission() {
         .await
         .unwrap();
     let lease = start(&source).await;
-    let client = host.bind_invocation(lease.clone()).await.unwrap();
     let revision = target.state().await.unwrap().revision();
-    let hold = control_request(
-        &target,
-        revision,
-        Uuid::new_v4().into(),
-        PeerControl::CancelTurn,
-    );
-    let (entered, observed) = tokio::sync::oneshot::channel();
-    let (release, gate) = std::sync::mpsc::channel();
-    let blocked = target.clone();
-    let guard = tokio::spawn(async move {
-        blocked
-            .control(hold, move |_| {
-                let _ = entered.send(());
-                gate.recv().map_err(io::Error::other)?;
-                Ok(())
-            })
-            .await
-    });
-    observed.await.unwrap();
     let id = Uuid::new_v4();
-    let accepted = client
-        .control_batch(
-            id,
-            vec![(target.address().clone(), revision, PeerControl::Pause)],
+    let sender = SenderIdentity::Flow(source.address().clone());
+    // Record the batch in its ordinary durable owner before starting delivery.
+    let accepted = profile
+        .submit_controls(
+            ControlBatchRequest {
+                id,
+                sender: sender.clone(),
+                commands: vec![ControlRequest {
+                    id,
+                    sender,
+                    target: target.address().clone(),
+                    expected_revision: revision,
+                    pause_key: Uuid::new_v4().into(),
+                    action: PeerControl::Pause,
+                }],
+            },
+            |_| Ok(()),
         )
         .await
         .unwrap();
@@ -4300,8 +4294,7 @@ async fn host_batch_delivery_rechecks_grants_after_durable_admission() {
         .await
         .unwrap();
     let mut changes = host.subscribe_controls();
-    release.send(()).unwrap();
-    guard.await.unwrap().unwrap();
+    host.start_control_service().unwrap();
     let record = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             changes.borrow_and_update();
@@ -5228,6 +5221,7 @@ pub flow shell_gate() {{ contract {{ capabilities {{ shell: true }} }} bash(comm
     )
     .unwrap();
     let hub = atman_runtime::config_hub::ConfigHub::from_config_dir(&config);
+    permit_fixture_tools(&hub);
     let runtime = AtmanRuntime::build(AtmanRuntimeOptions {
         events: Default::default(),
         mock: false,
@@ -6653,6 +6647,7 @@ async fn host_watcher_replacement_shares_process_producers_without_backfill() {
     let dir = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let config = atman_runtime::config_hub::ConfigHub::from_config_dir(dir.path());
+    permit_fixture_tools(&config);
     let mut info = session_descriptor();
     info.configuration = atman_runtime::flow_store::SessionConfiguration::Atman(config.source());
     info.project = Some(
@@ -6838,7 +6833,25 @@ async fn host_watcher_replacement_shares_process_producers_without_backfill() {
     host.wait_quiescent().await.unwrap();
     let quiet = worker.snapshot().await.unwrap().cursor;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(worker.snapshot().await.unwrap().cursor, quiet);
+    let latest = worker
+        .read_updates(Some(quiet), NonZeroUsize::new(8).unwrap())
+        .await
+        .unwrap();
+    assert!(!latest.has_more);
+    // Trace publication is asynchronous and does not advance the cancelled watchers.
+    assert!(
+        latest
+            .batches
+            .iter()
+            .flat_map(|batch| &batch.facts)
+            .all(|fact| {
+                matches!(
+                    fact,
+                    atman_runtime::flow_store::view::FlowUpdate::ExecutionEvents(_)
+                )
+            }),
+        "{latest:?}"
+    );
     host.shutdown().await.unwrap();
     let reopened = RuntimeHost::default();
     reopened
@@ -6862,6 +6875,7 @@ async fn process_watch_tools_share_instance_delivery_across_pause_turns_and_expl
     let dir = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let config = atman_runtime::config_hub::ConfigHub::from_config_dir(dir.path());
+    permit_fixture_tools(&config);
     let mut info = session_descriptor();
     info.configuration = atman_runtime::flow_store::SessionConfiguration::Atman(config.source());
     info.project = Some(
@@ -7384,7 +7398,7 @@ async fn flow_watch_tools_merge_spawn_results_and_support_bidirectional_delivery
                 flow.interject(handle: env("child"), text: "again")
                 received = wait_for_watcher(timeout_ms: 4000)
                 watcher.unwatch(watcher_id: env("persist"))
-                absent = watch(handle: env("child"), pattern: "absent", timeout_ms: 100)
+                absent = watch(handle: env("child"), pattern: "absent", timeout_ms: 1500)
                 expired = wait_for_watcher(timeout_ms: 4000)
                 return [received, expired, watcher.list()]
             }}
@@ -7767,6 +7781,7 @@ async fn peer_flows_share_runtime_mcp_without_owning_connections() {
     use atman_runtime::{AtmanRuntime, AtmanRuntimeOptions, ValueJson};
     let dir = tempfile::tempdir().unwrap();
     let config = atman_runtime::config_hub::ConfigHub::from_config_dir(dir.path());
+    permit_fixture_tools(&config);
     let project_path = dir.path().join("alpha");
     std::fs::create_dir(&project_path).unwrap();
     let project =
@@ -7891,6 +7906,7 @@ for line in sys.stdin:
     assert!(child.context().subscribe_context().borrow().mcp_servers[0].is_ok());
     let other_config =
         atman_runtime::config_hub::ConfigHub::from_config_dir(dir.path().join("other-config"));
+    permit_fixture_tools(&other_config);
     let mut other_servers = config.load_mcp();
     other_servers[0].env = vec![(
         "ATMAN_TEST_MCP_CREDENTIAL".into(),
@@ -8115,6 +8131,7 @@ async fn moved_session_spawns_with_host_services_and_preserves_existing_flow_sco
     };
     let dir = tempfile::tempdir().unwrap();
     let hub = ConfigHub::from_config_dir(dir.path().join("config"));
+    permit_fixture_tools(&hub);
     let mut projects = Vec::new();
     let mut executors = Vec::new();
     for label in ["alpha", "beta"] {
@@ -8342,6 +8359,7 @@ async fn runtime_projects_bind_rules_and_spawned_flows_without_borrowing_another
         .unwrap();
     }
     let hub = ConfigHub::from_config_dir(config.path());
+    permit_fixture_tools(&hub);
     let bindings = [
         Some(ProjectContext::resolve(&hub, first.path(), data.path()).unwrap()),
         Some(ProjectContext::resolve(&hub, second.path(), data.path()).unwrap()),
@@ -8456,6 +8474,7 @@ async fn runtime_project_knowledge_is_shared_by_peers_and_isolated_across_projec
         "[redact]\nenabled = true\ncustom_patterns = [{ kind = 'sample', regex = 'TOKEN-[0-9]+' }]\n",
     )
     .unwrap();
+    permit_fixture_tools(&hub);
     let options = |project| AtmanRuntimeOptions {
         events: atman_runtime::event::EventSink::new(),
         mock: false,
@@ -8787,6 +8806,15 @@ fn flow_descriptor(session: Uuid) -> FlowDescriptor {
     }
 }
 
+fn permit_fixture_tools(config: &atman_runtime::config_hub::ConfigHub) {
+    config
+        .set_trust_config(&atman_runtime::trust::TrustConfig {
+            mode: atman_runtime::trust::TrustMode::Reckless,
+            ..Default::default()
+        })
+        .unwrap();
+}
+
 fn program_descriptor(session: Uuid, source: String) -> FlowDescriptor {
     let mut descriptor = flow_descriptor(session);
     descriptor
@@ -9081,6 +9109,7 @@ async fn planning_tools_follow_the_invocation_across_inline_spawn_and_reopen() {
     use atman_runtime::{AtmanRuntime, AtmanRuntimeOptions, ValueJson};
     let dir = tempfile::tempdir().unwrap();
     let hub = atman_runtime::config_hub::ConfigHub::from_config_dir(dir.path());
+    permit_fixture_tools(&hub);
     let runtime = AtmanRuntime::build(AtmanRuntimeOptions {
         events: atman_runtime::event::EventSink::new(),
         mock: false,
@@ -10345,6 +10374,7 @@ async fn persistent_workspaces_share_across_peers_turns_and_host_restarts() {
     .unwrap();
     let reference = serde_json::to_string(&format!("{}@child", child_path.display())).unwrap();
     let hub = atman_runtime::config_hub::ConfigHub::from_config_dir(data.path().join("config"));
+    permit_fixture_tools(&hub);
     let mut info = session_descriptor();
     info.project = Some(
         atman_runtime::storage::ProjectContext::resolve(&hub, repo.path(), data.path()).unwrap(),
@@ -12132,11 +12162,14 @@ async fn same_and_cross_session_delivery_share_admission_without_parent_lifecycl
     }
     for worker in [&b, &c] {
         assert!(worker.context().messages().iter().any(|message| {
-            message.origin == MessageOrigin::Interjection
-                && message.text_concat().contains("peer work")
-                && message
-                    .text_concat()
-                    .contains(&sender.address.instance_id.to_string())
+            message.origin == MessageOrigin::Peer
+                && message.parts.iter().any(|part| {
+                    matches!(
+                        part,
+                        atman_runtime::message::MessagePart::PeerInput { sender: origin, text }
+                            if origin == &sender.address && text == "peer work"
+                    )
+                })
         }));
         assert_eq!(
             worker

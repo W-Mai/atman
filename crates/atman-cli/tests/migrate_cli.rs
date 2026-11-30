@@ -486,7 +486,8 @@ fn migrate_import_into_new_publishes_self_contained_read_only_history() {
     );
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
-        text.contains("read-only") && text.contains("here is what I found"),
+        text.contains("Historical flow · original preserved")
+            && text.contains("here is what I found"),
         "{text}"
     );
 }

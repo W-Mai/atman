@@ -118,7 +118,11 @@ fn repl_goal_builtin_set_show_clear() {
         .expect("write");
     let out = child.wait_with_output().expect("wait");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let records: Vec<serde_json::Value> = stdout
+    let (notes, resume) = stdout
+        .rsplit_once("\n  atman --continue ")
+        .expect("exit prints a resume command");
+    assert!(uuid::Uuid::parse_str(resume.trim()).is_ok(), "{stdout}");
+    let records: Vec<serde_json::Value> = notes
         .split("[atman] ")
         .filter_map(|record| serde_json::from_str(record.trim()).ok())
         .collect();

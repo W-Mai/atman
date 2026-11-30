@@ -12,8 +12,17 @@ use portable_pty::{CommandBuilder, PtySize};
 #[path = "support/conpty_host.rs"]
 mod conpty_host;
 
+fn create_fixture_process<T>(create: impl FnOnce() -> T) -> T {
+    // openpty sets close-on-exec after allocating both descriptors.
+    #[cfg(unix)]
+    static CREATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(unix)]
+    let _guard = CREATION.lock().unwrap();
+    atman_runtime::platform::with_process_creation(create)
+}
+
 fn open_terminal(root: &Path, arguments: &[String], title: &str) -> uuid::Uuid {
-    let pair = atman_runtime::platform::with_process_creation(|| {
+    let pair = create_fixture_process(|| {
         portable_pty::native_pty_system().openpty(PtySize {
             rows: 36,
             cols: 120,
@@ -34,7 +43,7 @@ fn open_terminal(root: &Path, arguments: &[String], title: &str) -> uuid::Uuid {
     for key in ["ATMAN_REPL_NON_INTERACTIVE", "ATMAN_NO_TUI", "NO_COLOR"] {
         command.env_remove(key);
     }
-    let mut child = pair.slave.spawn_command(command).unwrap();
+    let mut child = create_fixture_process(|| pair.slave.spawn_command(command)).unwrap();
     drop(pair.slave);
     let mut writer = pair.master.take_writer().unwrap();
     let mut reader = pair.master.try_clone_reader().unwrap();
@@ -442,7 +451,7 @@ impl NativeTerminal {
     fn start_args(root: &Path, arguments: &[String]) -> Self {
         #[cfg(windows)]
         let mut conhost = None;
-        let pair = atman_runtime::platform::with_process_creation(|| {
+        let pair = create_fixture_process(|| {
             #[cfg(windows)]
             let before = conpty_host::process_handles();
             let pair = portable_pty::native_pty_system().openpty(PtySize {
@@ -483,7 +492,7 @@ impl NativeTerminal {
         ] {
             command.env_remove(key);
         }
-        let child = pair.slave.spawn_command(command).unwrap();
+        let child = create_fixture_process(|| pair.slave.spawn_command(command)).unwrap();
         drop(pair.slave);
         #[cfg(unix)]
         let writer: Box<dyn Write + Send> = {
@@ -970,10 +979,14 @@ impl NativeTerminal {
 
 #[cfg(unix)]
 fn process_stopped(process: u32) -> bool {
-    let state = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &process.to_string()])
-        .output()
-        .unwrap();
+    let child = create_fixture_process(|| {
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &process.to_string()])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+    })
+    .unwrap();
+    let state = child.wait_with_output().unwrap();
     assert!(
         state.status.success(),
         "tracked process disappeared: {process}"
@@ -1203,7 +1216,7 @@ impl NativeDaemon {
             "native host acceptance requires the sibling atman-daemon binary"
         );
         let log = std::fs::File::create(root.join("daemon.log")).unwrap();
-        let child = atman_runtime::platform::with_process_creation(|| {
+        let child = create_fixture_process(|| {
             std::process::Command::new(binary)
                 .current_dir(root)
                 .env("ATMAN_DATA_DIR", root.join("data"))

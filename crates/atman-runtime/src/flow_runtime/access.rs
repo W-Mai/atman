@@ -58,6 +58,7 @@ pub struct FlowClient {
     pub(super) state: watch::Receiver<FlowInstance<AtmanUuid>>,
     pub(super) access: Arc<RwLock<SessionAccess>>,
     pub(super) identity: Arc<super::peer::InvocationIdentity>,
+    cleanup_run: Option<crate::event::FlowRunId>,
 }
 
 /// One owner snapshot of externally registered watchers. Internal result routes are excluded.
@@ -627,6 +628,7 @@ impl FlowClient {
             state,
             lease,
             identity,
+            cleanup_run: None,
         })
     }
 
@@ -644,6 +646,7 @@ impl FlowClient {
             state: identity.state.clone(),
             access,
             identity,
+            cleanup_run: None,
         };
         client.source_session()?;
         Ok(client)
@@ -657,8 +660,13 @@ impl FlowClient {
         &self.lease.flow
     }
 
+    pub(crate) fn for_cleanup(mut self, run: crate::event::FlowRunId) -> Self {
+        self.cleanup_run = Some(run);
+        self
+    }
+
     pub(super) fn authenticate(&self) -> io::Result<()> {
-        self.authenticate_owner()?;
+        self.authenticate_owner(None)?;
         if self.state.has_changed().is_err()
             || !self
                 .state
@@ -689,28 +697,30 @@ impl FlowClient {
 
     /// Owned cleanup may settle its conversation and planning without admitting peer work.
     pub(super) fn authenticate_context(&self) -> io::Result<()> {
-        self.authenticate_owner()?;
         if self.state.has_changed().is_ok()
             && matches!(self.state.borrow().state(), InstanceState::Open(InstanceActivity::Active(active)) if active.lease == self.lease && active.phase == atman_rt::TurnPhase::Finishing)
         {
-            self.source_session()?;
-            return Ok(());
+            return self.authenticate_owner(self.cleanup_run.as_ref());
         }
         self.authenticate()
     }
 
-    fn authenticate_owner(&self) -> io::Result<()> {
+    fn authenticate_owner(&self, cleanup: Option<&crate::event::FlowRunId>) -> io::Result<()> {
         let session = self.source_session()?;
         let worker = session
             .loaded_flow(&self.source().instance_id)
             .filter(|worker| !worker.is_stopped())
             .ok_or_else(|| denied("original invocation owner is unavailable"))?;
-        if worker
-            .context()
-            .flow_registry
-            .lookup_run(&crate::event::FlowRunId::new(self.lease.run.0))
-            .is_some_and(|identity| !identity.principal_available())
-        {
+        let registry = &worker.context().flow_registry;
+        let available = match cleanup {
+            Some(run) => registry.lookup_run(run).is_some_and(|identity| {
+                identity.instance.as_ref() == Some(self.source()) && identity.principal_available()
+            }),
+            None => registry
+                .lookup_run(&crate::event::FlowRunId::new(self.lease.run.0))
+                .is_none_or(|identity| identity.principal_available()),
+        };
+        if !available {
             return Err(denied(
                 "original invocation no longer admits peer operations",
             ));

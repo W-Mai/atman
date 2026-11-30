@@ -3432,6 +3432,9 @@ mod tests {
     async fn provider_mouse_feedback_is_drained_only_when_provider_is_topmost() {
         let mut wm = WindowManager::default();
         let mut app = crate::app::AppState::new("session".into(), None);
+        let config_dir = tempfile::tempdir().unwrap();
+        app.settings =
+            atman_runtime::config_hub::ConfigHub::from_config_dir(config_dir.path()).into();
         app.settings.ready().await;
         wm.modals.bind_settings(app.settings.clone());
         wm.modals.provider_manager.open();

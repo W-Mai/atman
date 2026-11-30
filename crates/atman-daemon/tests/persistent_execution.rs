@@ -12,9 +12,21 @@ async fn rpc(state: &Arc<DaemonState>, method: &str, params: Value) -> Value {
 }
 
 async fn setup(dir: &tempfile::TempDir, source: &str) -> (Arc<DaemonState>, Value, Value) {
+    setup_with_trust(dir, source, "reckless").await
+}
+
+async fn setup_with_trust(
+    dir: &tempfile::TempDir,
+    source: &str,
+    mode: &str,
+) -> (Arc<DaemonState>, Value, Value) {
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(config.join("config.toml"), "[trust]\nmode = \"reckless\"\n").unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!("[trust]\nmode = {mode:?}\n"),
+    )
+    .unwrap();
     let state = Arc::new(DaemonState::new(dir.path().join("data")));
     state.set_launcher(Arc::new(
         RunLauncher::new(dir.path().to_path_buf(), Some(config), None).unwrap(),
@@ -957,7 +969,7 @@ fn reopening_requires_explicit_binding_and_preserves_paused_input() {
 async fn permission_rpc_targets_instances_through_real_tool_execution() {
     let dir = tempfile::tempdir().unwrap();
     let outputs = tempfile::tempdir_in(dir.path()).unwrap();
-    let (state, first, mut launch) = setup(
+    let (state, first, mut launch) = setup_with_trust(
         &dir,
         r#"flow main(label: string) -> string {
         writes = fanout [
@@ -966,13 +978,9 @@ async fn permission_rpc_targets_instances_through_real_tool_execution() {
         ]
         return final.answer(message: label)
     }"#,
+        "calm",
     )
     .await;
-    std::fs::write(
-        dir.path().join("config/config.toml"),
-        "[trust]\nmode = \"calm\"\n",
-    )
-    .unwrap();
     launch["arguments"]["label"] = json!(outputs.path().join("first"));
     rpc(&state, methods::FLOW_LAUNCH, launch.clone()).await;
     let first_requests = wait_permissions(&state, &first, 2).await;

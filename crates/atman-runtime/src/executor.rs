@@ -103,6 +103,7 @@ impl InstanceInvocation {
 }
 
 struct FlowSource<'a> {
+    context_cleanup: bool,
     linked_program: Option<&'a LinkedProgram>,
     module: Option<ModuleId>,
     dir: Option<std::path::PathBuf>,
@@ -436,6 +437,7 @@ impl Executor {
                     args,
                     &invocation,
                     invocation.first_run_id.clone(),
+                    false,
                 )
                 .await;
             if let Some(binding) = &invocation.instance
@@ -486,10 +488,21 @@ impl Executor {
         let mut executor = self.clone();
         executor.tool_ctx.lifecycle_fire_tx = None;
         let executor = &executor;
+        let context_cleanup = matches!(
+            event,
+            atman_rt::ast::LifecycleEvent::ContextCompact | atman_rt::ast::LifecycleEvent::TurnEnd
+        );
         hooks
             .fire_with(event, |program, name| async move {
                 executor
-                    .run_linked_body(&program, &name, Vec::new(), invocation, None)
+                    .run_linked_body(
+                        &program,
+                        &name,
+                        Vec::new(),
+                        invocation,
+                        None,
+                        context_cleanup,
+                    )
                     .await
             })
             .await;
@@ -503,6 +516,7 @@ impl Executor {
         args: Vec<(String, Value)>,
         invocation: &RootInvocation,
         mut next_run_id: Option<FlowRunId>,
+        context_cleanup: bool,
     ) -> Result<Value, RuntimeError> {
         if invocation
             .instance
@@ -535,6 +549,7 @@ impl Executor {
                         invocation,
                         run_id,
                         FlowSource {
+                            context_cleanup,
                             linked_program: Some(program),
                             module: Some(id.module),
                             dir: program
@@ -714,7 +729,14 @@ impl Executor {
                             .map(|(binding, worker)| worker.peer_client(binding.lease.clone()))
                             .transpose()
                             .map_err(|error| RuntimeError::ToolFailed(error.to_string()))?
-                            .flatten();
+                            .flatten()
+                            .map(|client| {
+                                if source.context_cleanup {
+                                    client.for_cleanup(identity.run_id.clone())
+                                } else {
+                                    client
+                                }
+                            });
                         tool_ctx.vm_run_options = invocation
                             .instance
                             .as_ref()

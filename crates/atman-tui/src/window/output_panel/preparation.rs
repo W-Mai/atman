@@ -572,9 +572,15 @@ mod tests {
 
     #[test]
     fn cancelled_window_work_does_not_publish_a_completion_wakeup() {
-        let pool = ThreadPool::builder().pool_size(1).create().unwrap();
+        let (notifier, mut changes) = tokio::sync::watch::channel(0);
+        let pool = ThreadPool::builder()
+            .pool_size(1)
+            .after_start(move |_| {
+                crate::render_work::isolate_worker_notifications(notifier.clone())
+            })
+            .create()
+            .unwrap();
         let mut state = Preparation::with_pool(pool.clone());
-        let mut changes = crate::render_work::subscribe();
         changes.borrow_and_update();
         let (started, entered) = mpsc::channel();
         let (release, wait) = mpsc::channel();

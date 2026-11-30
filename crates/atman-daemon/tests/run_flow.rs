@@ -64,9 +64,14 @@ async fn goal_run_uses_explicit_continuations_and_resumes_the_retained_entry() {
     let flow =
         json!({"session_id": launched["session_id"], "instance_id": launched["instance_id"]});
     let first = completed(&state, &flow, None).await;
-    let second = if first["goal"]["status"] == "paused" {
+    // The next turn can pause the Goal while the previous completion is still latest.
+    let second = if first["last_completion"]["result"]["value"]["value"] == "finished" {
         first
     } else {
+        assert_eq!(
+            first["last_completion"]["result"]["value"]["value"],
+            "first turn"
+        );
         completed(
             &state,
             &flow,

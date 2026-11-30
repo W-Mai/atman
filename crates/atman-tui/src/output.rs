@@ -12479,8 +12479,8 @@ mod tests {
     }
 
     #[test]
-    fn user_turn_leaves_right_padding() {
-        let text = "short";
+    fn user_turn_reserves_history_action_and_right_padding() {
+        let text = "short\ncontinued";
         let lines = render_user_turn(text, None, 40, false);
         let body_line = lines
             .iter()
@@ -12490,9 +12490,15 @@ mod tests {
         let w = crate::width::width(s.as_str());
         assert_eq!(w, 40, "line should fill to target 40: {s:?}");
         assert!(s.starts_with("  ❯  short"));
+        assert!(s.ends_with(&format!(" {} ", HistoryAction::Revert.glyph())));
+        let continuation = lines
+            .iter()
+            .map(plain_line)
+            .find(|line| line.contains("continued"))
+            .expect("should find continuation line");
         assert!(
-            s.ends_with("  "),
-            "line should end with >=2 trailing spaces (right pad): {s:?}"
+            continuation.ends_with("  "),
+            "continuation should keep right padding: {continuation:?}"
         );
     }
 

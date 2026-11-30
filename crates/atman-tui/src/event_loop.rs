@@ -7953,6 +7953,7 @@ mod tests {
         let row = visible.ranges[0].start_row as u16 + 1;
         let mut app = AppState::new("session".into(), None);
         app.items = items;
+        app.layout_cache = cache;
         app.last_transcript_rect = Some(ratatui::layout::Rect::new(0, 0, 80, 40));
         app.last_item_ranges = visible.ranges;
         app.last_selection_projection = visible.selection;
