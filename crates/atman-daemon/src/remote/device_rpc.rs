@@ -29,7 +29,8 @@ use tokio::sync::Semaphore;
 use crate::{
     DaemonState,
     flow_service::{
-        self, composer, controls, history::DeviceHistory, inbox, interactions, overview,
+        self, composer, controls, fork, history::DeviceHistory, inbox, interactions, overview,
+        questions,
     },
     host_gateway,
     http::HttpState,
@@ -54,6 +55,8 @@ enum DeviceRequest {
     InputStatus(InputStatusRequest),
     Execution(FlowExecutionRequest),
     Overview(FlowRequest),
+    OverviewDetails(FlowRequest),
+    SelectDefault(FlowRequest),
     Composer(FlowComposerRequest),
     PrepareComposer(FlowRequest),
     SetComposerPreference(SetComposerPreferenceRequest),
@@ -69,12 +72,21 @@ enum DeviceRequest {
     ApprovalApply(ApplyFlowApprovalRequest),
     ApprovalStatus(FlowApprovalOperation),
     History(Box<DeviceHistory>),
+    Question(Box<questions::DeviceQuestion>),
+    Fork(Box<fork::DeviceFork>),
 }
 
 pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
         Method::FlowExecution => Some(Permission::Read.into()),
         Method::FlowOverviewResources => Some(RequiredScope::Overview),
+        Method::FlowOverview => Some(RequiredScope::OverviewDetails),
+        Method::SessionSelectFlow => Some(RequiredScope::DefaultFlow),
+        Method::FlowForkSourceReview | Method::SessionForkCreate | Method::SessionForkStatus => {
+            Some(RequiredScope::SessionFork)
+        }
+        Method::QuestionObserve => Some(RequiredScope::QuickAskLive),
+        method if questions::DeviceQuestion::supports(method) => Some(RequiredScope::QuickAsk),
         Method::FlowComposer
         | Method::FlowComposerPrepare
         | Method::FlowComposerPreferenceSet
@@ -143,6 +155,12 @@ impl DeviceRequest {
                 }
                 Ok(Self::Execution(status))
             }
+            Method::FlowOverview => serde_json::from_value(params)
+                .map(Self::OverviewDetails)
+                .map_err(invalid),
+            Method::SessionSelectFlow => serde_json::from_value(params)
+                .map(Self::SelectDefault)
+                .map_err(invalid),
             Method::FlowOverviewResources => serde_json::from_value(params)
                 .map(Self::Overview)
                 .map_err(invalid),
@@ -247,6 +265,15 @@ impl DeviceRequest {
             Method::FlowApprovalStatus => serde_json::from_value(params)
                 .map(Self::ApprovalStatus)
                 .map_err(invalid),
+            Method::FlowForkSourceReview
+            | Method::SessionForkCreate
+            | Method::SessionForkStatus => {
+                fork::DeviceFork::parse(method, params).map(|request| Self::Fork(Box::new(request)))
+            }
+            method if questions::DeviceQuestion::supports(method) => {
+                questions::DeviceQuestion::parse(method, params)
+                    .map(|request| Self::Question(Box::new(request)))
+            }
             method if matches!(required_scope(method), Some(RequiredScope::History)) => {
                 DeviceHistory::parse(method, params).map(|request| Self::History(Box::new(request)))
             }
@@ -259,7 +286,9 @@ impl DeviceRequest {
             Self::Submit(request) => &request.flow,
             Self::InputStatus(request) => &request.flow,
             Self::Execution(request) => &request.flow,
-            Self::Overview(request) => &request.flow,
+            Self::Overview(request)
+            | Self::OverviewDetails(request)
+            | Self::SelectDefault(request) => &request.flow,
             Self::Composer(request) => &request.flow,
             Self::PrepareComposer(request) => &request.flow,
             Self::SetComposerPreference(request) => &request.flow,
@@ -274,6 +303,8 @@ impl DeviceRequest {
             Self::ApprovalApply(request) => &request.operation.flow,
             Self::ApprovalStatus(request) => &request.flow,
             Self::History(request) => request.target(),
+            Self::Question(request) => request.source(),
+            Self::Fork(request) => request.source(),
         }
     }
 
@@ -339,6 +370,9 @@ async fn route(
             if matches!(request.change, FlowInboxChange::SetDelivery { .. }) =>
         {
             RequiredScope::InboxInsert
+        }
+        DeviceRequest::Question(question) if question.includes_images() => {
+            RequiredScope::QuickAskImages
         }
         _ => method_scope,
     };
@@ -412,6 +446,29 @@ async fn route(
             let result = overview::resources(&state, request);
             check(authority, data, session, required).await?;
             result.map_err(|_| JsonRpcError::application("device overview is unavailable"))
+        }
+        DeviceRequest::OverviewDetails(request) => {
+            let result = overview::device_snapshot(&state, request).await;
+            check(authority, data, session, required).await?;
+            result.map_err(|_| JsonRpcError::application("device overview is unavailable"))
+        }
+        DeviceRequest::SelectDefault(request) => {
+            let slot = PREFERENCE_SLOTS
+                .try_acquire()
+                .map_err(|_| JsonRpcError::application("device preference writes are busy"))?;
+            let result = tokio::spawn(async move {
+                let _slot = slot;
+                let write_data = data.clone();
+                let result =
+                    flow_service::select_device_default(&state, request, forwarded, move || {
+                        authority.check(&write_data, session, required, Utc::now())
+                    })
+                    .await;
+                check(authority, data, session, required).await?;
+                result.map_err(|_| JsonRpcError::application("default Flow could not be saved"))
+            })
+            .await;
+            result.map_err(|_| JsonRpcError::application("default Flow outcome is unknown"))?
         }
         DeviceRequest::PrepareComposer(request) => {
             let result = composer::prepare_device(&state, request, forwarded).await;
@@ -533,6 +590,48 @@ async fn route(
                 flow_service::approvals::status(&state, request, authority.device_id).await;
             check(authority, data, session, required).await?;
             result
+        }
+        DeviceRequest::Fork(command) => {
+            let authorization_root = data.clone();
+            let actor = fork::Actor::device(authority.device_id, move |flow| {
+                authority.check(&authorization_root, flow.session_id.0, required, Utc::now())
+            });
+            let result = if matches!(*command, fork::DeviceFork::Create(_)) {
+                let slot = CONTROL_SLOTS
+                    .try_acquire()
+                    .map_err(|_| JsonRpcError::application("Fork writes are busy"))?;
+                tokio::spawn(async move {
+                    let _slot = slot;
+                    command.dispatch(&state, actor, forwarded).await
+                })
+                .await
+                .map_err(|_| JsonRpcError::application("Fork outcome is unknown"))?
+            } else {
+                command.dispatch(&state, actor, forwarded).await
+            };
+            check(authority, data, session, required).await?;
+            result.map_err(crate::permission_error)
+        }
+        DeviceRequest::Question(command) => {
+            let authorization_root = data.clone();
+            let actor = questions::Actor::device(authority.device_id, move |flow| {
+                authority.check(&authorization_root, flow.session_id.0, required, Utc::now())
+            });
+            let result = if command.writes() {
+                let slot = CONTROL_SLOTS
+                    .try_acquire()
+                    .map_err(|_| JsonRpcError::application("Quick Ask writes are busy"))?;
+                tokio::spawn(async move {
+                    let _slot = slot;
+                    command.dispatch(&state, actor, forwarded).await
+                })
+                .await
+                .map_err(|_| JsonRpcError::application("Quick Ask outcome is unknown"))?
+            } else {
+                command.dispatch(&state, actor, forwarded).await
+            };
+            check(authority, data, session, required).await?;
+            result.map_err(crate::permission_error)
         }
         DeviceRequest::History(command) => {
             let authorization_root = data.clone();

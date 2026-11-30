@@ -81,9 +81,17 @@ pub(in crate::flow_service) async fn status(
     state: &DaemonState,
     request: ForkStatusRequest,
 ) -> Result<Value> {
+    status_for(state, request, state.operator_id()).await
+}
+
+pub(super) async fn status_for(
+    state: &DaemonState,
+    request: ForkStatusRequest,
+    actor: uuid::Uuid,
+) -> Result<Value> {
     let operation = ForkOperation::new(
         state.data_dir(),
-        LocalOperator::new(state.operator_id()),
+        LocalOperator::new(actor),
         request.operation_id,
     )?;
     let observed = operation.observe().await?;
@@ -127,14 +135,26 @@ pub(in crate::flow_service) async fn create(
     service: &SessionService,
     request: CreateForkRequest,
 ) -> Result<Value> {
+    create_for(
+        state,
+        service,
+        request,
+        super::Actor::local(state.operator_id()),
+    )
+    .await
+}
+
+pub(super) async fn create_for(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: CreateForkRequest,
+    actor: super::Actor,
+) -> Result<Value> {
     let observed_flow = request.review.observed.flow.clone();
     let source = core_address(observed_flow.clone());
     let operation_id = request.operation_id;
-    let operation = ForkOperation::new(
-        state.data_dir(),
-        LocalOperator::new(state.operator_id()),
-        operation_id,
-    )?;
+    let operation =
+        ForkOperation::new(state.data_dir(), LocalOperator::new(actor.id), operation_id)?;
     let request_digest = confirmation_digest(&request)?;
     let previous = operation.observe().await?;
     check_confirmation(&previous, &source, Some(&request_digest))?;
@@ -159,6 +179,7 @@ pub(in crate::flow_service) async fn create(
     let _host_operation = service.host.retain_host_operation()?;
     service.host.flow(&source).await?;
     let allowed_source = source.clone();
+    let source_actor = actor.clone();
     let captured = service
         .host
         .prepare_fork_import(
@@ -182,7 +203,7 @@ pub(in crate::flow_service) async fn create(
             SourceCaptureControl::default(),
             move |flow| {
                 if flow == &allowed_source {
-                    Ok(())
+                    source_actor.check(flow)
                 } else {
                     Err(io::ErrorKind::PermissionDenied.into())
                 }
@@ -215,6 +236,7 @@ pub(in crate::flow_service) async fn create(
                 request.title,
             )
             .await?;
+            actor.check(&source)?;
             let guard = guard.accept(confirmation.clone()).await?;
             (confirmation, guard)
         }

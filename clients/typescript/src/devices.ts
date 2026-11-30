@@ -1,6 +1,6 @@
 import { HttpClient, requestJson, transportSettings } from "./client.ts";
 import type { Fetch, HttpTransportOptions, RequestOptions } from "./client.ts";
-import { canonicalUuid, flowSource } from "./cursor.ts";
+import { canonicalUuid, durableCursor, flowSource } from "./cursor.ts";
 import type { FlowSource } from "./cursor.ts";
 import { ClientError } from "./errors.ts";
 import type { CommandOutcome } from "./errors.ts";
@@ -30,6 +30,10 @@ export interface DeviceRegistration {
     readonly inbox_insert?: boolean;
     readonly overview?: boolean;
     readonly model_settings?: boolean;
+    readonly overview_details?: boolean;
+    readonly default_flow?: boolean;
+    readonly quick_ask?: boolean;
+    readonly session_fork?: boolean;
   };
   readonly expires_at: string;
   readonly status: "active";
@@ -107,6 +111,11 @@ type NativePushRoute = "notifications/subscription" | `notifications/native/${Na
 type NativePushRequest = (route: NativePushRoute, body: NativePushUpdate | RelayPushUpdate | undefined,
   options: RequestOptions) => Promise<unknown>;
 type NotificationRoute = `notifications/${string}`;
+type ForkPairRequest = Readonly<{
+  operation: Dtos["ForkStatusRequest"];
+  destination: Dtos["FlowAddress"];
+  activation: Dtos["FlowCursor"];
+}>;
 
 function notificationDestination(value: unknown, device: DeviceRegistration): DeviceNotification {
   try {
@@ -241,7 +250,12 @@ export function devicePairing(value: unknown): DevicePairing {
       (scope.inbox_insert !== undefined && typeof scope.inbox_insert !== "boolean") ||
       (scope.overview !== undefined && typeof scope.overview !== "boolean") ||
       (scope.model_settings !== undefined && typeof scope.model_settings !== "boolean") ||
-      ((scope.image_input === true || scope.inbox_insert === true || scope.model_settings === true) &&
+      (scope.overview_details !== undefined && typeof scope.overview_details !== "boolean") ||
+      (scope.default_flow !== undefined && typeof scope.default_flow !== "boolean") ||
+      (scope.quick_ask !== undefined && typeof scope.quick_ask !== "boolean") ||
+      (scope.session_fork !== undefined && typeof scope.session_fork !== "boolean") ||
+      ((scope.image_input === true || scope.inbox_insert === true || scope.model_settings === true ||
+        scope.default_flow === true || scope.quick_ask === true || scope.session_fork === true) &&
         scope.permission !== "send" && scope.permission !== "send_and_approve")) {
     throw new Error("Expected device pairing details");
   }
@@ -255,7 +269,12 @@ export function devicePairing(value: unknown): DevicePairing {
       ...(scope.work_details === true ? { work_details: true } : {}),
       ...(scope.inbox_insert === true ? { inbox_insert: true } : {}),
       ...(scope.overview === true ? { overview: true } : {}),
-      ...(scope.model_settings === true ? { model_settings: true } : {}) }) });
+      ...(scope.model_settings === true ? { model_settings: true } : {}),
+      ...(scope.overview_details === true ? { overview_details: true } : {}),
+      ...(scope.default_flow === true ? { default_flow: true } : {}),
+      ...(scope.quick_ask === true ? { quick_ask: true } : {}),
+      ...(scope.session_fork === true ? { session_fork: true } : {}),
+    }) });
 }
 
 export function deviceView(value: unknown): DeviceView {
@@ -289,7 +308,11 @@ export function sameDeviceScope(left: DeviceRegistration["scope"], right: Device
     !!left.execution_control === !!right.execution_control && !!left.interactions === !!right.interactions &&
     !!left.live_output === !!right.live_output && !!left.work_details === !!right.work_details &&
     !!left.inbox_insert === !!right.inbox_insert && !!left.overview === !!right.overview &&
-    !!left.model_settings === !!right.model_settings;
+    !!left.model_settings === !!right.model_settings &&
+    !!left.overview_details === !!right.overview_details &&
+    !!left.default_flow === !!right.default_flow &&
+    !!left.quick_ask === !!right.quick_ask &&
+    !!left.session_fork === !!right.session_fork;
 }
 
 function sameDevice(expected: DeviceRegistration, actual: DeviceRegistration, outcome: CommandOutcome): void {
@@ -366,7 +389,8 @@ export class DeviceClient {
       await this.#deviceRequest("session", undefined, granted.access_token, options, "not_applicable"),
       granted.device.scope.session_id,
     ), (route, options) => this.#deviceRequest(route, undefined, granted.access_token, options, "not_applicable"),
-    { nativePush: new NativePushClient((route, body, options) =>
+    (request, options) => this.#deviceRequest("fork-pair", request, granted.access_token, options, "unknown"),
+    this.origin, { nativePush: new NativePushClient((route, body, options) =>
       this.#deviceRequest(route, body, granted.access_token, options, body === undefined ? "not_applicable" : "unknown")) });
   }
 
@@ -383,7 +407,7 @@ export class DeviceClient {
     catch { throw new ClientError("protocol", "Device credential response is invalid", "unknown"); }
   }
 
-  #deviceRequest(route: "pair" | "refresh" | "me" | "session" | NotificationRoute, body: object | undefined, access: string | undefined,
+  #deviceRequest(route: "pair" | "refresh" | "me" | "session" | "fork-pair" | NotificationRoute, body: object | undefined, access: string | undefined,
     options: RequestOptions, outcome: CommandOutcome): Promise<unknown> {
     const headers = new Headers({ accept: "application/json" });
     if (access !== undefined) headers.set("authorization", `Bearer ${access}`);
@@ -453,7 +477,10 @@ export class BrowserDeviceClient {
     }, (options = {}) => this.#session(device, options), (route, options) =>
       requestJson(notificationTransport, `${this.origin}/devices/${route}`, {
         method: "GET", headers: { accept: "application/json" },
-      }, options, "not_applicable"), { webPush: new BrowserPushClient(this.origin, notificationTransport) });
+      }, options, "not_applicable"),
+    (request, options) => requestJson(notificationTransport, `${this.origin}/devices/fork-pair`, {
+      method: "POST", headers: { accept: "application/json", "content-type": "application/json" }, body: JSON.stringify(request),
+    }, options, "unknown"), this.origin, { webPush: new BrowserPushClient(this.origin, notificationTransport) });
   }
 
   async #session({ id, scope }: DeviceRegistration, options: RequestOptions): Promise<SharedSession> {
@@ -670,6 +697,8 @@ export class PushRelayClient {
 class PairedDeviceClient {
   readonly #http: HttpClient;
   readonly #session: SessionClient;
+  readonly #forkPair: (request: ForkPairRequest, options: RequestOptions) => Promise<unknown>;
+  readonly #origin: string;
   readonly #lookupNotification: (route: NotificationRoute, options: RequestOptions) => Promise<unknown>;
   readonly webPush: BrowserPushClient | undefined;
   readonly nativePush: NativePushClient | undefined;
@@ -678,10 +707,13 @@ class PairedDeviceClient {
     readonly me: (options?: RequestOptions) => Promise<DeviceRegistration>,
     readonly session: (options?: RequestOptions) => Promise<SharedSession>,
     lookupNotification: (route: NotificationRoute, options: RequestOptions) => Promise<unknown>,
+    forkPair: (request: ForkPairRequest, options: RequestOptions) => Promise<unknown>, origin: string,
     push: { webPush?: BrowserPushClient; nativePush?: NativePushClient }) {
     this.#http = http;
     this.#session = new SessionClient(http, device.scope.session_id);
     this.#lookupNotification = lookupNotification;
+    this.#forkPair = forkPair;
+    this.#origin = origin;
     this.webPush = push.webPush;
     this.nativePush = push.nativePush;
     Object.freeze(this);
@@ -693,8 +725,34 @@ class PairedDeviceClient {
     return this.#session.flows(request, options);
   }
 
+  selectDefaultFlow(instanceId: string, options: RequestOptions = {}) {
+    return this.#session.selectDefaultFlow(instanceId, options);
+  }
+
   flow(instanceId: string): FlowClient {
     return new FlowClient(this.#http, { session_id: this.device.scope.session_id, instance_id: instanceId }, "receipts");
+  }
+
+  /** Exchange this device's published Fork receipt for a single-use pairing invitation. */
+  async forkInvitation(request: ForkPairRequest, options: RequestOptions = {}): Promise<string> {
+    const source = flowSource(request.operation.source);
+    const destination = flowSource(request.destination);
+    if (source.session_id !== this.device.scope.session_id || destination.session_id === source.session_id)
+      throw new ClientError("source", "Fork invitation is outside this device’s Session", "not_sent");
+    const reply = await this.#forkPair({
+      operation: { source, operation_id: canonicalUuid(request.operation.operation_id) },
+      destination, activation: durableCursor(request.activation, destination),
+    }, options);
+    try {
+      const record = object(reply);
+      const pairing = devicePairing(record);
+      if (pairing.scope.session_id !== destination.session_id || pairing.scope.permission !== "send" ||
+          pairing.scope.session_fork || pairing.scope.quick_ask || typeof record.url !== "string" ||
+          deviceInvitationOrigin(record.url) !== this.#origin) throw new Error("Fork invitation differs from the published destination");
+      return record.url;
+    } catch {
+      throw new ClientError("source", "Fork invitation differs from the published destination", "unknown");
+    }
   }
 
   /** Resolve an opaque notification using this device's current authorization. */

@@ -48,6 +48,18 @@ impl RuntimeHost {
         id: Uuid,
         expected: TransientPosition,
     ) -> Result<QuestionKeepState> {
+        self.keep_question_authorized(target, operator, id, expected, || Ok(()))
+            .await
+    }
+
+    pub async fn keep_question_authorized(
+        &self,
+        target: &QuestionTarget,
+        operator: LocalOperator,
+        id: Uuid,
+        expected: TransientPosition,
+        authorize: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Result<QuestionKeepState> {
         let _host = self.retain_host_operation()?;
         target.validate_operation(id)?;
         let session = self
@@ -112,7 +124,7 @@ impl RuntimeHost {
                 FlowPosition::Transient {
                     transient: expected,
                 },
-                |_| Ok(()),
+                move |_| authorize(),
             )
             .await;
         match result {
@@ -171,6 +183,18 @@ impl RuntimeHost {
         id: Uuid,
         installed: CommitReceipt,
     ) -> Result<QuestionKeepState> {
+        self.install_kept_question_authorized(target, operator, id, installed, || Ok(()))
+            .await
+    }
+
+    pub async fn install_kept_question_authorized(
+        &self,
+        target: &QuestionTarget,
+        operator: LocalOperator,
+        id: Uuid,
+        installed: CommitReceipt,
+        authorize: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Result<QuestionKeepState> {
         let _host = self.retain_host_operation()?;
         target.validate_operation(id)?;
         let session = self
@@ -198,7 +222,7 @@ impl RuntimeHost {
         if matches!(state, QuestionKeepState::Installed(_)) {
             return Ok(state);
         }
-        self.acknowledge_retention((**receipt).clone(), |_| Ok(()))
+        self.acknowledge_retention((**receipt).clone(), move |_| authorize())
             .await?;
         let state = QuestionKeepState::Installed(receipt.clone());
         let mut presentation = keep.presentation.lock().unwrap();

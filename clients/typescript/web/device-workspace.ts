@@ -1,11 +1,19 @@
+import { mount, unmount } from "svelte";
+import SessionFork from "./SessionFork.svelte";
 import { BrowserDeviceClient, canonicalUuid, ClientError, methods } from "../src/index.ts";
 import type { BrowserDeviceSession, DeviceRegistration, Dtos, Fetch, FlowClient, NativeDeviceSession, PairedDeviceClient, SharedSession } from "../src/index.ts";
 import { deviceInvitationOrigin, sameDeviceScope } from "../src/devices.ts";
 import { ApprovalActivity, type ApprovalView } from "./approval-activity.ts";
 import { ApprovalReceipts } from "./approval-receipts.ts";
 import { bindBrowserNotifications } from "./browser-notifications.ts";
+import { confirmQuestionBring, includesReceipt } from "./conversation-target.ts";
+import { flowWindows } from "./flow-windows.ts";
+import { sameHistoryHead } from "./history-controller.ts";
+import { QuestionDrafts } from "./question-drafts.ts";
+import { QuestionWindow, type QuestionControls, questionImageMethod, questionKeepMethods, questionLiveMethod, questionMethods,
+  questionModelMethods, questionRefreshMethods, questionStopMethods } from "./question-window.ts";
 import { showConversation } from "./conversation.ts";
-import type { ConversationDraftView, ConversationMemory } from "./conversation.ts";
+import type { ConversationDraftView, ConversationMemory, ConversationSeed } from "./conversation.ts";
 import { ConversationReading } from "./conversation-reading.ts";
 import { ExecutionActivity } from "./execution-activity.ts";
 import { FlowOverview } from "./flow-overview.ts";
@@ -16,7 +24,7 @@ import { PreferenceReceipts } from "./preference-editor.ts";
 import { mergeFlowPages } from "./session-catalog.ts";
 import { sharedConsole } from "./shared-console.ts";
 import type { WorkbenchElements } from "./shell-elements.ts";
-import { ConversationDrafts } from "./tab-drafts.ts";
+import { bindDraft, ConversationDrafts } from "./tab-drafts.ts";
 
 const renewalKey = "atman.device.renewal";
 const accessMargin = 30_000;
@@ -80,9 +88,14 @@ type Binding = {
   client: PairedDeviceClient;
   key: string;
   revalidate: () => Promise<void>;
+  lifetime: AbortController;
+  questions?: QuestionControls;
   approvals?: true;
   execution?: true;
-  overview?: true;
+  overview?: "resources" | "full";
+  defaultFlow?: true;
+  sessionFork?: true;
+  defaultFlowPending?: true;
   modelSettings?: true;
   interactions?: true;
   live?: true;
@@ -118,7 +131,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   };
 }): () => void {
   const { shell, sidebarToggle, sidebar, sessions, search, targetTitle, tabs, content, composer, status,
-    connectionState, disconnectButton, settingsButton, refreshButton, presentFlowMap, showConversationTarget,
+    connectionState, disconnectButton, settingsButton, refreshButton, forkStatusButton, presentFlowMap, showConversationTarget,
     openApprovals, openApprovalQueue, presentApprovals, bindApprovalActions, presentActivity, bindActivityActions,
     presentInteractions, bindInteractionActions, presentUsage, presentLogs, presentOverview, bindOverviewActions } = elements;
   const life = new AbortController();
@@ -134,7 +147,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   let input: ReturnType<typeof sharedConsole> | undefined;
   let browserNotifications: ReturnType<typeof bindBrowserNotifications> | undefined;
   let nativeNotifications: NativeNotificationControls | undefined;
-  let activityTarget: { flow: FlowClient; label: string; resourcesOnly: true } | undefined;
+  let activityTarget: { flow: FlowClient; label: string; resourcesOnly?: true } | undefined;
   let approvalView: ApprovalView | undefined;
   let noticeApproval: string | undefined;
   const approvalChanges = new EventTarget();
@@ -156,7 +169,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const approvals = new ApprovalActivity((view) => {
     approvalView = view;
     presentApprovals(view);
-    input?.presentApprovals(view);
+    if (!activeQuestion) input?.presentApprovals(view);
     approvalChanges.dispatchEvent(new Event("change"));
     if (view && !view.reading && noticeApproval && activityTarget?.flow.address.instance_id === noticeApproval) {
       noticeApproval = undefined;
@@ -179,6 +192,18 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   let active: string | undefined;
   let conversation: ConversationDraftView | undefined;
   let paging = false;
+  let activeQuestion: string | undefined;
+  const questionDrafts = new QuestionDrafts(storage);
+  const questionViews = new Map<string, { question: QuestionWindow; read?: AbortController }>();
+  const windows = flowWindows(content.parentElement!, content, status, composer, (key) => {
+    activeQuestion = key;
+    input?.activate(key === undefined ? read : questionViews.get(key)?.read);
+    if (!key) input?.presentApprovals(approvalView);
+    if (key) fork.focusChanged();
+    syncActivity();
+    const pane = windows.activeContent();
+    if (pane) showConversationTarget(pane);
+  });
   let renewing: Promise<BrowserDeviceSession> | undefined;
   let foregroundCheck: Promise<void> | undefined;
   let pending: string | undefined;
@@ -187,6 +212,24 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   let notice: Notice | undefined = initialNotice ? { id: initialNotice } : undefined;
   let lookup: AbortController | undefined;
   let navigationRevision = 0;
+  type PublishedFork = Extract<Dtos["ForkProgress"], { state: "ready" }>;
+  const fork = mount(SessionFork, { target: document.body, props: {
+    storage, paired: true,
+    hasPending: (value) => { forkStatusButton.hidden = !value; },
+    install: async (ready, request, signal) => {
+      const source = binding;
+      if (!source?.sessionFork || signal.aborted || request.review.observed.flow.session_id !== source.info.session_id) return false;
+      const link = await source.client.forkInvitation({
+        operation: { source: request.review.observed.flow, operation_id: request.operation_id },
+        destination: ready.destination, activation: ready.activation,
+      }, { signal });
+      if (signal.aborted || binding !== source) return false;
+      await connect(link, false, ready);
+      return binding?.info.session_id === ready.destination.session_id && active === ready.destination.instance_id;
+    },
+    focusConversation: () => content.focus({ preventScroll: true }),
+  } });
+  forkStatusButton.addEventListener("click", () => fork.show(forkStatusButton), listener);
   let readingNativeNotice = false;
   let nativeReadRequested = false;
   let handledNativeTicket: string | undefined;
@@ -262,7 +305,14 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   }
 
   function retire(): void {
+    const previousBinding = binding;
     binding = undefined;
+    if (previousBinding) {
+      for (const { question } of questionViews.values()) question.flushDraft();
+      previousBinding.lifetime.abort();
+      windows.reset();
+      questionViews.clear();
+    }
     lookup?.abort();
     lookup = undefined;
     noticeApproval = undefined;
@@ -276,6 +326,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     approvals.disconnect();
     interactions.disconnect();
     historyUI.controller.disconnect();
+    fork.unbind(false);
     input?.activate();
     input?.destroy();
     input = undefined;
@@ -417,11 +468,11 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   }
 
   function syncActivity(): void {
-    const target = document.visibilityState === "hidden" ? undefined : activityTarget;
+    const target = document.visibilityState === "hidden" || activeQuestion ? undefined : activityTarget;
     activity.select(target);
     approvals.select(target);
     interactions.select(target, conversation?.head());
-    overview.select(binding?.overview ? activityTarget : undefined);
+    overview.select(binding?.overview && !activeQuestion ? activityTarget : undefined);
     syncWorkDetails();
   }
 
@@ -508,11 +559,12 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     }
   }
 
-  function openFlow(id: string, review = false): void {
+  function openFlow(id: string, review = false, seed?: ConversationSeed): void {
     const source = binding;
     if (!source) return;
     noticeApproval = review && source.approvals ? id : undefined;
     if (narrow.matches) drawer(false);
+    windows.main();
     if (active === id && read) {
       showConversationTarget(content);
       if (noticeApproval) approvals.refresh();
@@ -522,6 +574,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     const view = new AbortController();
     read = view;
     historyUI.controller.focusChanged();
+    fork.focusChanged();
     active = id;
     conversation = undefined;
     activityTarget = undefined;
@@ -534,13 +587,18 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       if (read === view && binding === source) feedback(message, loading, failed);
     }, view.signal, {
       pauseWhenHidden: true,
-      ...(cached ? { cached } : {}),
+      ...(seed ? { seed } : cached ? { cached } : {}),
       reading: { archive: reading, scope: source.device.id },
-      active: () => read === view && binding === source,
+      active: () => read === view && binding === source && !activeQuestion,
       ...(source.live ? { live: true } : {}),
       ...source.workDetails,
       ...(source.images ? { images: true } : {}),
       ...(source.history ? { history: historyUI.controller } : {}),
+      ...(source.sessionFork ? { fork: (intent, trigger, current, after) => fork.show(trigger, {
+        flow, intent, after, label: flowLabel(source.info, id, page?.instances.find(row => row.flow.instance_id === id)?.entry),
+        current: () => binding === source && read === view && !view.signal.aborted && !activeQuestion && current(),
+      }) } : {}),
+      ...(source.questions ? { askQuestion: (page) => openQuestion(source, flow, page, view) } : {}),
       ...(source.inbox ? { inbox: source.inbox } : {}),
       ...(console ? {
         deviceInput: true,
@@ -576,7 +634,8 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         savedFlow(storage, source.key, id);
         if (source.approvals || source.execution || source.interactions || source.overview) {
           const entry = page?.instances.find(({ flow }) => flow.instance_id === id);
-          activityTarget = { flow, label: flowLabel(source.info, id, entry?.entry), resourcesOnly: true };
+          activityTarget = { flow, label: flowLabel(source.info, id, entry?.entry),
+            ...(source.overview === "resources" ? { resourcesOnly: true } : {}) };
           syncActivity();
         }
       },
@@ -593,9 +652,97 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     showConversationTarget(content);
   }
 
+  function openQuestion(source: Binding, flow: FlowClient, displayed: Dtos["ConversationPage"], origin: AbortController): void {
+    if (binding !== source || read !== origin || origin.signal.aborted || !source.questions || !input) return;
+    const key = `${source.device.id}/${flow.address.instance_id}/${displayed.head.branch}`;
+    let held = questionViews.get(key);
+    if (!held || held.question.retired) {
+      const archive = bindDraft(source.device.id, flow.address, displayed);
+      held = { question: new QuestionWindow(flow, { source: displayed.source, head: displayed.head }, source.lifetime.signal,
+        archive ? { drafts: questionDrafts, binding: archive } : undefined, source.questions) };
+      questionViews.set(key, held);
+    }
+    const entry = held;
+    const console = input;
+    if (!windows.open(key, "Quick Ask", (pane, status) => {
+      const reader = new AbortController();
+      entry.read = reader;
+      const signal = reader.signal;
+      const current = () => binding === source && activeQuestion === key && !signal.aborted;
+      const question = entry.question;
+      question.mount(pane, status, signal, (snapshot, actions) => console.publish(reader, snapshot, actions),
+        async (answer, available) => {
+          const target = conversation;
+          const sourceRead = read;
+          if (!target || !sourceRead || active !== flow.address.instance_id) return "Open the source Flow to bring this answer.";
+          const valid = () => current() && read === sourceRead && !sourceRead.signal.aborted && available();
+          const destination = await target.check();
+          if (!valid()) return;
+          if (!destination) return "Could not read the source branch.";
+          const head = destination.head;
+          if (head.branch !== question.source.head.branch) {
+            const name = flowLabel(source.info, flow.address.instance_id);
+            if (!await confirmQuestionBring(name, head.branch, answer, AbortSignal.any([signal, sourceRead.signal])) || !valid()) return;
+            const verified = await target.check();
+            if (!valid()) return;
+            if (!sameHistoryHead(verified?.head, head)) return "Source branch changed again. Review the target again.";
+          }
+          const issue = target.appendQuote(head, answer);
+          if (issue) return issue;
+          windows.main();
+          showConversationTarget(content);
+          composer.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message']")?.focus({ preventScroll: true });
+        },
+        async (publication, carried, position) => {
+          if (!current() || publication.flow.session_id !== source.info.session_id) return false;
+          const saved = source.client.flow(publication.flow.instance_id);
+          const { result } = await saved.conversation({
+            include_source_parts: true,
+            ...(source.workDetails?.workDiffs ? { include_work_diffs: true } : {}),
+            ...(source.workDetails?.workLogs ? { include_work_logs: true } : {}),
+          }, { signal });
+          if (!current()) return false;
+          if (result.state !== "ready" || !await includesReceipt(saved, result.page.source.cursor, publication.destination, signal))
+            throw new Error("Saved Flow is missing the original question receipt.");
+          if (!current()) return false;
+          if (carried.text || carried.attachments) {
+            const target = drafts.get(source.device.id, saved.address, result.page);
+            if (target.text || target.attachments || target.pending || target.busy)
+              throw new Error("The saved Flow already has a draft. This question still holds its draft.");
+            target.text = carried.text;
+            if (carried.attachments) target.attachments = carried.attachments;
+            target.edit++;
+            const savedDraft = target.persist?.();
+            target.attachmentsMemoryOnly = Boolean(carried.attachments) && savedDraft !== "saved";
+            if (savedDraft !== "saved") target.feedback = "The draft is available until reload.";
+            target.changes.dispatchEvent(new Event("change"));
+          }
+          const { followingTail, scrollTop } = position();
+          openFlow(saved.address.instance_id, false, { page: result.page, followingTail });
+          if (!followingTail) content.scrollTop = scrollTop;
+          windows.close(key);
+          void loadDirectory();
+          return true;
+        });
+      return () => {
+        reader.abort();
+        delete entry.read;
+        question.close();
+        if (!question.remains) questionViews.delete(key);
+      };
+    })) {
+      if (!entry.question.remains) questionViews.delete(key);
+      feedback("Close a Quick Ask panel to open another.", false, true);
+      return;
+    }
+    const target = windows.activeContent();
+    if (target) showConversationTarget(target);
+  }
+
   function directory(): void {
     if (!binding || !page) return;
-    const { info } = binding;
+    const current = binding;
+    const { info } = current;
     const entries = page.instances;
     const focused = tabs.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.instance : undefined;
     const label = (row: Dtos["FlowListEntry"]) => flowLabel(info, row.flow.instance_id, row.entry);
@@ -604,11 +751,25 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       choice.disabled = row.unavailable != null;
       choice.dataset.instance = row.flow.instance_id;
       choice.setAttribute("aria-pressed", String(active === row.flow.instance_id));
+      if (row.flow.instance_id === info.default_flow) {
+        choice.title = "Session default";
+        choice.append(document.createTextNode(" · Default"));
+      }
       return choice;
     });
     tabs.replaceChildren(...choices);
     if (focused) choices.find((choice) => choice.dataset.instance === focused)?.focus({ preventScroll: true });
     if (page.next) tabs.append(action("More Flows", "flow-tab", () => void loadDirectory(true)));
+    const selected = entries.find(row => row.flow.instance_id === active);
+    if (current.defaultFlow && selected && !selected.archived && selected.unavailable == null &&
+        selected.flow.instance_id !== info.default_flow) {
+      const id = selected.flow.instance_id;
+      const set = action("Set as default", "flow-default-action", () => void setDefaultFlow(current, id));
+      set.dataset.instance = "default";
+      set.disabled = current.defaultFlowPending === true;
+      tabs.append(set);
+    }
+    if (selected && focused === "default") choices.find(choice => choice.dataset.instance === active)?.focus({ preventScroll: true });
     presentFlowMap({
       session: info.session_id,
       ...(active ? { selected: { session_id: info.session_id, instance_id: active } } : {}),
@@ -620,6 +781,30 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       ...(page.next ? { more: () => loadDirectory(true) } : {}),
       onOpen: (address) => { if (binding?.info.session_id === address.session_id) selectFlow(address.instance_id); },
     });
+  }
+
+  async function setDefaultFlow(source: Binding, id: string): Promise<void> {
+    if (binding !== source || active !== id || tabs.inert || source.defaultFlowPending) return;
+    source.defaultFlowPending = true;
+    const trigger = tabs.querySelector<HTMLButtonElement>(".flow-default-action");
+    if (trigger) trigger.disabled = true;
+    try {
+      const { result } = await source.client.selectDefaultFlow(id, { signal: source.lifetime.signal });
+      if (binding !== source) return;
+      source.info = { ...source.info, default_flow: result.default_flow ?? null };
+      if (result.default_flow === id) feedback("Session default Flow updated.");
+      else feedback("The Session default Flow changed again.", false, true);
+    } catch (error) {
+      if (binding !== source) return;
+      const latest = await source.client.session({ signal: source.lifetime.signal }).catch(() => undefined);
+      if (binding !== source) return;
+      if (latest) source.info = latest;
+      if (latest?.default_flow === id) feedback("Session default Flow updated.");
+      else feedback(errorMessage(error), false, true);
+    } finally {
+      delete source.defaultFlowPending;
+      if (binding === source) directory();
+    }
   }
 
   async function loadDirectory(older = false, opening?: AbortSignal): Promise<void> {
@@ -652,7 +837,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     }
   }
 
-  async function connect(link?: string, automatic = false): Promise<void> {
+  async function connect(link?: string, automatic = false, expectedFork?: PublishedFork): Promise<void> {
+    const previous = binding;
+    const connectionLabel = connectionState.textContent;
     if (link) setNotice(undefined);
     if (!automatic) clearRecovery();
     attempt?.abort();
@@ -690,7 +877,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       if (native) {
         if (link) await native.beforePair?.(signal);
         if (!valid()) return;
-        const paired = link ? await native.session.pair(deviceInvitationOrigin(link), link, { signal }) : await native.session.resume({ signal });
+        const paired = link ? await native.session.pair(deviceInvitationOrigin(link), link, {
+          signal, ...(expectedFork ? { expectedSession: expectedFork.destination.session_id } : {}),
+        }) : await native.session.resume({ signal });
         if (!valid()) return;
         if (!paired) { signedOut(); return; }
         client = paired;
@@ -729,9 +918,11 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         }));
       } else return;
       if (!valid()) return;
+      if (expectedFork && open.session_id !== expectedFork.destination.session_id)
+        throw new Error("The pairing belongs to another Session.");
       const device = client.device;
       retire();
-      current = { device, info: open, client, revalidate, key: `atman.device.flow.${device.id}.${open.session_id}` };
+      current = { device, info: open, client, revalidate, key: `atman.device.flow.${device.id}.${open.session_id}`, lifetime: new AbortController() };
       binding = current;
       const permission = device.scope.permission;
       const capabilities = await client.capabilities({ signal });
@@ -757,10 +948,11 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         current.execution = true;
         activity.connect(device.id, canControl);
       }
-      if (device.scope.overview && supports("flow.overview_resources")) {
-        current.overview = true;
+      if ((device.scope.overview || device.scope.overview_details) && supports("flow.overview_resources")) {
+        current.overview = device.scope.overview_details && supports("flow.overview") ? "full" : "resources";
         overview.resourcesSupported(true);
       }
+      if (device.scope.default_flow && supports("session.select_flow")) current.defaultFlow = true;
       if (device.scope.interactions && supports("flow.interactions")) {
         current.interactions = true;
         interactions.connect(device.id, signal, supports("flow.interaction_reply") && supports("flow.interaction_status"),
@@ -768,6 +960,14 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       }
       if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
         input = sharedConsole(composer, openApprovals);
+        const available = (name: string) => supports(name as keyof typeof methods);
+        if (device.scope.quick_ask && questionMethods.every(available)) {
+          current.questions = {
+            stop: questionStopMethods.every(available), refresh: questionRefreshMethods.every(available),
+            keep: questionKeepMethods.every(available), models: questionModelMethods.every(available),
+            live: available(questionLiveMethod), images: available(questionImageMethod), device: { imageInput: device.scope.image_input === true },
+          };
+        }
         if (device.scope.model_settings && (["flow.composer", "flow.composer.prepare", "flow.composer.preference.set",
           "flow.composer.preference.status"] as const).every(supports)) {
           current.modelSettings = true;
@@ -782,10 +982,35 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         current.approvals = true;
         approvals.connect(new ApprovalReceipts(device.id, open.session_id, storage));
       }
+      if (device.scope.session_fork && (["flow.fork_source_review", "session.fork_create", "session.fork_status"] as const).every(supports)) {
+        current.sessionFork = true;
+        fork.bind({
+          flow: (address) => {
+            if (address.session_id !== current?.info.session_id) throw new Error("Fork belongs to another Session.");
+            return client.flow(address.instance_id);
+          },
+          scope: device.id,
+          signal: current.lifetime.signal,
+        });
+      }
       if (device.scope.history && (["flow.history_branches", "flow.history_review", "flow.history_begin",
         "flow.history_stop", "flow.history_apply", "flow.history_abort", "flow.history_status"] as const).every(supports)) {
         current.history = true;
         historyUI.controller.connect(device.id, signal, input !== undefined && supports("flow.history_recover_input"));
+      }
+      if (expectedFork) {
+        const destination = client.flow(expectedFork.destination.instance_id);
+        const { result } = await destination.conversation({
+          include_source_parts: true,
+          ...(current.workDetails?.workDiffs ? { include_work_diffs: true } : {}),
+          ...(current.workDetails?.workLogs ? { include_work_logs: true } : {}),
+        }, { signal });
+        if (!valid() || binding !== current) return;
+        if (result.state !== "ready" ||
+            !await includesReceipt(destination, result.page.source.cursor, expectedFork.activation, signal))
+          throw new Error("The new Session is missing its published Fork receipt.");
+        if (!valid() || binding !== current) return;
+        openFlow(expectedFork.destination.instance_id, false, { page: result.page, followingTail: true });
       }
       if (native) {
         await loadDirectory(false, signal);
@@ -812,6 +1037,11 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       if (!native) await loadDirectory();
     } catch (error) {
       if (valid()) {
+        if (expectedFork && binding === previous) {
+          connectionState.textContent = connectionLabel;
+          feedback();
+          throw error;
+        }
         if (link && rejected(error)) invitation = undefined;
         const reason = rejected(error) ? (link ? "The invitation is expired or already used." :
           native ? "Device access expired or was revoked. Open a new invitation." : undefined) : errorMessage(error);
@@ -919,6 +1149,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   if (native) window.addEventListener("online", wakeRecovery, listener);
   document.addEventListener("visibilitychange", () => {
     overview.documentVisibilityChanged();
+    if (document.visibilityState === "hidden") {
+      for (const { question } of questionViews.values()) question.flushDraft();
+    }
     if (document.visibilityState !== "hidden") {
       wakeRecovery();
       const check = verifyOnReturn();
@@ -934,5 +1167,5 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   drawer(!narrow.matches);
   if (invitation) signedOut();
   else void connect();
-  return () => { life.abort(); clearRecovery(); attempt?.abort(); retire(); historyUI.destroy(); };
+  return () => { life.abort(); clearRecovery(); attempt?.abort(); retire(); windows.destroy(); void unmount(fork); historyUI.destroy(); };
 }

@@ -18,6 +18,10 @@
       ...(scope.work_details ? ["Tool details"] : []),
       ...(scope.overview ? ["Overview"] : []),
       ...(scope.model_settings ? ["Model settings"] : []),
+      ...(scope.overview_details ? ["Goal, plan, todos and workspace"] : []),
+      ...(scope.default_flow ? ["Default Flow"] : []),
+      ...(scope.quick_ask ? ["Quick Ask"] : []),
+      ...(scope.session_fork ? ["Session Fork"] : []),
       ...(scope.history ? ["History changes"] : []),
     ].join(" · ");
   }
@@ -46,6 +50,10 @@
   let workDetails = $state(false);
   let overview = $state(false);
   let modelSettings = $state(false);
+  let overviewDetails = $state(false);
+  let defaultFlow = $state(false);
+  let quickAsk = $state(false);
+  let sessionFork = $state(false);
   const canSend = $derived(permission === "send" || permission === "send_and_approve");
   let busy = $state(false);
   let unavailable = $state(false);
@@ -75,6 +83,10 @@
     workDetails = false;
     overview = false;
     modelSettings = false;
+    overviewDetails = false;
+    defaultFlow = false;
+    quickAsk = false;
+    sessionFork = false;
     dialog.showModal();
     void refresh();
   }
@@ -138,6 +150,10 @@
     workDetails = false;
     overview = false;
     modelSettings = false;
+    overviewDetails = false;
+    defaultFlow = false;
+    quickAsk = false;
+    sessionFork = false;
     feedback = "";
     await tick();
     if (current(owner)) deviceNameInput?.focus();
@@ -260,6 +276,10 @@
         ...(workDetails ? { work_details: true } : {}),
         ...(overview ? { overview: true } : {}),
         ...(canSend && modelSettings ? { model_settings: true } : {}),
+        ...(overviewDetails ? { overview_details: true } : {}),
+        ...(canSend && defaultFlow ? { default_flow: true } : {}),
+        ...(canSend && quickAsk ? { quick_ask: true } : {}),
+        ...(canSend && sessionFork ? { session_fork: true } : {}),
       }, label, owner.controller.signal);
       if (current(owner)) {
         const remaining = Date.parse(result.expires_at) - Date.now();
@@ -395,6 +415,18 @@
               <input type="checkbox" bind:checked={modelSettings} disabled={busy} />
               Change this Session’s model and reasoning
             </label>
+            <label class="history-scope">
+              <input type="checkbox" bind:checked={defaultFlow} disabled={busy} />
+              Set this Session’s default Flow
+            </label>
+            <label class="history-scope">
+              <input type="checkbox" bind:checked={quickAsk} disabled={busy} />
+              Start Quick Ask and keep answers as Flows in this Session
+            </label>
+            <label class="history-scope">
+              <input type="checkbox" bind:checked={sessionFork} disabled={busy} />
+              Fork this Session and pair the resulting Session on this device
+            </label>
           {/if}
           <label class="history-scope">
             <input type="checkbox" bind:checked={executionControl} disabled={busy} />
@@ -415,6 +447,10 @@
           <label class="history-scope">
             <input type="checkbox" bind:checked={overview} disabled={busy} />
             See model, context usage, and MCP status
+          </label>
+          <label class="history-scope">
+            <input type="checkbox" bind:checked={overviewDetails} disabled={busy} />
+            Read Goal, Plan, Todos and workspace details
           </label>
           <label class="history-scope">
             <input type="checkbox" bind:checked={history} disabled={busy} />

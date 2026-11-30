@@ -33,6 +33,18 @@ impl RuntimeHost {
         request_id: Uuid,
         observed: TransientPosition,
     ) -> Result<()> {
+        self.discard_question_authorized(target, operator, request_id, observed, || Ok(()))
+            .await
+    }
+
+    pub async fn discard_question_authorized(
+        &self,
+        target: &QuestionTarget,
+        operator: LocalOperator,
+        request_id: Uuid,
+        observed: TransientPosition,
+        authorize: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Result<()> {
         let _host = self.retain_host_operation()?;
         target.validate_operation(request_id)?;
         let session = self
@@ -79,7 +91,8 @@ impl RuntimeHost {
         );
         let mut discarded = discard.discarded.lock().await;
         if !*discarded {
-            self.discard_transient(flow, observed, |_| Ok(())).await?;
+            self.discard_transient(flow, observed, move |_| authorize())
+                .await?;
             *discarded = true;
         }
         Ok(())

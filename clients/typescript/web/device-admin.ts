@@ -38,7 +38,8 @@ export function deviceAdmin(token: string, origin = location.origin) {
       const pending = value.id === undefined ? undefined : devicePairing(value);
       if (pending ? !sameDeviceScope(pending.scope, scope) || pending.label !== label
         : scope.image_input || scope.execution_control || scope.interactions || scope.live_output ||
-          scope.work_details || scope.inbox_insert || scope.overview || scope.model_settings) {
+          scope.work_details || scope.inbox_insert || scope.overview || scope.model_settings ||
+          scope.overview_details || scope.default_flow || scope.quick_ask || scope.session_fork) {
         throw new Error("Invitation differs from the requested device access.");
       }
       return { url: value.url, expires_at: value.expires_at, ...(pending ? { pending } : {}) };

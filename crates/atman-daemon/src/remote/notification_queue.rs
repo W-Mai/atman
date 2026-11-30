@@ -397,6 +397,10 @@ mod tests {
                 inbox_insert: false,
                 overview: false,
                 model_settings: false,
+                overview_details: false,
+                default_flow: false,
+                quick_ask: false,
+                session_fork: false,
             },
             enrollment: Enrollment {
                 id: Uuid::new_v4(),

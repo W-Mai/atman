@@ -1,17 +1,21 @@
 //! Fork source review uses the attached native Flow and its committed history.
 
-use std::io;
+use std::{io, sync::Arc};
 
 use atman_proto::{
     JsonRpcError,
-    flows::FlowCursor,
-    history::{ConversationCutoff, ForkSourceReviewRequest, ForkSourceReviewResponse},
+    flows::{FlowAddress, FlowCursor},
+    history::{
+        ConversationCutoff, CreateForkRequest, ForkSourceReviewRequest, ForkSourceReviewResponse,
+        ForkStatusRequest,
+    },
+    methods::Method,
 };
 use atman_runtime::{
     flow_runtime::source_capture::{
         FORK_STAGING_CAPACITY_BYTES, ForkBoundaryRequest, ForkReadBudget, SourceCaptureControl,
     },
-    flow_store::source_capture::ForkCutoff,
+    flow_store::{FlowRef, source_capture::ForkCutoff},
     storage::ProjectContext,
 };
 use serde_json::Value;
@@ -20,7 +24,8 @@ use super::{core_address, events, history_wire, wire};
 
 mod create;
 pub(crate) use create::completed_retry;
-pub(super) use create::{create, status, validate_create, validate_status};
+pub(super) use create::{create, status};
+pub(super) use create::{validate_create, validate_status};
 
 pub(super) fn validate(request: &ForkSourceReviewRequest) -> Result<(), JsonRpcError> {
     let observed = &request.observed;
@@ -73,6 +78,14 @@ pub(super) async fn review(
     state: &crate::DaemonState,
     request: ForkSourceReviewRequest,
 ) -> anyhow::Result<Value> {
+    review_for(state, request, Actor::local(state.operator_id())).await
+}
+
+async fn review_for(
+    state: &crate::DaemonState,
+    request: ForkSourceReviewRequest,
+    actor: Actor,
+) -> anyhow::Result<Value> {
     anyhow::ensure!(!state.is_stopping(), "daemon is stopping");
     let service = state
         .session_service
@@ -98,7 +111,7 @@ pub(super) async fn review(
                 if address != &flow {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                Ok(())
+                actor.check(address)
             },
         )
         .await?;
@@ -132,4 +145,98 @@ pub(super) async fn review(
         asset_copy_bytes: review.asset_bytes,
     };
     Ok(serde_json::to_value(response)?)
+}
+
+type Authorization = Arc<dyn Fn(&FlowRef) -> io::Result<()> + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct Actor {
+    id: uuid::Uuid,
+    authorize: Option<Authorization>,
+}
+
+impl Actor {
+    pub(crate) fn device(
+        id: uuid::Uuid,
+        authorize: impl Fn(&FlowRef) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            id,
+            authorize: Some(Arc::new(authorize)),
+        }
+    }
+
+    fn local(id: uuid::Uuid) -> Self {
+        Self {
+            id,
+            authorize: None,
+        }
+    }
+
+    fn check(&self, source: &FlowRef) -> io::Result<()> {
+        self.authorize
+            .as_ref()
+            .map_or(Ok(()), |authorize| authorize(source))
+    }
+}
+
+pub(crate) enum DeviceFork {
+    Review(ForkSourceReviewRequest),
+    Create(CreateForkRequest),
+    Status(ForkStatusRequest),
+}
+
+impl DeviceFork {
+    pub(crate) fn parse(method: Method, params: Value) -> Result<Self, JsonRpcError> {
+        let invalid = |error: serde_json::Error| JsonRpcError::invalid_params(error.to_string());
+        match method {
+            Method::FlowForkSourceReview => {
+                let request = serde_json::from_value(params).map_err(invalid)?;
+                validate(&request)?;
+                Ok(Self::Review(request))
+            }
+            Method::SessionForkCreate => {
+                let request = serde_json::from_value(params).map_err(invalid)?;
+                validate_create(&request)?;
+                Ok(Self::Create(request))
+            }
+            Method::SessionForkStatus => {
+                let request = serde_json::from_value(params).map_err(invalid)?;
+                validate_status(&request)?;
+                Ok(Self::Status(request))
+            }
+            _ => Err(JsonRpcError::method_not_found(method.name())),
+        }
+    }
+
+    pub(crate) fn source(&self) -> &FlowAddress {
+        match self {
+            Self::Review(request) => &request.observed.flow,
+            Self::Create(request) => &request.review.observed.flow,
+            Self::Status(request) => &request.source,
+        }
+    }
+
+    pub(crate) async fn dispatch(
+        self,
+        state: &Arc<crate::DaemonState>,
+        actor: Actor,
+        forwarded: bool,
+    ) -> anyhow::Result<Value> {
+        if let Self::Status(request) = self {
+            return create::status_for(state, request, actor.id).await;
+        }
+        anyhow::ensure!(!state.is_stopping(), "daemon is stopping");
+        let source = self.source().session_id.0;
+        let service = super::service(state);
+        let _host = service.host.retain_host_operation()?;
+        if !forwarded && !service.host.sessions().contains(&source) {
+            service.host.open_session(state.data_dir(), source).await?;
+        }
+        match self {
+            Self::Review(request) => review_for(state, request, actor).await,
+            Self::Create(request) => create::create_for(state, service, request, actor).await,
+            Self::Status(_) => unreachable!("Fork status is handled before attaching its source"),
+        }
+    }
 }

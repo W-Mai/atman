@@ -73,6 +73,14 @@ pub(super) struct Scope {
     pub overview: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_settings: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overview_details: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_flow: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quick_ask: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_fork: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -85,6 +93,12 @@ pub(super) enum RequiredScope {
     Interactions,
     Overview,
     ModelSettings,
+    OverviewDetails,
+    DefaultFlow,
+    QuickAsk,
+    QuickAskImages,
+    QuickAskLive,
+    SessionFork,
 }
 
 impl From<Permission> for RequiredScope {
@@ -106,7 +120,19 @@ impl Scope {
             }
             RequiredScope::ExecutionControl => self.execution_control,
             RequiredScope::Interactions => self.interactions,
-            RequiredScope::Overview => self.overview,
+            RequiredScope::Overview => self.overview || self.overview_details,
+            RequiredScope::OverviewDetails => self.overview_details,
+            RequiredScope::DefaultFlow => {
+                self.default_flow && self.permission.allows(Permission::Send)
+            }
+            RequiredScope::QuickAsk => self.quick_ask && self.permission.allows(Permission::Send),
+            RequiredScope::QuickAskImages => {
+                self.allows(RequiredScope::QuickAsk) && self.image_input
+            }
+            RequiredScope::QuickAskLive => self.allows(RequiredScope::QuickAsk) && self.live_output,
+            RequiredScope::SessionFork => {
+                self.session_fork && self.permission.allows(Permission::Send)
+            }
             RequiredScope::ModelSettings => {
                 self.model_settings && self.permission.allows(Permission::Send)
             }
@@ -122,6 +148,8 @@ struct Device {
     expires_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     invitation_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fork_from: Option<Uuid>,
     credentials: Option<Credentials>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notification_subscription: Option<Binding>,
@@ -152,6 +180,7 @@ struct Invitation {
     scope: Scope,
     digest: Digest,
     expires_at: DateTime<Utc>,
+    fork_from: Option<Uuid>,
 }
 
 #[derive(Default)]
@@ -410,10 +439,69 @@ impl Registry {
             || (scope.image_input && !scope.allows(RequiredScope::ImageInput))
             || (scope.inbox_insert && !scope.allows(RequiredScope::InboxInsert))
             || (scope.model_settings && !scope.allows(RequiredScope::ModelSettings))
+            || (scope.default_flow && !scope.allows(RequiredScope::DefaultFlow))
+            || (scope.quick_ask && !scope.allows(RequiredScope::QuickAsk))
+            || (scope.session_fork && !scope.allows(RequiredScope::SessionFork))
         {
             return Err(DeviceError::Invalid);
         }
+        Self::insert_invitation(&mut self.state.lock().unwrap(), label, scope, now, None)
+    }
+
+    /// An explicit pairing for a published Fork. The caller has already matched the device's durable Fork receipt.
+    pub(super) fn invite_fork(
+        &self,
+        authority: DeviceAuthority,
+        published: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<IssuedInvite, DeviceError> {
+        if published.is_nil() || published == authority.session_id {
+            return Err(DeviceError::Invalid);
+        }
         let mut state = self.state.lock().unwrap();
+        let parent = state
+            .devices
+            .get(&authority.device_id)
+            .filter(|device| authority.permits(device, RequiredScope::SessionFork, now))
+            .ok_or(DeviceError::Unauthorized)?;
+        if state.devices.values().any(|device| {
+            device.fork_from == Some(authority.device_id)
+                && device.scope.session_id == published
+                && device.credentials.is_none()
+        }) {
+            return Err(DeviceError::Missing);
+        }
+        let label = parent.label.clone();
+        let scope = Scope {
+            session_id: published,
+            permission: Permission::Send,
+            image_input: parent.scope.image_input,
+            live_output: parent.scope.live_output,
+            work_details: parent.scope.work_details,
+            overview: parent.scope.overview,
+            overview_details: parent.scope.overview_details,
+            history: false,
+            execution_control: false,
+            interactions: false,
+            inbox_insert: false,
+            model_settings: false,
+            default_flow: false,
+            quick_ask: false,
+            session_fork: false,
+        };
+        state.invitations.retain(|_, item| {
+            item.fork_from != Some(authority.device_id) || item.scope.session_id != published
+        });
+        Self::insert_invitation(&mut state, &label, scope, now, Some(authority.device_id))
+    }
+
+    fn insert_invitation(
+        state: &mut DeviceState,
+        label: &str,
+        scope: Scope,
+        now: DateTime<Utc>,
+        fork_from: Option<Uuid>,
+    ) -> Result<IssuedInvite, DeviceError> {
         state.invitations.retain(|_, item| item.expires_at > now);
         if state.invitations.len() >= MAX_INVITES {
             return Err(DeviceError::Capacity);
@@ -426,6 +514,7 @@ impl Registry {
             scope,
             digest: digest(&secret),
             expires_at,
+            fork_from,
         };
         let view = invitation.view(id);
         state.invitations.insert(id, invitation);
@@ -488,7 +577,34 @@ impl Registry {
             .get(&invite_id)
             .filter(|invite| invite.expires_at > now && matches_digest(&invite.digest, &input))
             .ok_or(DeviceError::Unauthorized)?;
+        let expires_at = if let Some(parent) = invite.fork_from {
+            state
+                .devices
+                .get(&parent)
+                .filter(|device| {
+                    device.credentials.is_some()
+                        && device.expires_at > now
+                        && device.scope.allows(RequiredScope::SessionFork)
+                })
+                .ok_or(DeviceError::Unauthorized)?
+                .expires_at
+        } else {
+            now + DEVICE_LIFETIME
+        };
         let mut devices = state.devices.clone();
+        let previous = invite.fork_from.and_then(|parent| {
+            devices.values().find(|device| {
+                device.fork_from == Some(parent)
+                    && device.scope.session_id == invite.scope.session_id
+            })
+        });
+        if previous.is_some_and(|device| device.credentials.is_none()) {
+            return Err(DeviceError::Unauthorized);
+        }
+        let previous = previous.map(|device| device.id);
+        if let Some(id) = previous {
+            devices.remove(&id);
+        }
         let disposable = if devices.len() >= MAX_DEVICES {
             let disposable = devices
                 .iter()
@@ -500,16 +616,17 @@ impl Registry {
         } else {
             None
         };
-        let id = Uuid::new_v4();
+        let id = previous.unwrap_or_else(Uuid::new_v4);
         let access = secret()?;
         let refresh = secret()?;
-        let access_expires_at = now + ACCESS_LIFETIME;
+        let access_expires_at = (now + ACCESS_LIFETIME).min(expires_at);
         let device = Device {
             id,
             label: invite.label.clone(),
             scope: invite.scope,
-            expires_at: now + DEVICE_LIFETIME,
+            expires_at,
             invitation_id: Some(invite_id),
+            fork_from: invite.fork_from,
             credentials: Some(Credentials {
                 access: digest(&access),
                 refresh: digest(&refresh),
@@ -522,9 +639,9 @@ impl Registry {
         devices.insert(id, device);
         self.save(&mut state, devices)?;
         state.invitations.remove(&invite_id);
-        if let Some(disposable) = disposable {
-            state.retire_observations(disposable);
-            state.retire_notification_delivery(disposable);
+        for retired in previous.into_iter().chain(disposable) {
+            state.retire_observations(retired);
+            state.retire_notification_delivery(retired);
         }
         Ok(issued)
     }
@@ -991,6 +1108,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fork_pairing_is_scoped_recoverable_and_revocable() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = Registry::open(root.path()).unwrap();
+        let now = Utc::now();
+        let scope: Scope = serde_json::from_value(serde_json::json!({
+            "session_id": Uuid::new_v4(), "permission": "send_and_approve",
+            "session_fork": true, "quick_ask": true, "overview_details": true,
+        }))
+        .unwrap();
+        let invite = registry.invite("Paired device".into(), scope, now).unwrap();
+        let source = registry.pair(&invite.code, now).unwrap();
+        let grant = registry.authorize(&source.access_token, now).unwrap();
+        let authority = grant.authority();
+        let dst = Uuid::new_v4();
+        let old = registry.invite_fork(authority, dst, now).unwrap();
+        let invite = registry.invite_fork(authority, dst, now).unwrap();
+        assert!(registry.pair(&old.code, now).is_err());
+        let paired = registry.pair(&invite.code, now).unwrap();
+        assert_eq!(paired.device.scope.session_id, dst);
+        assert!(paired.device.scope.allows(RequiredScope::OverviewDetails));
+        assert!(!paired.device.scope.allows(RequiredScope::SessionFork));
+        assert!(!paired.device.scope.allows(Permission::Approve.into()));
+        assert_eq!(paired.device.expires_at, grant.device.expires_at);
+        let retry = registry.invite_fork(authority, dst, now).unwrap();
+        let recovered = registry.pair(&retry.code, now).unwrap();
+        assert_eq!(recovered.device.id, paired.device.id);
+        assert!(registry.authorize(&paired.access_token, now).is_err());
+        let pending = registry.invite_fork(authority, dst, now).unwrap();
+        registry.revoke(recovered.device.id, now).unwrap();
+        assert!(registry.pair(&pending.code, now).is_err());
+        assert!(registry.invite_fork(authority, dst, now).is_err());
+    }
+
+    #[test]
     fn revoking_a_pending_invitation_preserves_claimed_devices() {
         let root = tempfile::tempdir().unwrap();
         let registry = Registry::open(root.path()).unwrap();
@@ -1007,6 +1158,10 @@ mod tests {
             inbox_insert: false,
             overview: false,
             model_settings: false,
+            overview_details: false,
+            default_flow: false,
+            quick_ask: false,
+            session_fork: false,
         };
         let cancel = registry.invite("Cancel".into(), scope, now).unwrap();
         let claim = registry.invite("Claim".into(), scope, now).unwrap();
@@ -1051,6 +1206,10 @@ mod tests {
             inbox_insert: false,
             overview: false,
             model_settings: false,
+            overview_details: false,
+            default_flow: false,
+            quick_ask: false,
+            session_fork: false,
         };
         let other = registry.invite("Phone".into(), scope, now).unwrap();
         let invite = registry.invite("Phone".into(), scope, now).unwrap();
@@ -1089,6 +1248,10 @@ mod tests {
             inbox_insert: false,
             overview: false,
             model_settings: false,
+            overview_details: false,
+            default_flow: false,
+            quick_ask: false,
+            session_fork: false,
         };
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
@@ -1157,6 +1320,10 @@ mod tests {
             inbox_insert: false,
             overview: false,
             model_settings: false,
+            overview_details: false,
+            default_flow: false,
+            quick_ask: false,
+            session_fork: false,
         };
         let ticket = registry.invite("Browser".into(), scope, now).unwrap();
         let first = registry.pair(&ticket.code, now).unwrap();
@@ -1212,6 +1379,10 @@ mod tests {
             inbox_insert: false,
             overview: false,
             model_settings: false,
+            overview_details: false,
+            default_flow: false,
+            quick_ask: false,
+            session_fork: false,
         };
         let invite = registry.invite("Send device".into(), scope, now).unwrap();
         let issued = registry.pair(&invite.code, now).unwrap();
@@ -1278,6 +1449,10 @@ mod tests {
             inbox_insert: false,
             overview: false,
             model_settings: false,
+            overview_details: false,
+            default_flow: false,
+            quick_ask: false,
+            session_fork: false,
         };
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();
         fs::create_dir(&registry.file).unwrap();

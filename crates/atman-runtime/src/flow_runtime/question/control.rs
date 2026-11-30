@@ -59,6 +59,26 @@ impl RuntimeHost {
         expected_revision: u64,
         expected_lease: TurnLease<AtmanUuid>,
     ) -> Result<FlowPosition> {
+        self.stop_question_turn_authorized(
+            target,
+            operator,
+            request_id,
+            expected_revision,
+            expected_lease,
+            || Ok(()),
+        )
+        .await
+    }
+
+    pub async fn stop_question_turn_authorized(
+        &self,
+        target: &QuestionTarget,
+        operator: LocalOperator,
+        request_id: Uuid,
+        expected_revision: u64,
+        expected_lease: TurnLease<AtmanUuid>,
+        authorize: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Result<FlowPosition> {
         let _host = self.retain_host_operation()?;
         target.validate_operation(request_id)?;
         let (session, worker) = match self.question_owner(target, operator.id()).await? {
@@ -86,6 +106,7 @@ impl RuntimeHost {
             if !matches!(store.state().state(), InstanceState::Open(InstanceActivity::Active(active)) if active.phase != TurnPhase::Cancelling && active.lease == expected_lease) {
                 return Err(invalid("Quick Ask turn is no longer stoppable"));
             }
+            authorize()?;
             Ok(store.control(request)?.receipt)
         }).await?)
     }

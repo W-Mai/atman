@@ -167,6 +167,7 @@ impl RemoteAccess {
             notification_delivery::deliver(self.state.clone(), observer_shutdown.clone());
         let app = Router::new()
             .route("/devices/pair", post(pair))
+            .route("/devices/fork-pair", post(fork_pair))
             .route("/devices/refresh", post(refresh))
             .route("/devices/me", get(me))
             .route("/devices/session", get(session))
@@ -341,6 +342,73 @@ async fn invite(
         let invite = state
             .devices
             .invite(request.label, request.scope, Utc::now())?;
+        Ok(Json(InviteResponse {
+            url: format!("{}/#pair={}", state.origin, invite.code),
+            view: invite.view,
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForkPairRequest {
+    operation: atman_proto::history::ForkStatusRequest,
+    destination: atman_proto::flows::FlowAddress,
+    activation: atman_proto::flows::FlowCursor,
+}
+
+async fn fork_pair(
+    State(state): State<Arc<RemoteState>>,
+    headers: HeaderMap,
+    Json(request): Json<ForkPairRequest>,
+) -> Result<Json<InviteResponse>, DeviceError> {
+    use atman_proto::history::{ForkOperationResponse, ForkProgress};
+    let grant = authorized(state.clone(), &headers, &HttpMethod::POST, true).await?;
+    let authority = grant.authority();
+    if !grant
+        .device
+        .scope
+        .allows(devices::RequiredScope::SessionFork)
+        || request.operation.source.session_id.0 != authority.session_id
+    {
+        return Err(DeviceError::Unauthorized);
+    }
+    let _permit = state
+        .requests
+        .try_acquire()
+        .map_err(|_| DeviceError::Capacity)?;
+    let command = JsonRpcRequest::new(
+        "fork-pair",
+        Method::SessionForkStatus.name(),
+        serde_json::to_value(&request.operation).map_err(|_| DeviceError::Invalid)?,
+    );
+    let response = device_rpc::dispatch(state.daemon.clone(), authority, command).await;
+    let publication: ForkOperationResponse = response
+        .result
+        .and_then(|value| serde_json::from_value(value).ok())
+        .ok_or(DeviceError::Missing)?;
+    if publication.operation_id != request.operation.operation_id
+        || publication.source != request.operation.source
+    {
+        return Err(DeviceError::Missing);
+    }
+    let ForkProgress::Ready {
+        destination,
+        activation,
+        ..
+    } = publication.progress
+    else {
+        return Err(DeviceError::Missing);
+    };
+    if destination != request.destination || activation != request.activation {
+        return Err(DeviceError::Missing);
+    }
+    drop(_permit);
+    run(state, move |state| {
+        let invite = state
+            .devices
+            .invite_fork(authority, destination.session_id.0, Utc::now())?;
         Ok(Json(InviteResponse {
             url: format!("{}/#pair={}", state.origin, invite.code),
             view: invite.view,
@@ -677,6 +745,17 @@ async fn rpc(
                 biased;
                 _ = grant.retired() => Err(DeviceError::Unauthorized),
                 response = flow_events::receipt_rpc(&state.daemon, request, false) => Ok(Json(response)),
+            };
+        }
+        Method::QuestionTranscript | Method::QuestionObserve | Method::QuestionImage => {
+            let _permit = state
+                .requests
+                .try_acquire()
+                .map_err(|_| DeviceError::Capacity)?;
+            return tokio::select! {
+                biased;
+                _ = grant.retired() => Err(DeviceError::Unauthorized),
+                response = device_rpc::dispatch(state.daemon.clone(), grant.authority(), request) => Ok(Json(response)),
             };
         }
         scoped if device_rpc::required_scope(scoped).is_some() => {

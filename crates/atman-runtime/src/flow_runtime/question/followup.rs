@@ -39,6 +39,17 @@ impl RuntimeHost {
         operator: LocalOperator,
         followup: QuestionFollowupRequest,
     ) -> Result<Acceptance> {
+        self.submit_question_followup_authorized(target, operator, followup, || Ok(()))
+            .await
+    }
+
+    pub async fn submit_question_followup_authorized(
+        &self,
+        target: &QuestionTarget,
+        operator: LocalOperator,
+        followup: QuestionFollowupRequest,
+        authorize: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Result<Acceptance> {
         let _host = self.retain_host_operation()?;
         target.validate_operation(followup.request_id)?;
         let (session, worker) = match self.question_owner(target, operator.id()).await? {
@@ -78,7 +89,7 @@ impl RuntimeHost {
             Ok(worker
                 .request(move |store| {
                     store.validate_transient_position(&observed)?;
-                    store.accept_authored_input(operator, request, authored, |_| Ok(()))
+                    store.accept_authored_input(operator, request, authored, |_| authorize())
                 })
                 .await?)
         }

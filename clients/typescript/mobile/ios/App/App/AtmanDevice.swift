@@ -439,13 +439,14 @@ final class AtmanDevice: CAPPlugin, CAPBridgedPlugin {
         let pairing = !relay && path == "/devices/pair"
         let subscription = path == "/devices/notifications/subscription" || path == "/devices/notifications/native/apns"
         let reads = ["/events", "/devices/me", "/devices/session"]
+        let forkPairing = !relay && path == "/devices/fork-pair"
         let posts = ["/rpc", "/devices/pair", "/devices/refresh"]
         let noticePrefix = "/devices/notifications/"
         let noticeId = String(path.dropFirst(noticePrefix.count))
         let notice = path.hasPrefix(noticePrefix) && UUID(uuidString: noticeId)?.uuidString.lowercased() == noticeId
         let valid = switch method {
         case "GET": relay || subscription || reads.contains(path) || notice
-        case "POST": relay || subscription || posts.contains(path)
+        case "POST": relay || subscription || forkPairing || posts.contains(path)
         default: false
         }
         guard valid, (!relay && path == "/events") || target.percentEncodedQuery == nil else {
@@ -459,7 +460,7 @@ final class AtmanDevice: CAPPlugin, CAPBridgedPlugin {
                 expectedAuthorization = try relayAuthorization(record, origin: origin, path: path)
             } else if try storedOrigin(record) != origin {
                 throw DeviceBridgeError.invalidRequest
-            } else if subscription {
+            } else if subscription || forkPairing {
                 guard let credentials = record["credentials"] as? [String: Any],
                       let token = credentials["access_token"] as? String else { throw DeviceBridgeError.invalidRequest }
                 expectedAuthorization = "Bearer " + token

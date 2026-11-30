@@ -27,7 +27,7 @@ type Execution = Dtos["QuestionExecutionObservation"];
 type Accepted = { owner: string; receipt: Dtos["QuestionStartReceipt"] };
 type Render = (snapshot: ConsoleSnapshot, actions: ConversationConsole) => void;
 type Archive = { drafts: QuestionDrafts; binding: DraftBinding };
-type Controls = Readonly<{ stop: boolean; refresh: boolean; keep: boolean; models: boolean; live: boolean; images: boolean }>;
+export type QuestionControls = Readonly<{ stop: boolean; refresh: boolean; keep: boolean; models: boolean; live: boolean; images: boolean; device?: { imageInput: boolean } }>;
 type ImagePart = Omit<Dtos["QuestionImageLocator"], "question">;
 type KeepReceipt = Dtos["QuestionKeepReceipt"];
 type ReadingPosition = Readonly<{ scrollTop: number; followingTail: boolean }>;
@@ -70,7 +70,7 @@ export class QuestionWindow {
   #selection: QuestionModelSelection;
 
   constructor(readonly flow: FlowClient, source: QuestionSource, readonly connection: AbortSignal,
-    readonly archive: Archive | undefined, readonly controls: Controls) {
+    readonly archive: Archive | undefined, readonly controls: QuestionControls) {
     const restored = archive?.drafts.get(archive.binding);
     this.source = restored?.anchor ?? source;
     this.#ids = restored?.ids ?? { question_id: crypto.randomUUID(), request_id: crypto.randomUUID() };
@@ -116,7 +116,7 @@ export class QuestionWindow {
   }
 
   close(): void {
-    if (this.remains || this.connection.aborted) this.flushDraft();
+    if (this.remains || this.connection.aborted || this.controls.device) this.flushDraft();
     else {
       if (this.#saveTimer !== undefined) clearTimeout(this.#saveTimer);
       this.#saveTimer = undefined;
@@ -623,9 +623,10 @@ export class QuestionWindow {
       checkDelivery: () => { void this.#check(); },
       jumpLatest: () => { followTail = true; pane.scrollTop = pane.scrollHeight; update(); },
       addImages: (images) => {
+        if (this.controls.device?.imageInput === false) return "Image attachments are outside this device’s access.";
         if (this.#pending || this.#busy || this.#keep) return;
         const attachments = { ...this.#attachments, images: [...(this.#attachments?.images ?? []), ...images] };
-        if (!fitsImageSubmission(this.#text, attachments)) return imageSizeMessage;
+        if (!fitsImageSubmission(this.#text, attachments, this.controls.device !== undefined)) return imageSizeMessage;
         this.#attachments = attachments;
         this.#edit++;
         this.#change(true);
@@ -645,7 +646,7 @@ export class QuestionWindow {
           return "The quote changed. Reopen it to edit.";
         const images = this.#attachments.images;
         const attachments = { ...(images?.length ? { images } : {}), ...(text.trim() ? { quote: text } : {}) };
-        if (!fitsImageSubmission(this.#text, attachments)) return imageSizeMessage;
+        if (!fitsImageSubmission(this.#text, attachments, this.controls.device !== undefined)) return imageSizeMessage;
         this.#attachments = attachments.quote !== undefined || images?.length ? attachments : undefined;
         this.#edit++;
         this.#change(true);
@@ -730,6 +731,7 @@ export class QuestionWindow {
       discard.disabled = (!this.#tail && !this.#disposal) || this.#busy;
       discard.textContent = this.#disposal ? "Retry discard" : "Discard";
       render({ text: this.#text, feedback: this.#notice || (this.#saved && this.#saved !== "saved" ? "Some draft content is available only in this tab." : ""),
+        ...(this.controls.device ? { deviceInput: true, ...(this.controls.device.imageInput ? { deviceImageInput: true } : {}) } : {}),
         editable: !this.#retired && !this.#disposal && !this.#keep,
         canSend: !selectingModel && this.#canSend(), canCheck: !!this.#pending && !this.#busy && !this.#disposal,
         canRetry: !selectingModel && this.#retry && !this.#busy && !this.#disposal,

@@ -163,7 +163,8 @@
     {#if snapshot.workspace}
       <p class="workspace-path">{@render text(snapshot.workspace.path)}</p>
       <p class="muted">{snapshot.workspace.kind === "allocate" ? "Recorded · allocation" : "Recorded · shared"}</p>
-    {:else if snapshot.project_root}
+    {/if}
+    {#if snapshot.project_root}
       <p class="workspace-path">{@render text(snapshot.project_root)}</p>
       <p class="muted">Project root</p>
     {/if}

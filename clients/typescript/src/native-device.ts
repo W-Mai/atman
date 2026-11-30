@@ -80,11 +80,15 @@ export class NativeDeviceSession {
     }, this.options.relayFetch);
   }
 
-  pair(origin: string, invitation: string, options: RequestOptions = {}): Promise<PairedDeviceClient> {
+  pair(origin: string, invitation: string, options: RequestOptions & { readonly expectedSession?: string } = {}): Promise<PairedDeviceClient> {
     return this.#serialized(async () => {
       validSignal(options.signal);
       const auth = new DeviceClient({ ...this.options, origin });
       const credentials = await auth.pair(invitation, options);
+      if (options.expectedSession !== undefined &&
+          canonicalUuid(options.expectedSession) !== credentials.device.scope.session_id) {
+        throw new ClientError("source", "The pairing belongs to another Session", "unknown");
+      }
       const value = { credentials };
       await this.store.replace(value);
       return this.#install(auth, value).client;

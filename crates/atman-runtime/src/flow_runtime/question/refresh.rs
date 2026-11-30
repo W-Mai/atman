@@ -40,6 +40,26 @@ impl RuntimeHost {
         source_head: HistoryHead,
         prepare: impl Future<Output = Result<QuestionPreparation>> + Send,
     ) -> Result<QuestionRefreshReceipt> {
+        self.refresh_observed_question_authorized(
+            target,
+            operator,
+            request,
+            source_head,
+            prepare,
+            || Ok(()),
+        )
+        .await
+    }
+
+    pub async fn refresh_observed_question_authorized(
+        &self,
+        target: &QuestionTarget,
+        operator: LocalOperator,
+        request: QuestionRefreshRequest,
+        source_head: HistoryHead,
+        prepare: impl Future<Output = Result<QuestionPreparation>> + Send,
+        authorize: impl Fn() -> std::io::Result<()> + Send + Sync + Clone + 'static,
+    ) -> Result<QuestionRefreshReceipt> {
         let _host = self.retain_host_operation()?;
         target.validate_operation(request.id)?;
         ensure!(
@@ -76,7 +96,7 @@ impl RuntimeHost {
                         "Quick Ask refresh target changed",
                     ));
                 }
-                Ok(())
+                authorize()
             };
             let prepared = self
                 .prepare_question_refresh_inner(

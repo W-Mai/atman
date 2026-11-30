@@ -48,7 +48,7 @@ mod live;
 mod management;
 pub(crate) mod overview;
 mod preview;
-mod questions;
+pub(crate) mod questions;
 mod wire;
 
 pub(crate) use human::submit_device_input;
@@ -190,54 +190,18 @@ pub(crate) async fn dispatch(
             .await
             .map_err(wire::application_error);
     }
-    if let Request::QuestionStatus(request) = request {
-        return questions::status(&state, request)
+    if request.question_source().is_some() {
+        let actor = questions::Actor::local(state.operator_id());
+        if request.question_writes() {
+            return tokio::spawn(async move {
+                anyhow::ensure!(!state.is_stopping(), "daemon is stopping");
+                questions::dispatch(&state, request, actor).await
+            })
             .await
+            .map_err(|error| JsonRpcError::internal(error.to_string()))?
             .map_err(wire::application_error);
-    }
-    if let Request::QuestionTranscript(request) = request {
-        return questions::transcript(&state, request)
-            .await
-            .map_err(wire::application_error);
-    }
-    if let Request::QuestionImage(request) = request {
-        return questions::image(&state, request)
-            .await
-            .map_err(wire::application_error);
-    }
-    if let Request::QuestionObserve(request) = request {
-        return questions::observe(&state, request)
-            .await
-            .map_err(wire::application_error);
-    }
-    if let Request::QuestionFollowupStatus(request) = request {
-        return questions::followup_status(&state, request)
-            .await
-            .map_err(wire::application_error);
-    }
-    if let Request::QuestionExecution(request) = request {
-        return questions::observe_execution(&state, request)
-            .await
-            .map_err(wire::application_error);
-    }
-    if let Request::QuestionDiscardStatus(request) = request {
-        return questions::discard_status(&state, request).map_err(wire::application_error);
-    }
-    if let Request::QuestionRefreshStatus(request) = request {
-        return questions::refresh_status(&state, request)
-            .await
-            .map_err(wire::application_error);
-    }
-    if let Request::QuestionKeepStatus(request) = request {
-        return questions::keep_status(&state, request).map_err(wire::application_error);
-    }
-    if let Request::QuestionModelCheck(request) = request {
-        return questions::check_model(&state, request)
-            .await
-            .map_err(wire::application_error);
-    }
-    if let Request::QuestionModelOptions(request) = request {
-        return questions::model_options(&state, request)
+        }
+        return questions::dispatch(&state, request, actor)
             .await
             .map_err(wire::application_error);
     }
@@ -498,6 +462,43 @@ enum Request {
 }
 
 impl Request {
+    fn question_source(&self) -> Option<&FlowAddress> {
+        Some(match self {
+            Self::QuestionStatus(request) => &request.identity.source,
+            Self::QuestionTranscript(request) => &request.identity.source,
+            Self::QuestionImage(request) => &request.locator.question.identity.source,
+            Self::QuestionObserve(request) => &request.page.identity.source,
+            Self::QuestionFollowupStatus(request) => &request.question.identity.source,
+            Self::QuestionExecution(request) => &request.question.identity.source,
+            Self::QuestionDiscardStatus(request) => &request.question.identity.source,
+            Self::QuestionRefreshStatus(request) => &request.question.identity.source,
+            Self::QuestionKeepStatus(request) => &request.question.identity.source,
+            Self::QuestionModelCheck(request) => &request.question.identity.source,
+            Self::QuestionModelOptions(request) => &request.flow,
+            Self::QuestionStart(request) => &request.identity.source,
+            Self::QuestionFollowup(request) => &request.question.identity.source,
+            Self::QuestionStop(request) => &request.question.identity.source,
+            Self::QuestionDiscard(request) => &request.question.identity.source,
+            Self::QuestionRefresh(request) => &request.question.identity.source,
+            Self::QuestionKeep(request) => &request.question.identity.source,
+            Self::QuestionKeepInstalled(request) => &request.question.identity.source,
+            _ => return None,
+        })
+    }
+
+    fn question_writes(&self) -> bool {
+        matches!(
+            self,
+            Self::QuestionStart(_)
+                | Self::QuestionFollowup(_)
+                | Self::QuestionStop(_)
+                | Self::QuestionDiscard(_)
+                | Self::QuestionRefresh(_)
+                | Self::QuestionKeep(_)
+                | Self::QuestionKeepInstalled(_)
+        )
+    }
+
     fn parse(method: Method, params: Value) -> Result<Self, JsonRpcError> {
         let request = match method {
             Method::FlowControlBatch => {
@@ -1071,26 +1072,24 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::Bind(request) => service.bind(state, request).await,
         Request::Invoke(request) => service.invoke(request).await,
         Request::Submit(request) => service.submit(state, request).await,
-        Request::QuestionStart(request) => service.start_question(state, request).await,
-        Request::QuestionStatus(_) => unreachable!("question start status is read-only"),
-        Request::QuestionTranscript(_) => unreachable!("question transcript is read-only"),
-        Request::QuestionImage(_) => unreachable!("question images are read-only"),
-        Request::QuestionObserve(_) => unreachable!("question observation is read-only"),
-        Request::QuestionFollowup(request) => service.question_followup(request).await,
-        Request::QuestionFollowupStatus(_) => {
-            unreachable!("question follow-up status is read-only")
-        }
-        Request::QuestionExecution(_) => unreachable!("question execution is read-only"),
-        Request::QuestionStop(request) => service.stop_question(request).await,
-        Request::QuestionDiscard(request) => service.discard_question(request).await,
-        Request::QuestionDiscardStatus(_) => unreachable!("question discard status is read-only"),
-        Request::QuestionRefresh(request) => service.refresh_question(state, request).await,
-        Request::QuestionRefreshStatus(_) => unreachable!("question refresh status is read-only"),
-        Request::QuestionKeep(request) => service.keep_question(request).await,
-        Request::QuestionKeepStatus(_) => unreachable!("question keep status is read-only"),
-        Request::QuestionKeepInstalled(request) => service.install_kept_question(request).await,
-        Request::QuestionModelCheck(_) => unreachable!("question model check is read-only"),
-        Request::QuestionModelOptions(_) => unreachable!("question model options are read-only"),
+        Request::QuestionStatus(_)
+        | Request::QuestionTranscript(_)
+        | Request::QuestionImage(_)
+        | Request::QuestionObserve(_)
+        | Request::QuestionFollowupStatus(_)
+        | Request::QuestionExecution(_)
+        | Request::QuestionDiscardStatus(_)
+        | Request::QuestionRefreshStatus(_)
+        | Request::QuestionKeepStatus(_)
+        | Request::QuestionModelCheck(_)
+        | Request::QuestionModelOptions(_)
+        | Request::QuestionStart(_)
+        | Request::QuestionFollowup(_)
+        | Request::QuestionStop(_)
+        | Request::QuestionDiscard(_)
+        | Request::QuestionRefresh(_)
+        | Request::QuestionKeep(_)
+        | Request::QuestionKeepInstalled(_) => unreachable!("Quick Ask has its own dispatch"),
         Request::Bootstrap(request) => service.bootstrap(state, request).await,
         Request::Composer(_) => {
             unreachable!("read-only composer settings are dispatched without ownership")
@@ -1292,7 +1291,44 @@ fn validate_working_directory(request: &mut LaunchFlowRequest) -> Result<(), Jso
     Ok(())
 }
 
+pub(crate) async fn select_device_default(
+    state: &DaemonState,
+    request: FlowRequest,
+    forwarded: bool,
+    authorize: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Result<Value> {
+    let service = service(state);
+    let _operation = service.host.retain_host_operation()?;
+    let flow = core_address(request.flow);
+    let session = match service.session(flow.session_id.0) {
+        Ok(session) => session,
+        Err(error) if forwarded => return Err(error),
+        Err(_) => {
+            service
+                .host
+                .open_session(state.data_dir(), flow.session_id.0)
+                .await?
+        }
+    };
+    let _owner = session.retain_operation().await?;
+    session
+        .select_default_authorized(
+            session.snapshot().await?.cursor,
+            flow.instance_id,
+            authorize,
+        )
+        .await?;
+    describe_session_view(&session, false).await
+}
+
 async fn describe_session(session: &SessionHandle) -> Result<Value> {
+    describe_session_view(session, true).await
+}
+
+async fn describe_session_view(
+    session: &SessionHandle,
+    include_project_root: bool,
+) -> Result<Value> {
     let snapshot = session.snapshot().await?;
     Ok(serde_json::to_value(atman_proto::responses::SessionView {
         session_id: atman_proto::SessionId(session.id()),
@@ -1301,6 +1337,7 @@ async fn describe_session(session: &SessionHandle) -> Result<Value> {
             .catalog
             .project
             .as_ref()
+            .filter(|_| include_project_root)
             .map(|project| {
                 project
                     .root()

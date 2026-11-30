@@ -1221,6 +1221,7 @@ enum CatalogCommand {
     Select {
         id: FlowInstanceId,
         expected: CommitReceipt,
+        authorize: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
         reply: oneshot::Sender<io::Result<CommitReceipt>>,
     },
     Archive {
@@ -1899,9 +1900,29 @@ impl SessionHandle {
         expected: CommitReceipt,
         id: FlowInstanceId,
     ) -> io::Result<CommitReceipt> {
+        self.select_default_inner(expected, id, None).await
+    }
+
+    pub async fn select_default_authorized(
+        &self,
+        expected: CommitReceipt,
+        id: FlowInstanceId,
+        authorize: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> io::Result<CommitReceipt> {
+        self.select_default_inner(expected, id, Some(Box::new(authorize)))
+            .await
+    }
+
+    async fn select_default_inner(
+        &self,
+        expected: CommitReceipt,
+        id: FlowInstanceId,
+        authorize: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
+    ) -> io::Result<CommitReceipt> {
         self.request(|reply| CatalogCommand::Select {
             id,
             expected,
+            authorize,
             reply,
         })
         .await
@@ -2859,10 +2880,22 @@ async fn serve_catalog(
             CatalogCommand::Select {
                 id,
                 expected,
+                authorize,
                 reply,
             } => {
                 let result = tokio::task::spawn_blocking(move || {
-                    let result = store.select_default(&expected, id);
+                    let result = (|| {
+                        if let Some(authorize) = authorize {
+                            authorize()?;
+                            if store.projection().archived_flows.contains(&id) {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "archived Flow cannot be selected",
+                                ));
+                            }
+                        }
+                        store.select_default(&expected, id)
+                    })();
                     (store, result)
                 })
                 .await;

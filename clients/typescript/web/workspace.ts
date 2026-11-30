@@ -1,3 +1,4 @@
+import { confirmQuestionBring, includesReceipt } from "./conversation-target.ts";
 import {
   AtmanClient,
   ClientError,
@@ -73,13 +74,6 @@ function sidebarSessionRows<Row>(rows: readonly Row[], isOpen: (row: Row) => boo
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "Request failed";
-}
-
-async function includesReceipt(flow: FlowClient, shown: Dtos["FlowCursor"], receipt: Dtos["FlowCursor"], signal: AbortSignal): Promise<boolean> {
-  if (shown.journal_id !== receipt.journal_id || shown.sequence < receipt.sequence) return false;
-  if (shown.sequence === receipt.sequence) return cursorId(shown) === cursorId(receipt);
-  const { result } = await flow.events({ after: receipt, limit: 1 }, { signal });
-  return result.batches[0]?.receipt.sequence === receipt.sequence + 1;
 }
 
 export function bindWorkbench(elements: WorkbenchElements): () => void {
@@ -259,7 +253,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const fork = mount(SessionFork, { target: document.body, props: {
     storage: tabStorage(),
     hasPending: (pending) => { forkStatusButton.hidden = !pending; },
-    install: async (source, ready, signal) => {
+    install: async (ready, _request, signal) => {
+      const source = api;
+      if (!source) return false;
       const session = revision;
       const panel = panelSelection;
       const current = () => source === api && session === revision && panel === panelSelection && !openingSession && !signal.aborted;
@@ -1802,33 +1798,6 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     return { node, form, error };
   }
 
-  async function confirmQuestionBring(label: string, branch: string, answer: string, signal: AbortSignal): Promise<boolean> {
-    if (signal.aborted) return false;
-    const { node, form } = dialog("Source branch changed");
-    node.setAttribute("aria-label", "Source branch changed");
-    const destination = element("p", "dialog-copy", `Add this answer as a quote in ${label} · ${branch.slice(0, 8)}?`);
-    destination.title = branch;
-    const cancel = button("Cancel", "Cancel", () => node.close());
-    cancel.autofocus = true;
-    const approve = element("button", "primary", "Add quote");
-    approve.type = "submit";
-    const actions = element("div", "dialog-actions");
-    actions.append(cancel, approve);
-    form.append(destination, element("blockquote", "dialog-copy question-quote-preview", answer), actions);
-    form.addEventListener("submit", (event) => { event.preventDefault(); node.close("approved"); });
-    const abort = () => node.close();
-    signal.addEventListener("abort", abort, { once: true });
-    try {
-      return await new Promise<boolean>((resolve) => {
-        node.addEventListener("close", () => resolve(!signal.aborted && node.returnValue === "approved"), { once: true });
-        node.showModal();
-      });
-    } finally {
-      signal.removeEventListener("abort", abort);
-      node.remove();
-    }
-  }
-
   function field(name: string, placeholder: string, type = "text") {
     const label = element("label", "", name);
     const input = element("input");
@@ -2000,7 +1969,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         available("flow.history_release_hold"));
       forkSupported = conversationSupported && ["flow.fork_source_review", "session.fork_create", "session.fork_status",
         "session.open", "session.flows", "flow.events"].every(available);
-      if (forkSupported) fork.bind({ api: source, scope: draftScope, signal: connection.signal });
+      if (forkSupported) fork.bind({ flow: (address) => source.flow(address), scope: draftScope, signal: connection.signal });
       if (activitySupported) activity.connect(draftScope, negotiated.methods["flow.control"]?.revision === 1);
       credential.input.value = "";
       connectionState.textContent = "Connected";

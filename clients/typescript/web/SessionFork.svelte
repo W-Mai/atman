@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import { ClientError, RemoteError, cursorId, decodeDto } from "../src/index.ts";
-  import type { AtmanClient, Dtos, FlowClient } from "../src/index.ts";
+  import type { Dtos, FlowClient } from "../src/index.ts";
   import { waitForReadRetry } from "./durable-observer.ts";
 
   type Intent = Dtos["ForkSourceReviewRequest"];
@@ -9,15 +9,16 @@
   type Request = Dtos["CreateForkRequest"];
   type Progress = Dtos["ForkProgress"];
   type Ready = Extract<Progress, { state: "ready" }>;
-  type Connection = { api: AtmanClient; scope: string; signal: AbortSignal };
+  type Connection = { flow: (address: Dtos["FlowAddress"]) => FlowClient; scope: string; signal: AbortSignal };
   type Source = { flow: FlowClient; intent: Intent; after?: Intent | undefined; label: string; current: () => boolean };
   type Props = {
     storage?: Storage | undefined;
     hasPending: (pending: boolean) => void;
-    install: (api: AtmanClient, ready: Ready, signal: AbortSignal) => Promise<boolean>;
+    install: (ready: Ready, request: Request, signal: AbortSignal) => Promise<boolean>;
+    paired?: boolean;
     focusConversation: () => void;
   };
-  let { storage, hasPending, install, focusConversation }: Props = $props();
+  let { storage, hasPending, install, focusConversation, paired = false }: Props = $props();
 
   const storageKey = "atman.web.fork.v1";
   const capacity = 16_384;
@@ -194,12 +195,12 @@
     const request = pending;
     const connected = connection;
     if (!request || !connected || connected.signal.aborted || action) return;
-    const { api, signal } = connected;
+    const { signal } = connected;
     const current = () => !signal.aborted && connected === connection && request === pending;
     notice = "";
     canReviewAgain = false;
     action = create ? "creating" : "checking";
-    const flow = api.flow(request.review.observed.flow);
+    const flow = connected.flow(request.review.observed.flow);
     let reviewRejected = false;
     try {
       if (create) {
@@ -247,15 +248,15 @@
   async function open(): Promise<void> {
     const connected = connection;
     const view = observation;
-    if (!connected || !view || progress?.state !== "ready" || action) return;
+    const request = pending;
+    if (!connected || !view || !request || progress?.state !== "ready" || action) return;
     const signal = AbortSignal.any([connected.signal, view.signal]);
     action = "opening";
     notice = "";
     try {
-      if (await install(connected.api, progress, signal)) {
-        save(undefined);
-        progress = undefined;
-        hide(false);
+      if (await install(progress, request, signal)) {
+        if (connected === connection) finish();
+        else if (read(connected.scope)?.operation_id === request.operation_id) storage?.removeItem(storageKey);
         await tick();
         if (!dialog.open && connected === connection) focusConversation();
       }
@@ -264,6 +265,12 @@
     } finally {
       if (!signal.aborted && view === observation) action = undefined;
     }
+  }
+
+  function finish(): void {
+    save(undefined);
+    progress = undefined;
+    hide(false);
   }
 
   let boundary = $derived(review?.selected?.kind === "before_user_turn" ? "Before selected turn"
@@ -298,7 +305,11 @@
       {#if memoryOnly}<p role="status">Keep this tab open to retain the original request.</p>{/if}
       <div class="actions">
         {#if progress?.state === "ready"}
-          <button type="button" class="primary" disabled={action !== undefined} onclick={open}>Open Fork</button>
+          {#if paired}
+            <p>Pairing gives this device read and send access to the new Session and switches the active pairing here.</p>
+            <button type="button" disabled={action !== undefined} onclick={finish}>Keep current pairing</button>
+          {/if}
+          <button type="button" class="primary" disabled={action !== undefined} onclick={open}>{paired ? "Pair and open Fork" : "Open Fork"}</button>
         {:else}
           <button type="button" disabled={action !== undefined} onclick={() => reconcile()}>Check status</button>
           {#if !canReviewAgain && (progress?.state === "retry_required" || progress?.state === "unseen")}
@@ -331,6 +342,7 @@
           <dt>Working directory</dt><dd>{(location === "source_project" ? projectDirectory : review.working_directory) || "Unavailable"}</dd>
         </dl>
         <p>The new Session waits for your first message. The source continues independently.</p>
+        {#if paired}<p>You can choose whether to pair this device with the new Session once it is ready.</p>{/if}
         <button type="submit" class="primary" disabled={!validTitle || (!review.session_project && !review.working_directory)}>Create Fork</button>
       </form>
     {:else if action === "reviewing"}

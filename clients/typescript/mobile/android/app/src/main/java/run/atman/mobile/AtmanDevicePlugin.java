@@ -483,13 +483,14 @@ public class AtmanDevicePlugin extends Plugin {
         String origin = origin(target, url);
         String path = target.getRawPath();
         boolean pairing = !relay && path.equals("/devices/pair");
+        boolean forkPairing = !relay && path.equals("/devices/fork-pair");
         boolean subscription = path.equals("/devices/notifications/subscription") ||
             path.equals("/devices/notifications/native/fcm");
         boolean notice = path.startsWith(NOTICE_PREFIX) && isUuid(path.substring(NOTICE_PREFIX.length()));
         boolean valid = switch (method) {
             case "GET" -> relay || subscription || path.equals("/events") ||
                 path.equals("/devices/me") || path.equals("/devices/session") || notice;
-            case "POST" -> relay || subscription || pairing || path.equals("/devices/refresh") || path.equals("/rpc");
+            case "POST" -> relay || subscription || pairing || forkPairing || path.equals("/devices/refresh") || path.equals("/rpc");
             default -> false;
         };
         if (!valid || !path.equals(url.encodedPath()) ||
@@ -501,7 +502,7 @@ public class AtmanDevicePlugin extends Plugin {
             JSONObject record = deviceRecord(vault.load());
             if (relay) expectedAuthorization = relayAuthorization(record, origin, path);
             else if (!origin.equals(storedOrigin(record))) throw new IllegalArgumentException();
-            else if (subscription) expectedAuthorization = "Bearer " + record.getJSONObject("credentials").getString("access_token");
+            else if (subscription || forkPairing) expectedAuthorization = "Bearer " + record.getJSONObject("credentials").getString("access_token");
         }
         Request.Builder request = new Request.Builder().url(url);
         JSONObject headers = call.getObject("headers");

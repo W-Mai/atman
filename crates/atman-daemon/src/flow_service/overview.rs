@@ -34,12 +34,20 @@ fn catalog(state: &DaemonState) -> SessionCatalog {
 }
 
 pub(super) async fn snapshot(state: &DaemonState, request: FlowRequest) -> Result<Value> {
+    snapshot_view(state, request, false).await
+}
+
+pub(crate) async fn device_snapshot(state: &DaemonState, request: FlowRequest) -> Result<Value> {
+    snapshot_view(state, request, true).await
+}
+
+async fn snapshot_view(state: &DaemonState, request: FlowRequest, device: bool) -> Result<Value> {
     let address = super::core_address(request.flow.clone());
     let response = catalog(state)
         .flow_overview(
             &address,
             |_| Ok(()),
-            move |facts| project(request.flow.clone(), facts),
+            move |facts| project(request.flow.clone(), facts, device),
         )
         .await?;
     Ok(serde_json::to_value(response)?)
@@ -142,7 +150,19 @@ fn text(value: &str) -> OverviewText {
     clipped(value, MAX_TEXT_BYTES)
 }
 
-fn project(flow: FlowAddress, facts: FlowOverviewFacts<'_>) -> io::Result<FlowOverviewResponse> {
+fn project(
+    flow: FlowAddress,
+    facts: FlowOverviewFacts<'_>,
+    device: bool,
+) -> io::Result<FlowOverviewResponse> {
+    let display_path = |path: &std::path::Path| {
+        let display = if device {
+            path.file_name().unwrap_or_default().to_string_lossy()
+        } else {
+            path.to_string_lossy()
+        };
+        clipped(&display, MAX_PATH_BYTES)
+    };
     let goal = facts.goal.map(|goal| OverviewGoal {
         id: goal.id.clone(),
         revision: goal.revision,
@@ -215,7 +235,7 @@ fn project(flow: FlowAddress, facts: FlowOverviewFacts<'_>) -> io::Result<FlowOv
         }
     }
     let workspace = facts.workspace.map(|request| OverviewWorkspace {
-        path: clipped(&request.binding.path.to_string_lossy(), MAX_PATH_BYTES),
+        path: display_path(&request.binding.path),
         kind: match request.source {
             WorkspaceSource::Allocate { .. } => OverviewWorkspaceKind::Allocate,
             WorkspaceSource::Share { .. } => OverviewWorkspaceKind::Share,
@@ -224,9 +244,7 @@ fn project(flow: FlowAddress, facts: FlowOverviewFacts<'_>) -> io::Result<FlowOv
     Ok(FlowOverviewResponse {
         flow,
         cursor: super::wire::cursor(facts.cursor)?,
-        project_root: facts
-            .project_root
-            .map(|path| clipped(&path.to_string_lossy(), MAX_PATH_BYTES)),
+        project_root: facts.project_root.map(display_path),
         goal,
         planning: OverviewPlanning {
             revision: facts.planning.revision,

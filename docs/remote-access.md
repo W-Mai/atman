@@ -71,6 +71,10 @@ Open **Activity** in the paired Web workbench or mobile app to see the selected 
 
 Select **See model, context usage, and MCP status** to share the selected Flow's model, context window, usage and MCP connection states in **Overview**. The API uses `"overview": true` inside `scope` and returns the current owner's observation through `flow.overview_resources`.
 
+Select **Read Goal, Plan, Todos and workspace details** for the complete **Overview**. The API uses `"overview_details": true` in `scope`. The device reads the selected Flow's committed Goal, Plan and Todos, the project and workspace names, and the current Context and MCP status.
+
+With send access, select **Set this Session’s default Flow** to enable **Set as default** in the Flow list. The API uses `"default_flow": true` with `session.select_flow`. The default is shared by the Session and applies when opening it without a remembered Flow.
+
 Select **Change this Session’s model and reasoning** when creating an invitation with send access. The Console then exposes the host's model picker and supported reasoning choices. A change saves an override for the shared Session. The API uses `"model_settings": true` in `scope` with `flow.composer`, `flow.composer.prepare`, `flow.composer.preference.set`, and `flow.composer.preference.status`.
 
 Select **See live output and thinking** to share in-progress text, thinking, and Work previews. The API uses `"live_output": true` inside `scope`. The workbench follows `flow.drafts` for the selected Flow's observed head and pauses the read in the background. The published conversation replaces each matching preview when the original output commits.
@@ -94,6 +98,12 @@ With send access, select **Insert queued messages into the current turn** when c
 With image access, select **Attach images** in the paired Web workbench or mobile app to add PNG, JPEG, GIF, or WebP files. The complete encoded RPC request must fit within 256 KiB. The composer can resize JPEG and PNG photos to fit, and keeps GIF and WebP files intact. Unsent photos and pending delivery payloads use the same storage and Flow binding as text drafts. The composer shows when an attachment is only available in the current view's memory.
 
 After losing a submission response, query `flow.input_status` with the same Flow and UUID. The device can recover only its own receipt. An exact retry returns the same acceptance identity. Revocation closes the device's access while the host continues input it has already accepted.
+
+## Quick Ask and Session Fork
+
+With send access, select **Start Quick Ask and keep answers as Flows in this Session** to enable Quick Ask in the Console. The API uses `"quick_ask": true` in `scope`. Hide and reopen the question to resume it, use **Bring** to add an editable quote to the source draft, or **Keep** to install the question as a Flow in the same Session. Each temporary question and its receipts belong to the pairing that started it.
+
+Select **Fork this Session and pair the resulting Session on this device** to enable Fork review from the conversation and completed turns. The API uses `"session_fork": true` in `scope`. After the Fork is ready, choose **Keep current pairing** or **Pair and open Fork**. The latter uses the device's published Fork receipt to get a single-use invitation. The new pairing has read and send access to the Fork, inherits only the applicable reading and image permissions, and expires with the original grant's lifetime. It has its own entry in **Devices**. The device switches its active pairing and opens the published Flow.
 
 ## Grant tool approval
 

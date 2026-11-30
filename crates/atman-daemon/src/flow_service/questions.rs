@@ -1,4 +1,4 @@
-//! Quick Ask initialization uses the existing Session's operator and configuration.
+//! Quick Ask uses the authenticated requester and the source Session configuration.
 
 use std::{io, num::NonZeroUsize, sync::Arc};
 
@@ -10,6 +10,7 @@ use atman_proto::{
     flows::FlowAddress,
     flows::SubmittedUserContent,
     history::{HistoryHead, HistorySource},
+    methods::Method,
     questions::*,
 };
 use atman_rt::{InstanceActivity, InstanceState, TurnPhase};
@@ -31,12 +32,181 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    SessionService, address, composer, conversation, core_address, events, execution, human, wire,
+    Request, SessionService, address, composer, conversation, core_address, events, execution,
+    human, wire,
 };
 use crate::DaemonState;
 
 const TRANSCRIPT_WIRE_BYTES: usize = 768 * 1024;
 static TRANSCRIPT_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+
+type Authorization = Arc<dyn Fn(&FlowRef) -> io::Result<()> + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct Actor {
+    user: Uuid,
+    authorize: Option<Authorization>,
+}
+
+impl Actor {
+    pub(crate) fn device(
+        user: Uuid,
+        authorize: impl Fn(&FlowRef) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            user,
+            authorize: Some(Arc::new(authorize)),
+        }
+    }
+
+    pub(super) fn local(user: Uuid) -> Self {
+        Self {
+            user,
+            authorize: None,
+        }
+    }
+
+    fn check(&self, source: &FlowRef) -> io::Result<()> {
+        self.authorize
+            .as_ref()
+            .map_or(Ok(()), |authorize| authorize(source))
+    }
+}
+
+pub(super) async fn dispatch(
+    state: &Arc<DaemonState>,
+    request: Request,
+    actor: Actor,
+) -> Result<Value> {
+    match request {
+        Request::QuestionStatus(request) => status(state, request, actor.user).await,
+        Request::QuestionTranscript(request) => transcript(state, request, actor.user).await,
+        Request::QuestionImage(request) => image(state, request, actor.user).await,
+        Request::QuestionObserve(request) => observe(state, request, actor.user).await,
+        Request::QuestionFollowupStatus(request) => {
+            followup_status(state, request, actor.user).await
+        }
+        Request::QuestionExecution(request) => observe_execution(state, request, actor.user).await,
+        Request::QuestionDiscardStatus(request) => discard_status(state, request, actor.user),
+        Request::QuestionRefreshStatus(request) => refresh_status(state, request, actor.user).await,
+        Request::QuestionKeepStatus(request) => keep_status(state, request, actor.user),
+        Request::QuestionModelCheck(request) => check_model(state, request, actor.user).await,
+        Request::QuestionModelOptions(request) => model_options(state, request, actor.user).await,
+        Request::QuestionStart(request) => {
+            super::service(state)
+                .start_question(state, request, actor)
+                .await
+        }
+        Request::QuestionFollowup(request) => {
+            super::service(state)
+                .question_followup(request, actor)
+                .await
+        }
+        Request::QuestionStop(request) => super::service(state).stop_question(request, actor).await,
+        Request::QuestionDiscard(request) => {
+            super::service(state).discard_question(request, actor).await
+        }
+        Request::QuestionRefresh(request) => {
+            super::service(state)
+                .refresh_question(state, request, actor)
+                .await
+        }
+        Request::QuestionKeep(request) => super::service(state).keep_question(request, actor).await,
+        Request::QuestionKeepInstalled(request) => {
+            super::service(state)
+                .install_kept_question(request, actor)
+                .await
+        }
+        _ => unreachable!("expected a validated Quick Ask request"),
+    }
+}
+
+pub(crate) struct DeviceQuestion(Request);
+
+impl DeviceQuestion {
+    pub(crate) fn supports(method: Method) -> bool {
+        matches!(
+            method,
+            Method::QuestionStart
+                | Method::QuestionStatus
+                | Method::QuestionTranscript
+                | Method::QuestionImage
+                | Method::QuestionObserve
+                | Method::QuestionFollowup
+                | Method::QuestionFollowupStatus
+                | Method::QuestionExecution
+                | Method::QuestionStop
+                | Method::QuestionDiscard
+                | Method::QuestionDiscardStatus
+                | Method::QuestionRefresh
+                | Method::QuestionRefreshStatus
+                | Method::QuestionKeep
+                | Method::QuestionKeepStatus
+                | Method::QuestionKeepInstalled
+                | Method::QuestionModelCheck
+                | Method::QuestionModelOptions
+        )
+    }
+
+    pub(crate) fn parse(method: Method, params: Value) -> Result<Self, JsonRpcError> {
+        Request::parse(method, params).map(Self)
+    }
+
+    pub(crate) fn source(&self) -> &FlowAddress {
+        self.0
+            .question_source()
+            .expect("validated Quick Ask request")
+    }
+
+    pub(crate) fn includes_images(&self) -> bool {
+        match &self.0 {
+            Request::QuestionStart(request) => !request.user.images.is_empty(),
+            Request::QuestionFollowup(request) => !request.user.images.is_empty(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn writes(&self) -> bool {
+        self.0.question_writes()
+    }
+
+    pub(crate) async fn dispatch(
+        self,
+        state: &Arc<DaemonState>,
+        actor: Actor,
+        forwarded: bool,
+    ) -> Result<Value> {
+        let source = core_address(self.source().clone());
+        if matches!(
+            &self.0,
+            Request::QuestionStatus(QuestionStatusRequest {
+                owner_generation: None,
+                ..
+            }) | Request::QuestionModelOptions(QuestionModelOptionsRequest { question: None, .. })
+        ) {
+            ensure!(!state.is_stopping(), "daemon is stopping");
+            let service = super::service(state);
+            let _operation = service.host.retain_host_operation()?;
+            if !forwarded && !service.host.sessions().contains(&source.session_id.0) {
+                service
+                    .host
+                    .open_session(state.data_dir(), source.session_id.0)
+                    .await?;
+            }
+            if matches!(&self.0, Request::QuestionModelOptions(_)) {
+                let worker = service.host.flow(&source).await?;
+                ensure!(
+                    !worker.is_transient(),
+                    "Quick Ask requires a committed source Flow"
+                );
+            }
+        }
+        if self.writes() {
+            ensure!(!state.is_stopping(), "daemon is stopping");
+        }
+        dispatch(state, self.0, actor).await
+    }
+}
 
 pub(super) fn validate_start(request: &StartQuestionRequest) -> Result<(), JsonRpcError> {
     validate_identity(&request.identity, Some(request.owner_generation))?;
@@ -279,9 +449,10 @@ pub(super) fn validate_model_check(
     validate_model(&request.model, request.effort.as_deref())
 }
 
-pub(super) async fn check_model(
+async fn check_model(
     state: &DaemonState,
     request: QuestionModelCheckRequest,
+    user: Uuid,
 ) -> Result<Value> {
     let service = state
         .session_service
@@ -292,7 +463,7 @@ pub(super) async fn check_model(
         .host
         .check_question_model(
             &core_target(&request.question),
-            LocalOperator::new(service.operator),
+            LocalOperator::new(user),
             core_position(request.expected.clone()),
             &request.model,
             effort.as_ref(),
@@ -329,9 +500,10 @@ pub(super) fn validate_model_options(
     })
 }
 
-pub(super) async fn model_options(
+async fn model_options(
     state: &DaemonState,
     request: QuestionModelOptionsRequest,
+    user: Uuid,
 ) -> Result<Value> {
     let service = state
         .session_service
@@ -347,7 +519,7 @@ pub(super) async fn model_options(
             .host
             .question_model_options(
                 &core_target(question),
-                LocalOperator::new(service.operator),
+                LocalOperator::new(user),
                 request.model,
                 reasoning,
                 request.catalog_query,
@@ -409,15 +581,20 @@ fn matches_position(identity: &QuestionIdentity, host: Uuid, position: &Question
         && position.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub(super) async fn transcript(
+async fn transcript(
     state: &DaemonState,
     request: ReadQuestionTranscriptRequest,
+    user: Uuid,
 ) -> Result<Value> {
-    let (page, _) = read_transcript(state, request, None).await?;
+    let (page, _) = read_transcript(state, request, None, user).await?;
     Ok(serde_json::to_value(page)?)
 }
 
-pub(super) async fn image(state: &DaemonState, request: ReadQuestionImageRequest) -> Result<Value> {
+async fn image(
+    state: &DaemonState,
+    request: ReadQuestionImageRequest,
+    user: Uuid,
+) -> Result<Value> {
     use ReadQuestionImageResponse as Reply;
     use runtime::QuestionImageState as Read;
 
@@ -427,7 +604,7 @@ pub(super) async fn image(state: &DaemonState, request: ReadQuestionImageRequest
     let locator = request.locator;
     let request = runtime::QuestionImageRequest {
         target: core_target(&locator.question),
-        user: service.operator,
+        user,
         position: core_position(locator.position.clone()),
         item: conversation::core_item(locator.item),
         part: locator.part,
@@ -463,16 +640,17 @@ pub(super) async fn image(state: &DaemonState, request: ReadQuestionImageRequest
     Ok(serde_json::to_value(reply)?)
 }
 
-pub(super) async fn observe(
+async fn observe(
     state: &DaemonState,
     request: ReadQuestionObservationRequest,
+    user: Uuid,
 ) -> Result<Value> {
     let drafts = runtime::QuestionDraftRead {
         known: request
             .known
             .map(|known| (known.worker_incarnation, known.revision)),
     };
-    let (page, drafts) = read_transcript(state, request.page, Some(drafts)).await?;
+    let (page, drafts) = read_transcript(state, request.page, Some(drafts), user).await?;
     Ok(serde_json::to_value(ReadQuestionObservationResponse {
         page,
         drafts,
@@ -483,6 +661,7 @@ async fn read_transcript(
     state: &DaemonState,
     request: ReadQuestionTranscriptRequest,
     drafts: Option<runtime::QuestionDraftRead>,
+    user: Uuid,
 ) -> Result<(
     ReadQuestionTranscriptResponse,
     Option<QuestionDraftSnapshot>,
@@ -503,7 +682,7 @@ async fn read_transcript(
     let shutdown = state.shutdown_signal();
     let request = runtime::QuestionTranscriptRequest {
         identity: core_identity(&response.identity),
-        user: service.operator,
+        user,
         owner_generation: response.owner_generation,
         host_generation: response.host_generation,
         after: request.after.map(core_position),
@@ -565,12 +744,12 @@ pub(super) fn transcript_position(position: FlowPosition) -> Result<QuestionPosi
     }
 }
 
-pub(super) async fn status(state: &DaemonState, request: QuestionStatusRequest) -> Result<Value> {
+async fn status(state: &DaemonState, request: QuestionStatusRequest, user: Uuid) -> Result<Value> {
     let identity = core_identity(&request.identity);
     let observed = if let Some(service) = state.session_service.get() {
         service
             .host
-            .observe_question_start(&identity, service.operator, request.owner_generation)
+            .observe_question_start(&identity, user, request.owner_generation)
             .await?
     } else {
         runtime::QuestionStartObservation {
@@ -598,16 +777,17 @@ pub(super) async fn status(state: &DaemonState, request: QuestionStatusRequest) 
     })?)
 }
 
-pub(super) async fn followup_status(
+async fn followup_status(
     state: &DaemonState,
     request: QuestionFollowupStatusRequest,
+    user: Uuid,
 ) -> Result<Value> {
     let followup = if let Some(service) = state.session_service.get() {
         service
             .host
             .observe_question_followup(
                 &core_target(&request.question),
-                LocalOperator::new(service.operator),
+                LocalOperator::new(user),
                 request.followup_request_id,
             )
             .await?
@@ -629,16 +809,17 @@ pub(super) async fn followup_status(
     })?)
 }
 
-pub(super) async fn observe_execution(
+async fn observe_execution(
     state: &DaemonState,
     request: QuestionExecutionRequest,
+    user: Uuid,
 ) -> Result<Value> {
     let execution = if let Some(service) = state.session_service.get() {
         service
             .host
             .observe_question_execution(
                 &core_target(&request.question),
-                LocalOperator::new(service.operator),
+                LocalOperator::new(user),
                 request.stop_request_id,
             )
             .await?
@@ -659,14 +840,15 @@ pub(super) async fn observe_execution(
     })?)
 }
 
-pub(super) fn discard_status(
+fn discard_status(
     state: &DaemonState,
     request: QuestionDiscardStatusRequest,
+    user: Uuid,
 ) -> Result<Value> {
     let discard = if let Some(service) = state.session_service.get() {
         service.host.observe_question_discard(
             &core_target(&request.question),
-            LocalOperator::new(service.operator),
+            LocalOperator::new(user),
             request.discard_request_id,
         )?
     } else {
@@ -751,16 +933,17 @@ fn core_target(target: &QuestionTarget) -> runtime::QuestionTarget {
     }
 }
 
-pub(super) async fn refresh_status(
+async fn refresh_status(
     state: &DaemonState,
     request: QuestionRefreshStatusRequest,
+    user: Uuid,
 ) -> Result<Value> {
     let refresh = if let Some(service) = state.session_service.get() {
         service
             .host
             .observe_question_refresh(
                 &core_target(&request.question),
-                LocalOperator::new(service.operator),
+                LocalOperator::new(user),
                 request.refresh_request_id,
             )
             .await?
@@ -782,14 +965,15 @@ pub(super) async fn refresh_status(
     })?)
 }
 
-pub(super) fn keep_status(
+fn keep_status(
     state: &DaemonState,
     request: QuestionKeepStatusRequest,
+    user: Uuid,
 ) -> Result<Value> {
     let keep = if let Some(service) = state.session_service.get() {
         service.host.observe_question_keep(
             &core_target(&request.question),
-            LocalOperator::new(service.operator),
+            LocalOperator::new(user),
             request.keep_request_id,
         )?
     } else {
@@ -799,46 +983,53 @@ pub(super) fn keep_status(
 }
 
 impl SessionService {
-    pub(super) async fn keep_question(&self, request: QuestionKeepRequest) -> Result<Value> {
+    async fn keep_question(&self, request: QuestionKeepRequest, actor: Actor) -> Result<Value> {
+        let source = core_address(request.question.identity.source.clone());
         let keep = self
             .host
-            .keep_question(
+            .keep_question_authorized(
                 &core_target(&request.question),
-                LocalOperator::new(self.operator),
+                LocalOperator::new(actor.user),
                 request.keep_request_id,
                 core_position(request.expected),
+                move || actor.check(&source),
             )
             .await?;
         keep_response(request.question, request.keep_request_id, keep)
     }
 
-    pub(super) async fn install_kept_question(
+    async fn install_kept_question(
         &self,
         request: QuestionKeepInstalledRequest,
+        actor: Actor,
     ) -> Result<Value> {
+        let source = core_address(request.question.identity.source.clone());
         let keep = self
             .host
-            .install_kept_question(
+            .install_kept_question_authorized(
                 &core_target(&request.question),
-                LocalOperator::new(self.operator),
+                LocalOperator::new(actor.user),
                 request.keep_request_id,
                 events::receipt(request.installed),
+                move || actor.check(&source),
             )
             .await?;
         keep_response(request.question, request.keep_request_id, keep)
     }
 
-    pub(super) async fn refresh_question(
+    async fn refresh_question(
         &self,
         state: &Arc<DaemonState>,
         request: QuestionRefreshRequest,
+        actor: Actor,
     ) -> Result<Value> {
+        let source = core_address(request.question.identity.source.clone());
         let target = core_target(&request.question);
         let receipt = self
             .host
-            .refresh_observed_question(
+            .refresh_observed_question_authorized(
                 &target,
-                LocalOperator::new(self.operator),
+                LocalOperator::new(actor.user),
                 runtime::QuestionRefreshRequest {
                     id: request.refresh_request_id,
                     question: target.address(),
@@ -851,6 +1042,7 @@ impl SessionService {
                 },
                 wire::core_head(request.source_head),
                 self.question_preparation(state, &target.identity.source),
+                move || actor.check(&source),
             )
             .await?;
         Ok(serde_json::to_value(QuestionRefreshResponse {
@@ -860,13 +1052,19 @@ impl SessionService {
         })?)
     }
 
-    pub(super) async fn discard_question(&self, request: QuestionDiscardRequest) -> Result<Value> {
+    async fn discard_question(
+        &self,
+        request: QuestionDiscardRequest,
+        actor: Actor,
+    ) -> Result<Value> {
+        let source = core_address(request.question.identity.source.clone());
         self.host
-            .discard_question(
+            .discard_question_authorized(
                 &core_target(&request.question),
-                LocalOperator::new(self.operator),
+                LocalOperator::new(actor.user),
                 request.discard_request_id,
                 core_position(request.observed),
+                move || actor.check(&source),
             )
             .await?;
         Ok(serde_json::to_value(QuestionDiscardResponse {
@@ -876,15 +1074,17 @@ impl SessionService {
         })?)
     }
 
-    pub(super) async fn stop_question(&self, request: QuestionStopRequest) -> Result<Value> {
+    async fn stop_question(&self, request: QuestionStopRequest, actor: Actor) -> Result<Value> {
+        let source = core_address(request.question.identity.source.clone());
         let accepted = self
             .host
-            .stop_question_turn(
+            .stop_question_turn_authorized(
                 &core_target(&request.question),
-                LocalOperator::new(self.operator),
+                LocalOperator::new(actor.user),
                 request.stop_request_id,
                 request.expected_revision,
                 wire::core_turn(request.lease),
+                move || actor.check(&source),
             )
             .await?;
         Ok(serde_json::to_value(QuestionStopResponse {
@@ -894,15 +1094,17 @@ impl SessionService {
         })?)
     }
 
-    pub(super) async fn question_followup(
+    async fn question_followup(
         &self,
         request: QuestionFollowupRequest,
+        actor: Actor,
     ) -> Result<Value> {
+        let source = core_address(request.question.identity.source.clone());
         let accepted = self
             .host
-            .submit_question_followup(
+            .submit_question_followup_authorized(
                 &core_target(&request.question),
-                LocalOperator::new(self.operator),
+                LocalOperator::new(actor.user),
                 runtime::QuestionFollowupRequest {
                     request_id: request.followup_request_id,
                     observed: core_position(request.observed),
@@ -910,6 +1112,7 @@ impl SessionService {
                     model: request.model,
                     effort: parse_effort(request.effort.as_deref())?,
                 },
+                move || actor.check(&source),
             )
             .await?;
         Ok(serde_json::to_value(QuestionFollowupResponse {
@@ -920,10 +1123,11 @@ impl SessionService {
         })?)
     }
 
-    pub(super) async fn start_question(
+    async fn start_question(
         &self,
         state: &Arc<DaemonState>,
         request: StartQuestionRequest,
+        actor: Actor,
     ) -> Result<Value> {
         let flow = core_address(request.identity.source.clone());
         let effort = parse_effort(request.effort.as_deref())?;
@@ -931,7 +1135,7 @@ impl SessionService {
             id: request.identity.question_id,
             request_id: request.identity.request_id,
             source: core_source(request.observed),
-            user: self.operator,
+            user: actor.user,
             content: human::authored_content(request.user)?,
             model: request.model,
             effort,
@@ -951,7 +1155,7 @@ impl SessionService {
                             "Quick Ask source changed",
                         ));
                     }
-                    Ok(())
+                    actor.check(candidate)
                 },
             )
             .await?;
