@@ -8,6 +8,13 @@
   const permissions: Record<DevicePermission, string> = {
     read: "Read only", send: "Read and send", approve: "Read and approve", send_and_approve: "Read, send and approve",
   };
+  function describeAccess(scope: DeviceView["scope"]): string {
+    return [permissions[scope.permission],
+      ...(scope.image_input ? ["Image attachments"] : []),
+      ...(scope.execution_control ? ["Stop and recover"] : []),
+      ...(scope.history ? ["History changes"] : []),
+    ].join(" · ");
+  }
   type Binding = { admin: DeviceAdmin; session: PairingSession | undefined; controller: AbortController };
 
   let dialog!: HTMLDialogElement;
@@ -26,6 +33,7 @@
   let permission = $state<DevicePermission>("read");
   let history = $state(false);
   let imageInput = $state(false);
+  let executionControl = $state(false);
   const canGrantImageInput = $derived(permission === "send" || permission === "send_and_approve");
   let busy = $state(false);
   let unavailable = $state(false);
@@ -48,6 +56,7 @@
     permission = "read";
     history = false;
     imageInput = false;
+    executionControl = false;
     dialog.showModal();
     void refresh();
   }
@@ -104,6 +113,7 @@
     clearInvitation();
     pairedDevice = undefined;
     imageInput = false;
+    executionControl = false;
     feedback = "";
     await tick();
     if (current(owner)) deviceNameInput?.focus();
@@ -219,6 +229,7 @@
         session_id: owner.session.id, permission,
         ...(history ? { history } : {}),
         ...(canGrantImageInput && imageInput ? { image_input: true } : {}),
+        ...(executionControl ? { execution_control: true } : {}),
       }, label, owner.controller.signal);
       if (current(owner)) {
         const remaining = Date.parse(result.expires_at) - Date.now();
@@ -348,6 +359,10 @@
             </label>
           {/if}
           <label class="history-scope">
+            <input type="checkbox" bind:checked={executionControl} disabled={busy} />
+            Stop and recover turns
+          </label>
+          <label class="history-scope">
             <input type="checkbox" bind:checked={history} disabled={busy} />
             Revert and restore history, including stopping a reviewed turn
           </label>
@@ -365,7 +380,7 @@
             <li>
               <div>
                 <strong>{item.label}</strong>
-                <small>{permissions[item.scope.permission]}{#if item.scope.image_input} · Image attachments{/if}{#if item.scope.history} · History changes{/if}</small>
+                <small>{describeAccess(item.scope)}</small>
                 <small title={item.scope.session_id}>Session {binding?.session?.id === item.scope.session_id
                   ? binding.session.label : item.scope.session_id.slice(0, 8)}
                   · Expires <time datetime={item.expires_at}>{new Date(item.expires_at).toLocaleTimeString()}</time></small>
@@ -388,7 +403,7 @@
             <li>
               <div>
                 <strong>{device.label}</strong>
-                <small>{permissions[device.scope.permission]}{#if device.scope.image_input} · Image attachments{/if}{#if device.scope.history} · History changes{/if} · {device.status}</small>
+                <small>{describeAccess(device.scope)} · {device.status}</small>
                 <small title={device.scope.session_id}>Session {binding?.session?.id === device.scope.session_id
                   ? binding.session.label : device.scope.session_id.slice(0, 8)}
                   {#if device.status === "active"} · Expires <time datetime={device.expires_at}>{new Date(device.expires_at).toLocaleDateString()}</time>{/if}</small>

@@ -3,11 +3,15 @@
 use std::collections::HashSet;
 
 use anyhow::{Result, anyhow};
-use atman_proto::{JsonRpcError, flows::*};
-use atman_runtime::flow_store::{
-    control::{ControlAction, ControlRequest},
-    inbox::SenderIdentity,
-    profile::ControlBatchRequest,
+use atman_proto::{JsonRpcError, flows::*, responses::ControlFlowResponse};
+use atman_runtime::{
+    flow_runtime::FlowWorker,
+    flow_store::{
+        FlowRef,
+        control::{ControlAction, ControlRequest},
+        inbox::SenderIdentity,
+        profile::ControlBatchRequest,
+    },
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -23,7 +27,7 @@ pub(super) fn validate_identity(id: Uuid) -> Result<(), JsonRpcError> {
     Ok(())
 }
 
-pub(super) fn validate_control(request: &ControlFlowRequest) -> Result<(), JsonRpcError> {
+pub(crate) fn validate_control(request: &ControlFlowRequest) -> Result<(), JsonRpcError> {
     for id in [
         request.request_id,
         request.flow.session_id.0,
@@ -87,6 +91,35 @@ pub(super) fn operator_control(request: ControlFlowRequest, operator: Uuid) -> C
             FlowControl::Close => ControlAction::Close,
         },
     }
+}
+
+pub(super) async fn apply_control(
+    worker: &FlowWorker,
+    request: ControlRequest,
+    authorize: impl FnOnce(&FlowRef) -> std::io::Result<()> + Send + 'static,
+) -> Result<Value> {
+    let request_id = request.id;
+    let receipt = worker.control(request, authorize).await?;
+    Ok(serde_json::to_value(ControlFlowResponse {
+        request_id,
+        receipt: super::wire::cursor(&receipt.receipt)?,
+    })?)
+}
+
+pub(crate) async fn apply_device_control(
+    state: &crate::DaemonState,
+    request: ControlFlowRequest,
+    device_id: Uuid,
+    authorize: impl FnOnce(&FlowRef) -> std::io::Result<()> + Send + 'static,
+) -> Result<Value> {
+    let request = operator_control(request, device_id);
+    let worker = state
+        .session_service
+        .get()
+        .and_then(|service| service.session(request.target.session_id.0).ok())
+        .and_then(|session| session.loaded_flow(&request.target.instance_id))
+        .ok_or_else(|| anyhow!("the Flow has no active execution owner"))?;
+    apply_control(&worker, request, authorize).await
 }
 
 impl SessionService {

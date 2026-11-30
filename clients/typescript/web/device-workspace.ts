@@ -699,9 +699,10 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
           supported.response_schema === expected.response_schema;
       };
       if (supports("flow.conversation_image")) current.images = true;
+      const canControl = device.scope.execution_control === true && supports("flow.control");
       if (supports("flow.execution")) {
         current.execution = true;
-        activity.connect(device.id, false);
+        activity.connect(device.id, canControl);
       }
       if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
         input = sharedConsole(composer, openApprovals);
@@ -726,7 +727,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       sidebarToggle.disabled = false;
       const title = open.title || "Shared Session";
       targetTitle.textContent = title;
-      connectionState.textContent = input || current.approvals ? "Connected" : "Read only";
+      connectionState.textContent = input || current.approvals || (current.execution && canControl) ? "Connected" : "Read only";
       const row = action("", "session-row", () => { if (narrow.matches) drawer(false); showConversationTarget(content); });
       row.append(node("span", "session-marker"), node("span", "session-title", title));
       row.setAttribute("aria-current", "true");

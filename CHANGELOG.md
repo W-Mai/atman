@@ -8,6 +8,7 @@ All notable changes to atman are documented in this file.
 
 - Reconnect mobile workbenches to the saved Session after an offline launch.
 - View conversation images in paired Web and mobile workbenches. Invitations can also grant image uploads.
+- Show live Flow execution in paired Activity and optionally grant Stop and Recover when pairing.
 - Keep a replacement browser pairing active when an older tab signs out.
 - Release the local Web Push subscription when turning off notifications during browser setup.
 - Keep the iOS Workbench and Send control visible above the software keyboard.

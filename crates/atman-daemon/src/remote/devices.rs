@@ -59,6 +59,8 @@ pub(super) struct Scope {
     pub history: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub execution_control: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +68,7 @@ pub(super) enum RequiredScope {
     Permission(Permission),
     History,
     ImageInput,
+    ExecutionControl,
 }
 
 impl From<Permission> for RequiredScope {
@@ -82,6 +85,7 @@ impl Scope {
             RequiredScope::ImageInput => {
                 self.image_input && self.permission.allows(Permission::Send)
             }
+            RequiredScope::ExecutionControl => self.execution_control,
         }
     }
 }
@@ -251,6 +255,17 @@ impl DeviceAuthority {
         required: impl Into<RequiredScope>,
         now: DateTime<Utc>,
     ) -> io::Result<()> {
+        self.authorized_scope(data, session_id, required, now)
+            .map(drop)
+    }
+
+    pub(super) fn authorized_scope(
+        self,
+        data: &Path,
+        session_id: Uuid,
+        required: impl Into<RequiredScope>,
+        now: DateTime<Utc>,
+    ) -> io::Result<Scope> {
         let denied = || {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -263,10 +278,11 @@ impl DeviceAuthority {
         let file = data.join("remote-devices").join("devices.json");
         let stored = read_devices(&file)?;
         let required = required.into();
-        let valid = stored
+        stored
             .get(&self.device_id)
-            .is_some_and(|device| self.permits(device, required, now));
-        if valid { Ok(()) } else { Err(denied()) }
+            .filter(|device| self.permits(device, required, now))
+            .map(|device| device.scope)
+            .ok_or_else(denied)
     }
 }
 
@@ -958,6 +974,7 @@ mod tests {
             permission: Permission::Read,
             history: false,
             image_input: false,
+            execution_control: false,
         };
         let cancel = registry.invite("Cancel".into(), scope, now).unwrap();
         let claim = registry.invite("Claim".into(), scope, now).unwrap();
@@ -995,6 +1012,7 @@ mod tests {
             permission: Permission::Read,
             history: false,
             image_input: false,
+            execution_control: false,
         };
         let other = registry.invite("Phone".into(), scope, now).unwrap();
         let invite = registry.invite("Phone".into(), scope, now).unwrap();
@@ -1026,6 +1044,7 @@ mod tests {
             permission: Permission::Read,
             history: false,
             image_input: false,
+            execution_control: false,
         };
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
@@ -1087,6 +1106,7 @@ mod tests {
             permission: Permission::Read,
             history: false,
             image_input: false,
+            execution_control: false,
         };
         let ticket = registry.invite("Browser".into(), scope, now).unwrap();
         let first = registry.pair(&ticket.code, now).unwrap();
@@ -1135,6 +1155,7 @@ mod tests {
             permission: Permission::Send,
             history: false,
             image_input: false,
+            execution_control: false,
         };
         let invite = registry.invite("Send device".into(), scope, now).unwrap();
         let issued = registry.pair(&invite.code, now).unwrap();
@@ -1194,6 +1215,7 @@ mod tests {
             permission: Permission::Read,
             history: false,
             image_input: false,
+            execution_control: false,
         };
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();
         fs::create_dir(&registry.file).unwrap();

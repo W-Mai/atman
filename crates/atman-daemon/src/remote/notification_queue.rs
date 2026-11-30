@@ -390,6 +390,7 @@ mod tests {
                 permission,
                 history: false,
                 image_input: false,
+                execution_control: false,
             },
             enrollment: Enrollment {
                 id: Uuid::new_v4(),

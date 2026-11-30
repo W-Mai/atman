@@ -35,7 +35,7 @@ pub(crate) mod events;
 mod execution;
 pub(crate) use execution::launch_run;
 mod composer;
-mod controls;
+pub(crate) mod controls;
 mod conversation;
 pub(crate) mod fork;
 pub(crate) mod goal;
@@ -1252,16 +1252,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             )
         }
         Request::Control(request) => {
-            let request_id = request.request_id;
             let request = controls::operator_control(request, service.control_operator);
             let worker = service.host.flow(&request.target).await?;
-            let receipt = worker.control(request, |_| Ok(())).await?;
-            Ok(serde_json::to_value(
-                atman_proto::responses::ControlFlowResponse {
-                    request_id,
-                    receipt: wire::cursor(&receipt.receipt)?,
-                },
-            )?)
+            controls::apply_control(&worker, request, |_| Ok(())).await
         }
     }
 }

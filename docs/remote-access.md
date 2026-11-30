@@ -69,6 +69,8 @@ Resume the stream using the last processed SSE ID in `Last-Event-ID` or the `aft
 
 Open **Activity** in the paired Web workbench or mobile app to see the selected Flow's execution state. The read-only `flow.execution` observation also works for recorded Flows without opening an execution owner. Cookie requests include `X-Atman-Device-Id`.
 
+Select **Stop and recover turns** when issuing an invitation to add controls in Activity. The API uses `"execution_control": true` inside `scope`. A device can stop the observed turn or clear an interruption when the Flow already has a live owner. `flow.control` takes the observed execution revision and a new request UUID. Check `flow.execution` with the same UUID to see that device's accepted control and its completion. This grant works independently of sending, approvals and history access.
+
 ## Grant message submission
 
 Set `scope.permission` to `send` when issuing an invitation to enable text and quote submissions to the shared Session. This grant adds `flow.submit` and `flow.input_status` to the device API. Submit with the selected Flow address, the conversation's displayed `head` as `expected_head`, and a caller-generated request UUID. The original host admits the input under the device's own identity and uses the Session's configured text routes. Invocation overrides and explicit slash commands require the local operator API.

@@ -4,7 +4,7 @@ use atman_proto::{
     JSONRPC_VERSION, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
     approvals::{ApplyFlowApprovalRequest, FlowApprovalOperation, ReadFlowApprovalQueueRequest},
     execution::FlowExecutionRequest,
-    flows::{FlowAddress, InputStatusRequest, SubmitFlowRequest},
+    flows::{ControlFlowRequest, FlowAddress, FlowControl, InputStatusRequest, SubmitFlowRequest},
     methods::Method,
 };
 use atman_runtime::flow_store::local_operator::LocalOperator;
@@ -16,14 +16,15 @@ use tokio::sync::Semaphore;
 
 use crate::{
     DaemonState,
-    flow_service::{self, history::DeviceHistory},
+    flow_service::{self, controls, history::DeviceHistory},
     host_gateway,
     http::HttpState,
 };
 
-use super::devices::{DeviceAuthority, Permission, RequiredScope};
+use super::devices::{DeviceAuthority, Permission, RequiredScope, Scope};
 
 static SUBMISSION_SLOTS: Semaphore = Semaphore::const_new(16);
+static CONTROL_SLOTS: Semaphore = Semaphore::const_new(16);
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +37,7 @@ enum DeviceRequest {
     Submit(SubmitFlowRequest),
     InputStatus(InputStatusRequest),
     Execution(FlowExecutionRequest),
+    Control(ControlFlowRequest),
     ApprovalQueue(ReadFlowApprovalQueueRequest),
     ApprovalApply(ApplyFlowApprovalRequest),
     ApprovalStatus(FlowApprovalOperation),
@@ -45,6 +47,7 @@ enum DeviceRequest {
 pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
         Method::FlowExecution => Some(Permission::Read.into()),
+        Method::FlowControl => Some(RequiredScope::ExecutionControl),
         Method::FlowSubmit | Method::FlowInputStatus => Some(Permission::Send.into()),
         Method::FlowApprovalQueue | Method::FlowApprovalApply | Method::FlowApprovalStatus => {
             Some(Permission::Approve.into())
@@ -101,6 +104,20 @@ impl DeviceRequest {
                 }
                 Ok(Self::Execution(status))
             }
+            Method::FlowControl => {
+                let control: ControlFlowRequest =
+                    serde_json::from_value(params).map_err(invalid)?;
+                controls::validate_control(&control)?;
+                if !matches!(
+                    control.action,
+                    FlowControl::CancelTurn | FlowControl::Recover
+                ) {
+                    return Err(JsonRpcError::invalid_params(
+                        "expected a stop or recover control",
+                    ));
+                }
+                Ok(Self::Control(control))
+            }
             Method::FlowApprovalQueue => serde_json::from_value(params)
                 .map(Self::ApprovalQueue)
                 .map_err(invalid),
@@ -122,6 +139,7 @@ impl DeviceRequest {
             Self::Submit(request) => &request.flow,
             Self::InputStatus(request) => &request.flow,
             Self::Execution(request) => &request.flow,
+            Self::Control(request) => &request.flow,
             Self::ApprovalQueue(request) => &request.flow,
             Self::ApprovalApply(request) => &request.operation.flow,
             Self::ApprovalStatus(request) => &request.flow,
@@ -226,15 +244,35 @@ async fn route(
             let result =
                 flow_service::catalog::execution_control_for(&state, request, authority.device_id)
                     .await;
-            check(authority, data, session, required).await?;
+            let scope = check(authority, data, session, required).await?;
             result
                 .and_then(|mut value| {
-                    value.allowed_actions.clear();
+                    if !scope.allows(RequiredScope::ExecutionControl) || !value.loaded {
+                        value.allowed_actions.clear();
+                    }
                     Ok(serde_json::to_value(value)?)
                 })
                 .map_err(|_| {
                     JsonRpcError::application("device execution observation is unavailable")
                 })
+        }
+        DeviceRequest::Control(request) => {
+            let slot = CONTROL_SLOTS
+                .try_acquire()
+                .map_err(|_| JsonRpcError::application("device execution controls are busy"))?;
+            tokio::spawn(async move {
+                let _slot = slot;
+                controls::apply_device_control(
+                    &state,
+                    request,
+                    authority.device_id,
+                    move |target| authority.check(&data, target.session_id.0, required, Utc::now()),
+                )
+                .await
+            })
+            .await
+            .map_err(|_| JsonRpcError::application("device control outcome is unknown"))?
+            .map_err(crate::permission_error)
         }
         DeviceRequest::ApprovalQueue(request) => {
             let result = flow_service::approvals::device_snapshot(&state, request);
@@ -293,9 +331,11 @@ async fn check(
     data: PathBuf,
     session: uuid::Uuid,
     required: RequiredScope,
-) -> Result<(), JsonRpcError> {
-    tokio::task::spawn_blocking(move || authority.check(&data, session, required, Utc::now()))
-        .await
-        .map_err(|_| JsonRpcError::application("device authorization is unavailable"))?
-        .map_err(|_| JsonRpcError::application("device authorization is no longer valid"))
+) -> Result<Scope, JsonRpcError> {
+    tokio::task::spawn_blocking(move || {
+        authority.authorized_scope(&data, session, required, Utc::now())
+    })
+    .await
+    .map_err(|_| JsonRpcError::application("device authorization is unavailable"))?
+    .map_err(|_| JsonRpcError::application("device authorization is no longer valid"))
 }

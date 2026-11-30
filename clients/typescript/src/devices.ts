@@ -23,6 +23,7 @@ export interface DeviceRegistration {
     readonly permission: "read" | "send" | "approve" | "send_and_approve";
     readonly history?: boolean;
     readonly image_input?: boolean;
+    readonly execution_control?: boolean;
   };
   readonly expires_at: string;
   readonly status: "active";
@@ -227,13 +228,15 @@ export function devicePairing(value: unknown): DevicePairing {
         scope.permission !== "approve" && scope.permission !== "send_and_approve") ||
       (scope.history !== undefined && typeof scope.history !== "boolean") ||
       (scope.image_input !== undefined && typeof scope.image_input !== "boolean") ||
+      (scope.execution_control !== undefined && typeof scope.execution_control !== "boolean") ||
       (scope.image_input === true && scope.permission !== "send" && scope.permission !== "send_and_approve")) {
     throw new Error("Expected device pairing details");
   }
   return Object.freeze({ id: uuid(raw.id), label: raw.label, expires_at: timestamp(raw.expires_at),
     scope: Object.freeze({ session_id: uuid(scope.session_id), permission: scope.permission,
       ...(scope.history === true ? { history: true } : {}),
-      ...(scope.image_input === true ? { image_input: true } : {}) }) });
+      ...(scope.image_input === true ? { image_input: true } : {}),
+      ...(scope.execution_control === true ? { execution_control: true } : {}) }) });
 }
 
 export function deviceView(value: unknown): DeviceView {
@@ -263,7 +266,8 @@ function credentials(origin: string, value: unknown): DeviceCredentials {
 
 export function sameDeviceScope(left: DeviceRegistration["scope"], right: DeviceRegistration["scope"]): boolean {
   return left.session_id === right.session_id && left.permission === right.permission &&
-    !!left.history === !!right.history && !!left.image_input === !!right.image_input;
+    !!left.history === !!right.history && !!left.image_input === !!right.image_input &&
+    !!left.execution_control === !!right.execution_control;
 }
 
 function sameDevice(expected: DeviceRegistration, actual: DeviceRegistration, outcome: CommandOutcome): void {
