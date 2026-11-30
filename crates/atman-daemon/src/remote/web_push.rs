@@ -61,7 +61,8 @@ impl PushSubscription {
         let supported_path = match endpoint.host_str()? {
             "fcm.googleapis.com" => path
                 .strip_prefix("/fcm/send/")
-                .or_else(|| path.strip_prefix("/wp/")),
+                .or_else(|| path.strip_prefix("/wp/"))
+                .or_else(|| path.strip_prefix("/preprod/wp/")),
             "updates.push.services.mozilla.com" => path.strip_prefix("/wpush/v2/"),
             "web.push.apple.com" => path.strip_prefix('/'),
             _ => None,
@@ -314,7 +315,19 @@ mod tests {
         assert_eq!(claims["sub"], "mailto:notifications@example.com");
         assert!(claims["exp"].as_i64().unwrap() > Utc::now().timestamp());
 
+        let testing_endpoint = "https://fcm.googleapis.com/preprod/wp/opaque-browser-token";
+        subscription.endpoint = testing_endpoint.into();
+        assert!(subscription.valid());
+        let request = push
+            .request(&subscription, &envelope, Duration::from_secs(23))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.url().as_str(), testing_endpoint);
+
         for endpoint in [
+            "https://fcm.googleapis.com/preprod/wp/nested/token",
+            "https://fcm.googleapis.com/preprod/wp/",
             "https://fcm.googleapis.com.evil.example/fcm/send/token",
             "https://user@fcm.googleapis.com/fcm/send/token",
             "https://fcm.googleapis.com:8443/fcm/send/token",
