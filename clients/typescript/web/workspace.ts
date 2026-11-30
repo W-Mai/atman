@@ -1983,6 +1983,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       projectsSupported = negotiated.methods["project.list"]?.revision === 1;
       projectPinSupported = projectsSupported && negotiated.methods["project.set_pinned"]?.revision === 1;
       overviewSupported = negotiated.methods["flow.overview"]?.revision === 1;
+      overview.resourcesSupported(negotiated.methods["flow.overview_resources"]?.revision === 1);
       activitySupported = negotiated.methods["flow.execution"]?.revision === 1;
       approvalsSupported = negotiated.methods["flow.approval_queue"]?.revision === 1;
       if (approvalsSupported) approvals.connect(negotiated.methods.resolve_permission_requests?.revision === 1);
@@ -2137,6 +2138,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     settings.node.close();
     settingsButton.hidden = true;
     overviewSupported = false;
+    overview.resourcesSupported(false);
     defaultFlowSupported = false;
     defaultFlowRequests.clear();
     overview.select(undefined);
@@ -2239,6 +2241,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   const listener = { signal: lifetime.signal };
+  document.addEventListener("visibilitychange", () => overview.documentVisibilityChanged(), listener);
   window.addEventListener("pagehide", () => {
     for (const question of questionWindows.values()) question.flushDraft();
   }, listener);

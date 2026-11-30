@@ -17,6 +17,62 @@ pub struct FlowOverviewResponse {
     pub workspace: Option<OverviewWorkspace>,
 }
 
+#[derive(Debug, Deserialize, PartialEq, Serialize, ToSchema)]
+pub struct FlowOverviewResourcesResponse {
+    pub flow: FlowAddress,
+    pub context: Option<OverviewContext>,
+    pub mcp: Option<OverviewMcp>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize, ToSchema)]
+pub struct OverviewContext {
+    pub model: Option<OverviewText>,
+    pub window_tokens: Option<u64>,
+    pub window_budget: Option<u64>,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub last_ttft_ms: Option<u64>,
+    pub last_tokens_per_sec: Option<f64>,
+    pub memory_recent_count: u16,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct OverviewMcp {
+    pub connected: usize,
+    pub total: usize,
+    pub servers: Vec<OverviewMcpServer>,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct OverviewMcpServer {
+    pub name: OverviewText,
+    pub transport: OverviewMcpTransport,
+    pub state: OverviewMcpState,
+    pub tool_count: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewMcpTransport {
+    Stdio,
+    Http,
+    Sse,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewMcpState {
+    Disabled,
+    Pending,
+    Connecting,
+    Connected,
+    Error,
+    Disconnected,
+    Timeout,
+}
+
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct OverviewText {
     pub text: String,

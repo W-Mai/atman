@@ -3,6 +3,7 @@ import type { Dtos, FlowClient } from "../src/index.ts";
 export type OverviewView = {
   key: string;
   snapshot: Dtos["FlowOverviewResponse"] | undefined;
+  resources?: Dtos["FlowOverviewResourcesResponse"] | undefined;
   reading: boolean;
   failed: boolean;
 };
@@ -15,11 +16,25 @@ export class FlowOverview {
   #visible = false;
   #read: AbortController | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #resourcesSupported = false;
+  #resourcesRead: AbortController | undefined;
+  #resourcesTimer: ReturnType<typeof setTimeout> | undefined;
   #dirty = false;
   readonly #present: (view: OverviewView | undefined) => void;
 
   constructor(present: (view: OverviewView | undefined) => void) {
     this.#present = present;
+  }
+
+  resourcesSupported(value: boolean): void {
+    this.#resourcesSupported = value;
+    if (value) this.#refreshResources();
+    else this.#cancelResources();
+  }
+
+  documentVisibilityChanged(): void {
+    if (document.visibilityState === "hidden") this.#cancelResources();
+    else this.#refreshResources();
   }
 
   select(target: Target | undefined): void {
@@ -44,6 +59,7 @@ export class FlowOverview {
 
   refresh(): void {
     if (!this.#visible || !this.#target) return;
+    this.#refreshResources();
     this.#dirty = true;
     if (this.#read || this.#timer !== undefined) return;
     this.#timer = setTimeout(() => {
@@ -63,6 +79,38 @@ export class FlowOverview {
     this.#read?.abort();
     this.#read = undefined;
     this.#dirty = false;
+    this.#cancelResources();
+  }
+
+  #cancelResources(): void {
+    clearTimeout(this.#resourcesTimer);
+    this.#resourcesTimer = undefined;
+    this.#resourcesRead?.abort();
+    this.#resourcesRead = undefined;
+  }
+
+  #refreshResources(): void {
+    const target = this.#target;
+    if (!this.#resourcesSupported || !this.#visible || !target || document.visibilityState === "hidden" ||
+        this.#resourcesRead || this.#resourcesTimer !== undefined) return;
+    const read = new AbortController();
+    this.#resourcesRead = read;
+    void target.flow.overviewResources({ signal: read.signal }).then(
+      ({ result }) => {
+        if (this.#resourcesRead === read && this.#view) this.#install({ ...this.#view, resources: result });
+      },
+      () => {
+        if (this.#resourcesRead === read && this.#view?.resources) this.#install({ ...this.#view, resources: undefined });
+      },
+    ).finally(() => {
+      if (this.#resourcesRead !== read) return;
+      this.#resourcesRead = undefined;
+      // MCP connection state can change without a Flow journal event.
+      this.#resourcesTimer = setTimeout(() => {
+        this.#resourcesTimer = undefined;
+        this.#refreshResources();
+      }, 4000);
+    });
   }
 
   async #fetch(): Promise<void> {
@@ -79,13 +127,13 @@ export class FlowOverview {
       if (this.#read !== read) return;
       if (previous && previous.cursor.journal_id === result.cursor.journal_id &&
           previous.cursor.sequence > result.cursor.sequence) {
-        this.#install({ ...view, reading: false, failed: true });
+        this.#install({ ...this.#view!, reading: false, failed: true });
         return;
       }
-      this.#install({ ...view, snapshot: result, reading: false, failed: false });
+      this.#install({ ...this.#view!, snapshot: result, reading: false, failed: false });
     } catch {
       if (this.#read !== read) return;
-      this.#install({ ...view, reading: false, failed: true });
+      this.#install({ ...this.#view!, reading: false, failed: true });
     } finally {
       if (this.#read === read) {
         this.#read = undefined;

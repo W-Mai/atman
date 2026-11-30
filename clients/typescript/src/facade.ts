@@ -330,6 +330,8 @@ const overview = checked(methods["flow.overview"], (request) => {
   sameFlow(request.flow, result.flow);
   durableCursor(result.cursor, request.flow);
 });
+const overviewResources = checked(methods["flow.overview_resources"], request => { flowSource(request.flow); },
+  (request, result) => { sameFlow(request.flow, result.flow); });
 const execution = checked(methods["flow.execution"], (request) => {
   flowSource(request.flow);
   if (request.request_id != null) canonicalUuid(request.request_id);
@@ -2085,6 +2087,11 @@ export class FlowClient {
 
   async overview(options: RequestOptions = {}): Promise<FlowResult<Dtos["FlowOverviewResponse"]>> {
     const result = await this.#transport.request(overview, { flow: this.#address }, options);
+    return Object.freeze({ flow: this.address, result });
+  }
+
+  async overviewResources(options: RequestOptions = {}): Promise<FlowResult<Dtos["FlowOverviewResourcesResponse"]>> {
+    const result = await this.#transport.request(overviewResources, { flow: this.#address }, options);
     return Object.freeze({ flow: this.address, result });
   }
 

@@ -24,7 +24,14 @@
     needs_input: "Needs input", blocked: "Blocked", cancelled: "Cancelled", run_failed: "Run failed",
     interrupted: "Interrupted",
   } satisfies Record<Dtos["OverviewGoalPauseReason"], string>;
+  const mcpState = {
+    disabled: "Disabled", pending: "Pending", connecting: "Connecting", connected: "Connected",
+    error: "Error", disconnected: "Disconnected", timeout: "Timed out",
+  } satisfies Record<Dtos["OverviewMcpState"], string>;
+  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
   let snapshot = $derived(view?.snapshot);
+  let context = $derived(view?.resources?.context);
+  let mcp = $derived(view?.resources?.mcp);
   let plan = $derived(snapshot?.planning.plan);
   let count = $derived(snapshot?.planning.todo_counts);
   let total = $derived(count ? count.pending + count.in_progress + count.done + count.cancelled : 0);
@@ -105,6 +112,41 @@
 
 {@render flows?.()}
 
+{#key view?.key}
+  {#if context}
+    <details class="overview-section overview-resource" open>
+      <summary><span>Context</span></summary>
+      <dl class="context-metrics">
+        {#if context.model}<dt>Model</dt><dd>{@render text(context.model)}</dd>{/if}
+        {#if context.window_tokens != null}
+          <dt>Window</dt>
+          <dd>{number.format(context.window_tokens)}{#if context.window_budget != null} / {number.format(context.window_budget)}{/if} tokens</dd>
+        {/if}
+        {#if context.tokens_in || context.tokens_out}
+          <dt>Input / output</dt><dd>{number.format(context.tokens_in)} / {number.format(context.tokens_out)} tokens</dd>
+        {/if}
+        {#if context.cache_read || context.cache_write}
+          <dt>Cache read / write</dt><dd>{number.format(context.cache_read)} / {number.format(context.cache_write)} tokens</dd>
+        {/if}
+        {#if context.last_ttft_ms != null}<dt>First token</dt><dd>{number.format(context.last_ttft_ms)} ms</dd>{/if}
+        {#if context.last_tokens_per_sec != null}<dt>Rate</dt><dd>{number.format(context.last_tokens_per_sec)} tokens/s</dd>{/if}
+        {#if context.memory_recent_count}<dt>Recent memory</dt><dd>{number.format(context.memory_recent_count)}</dd>{/if}
+      </dl>
+    </details>
+  {/if}
+  {#if mcp}
+    <details class="overview-section overview-resource" open>
+      <summary><span>MCP</span><span class="meter" aria-label={mcp.connected + " of " + mcp.total + " connected"}>{mcp.connected}/{mcp.total}</span></summary>
+      <ul class="mcp-servers">
+        {#each mcp.servers as server}
+          <li><span>{@render text(server.name)}</span><span class="muted">{server.transport} · {mcpState[server.state]}{#if server.tool_count != null} · {server.tool_count} tools{/if}</span></li>
+        {/each}
+      </ul>
+      {#if mcp.servers.length < mcp.total}<p class="muted limit">Showing {mcp.servers.length} of {mcp.total} servers</p>{/if}
+    </details>
+  {/if}
+{/key}
+
 {#if snapshot?.workspace || snapshot?.project_root}
   <section class="workspace-summary" aria-label="Workspace">
     <h3>Workspace</h3>
@@ -141,6 +183,12 @@
   .meter { font-weight: 400; font-variant-numeric: tabular-nums; text-align: end; }
   .meter.active { color: var(--accent); }
   p { margin: 0; }
+  .overview-resource { margin-block: .3rem; }
+  .context-metrics, .mcp-servers { margin: 0; padding: .15rem .65rem .5rem 1.65rem; font-size: .78rem; }
+  .context-metrics { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .6rem; }
+  .context-metrics dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .mcp-servers { list-style: none; }
+  .mcp-servers li { display: grid; gap: .15rem; padding-block: .16rem; }
   .goal-text, .plan-title, .limit { padding: .15rem .65rem .5rem 1.65rem; }
   .goal-text, .plan-title, li, .workspace-summary, .overview-feedback, .limit { font-size: .78rem; overflow-wrap: anywhere; }
   .goal-text, li, dd { white-space: pre-wrap; }

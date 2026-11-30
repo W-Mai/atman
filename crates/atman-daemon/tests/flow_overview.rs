@@ -4,9 +4,10 @@ use atman_daemon::{DaemonState, SharedHostServices, dispatch, dispatch_as};
 use atman_proto::{
     JsonRpcRequest, SessionId,
     flows::{FlowAddress, FlowCursor},
-    methods::FLOW_OVERVIEW,
+    methods::{FLOW_OVERVIEW, FLOW_OVERVIEW_RESOURCES},
     overview::{
-        FlowOverviewResponse, OverviewGoalStatus, OverviewTodoStatus, OverviewWorkspaceKind,
+        FlowOverviewResourcesResponse, FlowOverviewResponse, OverviewGoalStatus, OverviewMcpState,
+        OverviewTodoStatus, OverviewWorkspaceKind,
     },
 };
 use atman_runtime::{
@@ -20,6 +21,7 @@ use atman_runtime::{
         workspace::{WorkspaceRequest, WorkspaceSource},
     },
     git_workspace::WorkspaceBinding,
+    mcp::{McpServerState, McpServerStatus, TransportKind},
     memory::goal::GoalEdit,
     peer_authority::{AuthorityKey, AuthorityMode, AuthorityPlan, PeerAuthority},
     permission::PermissionClients,
@@ -141,6 +143,7 @@ async fn reads_exact_committed_overview_with_or_without_an_owner() {
     };
     let state = Arc::new(DaemonState::new(root.clone()));
     let request = || JsonRpcRequest::new(1, FLOW_OVERVIEW, json!({"flow": &address}));
+    let resources = || JsonRpcRequest::new(2, FLOW_OVERVIEW_RESOURCES, json!({"flow": &address}));
     assert!(
         dispatch_as(state.clone(), request(), "untrusted")
             .await
@@ -148,6 +151,16 @@ async fn reads_exact_committed_overview_with_or_without_an_owner() {
             .is_some()
     );
     // The independent storage writer still owns the Session while this daemon reads the journals.
+    let cold = dispatch(state.clone(), resources()).await;
+    let cold: FlowOverviewResourcesResponse = serde_json::from_value(cold.result.unwrap()).unwrap();
+    assert_eq!(
+        cold,
+        FlowOverviewResourcesResponse {
+            flow: address.clone(),
+            context: None,
+            mcp: None
+        }
+    );
     let response = dispatch(state, request()).await;
     assert!(response.error.is_none(), "{:?}", response.error);
     let view: FlowOverviewResponse = serde_json::from_value(response.result.unwrap()).unwrap();
@@ -179,7 +192,16 @@ async fn reads_exact_committed_overview_with_or_without_an_owner() {
     let authority = PeerAuthority::new(root.clone(), Uuid::now_v7()).unwrap();
     host.bind_peer_authority(authority.clone()).unwrap();
     let session = host.open_session(&root, session_id).await.unwrap();
-    session.open_flow(flow_id).await.unwrap();
+    let context = session.open_flow(flow_id).await.unwrap().context();
+    context.set_current_model("fixture-model");
+    context.update_mcp_server(McpServerStatus {
+        name: "fixture-server".into(),
+        transport: TransportKind::Http,
+        state: McpServerState::Error {
+            message: "private MCP error details".into(),
+        },
+    });
+    drop(context);
     let state = Arc::new(DaemonState::with_shared_host(
         root,
         Uuid::now_v7().to_string(),
@@ -200,6 +222,18 @@ async fn reads_exact_committed_overview_with_or_without_an_owner() {
         .await
         .unwrap();
     assert!(competing_read.is_none());
+    let response = dispatch(state.clone(), resources()).await.result.unwrap();
+    assert!(!response.to_string().contains("private MCP error details"));
+    let observed: FlowOverviewResourcesResponse = serde_json::from_value(response).unwrap();
+    assert_eq!(observed.flow, address);
+    assert_eq!(
+        observed.context.unwrap().model.unwrap().text,
+        "fixture-model"
+    );
+    assert_eq!(
+        observed.mcp.unwrap().servers[0].state,
+        OverviewMcpState::Error
+    );
     let response = tokio::time::timeout(Duration::from_secs(3), dispatch(state, request()))
         .await
         .expect("overview attempted to acquire writer authority");

@@ -43,6 +43,29 @@ pub enum OverviewExecution {
 }
 
 impl SessionCatalog {
+    /// Observe the loaded Flow's own context without reopening a cold execution owner.
+    pub fn flow_context<T>(
+        &self,
+        flow: &FlowRef,
+        project: impl FnOnce(&crate::ContextSnapshot) -> T,
+    ) -> io::Result<Option<T>> {
+        let loaded = || {
+            self.attached(flow.session_id.0).map(|session| {
+                session
+                    .and_then(|session| session.loaded_flow(&flow.instance_id))
+                    .filter(|worker| !worker.is_stopping() && !worker.is_stopped())
+            })
+        };
+        let Some(worker) = loaded()? else {
+            return Ok(None);
+        };
+        let context = worker.context().subscribe_context();
+        let result = project(&context.borrow());
+        Ok(loaded()?
+            .filter(|current| current.commands.same_channel(&worker.commands))
+            .map(|_| result))
+    }
+
     /// Project committed facts without creating an execution owner or building a conversation view.
     pub async fn flow_overview<T: Send + 'static>(
         &self,

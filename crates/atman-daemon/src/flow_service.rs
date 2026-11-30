@@ -139,6 +139,9 @@ pub(crate) async fn dispatch(
             .await
             .map_err(wire::application_error);
     }
+    if let Request::OverviewResources(request) = request {
+        return overview::resources(&state, request).map_err(wire::application_error);
+    }
     if let Request::Composer(request) = request {
         return composer::snapshot(&state, request)
             .await
@@ -425,6 +428,7 @@ enum Request {
     SetComposerPreference(SetComposerPreferenceRequest),
     ComposerPreferenceStatus(ComposerPreferenceStatusRequest),
     Overview(FlowRequest),
+    OverviewResources(FlowRequest),
     Control(ControlFlowRequest),
     ControlBatch(ControlFlowBatchRequest),
     ControlStatus(ControlFlowStatusRequest),
@@ -515,6 +519,7 @@ impl Request {
             Method::FlowGet => Self::Get(decode(params)?),
             Method::FlowExecution => Self::ExecutionControl(decode(params)?),
             Method::FlowOverview => Self::Overview(decode(params)?),
+            Method::FlowOverviewResources => Self::OverviewResources(decode(params)?),
             Method::FlowComposer => Self::Composer(decode(params)?),
             Method::FlowComposerPrepare => Self::PrepareComposer(decode(params)?),
             Method::FlowComposerPreferenceSet => Self::SetComposerPreference(decode(params)?),
@@ -627,7 +632,8 @@ impl Request {
             | Self::Get(request)
             | Self::Bind(request)
             | Self::PrepareComposer(request)
-            | Self::Overview(request) => {
+            | Self::Overview(request)
+            | Self::OverviewResources(request) => {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::ExecutionControl(request) => {
@@ -1079,6 +1085,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             unreachable!("read-only preference status is dispatched without ownership")
         }
         Request::Overview(_) => unreachable!("overview is dispatched without ownership"),
+        Request::OverviewResources(_) => {
+            unreachable!("overview resources are dispatched without ownership")
+        }
         Request::ExecutionControl(_) => {
             unreachable!("execution status is dispatched without ownership")
         }
