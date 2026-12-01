@@ -30,6 +30,15 @@ pub struct AtmanRuntime {
 
 impl AtmanRuntime {
     pub async fn build(opts: AtmanRuntimeOptions) -> Result<Self> {
+        Self::build_with_mcp_overlay(opts, Vec::new()).await
+    }
+
+    /// Build a runtime with an additional in-memory MCP configuration. Keep the executor
+    /// scoped to its owning session so it cannot publish client tools to a sibling.
+    pub async fn build_with_mcp_overlay(
+        opts: AtmanRuntimeOptions,
+        client_servers: Vec<crate::mcp::McpServerConfig>,
+    ) -> Result<Self> {
         let auth_hub = opts.config;
         let config_dir = Some(auth_hub.config_dir());
         if let Some(project) = &opts.project {
@@ -106,12 +115,15 @@ impl AtmanRuntime {
                 },
             )]);
         }
-        executor.tool_ctx.mcp_service = Some(Arc::new(crate::mcp_service::McpService::start(
+        let mcp = crate::mcp_service::McpService::start_with_overlay(
             auth_hub.clone(),
             project_root.unwrap_or(auth_hub.config_dir()).to_path_buf(),
             executor.tools.clone(),
             executor.providers.clone(),
-        )?));
+            client_servers,
+        )?;
+        mcp.wait_for_client_startup().await;
+        executor.tool_ctx.mcp_service = Some(Arc::new(mcp));
         Ok(Self {
             executor,
             provider_catalog_refresh_plan,

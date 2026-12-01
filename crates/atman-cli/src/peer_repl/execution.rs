@@ -7,6 +7,8 @@ pub(super) type ScopeExecutors = Arc<ExecutionServices>;
 
 #[derive(Default)]
 pub(super) struct ExecutionServices {
+    client_mcp: Vec<atman_runtime::mcp::McpServerConfig>,
+    use_native_forms: bool,
     pub(super) slots:
         std::sync::Mutex<HashMap<Option<ProjectContext>, Arc<tokio::sync::OnceCell<Executor>>>>,
     refreshes: std::sync::Mutex<tokio::task::JoinSet<()>>,
@@ -14,6 +16,14 @@ pub(super) struct ExecutionServices {
 }
 
 impl ExecutionServices {
+    pub(super) fn for_acp(client_mcp: Vec<atman_runtime::mcp::McpServerConfig>) -> Self {
+        Self {
+            client_mcp,
+            use_native_forms: true,
+            ..Self::default()
+        }
+    }
+
     fn refresh(&self, task: impl Future<Output = ()> + Send + 'static) {
         let mut refreshes = self.refreshes.lock().unwrap();
         while refreshes.try_join_next().is_some() {}
@@ -82,14 +92,17 @@ pub(super) async fn executor(
             {
                 events = events.with_redactor(redactor);
             }
-            let runtime = AtmanRuntime::build(AtmanRuntimeOptions {
-                events,
-                mock: false,
-                config: config.clone(),
-                project: project.cloned(),
-                home_dir: atman_runtime::platform::user_home_dir(),
-                workspace_generation: Uuid::now_v7().to_string(),
-            })
+            let runtime = AtmanRuntime::build_with_mcp_overlay(
+                AtmanRuntimeOptions {
+                    events,
+                    mock: false,
+                    config: config.clone(),
+                    project: project.cloned(),
+                    home_dir: atman_runtime::platform::user_home_dir(),
+                    workspace_generation: Uuid::now_v7().to_string(),
+                },
+                executors.client_mcp.clone(),
+            )
             .await?;
             if let Some(lifecycle) = runtime.executor.provider_lifecycle() {
                 executors.refresh(crate::consume_provider_catalog_refresh_plan(
@@ -101,7 +114,9 @@ pub(super) async fn executor(
                 ));
             }
             let mut executor = runtime.executor;
-            executor.tool_ctx.prompt_resolver = Some(prompts.clone());
+            if !executors.use_native_forms {
+                executor.tool_ctx.prompt_resolver = Some(prompts.clone());
+            }
             Ok::<_, anyhow::Error>(executor)
         })
         .await?

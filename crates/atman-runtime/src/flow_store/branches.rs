@@ -171,7 +171,8 @@ impl ConversationView {
         &self.through
     }
 
-    pub(crate) fn contains(&self, sequence: u64) -> bool {
+    /// Whether the verified position is visible on this captured conversation branch.
+    pub fn contains(&self, sequence: u64) -> bool {
         self.spans
             .get(
                 self.spans

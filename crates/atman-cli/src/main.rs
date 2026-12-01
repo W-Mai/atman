@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 type Value = CoreValue<atman_runtime::AtmanPayload, atman_runtime::RuntimeError>;
 
+mod acp;
 mod batch_run;
 mod exit_summary;
 mod history_migration;
@@ -40,6 +41,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// Serve Agent Client Protocol over stdio.
+    Acp,
     Run {
         file: PathBuf,
         #[arg(long)]
@@ -423,6 +426,9 @@ fn main() -> Result<()> {
 
 async fn async_main() -> Result<()> {
     let cli = Cli::parse();
+    if matches!(cli.cmd, Some(Cmd::Acp)) {
+        return acp::run(&data_dir()?).await;
+    }
     // History operations must not trigger unrelated config migration or notifier writes.
     match &cli.cmd {
         Some(Cmd::Session {
@@ -474,6 +480,7 @@ async fn async_main() -> Result<()> {
     let _ = atman_tui::theme::theme();
     match cli.cmd {
         None => cmd_repl(cli.r#continue).await,
+        Some(Cmd::Acp) => unreachable!("ACP is dispatched before terminal initialization"),
         Some(Cmd::Version) => {
             println!("atman v{}", env!("CARGO_PKG_VERSION"));
             Ok(())

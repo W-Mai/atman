@@ -2,7 +2,7 @@
 name = "atman-cli"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.88"
 authors.workspace = true
 license.workspace = true
 publish = true
@@ -26,6 +26,8 @@ name = "atman"
 path = "src/main.rs"
 
 [dependencies]
+agent-client-protocol = { version = "=5.6.1", features = ["stdio", "unstable_protocol_v2"] }
+blake3.workspace = true
 eventsource-stream.workspace = true
 atman-rt       = { path = "../atman-rt", version = "1.24.0" }
 atman-runtime  = { path = "../atman-runtime", version = "1.24.0" }

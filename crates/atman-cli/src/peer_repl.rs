@@ -35,6 +35,7 @@ use uuid::Uuid;
 #[cfg(test)]
 use atman_runtime::flow_store::inbox::DeliveryRequest;
 
+pub(crate) mod acp_host;
 mod background;
 mod continuation;
 mod execution;
@@ -547,6 +548,27 @@ impl Attachment {
         prompts: Arc<prompts::Prompts>,
         instance: Option<FlowInstanceId>,
     ) -> Result<Self> {
+        Self::open_selected_with_executors(
+            root,
+            id,
+            host,
+            permissions,
+            prompts,
+            instance,
+            Default::default(),
+        )
+        .await
+    }
+
+    async fn open_selected_with_executors(
+        root: &Path,
+        id: Uuid,
+        host: RuntimeHost,
+        permissions: Option<Arc<PermissionClients>>,
+        prompts: Arc<prompts::Prompts>,
+        instance: Option<FlowInstanceId>,
+        executors: execution::ScopeExecutors,
+    ) -> Result<Self> {
         let session = host.open_session(root, id).await?;
         let catalog = session.snapshot().await?.catalog;
         let project = execution::selected_project(&catalog, instance.as_ref())?;
@@ -555,7 +577,6 @@ impl Attachment {
             bail!("session requires an Atman configuration source to execute");
         };
         let config = ConfigHub::from_source(source)?;
-        let executors = Default::default();
         execution::configure(&session, &executors, &config, &prompts)?;
         let executor = session.executor_for(project.clone()).await?;
         Ok(Self {

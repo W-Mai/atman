@@ -1,0 +1,704 @@
+//! Native, version-independent session ownership for the ACP stdio frontend.
+
+use super::{
+    Attachment, HostServices, RuntimeHost, execution, prompts::Prompts, scopes, session_redactor,
+};
+use anyhow::{Context, Result, bail, ensure};
+use atman_rt::{InstanceActivity, InstanceState, Interruption, RunId, TurnLease};
+use atman_runtime::{
+    config_hub::ConfigHub,
+    event::AtmanUuid,
+    flow_runtime::{FlowWorker, access::PeerControl, scheduler::SchedulingStatus},
+    flow_store::{
+        RuntimeStore, SessionProjection, SessionRemoval,
+        completion::Completion,
+        control::ControlRequest,
+        inbox::{Acceptance, DeliveryMode, OperatorInboxChange, OperatorInboxEdit, UserContent},
+        input_observation::{InputDisposition, InputObservation},
+        local_operator::LocalOperator,
+    },
+    mcp::McpServerConfig,
+    storage::ProjectContext,
+    user_input::HumanInputRequest,
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::sync::{Mutex, mpsc};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+const OPERATOR: LocalOperator = LocalOperator::NATIVE;
+const MARKER: &str = ".acp-session-v1";
+
+/// The marker restricts ACP discovery to sessions created by this frontend. Conversation and
+/// workspace metadata remain authoritative in the original Session and Flow journals.
+#[derive(Clone)]
+pub(crate) struct Host {
+    root: PathBuf,
+    attached: Arc<Mutex<HashMap<Uuid, Session>>>,
+    stopping: CancellationToken,
+}
+
+pub(crate) struct SessionInfo {
+    pub id: Uuid,
+    pub cwd: PathBuf,
+    pub title: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Session {
+    pub id: Uuid,
+    pub cwd: PathBuf,
+    pub worker: FlowWorker,
+    attachment: Attachment,
+    pending: Arc<Mutex<HashMap<Uuid, Acceptance>>>,
+    closing: CancellationToken,
+}
+
+impl Host {
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            attached: Default::default(),
+            stopping: CancellationToken::new(),
+        }
+    }
+
+    pub(crate) async fn create(
+        &self,
+        cwd: &Path,
+        client_mcp: Vec<McpServerConfig>,
+    ) -> Result<Session> {
+        let cwd = directory(cwd).await?;
+        let host = self.clone();
+        tokio::spawn(async move { host.create_owned(cwd, client_mcp).await }).await?
+    }
+
+    async fn create_owned(
+        &self,
+        cwd: PathBuf,
+        client_mcp: Vec<McpServerConfig>,
+    ) -> Result<Session> {
+        let mut attached = self.attached.lock().await;
+        ensure!(!self.stopping.is_cancelled(), "ACP host is shutting down");
+        let id = Uuid::now_v7();
+        let runtime = runtime_host();
+        let prompts = disconnected_prompts();
+        let scopes = Arc::new(scopes::Scopes::empty(
+            &self.root,
+            runtime.clone(),
+            None,
+            prompts.clone(),
+        ));
+        let result = async {
+            let config = ConfigHub::global()?;
+            let project = ProjectContext::resolve(&config, &cwd, &self.root)?;
+            scopes
+                .create_session(
+                    scopes::SessionSeed {
+                        config,
+                        project: Some(project),
+                        directory: Some(cwd.clone()),
+                        prompt_resolver: None,
+                    },
+                    id,
+                    scopes::CreationMode::Deferred,
+                )
+                .await?;
+            let session = self
+                .attach(runtime.clone(), prompts, id, Some(&cwd), client_mcp)
+                .await?;
+            let marker = marker(&self.root, id);
+            tokio::task::spawn_blocking(move || {
+                atman_runtime::platform::atomic_replace(&marker, id.as_bytes())?;
+                #[cfg(unix)]
+                std::fs::File::open(marker.parent().expect("ACP marker is inside a Session"))?
+                    .sync_all()?;
+                Ok::<_, io::Error>(())
+            })
+            .await??;
+            Ok::<_, anyhow::Error>(session)
+        }
+        .await;
+        match result {
+            Ok(session) => {
+                attached.insert(id, session.clone());
+                Ok(session)
+            }
+            Err(error) => {
+                let discard = match runtime.session(id) {
+                    Ok(session) => session
+                        .snapshot()
+                        .await
+                        .ok()
+                        .map(|snapshot| SessionRemoval {
+                            session_id: id,
+                            expected: snapshot.cursor,
+                        }),
+                    Err(_) => None,
+                };
+                drop(scopes);
+                runtime
+                    .shutdown()
+                    .await
+                    .context("retiring failed ACP session")?;
+                if let Some(request) = discard {
+                    let root = self.root.clone();
+                    tokio::task::spawn_blocking(move || {
+                        RuntimeStore::open(&root)?.discard_unused_session(&request)
+                    })
+                    .await??;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) async fn load(
+        &self,
+        id: Uuid,
+        cwd: Option<&Path>,
+        client_mcp: Vec<McpServerConfig>,
+    ) -> Result<Session> {
+        let cwd = match cwd {
+            Some(path) => Some(directory(path).await?),
+            None => None,
+        };
+        let host = self.clone();
+        tokio::spawn(async move { host.load_owned(id, cwd, client_mcp).await }).await?
+    }
+
+    async fn load_owned(
+        &self,
+        id: Uuid,
+        cwd: Option<PathBuf>,
+        client_mcp: Vec<McpServerConfig>,
+    ) -> Result<Session> {
+        let mut attached = self.attached.lock().await;
+        ensure!(!self.stopping.is_cancelled(), "ACP host is shutting down");
+        if let Some(session) = attached.get(&id) {
+            check_directory(cwd.as_deref(), &session.cwd)?;
+            ensure!(!session.closing.is_cancelled(), "ACP session is closing");
+            ensure!(
+                client_mcp.is_empty(),
+                "ACP session is already attached with its MCP configuration"
+            );
+            return Ok(session.clone());
+        }
+        let root = self.root.clone();
+        let info = tokio::task::spawn_blocking(move || recorded_session(&root, id)).await??;
+        check_directory(cwd.as_deref(), &info.cwd)?;
+        // Startup cannot make a disappeared or redirected historical directory authoritative.
+        ensure!(
+            directory(&info.cwd).await? == info.cwd,
+            "ACP session directory has changed"
+        );
+        let runtime = runtime_host();
+        let result = self
+            .attach(
+                runtime.clone(),
+                disconnected_prompts(),
+                id,
+                Some(&info.cwd),
+                client_mcp,
+            )
+            .await;
+        match result {
+            Ok(session) => {
+                attached.insert(id, session.clone());
+                Ok(session)
+            }
+            Err(error) => {
+                runtime
+                    .shutdown()
+                    .await
+                    .context("retiring failed ACP attachment")?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn attach(
+        &self,
+        runtime: RuntimeHost,
+        prompts: Arc<Prompts>,
+        id: Uuid,
+        cwd: Option<&Path>,
+        client_mcp: Vec<McpServerConfig>,
+    ) -> Result<Session> {
+        let owner = runtime.open_session(&self.root, id).await?;
+        let catalog = owner.snapshot().await?.catalog;
+        let info = session_info(&catalog, id)?;
+        check_directory(cwd, &info.cwd)?;
+        let instance = atman_rt::FlowInstanceId(id.into());
+        let worker = owner.open_flow(instance.clone()).await?;
+        let recorded_cwd = worker
+            .launch_record()
+            .await?
+            .and_then(|record| record.input.execution)
+            .and_then(|execution| execution.authority.workspace_root);
+        ensure!(
+            recorded_cwd.as_deref() == Some(info.cwd.as_path()),
+            "ACP entry has a different execution directory"
+        );
+        let attachment = Attachment::open_selected_with_executors(
+            &self.root,
+            id,
+            runtime,
+            None,
+            prompts,
+            Some(instance),
+            Arc::new(execution::ExecutionServices::for_acp(client_mcp)),
+        )
+        .await?;
+        Ok(Session {
+            id,
+            cwd: info.cwd,
+            worker,
+            attachment,
+            pending: Default::default(),
+            closing: CancellationToken::new(),
+        })
+    }
+
+    pub(crate) async fn list(&self, cwd: Option<&Path>) -> Result<Vec<SessionInfo>> {
+        let cwd = match cwd {
+            Some(path) => Some(directory(path).await?),
+            None => None,
+        };
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut sessions = Vec::new();
+            for id in RuntimeStore::session_ids(&root)?.into_iter().rev() {
+                match recorded_session(&root, id) {
+                    Ok(info) if cwd.as_ref().is_none_or(|cwd| *cwd == info.cwd) => {
+                        sessions.push(info);
+                    }
+                    Ok(_) => (),
+                    Err(error)
+                        if error
+                            .downcast_ref::<io::Error>()
+                            .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+                    {
+                        ()
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(sessions)
+        })
+        .await?
+    }
+
+    pub(crate) async fn close(&self, id: Uuid) -> Result<()> {
+        let host = self.clone();
+        tokio::spawn(async move { host.close_owned(id).await }).await?
+    }
+
+    async fn close_owned(&self, id: Uuid) -> Result<()> {
+        let mut attached = self.attached.lock().await;
+        let session = attached.get(&id).context("ACP session is not attached")?;
+        let result = session.close().await;
+        attached.remove(&id);
+        result
+    }
+
+    pub(crate) async fn delete(&self, id: Uuid) -> Result<()> {
+        let host = self.clone();
+        tokio::spawn(async move { host.delete_owned(id).await }).await?
+    }
+
+    async fn delete_owned(&self, id: Uuid) -> Result<()> {
+        let mut attached = self.attached.lock().await;
+        ensure!(!self.stopping.is_cancelled(), "ACP host is shutting down");
+        if let Some(session) = attached.remove(&id) {
+            session.close().await?;
+        }
+        let root = self.root.clone();
+        let request = tokio::task::spawn_blocking(move || deletion_request(&root, id)).await??;
+        let runtime = runtime_host();
+        let result = runtime.close_and_delete_session(&self.root, request).await;
+        let cleanup = runtime.shutdown().await;
+        result?;
+        Ok(cleanup?)
+    }
+
+    pub(crate) async fn shutdown(&self) -> Result<()> {
+        self.stopping.cancel();
+        let mut attached = self.attached.lock().await;
+        let results = futures::future::join_all(attached.values().map(Session::close)).await;
+        attached.clear();
+        results.into_iter().collect()
+    }
+}
+
+impl Session {
+    pub(crate) async fn submit(
+        &self,
+        request_id: Uuid,
+        content: UserContent,
+        invocation: BTreeMap<String, Value>,
+        scope: CancellationToken,
+    ) -> Result<Acceptance> {
+        let session = self.clone();
+        tokio::spawn(async move {
+            session
+                .submit_owned(request_id, content, invocation, scope)
+                .await
+        })
+        .await?
+    }
+
+    async fn submit_owned(
+        &self,
+        request_id: Uuid,
+        content: UserContent,
+        invocation: BTreeMap<String, Value>,
+        scope: CancellationToken,
+    ) -> Result<Acceptance> {
+        let mut pending = self.pending.lock().await;
+        check_prompt_scope(&self.closing, &scope)?;
+        let status = self.worker.status().await?;
+        let request = HumanInputRequest {
+            request_id,
+            content,
+            invocation,
+            delivery: DeliveryMode::NextTurn,
+            expected_head: status.history_head,
+        };
+        let input = self.attachment.human_input_service(&self.worker);
+        if input.accepted(OPERATOR, &request).await?.is_none() {
+            match status.execution.state() {
+                InstanceState::Open(InstanceActivity::Interrupted {
+                    reason: Interruption::Cancelled,
+                    ..
+                }) => {
+                    input.bind().await?;
+                    let closing = self.closing.clone();
+                    let recovery = scope.clone();
+                    self.worker
+                        .control(
+                            ControlRequest {
+                                id: Uuid::now_v7(),
+                                sender: OPERATOR.sender(),
+                                target: self.worker.address().clone(),
+                                expected_revision: status.execution.revision(),
+                                pause_key: Uuid::from_bytes(*b"atman-user-pause").into(),
+                                action: PeerControl::Recover,
+                            },
+                            move |_| check_prompt_scope(&closing, &recovery),
+                        )
+                        .await?;
+                }
+                InstanceState::Open(InstanceActivity::Interrupted { reason, .. }) => {
+                    bail!("ACP session is interrupted ({reason:?}) and requires recovery");
+                }
+                InstanceState::Open(_) => (),
+                _ => bail!("ACP Flow is not open"),
+            }
+        }
+        let closing = self.closing.clone();
+        let acceptance = input
+            .submit_with_authorization(
+                OPERATOR,
+                request,
+                Some(Arc::new(move |_| check_prompt_scope(&closing, &scope))),
+            )
+            .await?;
+        pending.insert(request_id, acceptance.clone());
+        Ok(acceptance)
+    }
+
+    pub(crate) async fn wait_insertion(
+        &self,
+        request_id: Uuid,
+        acceptance: &Acceptance,
+    ) -> Result<InputObservation> {
+        let mut commits = self.worker.subscribe_commits();
+        let mut scheduling = self
+            .attachment
+            .session
+            .scheduling_status(self.worker.address().instance_id.clone())
+            .await?;
+        loop {
+            let observed = self.observe_input(request_id, acceptance).await?;
+            if !matches!(observed.input, InputDisposition::Pending) {
+                self.pending.lock().await.remove(&request_id);
+                return Ok(observed);
+            }
+            let running = scheduling
+                .as_mut()
+                .context("ACP input scheduling is missing")?;
+            let status = running.borrow_and_update().clone();
+            if status != SchedulingStatus::Running
+                || !matches!(
+                    self.worker.state().await?.state(),
+                    InstanceState::Open(InstanceActivity::Idle | InstanceActivity::Active(_))
+                )
+            {
+                // Check for a terminal input that committed between the initial read and the
+                // scheduler transition before reporting the scheduler outcome.
+                let observed = self.observe_input(request_id, acceptance).await?;
+                if !matches!(observed.input, InputDisposition::Pending) {
+                    self.pending.lock().await.remove(&request_id);
+                    return Ok(observed);
+                }
+                if let SchedulingStatus::Failed(error) = status {
+                    bail!("ACP input scheduling failed: {error}");
+                }
+                bail!("ACP input scheduling stopped before insertion");
+            }
+            tokio::select! {
+                _ = self.closing.cancelled() => bail!("ACP session is closing"),
+                result = commits.changed() => result?,
+                result = running.changed() => result?,
+            }
+        }
+    }
+
+    async fn observe_input(
+        &self,
+        request_id: Uuid,
+        acceptance: &Acceptance,
+    ) -> Result<InputObservation> {
+        let observed = self
+            .worker
+            .observe_operator_input(OPERATOR, request_id)
+            .await?
+            .context("ACP input receipt is unavailable")?;
+        ensure!(
+            observed.message_id == acceptance.message_id && observed.accepted == acceptance.receipt,
+            "ACP input receipt has a different source"
+        );
+        Ok(observed)
+    }
+
+    pub(crate) async fn wait_completion(&self, lease: &TurnLease<AtmanUuid>) -> Result<Completion> {
+        ensure!(
+            &lease.flow == self.worker.address(),
+            "ACP turn belongs to another Flow"
+        );
+        let mut commits = self.worker.subscribe_commits();
+        loop {
+            if let Some(record) = self.worker.completion(Some(lease.turn.clone())).await? {
+                ensure!(
+                    &record.completion.lease == lease,
+                    "ACP turn completion has a different source"
+                );
+                return Ok(record.completion);
+            }
+            tokio::select! {
+                _ = self.closing.cancelled() => bail!("ACP session is closing"),
+                result = commits.changed() => result?,
+            }
+        }
+    }
+
+    pub(crate) async fn withdraw_pending(
+        &self,
+        request_id: Uuid,
+        acceptance: &Acceptance,
+    ) -> Result<bool> {
+        let mut pending = self.pending.lock().await;
+        let removed = self.withdraw_input(request_id, acceptance).await?;
+        pending.remove(&request_id);
+        Ok(removed)
+    }
+
+    async fn withdraw_input(&self, request_id: Uuid, acceptance: &Acceptance) -> Result<bool> {
+        let observed = self.observe_input(request_id, acceptance).await?;
+        match observed.input {
+            InputDisposition::Cancelled { .. } => return Ok(true),
+            InputDisposition::Committed { .. } => return Ok(false),
+            InputDisposition::Pending => (),
+        }
+        let Some(expected_head) = self.worker.status().await?.history_head else {
+            bail!("ACP input has no editable history head");
+        };
+        let result = self
+            .worker
+            .edit_operator_inbox(
+                OPERATOR,
+                OperatorInboxEdit {
+                    expected_head,
+                    id: Uuid::now_v7(),
+                    message: acceptance.message_id,
+                    expected: acceptance.receipt.clone(),
+                    change: OperatorInboxChange::Cancel,
+                },
+            )
+            .await;
+        if let Err(error) = result {
+            return match self.observe_input(request_id, acceptance).await?.input {
+                InputDisposition::Committed { .. } => Ok(false),
+                InputDisposition::Cancelled { .. } => Ok(true),
+                InputDisposition::Pending => Err(error.into()),
+            };
+        }
+        Ok(true)
+    }
+
+    pub(crate) async fn cancel_run(&self, run: RunId<AtmanUuid>) -> Result<bool> {
+        let address = self.worker.address().clone();
+        Ok(self
+            .worker
+            .cancel_run(run, move |target| {
+                if target != &address {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "ACP run belongs to another Flow",
+                    ));
+                }
+                Ok(())
+            })
+            .await?
+            .is_some())
+    }
+
+    async fn close(&self) -> Result<()> {
+        self.closing.cancel();
+        let mut pending = self.pending.lock().await;
+        let mut failure = self
+            .attachment
+            .session
+            .stop_scheduling(self.worker.address().instance_id.clone())
+            .await
+            .err()
+            .map(anyhow::Error::from);
+        for (request_id, acceptance) in pending.drain() {
+            if let Err(error) = self.withdraw_input(request_id, &acceptance).await {
+                failure.get_or_insert(error);
+            }
+        }
+        self.attachment.prompts.disconnect();
+        self.attachment.host.shutdown().await?;
+        failure.map_or(Ok(()), Err)
+    }
+}
+
+fn runtime_host() -> RuntimeHost {
+    // The process owns only ACP-created sessions. Give each one its native retirement boundary.
+    RuntimeHost::with_services(HostServices {
+        session_redactor: Some(Arc::new(session_redactor)),
+        ..HostServices::default()
+    })
+}
+
+fn check_prompt_scope(closing: &CancellationToken, scope: &CancellationToken) -> io::Result<()> {
+    if closing.is_cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "ACP session is closing",
+        ));
+    }
+    if scope.is_cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "ACP prompt was cancelled",
+        ));
+    }
+    Ok(())
+}
+
+fn disconnected_prompts() -> Arc<Prompts> {
+    let (notices, _) = mpsc::unbounded_channel();
+    Arc::new(Prompts::new(notices))
+}
+
+async fn directory(path: &Path) -> Result<PathBuf> {
+    ensure!(path.is_absolute(), "ACP working directory must be absolute");
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let canonical = path
+            .canonicalize()
+            .context("resolving ACP working directory")?;
+        ensure!(
+            canonical.is_dir(),
+            "ACP working directory is not a directory"
+        );
+        Ok(canonical)
+    })
+    .await?
+}
+
+fn check_directory(requested: Option<&Path>, recorded: &Path) -> Result<()> {
+    ensure!(
+        requested.is_none_or(|requested| requested == recorded),
+        "ACP session working directory differs from its recorded directory"
+    );
+    Ok(())
+}
+
+fn marker(root: &Path, id: Uuid) -> PathBuf {
+    RuntimeStore::session_directory(root, id).join(MARKER)
+}
+
+fn recorded_session(root: &Path, id: Uuid) -> Result<SessionInfo> {
+    verify_session_marker(root, id)?;
+    let recorded = RuntimeStore::inspect_session(root, id)?;
+    session_info(&recorded.projection, id)
+}
+
+fn deletion_request(root: &Path, id: Uuid) -> Result<SessionRemoval> {
+    verify_session_marker(root, id)?;
+    if let Some(request) = RuntimeStore::inspect_session_removal(root, id)? {
+        return Ok(request);
+    }
+    let recorded = RuntimeStore::inspect_session(root, id)?;
+    session_info(&recorded.projection, id)?;
+    ensure!(
+        recorded.journal.trailing_bytes == 0,
+        "ACP Session journal is incomplete"
+    );
+    Ok(SessionRemoval {
+        session_id: id,
+        expected: recorded
+            .journal
+            .cursor
+            .context("ACP Session has no creation receipt")?,
+    })
+}
+
+fn verify_session_marker(root: &Path, id: Uuid) -> io::Result<()> {
+    let path = marker(root, id);
+    let directory = path.parent().expect("ACP marker is inside a Session");
+    if !std::fs::symlink_metadata(directory)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "unknown ACP session",
+        ));
+    }
+    let metadata = std::fs::symlink_metadata(&path)?;
+    if !metadata.is_file()
+        || metadata.len() != id.as_bytes().len() as u64
+        || std::fs::read(path)?.as_slice() != id.as_bytes()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "unknown ACP session",
+        ));
+    }
+    Ok(())
+}
+
+fn session_info(catalog: &SessionProjection, id: Uuid) -> Result<SessionInfo> {
+    let entry = catalog
+        .flows
+        .iter()
+        .find(|row| row.id.0.0 == id)
+        .context("ACP session has no original entry")?;
+    let project = entry
+        .project
+        .as_ref()
+        .context("ACP session has no recorded project")?;
+    Ok(SessionInfo {
+        id,
+        cwd: project.root().to_owned(),
+        title: catalog.title.clone(),
+    })
+}

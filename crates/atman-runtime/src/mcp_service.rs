@@ -1,5 +1,6 @@
 //! Runtime-owned MCP connections and status projections.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -19,6 +20,7 @@ use crate::tool::ToolRegistry;
 /// Connection ownership shared by executors, independently of session views.
 pub struct McpService {
     config: ConfigHub,
+    client_servers: BTreeMap<String, McpServerConfig>,
     core: Arc<Core>,
     done: watch::Sender<bool>,
 }
@@ -44,7 +46,13 @@ struct State {
 #[derive(Clone)]
 struct Batch {
     generation: u64,
-    configs: Vec<McpServerConfig>,
+    servers: Vec<Server>,
+}
+
+#[derive(Clone)]
+struct Server {
+    config: McpServerConfig,
+    provided_by_client: bool,
 }
 
 /// A view keeps its projection alive, but cannot extend the connection lifetime.
@@ -78,14 +86,44 @@ impl McpService {
         tools: ToolRegistry,
         providers: ProviderRegistry,
     ) -> io::Result<Self> {
+        Self::start_with_overlay(config, cwd, tools, providers, Vec::new())
+    }
+
+    pub(crate) fn start_with_overlay(
+        config: ConfigHub,
+        cwd: PathBuf,
+        tools: ToolRegistry,
+        providers: ProviderRegistry,
+        client_servers: Vec<McpServerConfig>,
+    ) -> io::Result<Self> {
         if !cwd.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "MCP working directory must be absolute",
             ));
         }
+        let mut names: BTreeMap<String, McpServerConfig> = BTreeMap::new();
+        for server in client_servers {
+            if server.name.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Client MCP server name must not be empty",
+                ));
+            }
+            if names
+                .keys()
+                .any(|name| namespaces_overlap(name, &server.name))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Overlapping client MCP server namespaces",
+                ));
+            }
+            names.insert(server.name.clone(), server);
+        }
         let service = Self {
             config,
+            client_servers: names,
             core: Arc::new(Core {
                 cwd,
                 tools,
@@ -102,6 +140,25 @@ impl McpService {
 
     pub fn subscribe(&self) -> watch::Receiver<Vec<McpServerStatus>> {
         self.core.status.subscribe()
+    }
+
+    /// Complete the supplied connection attempts before the first user prompt uses their tools.
+    pub(crate) async fn wait_for_client_startup(&self) {
+        if self.client_servers.is_empty() {
+            return;
+        }
+        let mut status = self.subscribe();
+        let _ = status
+            .wait_for(|servers| {
+                servers.iter().all(|server| {
+                    !self.client_servers.contains_key(&server.name)
+                        || !matches!(
+                            server.state,
+                            McpServerState::Pending | McpServerState::Connecting
+                        )
+                })
+            })
+            .await;
     }
 
     pub(crate) fn project(&self, context: watch::Sender<ContextSnapshot>) -> Arc<McpProjection> {
@@ -125,18 +182,39 @@ impl McpService {
                 "MCP service is closed",
             ));
         }
-        let configs = self.config.load_mcp();
+        let configured = self.config.load_mcp();
+        if configured.iter().any(|config| {
+            self.client_servers
+                .keys()
+                .any(|name| namespaces_overlap(&config.name, name))
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Client MCP server namespace overlaps a configured server",
+            ));
+        }
+        let mut servers = configured
+            .into_iter()
+            .map(|config| Server {
+                config,
+                provided_by_client: false,
+            })
+            .collect::<Vec<_>>();
+        servers.extend(self.client_servers.values().cloned().map(|config| Server {
+            config,
+            provided_by_client: true,
+        }));
         let generation = state
             .generation
             .checked_add(1)
             .ok_or_else(|| io::Error::other("MCP service generation exhausted"))?;
         let batch = Batch {
             generation,
-            configs,
+            servers,
         };
         // Construct the worker before changing the public generation. It cannot publish
         // until this lock is released and the new generation has been installed.
-        if state.commands.is_none() && batch.configs.iter().any(|config| !config.disabled) {
+        if state.commands.is_none() && batch.servers.iter().any(|server| !server.config.disabled) {
             let (tx, rx) = watch::channel(batch.clone());
             let core = self.core.clone();
             self.done.send_replace(false);
@@ -167,8 +245,9 @@ impl McpService {
         self.core.publish_statuses(
             &mut state,
             batch
-                .configs
+                .servers
                 .iter()
+                .map(|server| &server.config)
                 .map(|config| McpServerStatus {
                     name: config.name.clone(),
                     transport: config.transport,
@@ -233,6 +312,16 @@ impl McpService {
     }
 }
 
+fn namespaces_overlap(left: &str, right: &str) -> bool {
+    left == right
+        || left
+            .strip_prefix(right)
+            .is_some_and(|tail| tail.starts_with('.'))
+        || right
+            .strip_prefix(left)
+            .is_some_and(|tail| tail.starts_with('.'))
+}
+
 impl Drop for McpService {
     fn drop(&mut self) {
         self.core.stop();
@@ -249,11 +338,11 @@ impl Drop for WorkerDone {
 
 impl Core {
     fn clear_tools(&self) {
-        self.tools.retain_namespaces(
+        self.tools.replace_namespace(
             "mcp.",
-            &crate::tools::mcp::CONTROL_TOOL_NAMES
+            crate::tools::mcp::CONTROL_TOOL_NAMES
                 .iter()
-                .map(|name| (*name).to_string())
+                .filter_map(|name| self.tools.get(name))
                 .collect::<Vec<_>>(),
         );
     }
@@ -328,8 +417,12 @@ async fn run(core: Arc<Core>, mut commands: watch::Receiver<Batch>) {
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         let batch = commands.borrow_and_update().clone();
-        for config in batch.configs.into_iter().filter(|config| !config.disabled) {
-            tasks.spawn_local(serve(core.clone(), batch.generation, config));
+        for server in batch
+            .servers
+            .into_iter()
+            .filter(|server| !server.config.disabled)
+        {
+            tasks.spawn_local(serve(core.clone(), batch.generation, server));
         }
         loop {
             tokio::select! {
@@ -358,7 +451,11 @@ impl Drop for ConnectedClient {
     }
 }
 
-async fn serve(core: Arc<Core>, generation: u64, config: McpServerConfig) {
+async fn serve(core: Arc<Core>, generation: u64, server: Server) {
+    let Server {
+        config,
+        provided_by_client,
+    } = server;
     if !core.publish(generation, &config, McpServerState::Connecting, None) {
         return;
     }
@@ -369,16 +466,22 @@ async fn serve(core: Arc<Core>, generation: u64, config: McpServerConfig) {
                 generation,
                 &config,
                 McpServerState::Error {
-                    message: error.to_string(),
+                    message: if provided_by_client {
+                        "Client MCP server could not connect".into()
+                    } else {
+                        error.to_string()
+                    },
                 },
                 None,
             );
             return;
         }
     };
-    client
-        .0
-        .set_sampling_handler(sampling_handler(core.providers.clone()));
+    if !provided_by_client {
+        client
+            .0
+            .set_sampling_handler(sampling_handler(core.providers.clone()));
+    }
     let mut notifications = client.0.subscribe_notifications();
     let snapshot = client.0.tool_snapshot();
     if !core.publish(
@@ -408,11 +511,12 @@ async fn serve(core: Arc<Core>, generation: u64, config: McpServerConfig) {
                 }
             }
             Ok(None) => {}
-            Err(error) => crate::notify!(
+            Err(error) if !provided_by_client => crate::notify!(
                 warn,
                 "MCP `{}` tool refresh failed; keeping the previous snapshot: {error}",
                 config.name
             ),
+            Err(_) => {}
         }
     }
 }
