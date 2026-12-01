@@ -716,11 +716,13 @@ function sameConversationPart(
     "Part reply differs from its original conversation record");
 }
 
-const conversationMessage = checked(methods["flow.conversation_message"], ({ locator, position }) => {
+function validateMessagePosition({locator, position}: Dtos["ReadConversationMessageRequest"]) {
   conversationPart(locator);
   ordinal(position.part);
   ordinal(position.offset);
-}, ({locator, position}, result) => {
+}
+
+function validateMessagePage({locator, position}: Dtos["ReadConversationMessageRequest"], result: Dtos["ReadConversationMessageResponse"]) {
   if (result.state !== "ready") return;
   const actual = result.locator;
   sameFlow(locator.source.flow, actual.source.flow);
@@ -729,7 +731,15 @@ const conversationMessage = checked(methods["flow.conversation_message"], ({ loc
   source(sameId(locator.source.branch, actual.source.branch) && conversationItemKey(locator.item) === conversationItemKey(actual.item)
     && result.position.part === position.part && result.position.offset === position.offset, "Message page belongs to another source");
   checkMessageTextPage(position, result);
-});
+}
+
+const conversationMessage = checked(methods["flow.conversation_message"], validateMessagePosition, validateMessagePage);
+const recordedMessage = checked(methods["flow.recorded_message"], validateMessagePosition,
+  (request: Dtos["ReadRecordedMessageRequest"], result) => {
+    validateMessagePage(request, result);
+    if (request.tool_only && result.state === "ready") source(result.kind === "tool_output" &&
+      (result.next == null || result.next.part === request.position.part), "Recorded output left its tool result");
+  });
 
 function checkMessageTextPage(position: Dtos["ConversationTextPosition"], result: {text: string; next?: Dtos["ConversationTextPosition"] | null}) {
   const length = new TextEncoder().encode(result.text).length;
@@ -1893,6 +1903,12 @@ export class FlowClient {
     return Object.freeze({flow: this.address, result});
   }
 
+  async recordedMessage(request: Dtos["ReadRecordedMessageRequest"], options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadConversationMessageResponse"]>> {
+    sameFlow(this.#address, request.locator.source.flow);
+    const result = await this.#transport.request(recordedMessage, request, options);
+    return Object.freeze({flow: this.address, result});
+  }
+
   async conversationImage(request: Dtos["ReadConversationImageRequest"], options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadConversationImageResponse"]>> {
     sameFlow(this.#address, request.locator.source.flow);
     const result = await this.#transport.request(conversationImage, request, options);
@@ -2624,11 +2640,13 @@ export class AtmanClient {
     return review;
   }
 
-  async historicalMessage(request: Dtos["HistoricalMessageQuery"], options: RequestOptions = {}) {
+  async historicalMessage(request: Dtos["HistoricalMessageQuery"], options: RequestOptions & { recordedText?: boolean } = {}) {
     ordinal(request.message);
     ordinal(request.position.part);
     ordinal(request.position.offset);
-    const result = await this.#transport.request(methods["history.session_message"],request,options);
+    const {recordedText, ...transport} = options;
+    const method = recordedText ? methods["history.recorded_message"] : methods["history.session_message"];
+    const result = await this.#transport.request(method, request, transport);
     const actual = result.request;
     source(sameHistoricalSession(request.source,actual.source) && samePartition(request.owner,actual.owner) &&
       request.digest === actual.digest && request.message === actual.message && request.position.part === actual.position.part &&

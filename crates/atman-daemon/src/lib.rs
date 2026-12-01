@@ -246,6 +246,7 @@ async fn dispatch_with_routing(
         | Method::FlowInputStatus
         | Method::FlowConversation
         | Method::FlowConversationArtifact
+        | Method::FlowRecordedMessage
         | Method::FlowConversationMessage
         | Method::FlowConversationImage
         | Method::FlowConversationDiff
@@ -324,6 +325,7 @@ async fn dispatch_with_routing(
         }
         Method::ContinuationOrigin
         | Method::HistoricalSessionReview
+        | Method::HistoricalRecordedMessage
         | Method::HistoricalMessage
         | Method::HistoricalSessionContinue => {
             match Box::pin(flow_service::historical::dispatch(

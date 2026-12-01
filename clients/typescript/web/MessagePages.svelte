@@ -10,7 +10,7 @@
 <script lang="ts" generics="Source">
   import { untrack } from "svelte";
   let {locator, read, active}: {locator?: Source | undefined; read?: MessageReader<Source> | undefined; active: boolean} = $props();
-  const labels = {text:"Message", quote:"Quote", thinking:"Thinking", tool_call:"Tool call", tool_preview:"Tool output preview", image:"Image"};
+  const labels = {text:"Message", quote:"Quote", thinking:"Thinking", tool_call:"Tool call", tool_preview:"Tool output preview", tool_output:"Tool output", image:"Image"};
   const first: Position = {part:0, offset:0};
   let onScreen = $state(false);
   let positions = $state.raw<Position[]>([first]);

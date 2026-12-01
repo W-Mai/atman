@@ -130,6 +130,7 @@ type ConversationOptions = {
   artifacts?: boolean;
   images?: boolean;
   messagePages?: boolean;
+  recordedText?: boolean;
   workDiffs?: boolean;
   workLogs?: boolean;
   workUsage?: boolean;
@@ -417,7 +418,9 @@ export function showConversation(
   const readMessage = async (locator: Dtos["ConversationMessageLocator"], position: Dtos["ConversationTextPosition"], signal: AbortSignal) => {
     const request = AbortSignal.any([closed, signal]);
     checkDetailTarget(locator, request);
-    const {result} = await flow.conversationMessage({locator, position}, {signal: request});
+    const {result} = options.recordedText
+      ? await flow.recordedMessage({locator, position, tool_only: false}, {signal: request})
+      : await flow.conversationMessage({locator, position}, {signal: request});
     checkDetailTarget(locator, request);
     return result;
   };
@@ -512,7 +515,19 @@ export function showConversation(
   const artifactObservations = new WeakMap<AbortSignal, string>();
   const readArtifact: ReadArtifact = async (target, offset, signal, progress) => {
     const request = AbortSignal.any([closed, signal]);
-    const range = { locator: target.locator, offset, limit: 8192 };
+    const locator = target.locator;
+    if (!("id" in locator)) {
+      checkDetailTarget(locator, request);
+      const {part, ...message} = locator;
+      const {result} = await flow.recordedMessage({locator: message, position: {part, offset}, tool_only: true}, {signal: request});
+      checkDetailTarget(locator, request);
+      if (result.state !== "ready") return result;
+      const end = offset + new TextEncoder().encode(result.text).length;
+      if (end > target.bytes || (result.next == null ? end !== target.bytes : end >= target.bytes))
+        throw new ClientError("protocol", "Recorded tool output size changed");
+      return {state: "ready", offset, next_offset: end, content: result.text, total_bytes: target.bytes, has_more: result.next != null};
+    }
+    const range = { locator, offset, limit: 8192 };
     let id = artifactObservations.get(signal);
     let observed = 0;
     for (;;) {
@@ -724,7 +739,7 @@ export function showConversation(
       hasEarlier: before != null,
       loading,
       ...(!loading && readError && (!page || earlierReadFailed) ? { readProblem: readError } : {}),
-      ...(options.artifacts && verified ? { artifacts: { targets: artifactTargets, read: readArtifact } } : {}),
+      ...((options.artifacts || options.recordedText) && verified ? { artifacts: { targets: artifactTargets, read: readArtifact } } : {}),
       ...(options.messagePages && verified ? {messages: {targets:messageTargets, read:readMessage}} : {}),
       ...(options.images && verified ? { images: part => {
         const target = imageTargets.get(part);
@@ -991,7 +1006,7 @@ export function showConversation(
     if (options.messagePages) for (const item of next.items) {
       if (item.body.kind === "deferred") messageTargets.set(item, {source:next.source, head:next.head, item:item.id});
     }
-    if (options.artifacts) recordArtifacts(artifactTargets, next);
+    if (options.artifacts || options.recordedText) recordArtifacts(artifactTargets, next, !!options.recordedText, !!options.artifacts);
     if (options.images) recordImages(imageTargets, next);
     if (options.workDiffs) {
       recordWorkDiffs(diffTargets, next, options.projectRoot);
@@ -1059,7 +1074,7 @@ export function showConversation(
   async function readConversation(cursor?: Dtos["ConversationBefore"] | null, signal = closed) {
     const request = {
       ...(cursor == null ? {} : { before: cursor }),
-      ...(live || options.artifacts || options.images || options.workUsage || options.workWorkflow ? { include_source_parts: true } : {}),
+      ...(live || options.artifacts || options.recordedText || options.images || options.workUsage || options.workWorkflow ? { include_source_parts: true } : {}),
       ...(options.workDiffs ? { include_work_diffs: true } : {}),
       ...(options.workLogs ? { include_work_logs: true } : {}),
     };

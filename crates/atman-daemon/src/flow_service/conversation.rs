@@ -40,7 +40,9 @@ mod message_reader;
 mod work_diff;
 mod work_log;
 mod work_usage;
-pub(super) use message_reader::{display_parts, message, slice as message_slice, validate_message};
+pub(super) use message_reader::{
+    TextMode, display_parts, message, slice as message_slice, validate_message,
+};
 mod workflow_panel;
 pub(super) use work_diff::{read as diff, validate as validate_diff};
 pub(super) use work_log::{read as log, validate as validate_log};
@@ -355,12 +357,14 @@ fn tool_result(
         end -= 1;
     }
     let preview_truncated = end < content.len();
+    let recorded_bytes = (preview_truncated && artifact.is_none()).then_some(content.len());
     content.truncate(end);
     ConversationPart::ToolResult {
         failed,
         call_key,
         preview: (!content.is_empty()).then_some(content),
         preview_truncated,
+        recorded_bytes,
         artifact,
     }
 }
@@ -576,10 +580,11 @@ mod tests {
     fn tool_preview_clips_without_splitting_utf8_and_keeps_original_status() {
         let prefix = "a".repeat(MAX_TOOL_PREVIEW_BYTES - 1);
         let content = format!("{prefix}🦀suffix");
+        let recorded = content.len();
         assert_eq!(
             serde_json::to_value(tool_result(content, true, None, None)).unwrap(),
             serde_json::json!({
-                "kind": "tool_result", "failed": true, "preview": prefix, "preview_truncated": true,
+                "kind": "tool_result", "failed": true, "preview": prefix, "preview_truncated": true, "recorded_bytes": recorded,
             })
         );
         assert_eq!(

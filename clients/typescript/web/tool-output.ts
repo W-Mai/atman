@@ -2,29 +2,33 @@ import type { Dtos } from "../src/index.ts";
 
 export type ArtifactTarget = Readonly<{
   key: string;
-  locator: Dtos["ConversationArtifactLocator"];
+  locator: Dtos["ConversationArtifactLocator"] | (Dtos["ConversationMessageLocator"] & {part: number});
   bytes: number;
 }>;
 export type ArtifactTargets = WeakMap<Dtos["ConversationPart"], ArtifactTarget>;
+type ArtifactResponse = Dtos["ReadConversationArtifactResponse"];
+export type OutputPage = Pick<Extract<ArtifactResponse, {state: "ready"}>, "state" | "content" | "offset" | "next_offset" | "total_bytes" | "has_more">;
 type VerificationProgress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
 export type ReadArtifact = (
   target: ArtifactTarget, offset: number, signal: AbortSignal, progress: (value: VerificationProgress) => void,
-) => Promise<Exclude<Dtos["ReadConversationArtifactResponse"], VerificationProgress>>;
+) => Promise<OutputPage | Exclude<ArtifactResponse, {state: "ready" | "verifying"}>>;
 
-export function recordArtifacts(targets: ArtifactTargets, page: Dtos["ConversationPage"]): void {
+export function recordArtifacts(targets: ArtifactTargets, page: Dtos["ConversationPage"], recorded = false, registered = true): void {
   for (const item of page.items) {
-    if (item.body.kind !== "message" || item.body.role !== "tool") continue;
+    if (item.body.kind !== "message") continue;
     for (const [index, part] of item.body.parts.entries()) {
       const ordinal = item.source_parts?.[index];
-      if (part.kind !== "tool_result" || part.artifact == null || ordinal == null ||
-          !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal > 0xffffffff) continue;
+      if (part.kind !== "tool_result" || ordinal == null || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal > 0xffffffff) continue;
+      const artifact = part.artifact;
+      // A registered result always uses its original artifact receipt.
+      if (artifact ? !registered || item.body.role !== "tool" : !recorded || !part.preview_truncated || part.recorded_bytes == null) continue;
       const { source, head } = page;
-      const { id, bytes } = part.artifact;
+      const bytes = artifact?.bytes ?? part.recorded_bytes!;
+      const locator = { source, head, item: item.id, part: ordinal };
       targets.set(part, {
         key: JSON.stringify([source.flow.session_id, source.flow.instance_id, source.cursor.journal_id,
-          source.branch, head.version, item.id.commit, item.id.fact, item.id.item, item.id.message, ordinal, id, bytes]),
-        locator: { source, head, item: item.id, part: ordinal, id },
-        bytes,
+          source.branch, head.version, item.id.commit, item.id.fact, item.id.item, item.id.message, ordinal, artifact?.id, bytes]),
+        locator: artifact ? {...locator, id: artifact.id} : locator, bytes,
       });
     }
   }
@@ -56,7 +60,7 @@ export async function readArtifactBlob(read: ReadArtifact, target: ArtifactTarge
     });
     signal.throwIfAborted();
     if (page.state !== "ready") throw new Error(describeArtifact(page).text);
-    if (page.total_bytes !== target.bytes) throw new Error("Output size differs from its registration.");
+    if (page.total_bytes !== target.bytes) throw new Error("Output size changed.");
     chunks.push(page.content);
     if (!page.has_more) return new Blob(chunks, {type:"text/plain"});
     offset = page.next_offset;

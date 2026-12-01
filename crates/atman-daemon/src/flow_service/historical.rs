@@ -70,7 +70,7 @@ fn selection(
 }
 
 fn preview(message: &Message) -> HistoricalPreview {
-    let mut parts = conversation::display_parts(message)
+    let mut parts = conversation::display_parts(message, conversation::TextMode::Preview)
         .map(|(kind, text)| match kind {
             atman_proto::conversation::ConversationTextKind::Image => "[Image]",
             _ => text,
@@ -172,6 +172,7 @@ async fn read(
 async fn message_page(
     state: &DaemonState,
     request: HistoricalMessageQuery,
+    mode: conversation::TextMode,
 ) -> Result<HistoricalMessagePage> {
     let selected = selection(&request.source, Some(&request.owner))?;
     ensure!(
@@ -190,7 +191,8 @@ async fn message_page(
             .context
             .get(request.message)
             .context("Historical message is outside the retained context")?;
-        let (role, kind, text, next) = conversation::message_slice(message, request.position)?;
+        let (role, kind, text, next) =
+            conversation::message_slice(message, request.position, mode)?;
         Ok(HistoricalMessagePage {
             request,
             role,
@@ -392,10 +394,18 @@ pub(crate) async fn dispatch(
                 .await
                 .map_err(wire::application_error)?,
         ),
-        Method::HistoricalMessage => serde_json::to_value(
-            message_page(state, serde_json::from_value(params).map_err(invalid)?)
-                .await
-                .map_err(wire::application_error)?,
+        Method::HistoricalMessage | Method::HistoricalRecordedMessage => serde_json::to_value(
+            message_page(
+                state,
+                serde_json::from_value(params).map_err(invalid)?,
+                if method == Method::HistoricalRecordedMessage {
+                    conversation::TextMode::Recorded
+                } else {
+                    conversation::TextMode::Preview
+                },
+            )
+            .await
+            .map_err(wire::application_error)?,
         ),
         Method::HistoricalSessionContinue => {
             let request = serde_json::from_value(params).map_err(invalid)?;

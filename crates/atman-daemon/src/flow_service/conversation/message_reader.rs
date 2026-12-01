@@ -7,6 +7,13 @@ use atman_proto::conversation::{
 use atman_runtime::{flow_runtime::catalog::ConversationRecordResult, message::Message};
 use std::io;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::flow_service) enum TextMode {
+    Preview,
+    Recorded,
+    ToolPart,
+}
+
 pub(in crate::flow_service) fn validate_message(
     request: &ReadConversationMessageRequest,
 ) -> Result<(), JsonRpcError> {
@@ -22,6 +29,7 @@ pub(in crate::flow_service) fn validate_message(
 pub(in crate::flow_service) async fn message(
     state: &DaemonState,
     request: ReadConversationMessageRequest,
+    mode: TextMode,
 ) -> Result<serde_json::Value, JsonRpcError> {
     let locator = request.locator;
     let position = request.position;
@@ -33,7 +41,7 @@ pub(in crate::flow_service) async fn message(
             core_item(locator.item),
             state.conversation_artifacts.clone(),
             |_| Ok(()),
-            move |message| slice(message, position),
+            move |message| slice(message, position, mode),
         )
         .await;
     let reply = match result {
@@ -66,6 +74,7 @@ type TextPage = (
 
 pub(in crate::flow_service) fn display_parts(
     message: &Message,
+    mode: TextMode,
 ) -> impl Iterator<Item = (ConversationTextKind, &str)> {
     use ConversationTextKind as Kind;
     let authored = message.input_presentation();
@@ -80,6 +89,9 @@ pub(in crate::flow_service) fn display_parts(
             MessagePart::PeerInput { text, .. } => (Kind::Text, text.as_str()),
             MessagePart::Thinking { thinking, .. } => (Kind::Thinking, thinking.as_str()),
             MessagePart::ToolUse { name, .. } => (Kind::ToolCall, name.as_str()),
+            MessagePart::ToolResult { content, .. } if mode == TextMode::Recorded => {
+                (Kind::ToolOutput, content.as_str())
+            }
             MessagePart::ToolResult { content, .. } => (
                 Kind::ToolPreview,
                 &content[..content.floor_char_boundary(content.len().min(MAX_TOOL_PREVIEW_BYTES))],
@@ -94,13 +106,23 @@ pub(in crate::flow_service) fn display_parts(
 pub(in crate::flow_service) fn slice(
     message: &Message,
     position: ConversationTextPosition,
+    mode: TextMode,
 ) -> io::Result<TextPage> {
-    let mut parts = display_parts(message);
+    let mut parts = display_parts(message, mode);
     let bad_range = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid message text range");
-    let (kind, text) = match parts.nth(position.part) {
-        Some(part) => part,
-        None if position == ConversationTextPosition::default() => (ConversationTextKind::Text, ""),
-        None => return Err(bad_range()),
+    let (kind, text) = if mode == TextMode::ToolPart {
+        let Some(MessagePart::ToolResult { content, .. }) = message.parts.get(position.part) else {
+            return Err(bad_range());
+        };
+        (ConversationTextKind::ToolOutput, content.as_str())
+    } else {
+        match parts.nth(position.part) {
+            Some(part) => part,
+            None if position == ConversationTextPosition::default() => {
+                (ConversationTextKind::Text, "")
+            }
+            None => return Err(bad_range()),
+        }
     };
     if !text.is_char_boundary(position.offset)
         || (position.offset != 0 && position.offset == text.len())
@@ -113,6 +135,8 @@ pub(in crate::flow_service) fn slice(
             offset: end,
             ..position
         })
+    } else if mode == TextMode::ToolPart {
+        None
     } else {
         parts.next().map(|_| ConversationTextPosition {
             part: position.part + 1,
@@ -133,6 +157,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tool_pages_stay_on_the_selected_ordinal_and_preserve_the_old_preview() {
+        let mut message = Message::assistant_text(atman_rt::TurnId::now(), "first");
+        let output = "a".repeat(8191) + "界 tail";
+        message.parts.push(MessagePart::ToolResult {
+            tool_use_id: "call".into(),
+            content: output.clone(),
+            is_error: false,
+        });
+        message.parts.push(MessagePart::Text {
+            text: "another part".into(),
+        });
+        let start = ConversationTextPosition { part: 1, offset: 0 };
+        assert!(slice(&message, Default::default(), TextMode::ToolPart).is_err());
+        let (_, kind, first, next) = slice(&message, start, TextMode::ToolPart).unwrap();
+        assert_eq!(kind, ConversationTextKind::ToolOutput);
+        let (_, _, tail, end) = slice(&message, next.unwrap(), TextMode::ToolPart).unwrap();
+        assert_eq!(first + &tail, output);
+        assert!(end.is_none());
+        assert_eq!(
+            slice(&message, start, TextMode::Preview).unwrap().2.len(),
+            MAX_TOOL_PREVIEW_BYTES
+        );
+        let (_, _, _, next) = slice(&message, next.unwrap(), TextMode::Recorded).unwrap();
+        assert_eq!(next.unwrap().part, 2);
+    }
+
+    #[test]
     fn unicode_ranges_and_part_transitions_preserve_only_display_text() {
         let text = "a".repeat(8191) + "界";
         let mut message = Message::assistant_text(atman_rt::TurnId::now(), text.clone());
@@ -140,7 +191,7 @@ mod tests {
             thinking: "visible thought".into(),
             signature: Some("hidden signature".into()),
         });
-        let (_, _, first, next) = slice(&message, Default::default()).unwrap();
+        let (_, _, first, next) = slice(&message, Default::default(), TextMode::Preview).unwrap();
         let next = next.unwrap();
         assert_eq!(next.offset, 8191);
         assert!(
@@ -149,13 +200,14 @@ mod tests {
                 ConversationTextPosition {
                     offset: 8192,
                     ..next
-                }
+                },
+                TextMode::Preview
             )
             .is_err()
         );
-        let (_, _, rest, next) = slice(&message, next).unwrap();
+        let (_, _, rest, next) = slice(&message, next, TextMode::Preview).unwrap();
         assert_eq!(first + &rest, text);
-        let (_, kind, thought, end) = slice(&message, next.unwrap()).unwrap();
+        let (_, kind, thought, end) = slice(&message, next.unwrap(), TextMode::Preview).unwrap();
         assert_eq!(
             (kind, thought.as_str(), end),
             (ConversationTextKind::Thinking, "visible thought", None)

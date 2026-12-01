@@ -193,6 +193,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let artifactsSupported = false;
   let imagesSupported = false;
   let messagePagesSupported = false;
+  let recordedText = false;
+  let historicalRecordedText = false;
   let workDiffsSupported = false;
   let workLogsSupported = false;
   let workUsageSupported = false;
@@ -1927,7 +1929,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       },
       live: draftsSupported, commandCompletions, imagePaths,
       artifacts: artifactsSupported,
-      images: imagesSupported, messagePages: messagePagesSupported,
+      images: imagesSupported, messagePages: messagePagesSupported, recordedText,
       workDiffs: workDiffsSupported,
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
@@ -2034,6 +2036,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let historicalSessionsSupported = false;
   const historicalSessions=mount(HistoricalSessions,{target:document.body,props:{
     recovered:refreshDirectory,
+    recordedText: () => historicalRecordedText,
     opened:(source:AtmanClient, flow:Dtos["FlowAddress"])=>{
       if(source!==api)return;
       setSidebar(false); refreshDirectory(); void selectSession(flow.session_id, false, source.session(flow.session_id).flow(flow.instance_id)); void showConversationTarget(content);
@@ -2226,7 +2229,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       if (conversationSupported && available("flow.interactions")) interactions.connect(draftScope, connection.signal,
         available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"), available("flow.compact_start"));
       artifactsSupported = conversationSupported && available("flow.conversation_artifact");
-      messagePagesSupported = conversationSupported && available("flow.conversation_message");
+      recordedText = conversationSupported && available("flow.recorded_message");
+      historicalRecordedText = available("history.recorded_message");
+      messagePagesSupported = recordedText || (conversationSupported && available("flow.conversation_message"));
       imagesSupported = conversationSupported && available("flow.conversation_image");
       workDiffsSupported = conversationSupported && available("flow.conversation_diff");
       workLogsSupported = conversationSupported && available("flow.conversation_log");
@@ -2410,7 +2415,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     draftsSupported = false;
     artifactsSupported = false;
     imagesSupported = false;
-    messagePagesSupported = false;
+    messagePagesSupported = recordedText = historicalRecordedText = false;
     workDiffsSupported = false;
     workLogsSupported = false;
     workUsageSupported = false;

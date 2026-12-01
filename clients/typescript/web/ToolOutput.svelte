@@ -1,9 +1,8 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { ClientError, type Dtos } from "../src/index.ts";
-  import { describeArtifact, type ArtifactTarget, type ReadArtifact } from "./tool-output.ts";
+  import { describeArtifact, type ArtifactTarget, type OutputPage, type ReadArtifact } from "./tool-output.ts";
 
-  type Page = Extract<Dtos["ReadConversationArtifactResponse"], { state: "ready" }>;
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
   type Notice = { text: string; retry: boolean };
 
@@ -18,7 +17,7 @@
 
   let open = $state(false);
   let full = $state(false);
-  let page = $state.raw<Page>();
+  let page = $state.raw<OutputPage>();
   let notice = $state.raw<Notice>();
   let pending = $state.raw<AbortController>();
   let progress = $state.raw<Progress>();
@@ -85,7 +84,7 @@
         return;
       }
       if (result.total_bytes !== captured.bytes) {
-        notice = { text: "Output size differs from its registration.", retry: false };
+        notice = { text: "Output size changed.", retry: false };
         return;
       }
       position = index;

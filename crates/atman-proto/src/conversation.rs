@@ -259,6 +259,9 @@ pub enum ConversationPart {
         preview: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         preview_truncated: bool,
+        /// Byte length of the committed inline result when its displayed preview is truncated.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recorded_bytes: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         artifact: Option<ConversationArtifact>,
     },
@@ -381,6 +384,15 @@ pub struct ConversationTextPosition {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReadRecordedMessageRequest {
+    pub locator: ConversationMessageLocator,
+    pub position: ConversationTextPosition,
+    /// Address an original tool-result ordinal and stay inside that part.
+    pub tool_only: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReadConversationMessageRequest {
     pub locator: ConversationMessageLocator,
     pub position: ConversationTextPosition,
@@ -394,6 +406,7 @@ pub enum ConversationTextKind {
     Thinking,
     ToolCall,
     ToolPreview,
+    ToolOutput,
     Image,
 }
 

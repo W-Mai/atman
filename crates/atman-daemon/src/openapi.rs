@@ -479,6 +479,7 @@ fn openapi_endpoint() {}
         atman_proto::conversation::ConversationMessageLocator,
         atman_proto::conversation::ConversationTextPosition,
         atman_proto::conversation::ConversationTextKind,
+        atman_proto::conversation::ReadRecordedMessageRequest,
         atman_proto::conversation::ReadConversationMessageRequest,
         atman_proto::conversation::ReadConversationMessageResponse,
         atman_proto::conversation::ConversationImageLocator,

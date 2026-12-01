@@ -3,7 +3,7 @@
   import type {AtmanClient,Dtos} from "../src/index.ts";
   import WorkMark from "./WorkMark.svelte";
   import MessagePages, {type MessageReader} from "./MessagePages.svelte";
-  let {opened, recovered}: {opened:(api:AtmanClient,flow:Dtos["FlowAddress"])=>void; recovered:()=>void} = $props();
+  let {opened, recovered, recordedText}: {recordedText:()=>boolean; opened:(api:AtmanClient,flow:Dtos["FlowAddress"])=>void; recovered:()=>void} = $props();
   type Source = Dtos["HistoricalSession"];
   type Owner = Dtos["HistoryPartition"];
   type MessageSource = Omit<Dtos["HistoricalMessageQuery"], "position">;
@@ -84,7 +84,7 @@
   }
   const readMessage: MessageReader<MessageSource> = async (source,position,signal) => {
     if (!api) throw new Error("Session history closed");
-    const {role, kind, text, next} = await api.historicalMessage({...source,position},{signal:AbortSignal.any([signal,connection])});
+    const {role, kind, text, next} = await api.historicalMessage({...source,position},{signal:AbortSignal.any([signal,connection]), recordedText:recordedText()});
     return {state:"ready", role, kind, position, text, next:next ?? null};
   };
 </script>

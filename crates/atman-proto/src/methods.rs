@@ -81,6 +81,7 @@ methods! {
     OriginalHistoryEdit, ORIGINAL_HISTORY_EDIT, "history.original_edit", Command, Some("EditOriginalHistory"), Some("OriginalHistoryReceipt");
     ContinuationOrigin, CONTINUATION_ORIGIN, "history.continuation_origin", Query, Some("ContinuationOriginQuery"), Some("ContinuationOrigin");
     HistoricalSessionReview, HISTORICAL_SESSION_REVIEW, "history.session_review", Query, Some("HistoricalSessionQuery"), Some("HistoricalSessionReview");
+    HistoricalRecordedMessage, HISTORICAL_RECORDED_MESSAGE, "history.recorded_message", Query, Some("HistoricalMessageQuery"), Some("HistoricalMessagePage");
     HistoricalMessage, HISTORICAL_MESSAGE, "history.session_message", Query, Some("HistoricalMessageQuery"), Some("HistoricalMessagePage");
     HistoricalSessionContinue, HISTORICAL_SESSION_CONTINUE, "history.session_continue", Command, Some("ContinueHistoricalSession"), Some("HistoricalContinuation");
     IndexedHistoryList, INDEXED_HISTORY_LIST, "history.index_list", Query, Some("IndexedHistoryQuery"), Some("IndexedHistoryPage");
@@ -172,6 +173,7 @@ methods! {
     FlowInputStatus, FLOW_INPUT_STATUS, "flow.input_status", Query, Some("InputStatusRequest"), Some("InputStatusResponse");
     FlowConversation, FLOW_CONVERSATION, "flow.conversation", Query, Some("ReadConversationRequest"), Some("ReadConversationResponse");
     FlowConversationArtifact, FLOW_CONVERSATION_ARTIFACT, "flow.conversation_artifact", Query, Some("ReadConversationArtifactRequest"), Some("ReadConversationArtifactResponse");
+    FlowRecordedMessage, FLOW_RECORDED_MESSAGE, "flow.recorded_message", Query, Some("ReadRecordedMessageRequest"), Some("ReadConversationMessageResponse");
     FlowConversationMessage, FLOW_CONVERSATION_MESSAGE, "flow.conversation_message", Query, Some("ReadConversationMessageRequest"), Some("ReadConversationMessageResponse");
     FlowConversationImage, FLOW_CONVERSATION_IMAGE, "flow.conversation_image", Query, Some("ReadConversationImageRequest"), Some("ReadConversationImageResponse");
     FlowConversationDiff, FLOW_CONVERSATION_DIFF, "flow.conversation_diff", Query, Some("ReadConversationDiffRequest"), Some("ReadConversationDiffResponse");

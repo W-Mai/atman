@@ -138,6 +138,13 @@ pub(crate) fn conversation_detail_flow(method: Method, params: &Value) -> Option
                 .source
                 .flow
         }
+        Method::FlowRecordedMessage => {
+            atman_proto::conversation::ReadRecordedMessageRequest::deserialize(params)
+                .ok()?
+                .locator
+                .source
+                .flow
+        }
         Method::FlowConversationMessage => {
             ReadConversationMessageRequest::deserialize(params)
                 .ok()?
@@ -489,6 +496,7 @@ fn target(method: Method, params: &Value) -> Option<Target> {
             })
         }
         Method::FlowConversationArtifact
+        | Method::FlowRecordedMessage
         | Method::FlowConversationMessage
         | Method::FlowConversationImage
         | Method::FlowConversationDiff
