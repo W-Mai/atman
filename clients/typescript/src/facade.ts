@@ -2143,6 +2143,25 @@ export class FlowClient {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(control, { ...request, flow: this.#address }, options) });
   }
 
+  async browseMcp(request: Omit<Dtos["BrowseMcpRequest"], "flow">, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.mcp_browse"], { ...request, flow: this.#address }, options);
+    sameFlow(this.#address, result.flow);
+    source(result.target.kind === request.target.kind && result.rows.kind === request.target.kind &&
+      result.query === request.query && result.offset === request.offset &&
+      (result.target.kind !== "entries" || (request.target.kind === "entries" &&
+        result.target.server === request.target.server && result.target.listing === request.target.listing)),
+      "MCP catalog belongs to another server or selection");
+    const count = result.rows.kind === "servers" ? result.rows.servers.length : result.rows.entries.length;
+    source(count === Math.min(48, Math.max(0, result.total - result.offset)), "Incomplete MCP catalog page");
+    return result;
+  }
+
+  async reloadMcp(options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.mcp_reload"], { flow: this.#address }, options);
+    sameFlow(this.#address, result.flow);
+    return result;
+  }
+
   async knowledge(request: Pick<Dtos["FlowKnowledgeRequest"], "query" | "offset" | "section" | "selected">, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.knowledge"], { ...request, flow: this.#address }, options);
     sameFlow(this.#address, result.flow);

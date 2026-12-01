@@ -97,7 +97,6 @@ fn project_context(snapshot: &ContextSnapshot) -> Option<OverviewContext> {
 }
 
 fn project_mcp(snapshot: &ContextSnapshot) -> Option<OverviewMcp> {
-    use OverviewMcpState::*;
     let total = snapshot.mcp_servers.len();
     (total > 0).then(|| OverviewMcp {
         connected: snapshot
@@ -110,29 +109,32 @@ fn project_mcp(snapshot: &ContextSnapshot) -> Option<OverviewMcp> {
             .mcp_servers
             .iter()
             .take(MAX_ITEMS)
-            .map(|server| {
-                let (state, tool_count) = match &server.state {
-                    McpServerState::Disabled => (Disabled, None),
-                    McpServerState::Pending => (Pending, None),
-                    McpServerState::Connecting => (Connecting, None),
-                    McpServerState::Connected { tool_count, .. } => (Connected, Some(*tool_count)),
-                    McpServerState::Error { .. } => (Error, None),
-                    McpServerState::Disconnected { .. } => (Disconnected, None),
-                    McpServerState::Timeout { .. } => (Timeout, None),
-                };
-                OverviewMcpServer {
-                    name: text(&server.name),
-                    transport: match server.transport {
-                        TransportKind::Stdio => OverviewMcpTransport::Stdio,
-                        TransportKind::Http => OverviewMcpTransport::Http,
-                        TransportKind::Sse => OverviewMcpTransport::Sse,
-                    },
-                    state,
-                    tool_count,
-                }
-            })
+            .map(mcp_server)
             .collect(),
     })
+}
+
+pub(super) fn mcp_server(server: &atman_runtime::mcp::McpServerStatus) -> OverviewMcpServer {
+    use OverviewMcpState::*;
+    let (state, tool_count) = match &server.state {
+        McpServerState::Disabled => (Disabled, None),
+        McpServerState::Pending => (Pending, None),
+        McpServerState::Connecting => (Connecting, None),
+        McpServerState::Connected { tool_count, .. } => (Connected, Some(*tool_count)),
+        McpServerState::Error { .. } => (Error, None),
+        McpServerState::Disconnected { .. } => (Disconnected, None),
+        McpServerState::Timeout { .. } => (Timeout, None),
+    };
+    OverviewMcpServer {
+        name: text(&server.name),
+        transport: match server.transport {
+            TransportKind::Stdio => OverviewMcpTransport::Stdio,
+            TransportKind::Http => OverviewMcpTransport::Http,
+            TransportKind::Sse => OverviewMcpTransport::Sse,
+        },
+        state,
+        tool_count,
+    }
 }
 
 fn clipped(value: &str, max: usize) -> OverviewText {

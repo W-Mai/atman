@@ -1435,19 +1435,7 @@ impl McpClient {
     }
 
     pub async fn list_resources(&self) -> Result<Vec<McpResource>, McpError> {
-        let v = self
-            .call_rpc("resources/list", serde_json::json!({}))
-            .await?;
-        v.get("resources")
-            .and_then(|r| r.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|r| serde_json::from_value(r.clone()).ok())
-                    .collect()
-            })
-            .ok_or_else(|| {
-                McpError::Protocol(format!("resources/list missing `resources` array: {v}"))
-            })
+        self.list_catalog("resources/list", "resources").await
     }
 
     pub async fn read_resource(&self, uri: &str) -> Result<Vec<McpResourceContent>, McpError> {
@@ -1466,15 +1454,37 @@ impl McpClient {
     }
 
     pub async fn list_prompts(&self) -> Result<Vec<McpPrompt>, McpError> {
-        let v = self.call_rpc("prompts/list", serde_json::json!({})).await?;
-        v.get("prompts")
-            .and_then(|p| p.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|p| serde_json::from_value(p.clone()).ok())
-                    .collect()
-            })
-            .ok_or_else(|| McpError::Protocol(format!("prompts/list missing `prompts` array: {v}")))
+        self.list_catalog("prompts/list", "prompts").await
+    }
+
+    async fn list_catalog<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        field: &str,
+    ) -> Result<Vec<T>, McpError> {
+        // A reconnect invalidates the remote cursor. Restart the list on the new transport.
+        self.while_open(async {
+            let read = |transport: Arc<dyn McpTransport>| async move {
+                fetch_catalog_pages(transport.as_ref(), method, field, |items, rows| {
+                    items.extend(
+                        rows.iter()
+                            .filter_map(|v| serde_json::from_value(v.clone()).ok()),
+                    );
+                    Ok(())
+                })
+                .await
+            };
+            let transport = self.transport.lock().unwrap().clone();
+            match read(transport.clone()).await {
+                Err(McpError::Disconnected) => {
+                    self.reconnect(&transport).await?;
+                    let transport = self.transport.lock().unwrap().clone();
+                    read(transport).await
+                }
+                result => result,
+            }
+        })
+        .await
     }
 
     pub async fn get_prompt(
@@ -1507,57 +1517,57 @@ async fn initialize_transport(transport: &dyn McpTransport) -> Result<(), McpErr
         .await
 }
 
-const MAX_TOOLS_LIST_PAGES: usize = 1024;
+const MAX_CATALOG_PAGES: usize = 1024;
 
 async fn fetch_tool_snapshot(transport: &dyn McpTransport) -> Result<McpToolSnapshot, McpError> {
-    let mut tools = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut seen_cursors = HashSet::new();
-    for _ in 0..MAX_TOOLS_LIST_PAGES {
-        let params = cursor.as_ref().map_or_else(
-            || serde_json::json!({}),
-            |cursor| serde_json::json!({"cursor": cursor}),
-        );
-        let page = transport.call("tools/list", params).await?;
-        let (mut page_tools, next_cursor) = parse_tools_list_page(&page)?;
-        tools.append(&mut page_tools);
-        let Some(next_cursor) = next_cursor else {
-            return McpToolSnapshot::build(tools);
-        };
-        if !seen_cursors.insert(next_cursor.clone()) {
-            return Err(McpError::Protocol(format!(
-                "tools/list repeated cursor `{next_cursor}`"
-            )));
+    let tools = fetch_catalog_pages(transport, "tools/list", "tools", |tools, rows| {
+        for item in rows {
+            tools.push(
+                serde_json::from_value(item.clone())
+                    .map_err(|error| McpError::Protocol(format!("tool schema: {error}")))?,
+            );
         }
-        cursor = Some(next_cursor);
-    }
-    Err(McpError::Protocol(format!(
-        "tools/list exceeded {MAX_TOOLS_LIST_PAGES} pages"
-    )))
+        Ok(())
+    })
+    .await?;
+    McpToolSnapshot::build(tools)
 }
 
-fn parse_tools_list_page(
-    v: &serde_json::Value,
-) -> Result<(Vec<McpToolSchema>, Option<String>), McpError> {
-    let arr = v.get("tools").and_then(|t| t.as_array()).ok_or_else(|| {
-        McpError::Protocol(format!("tools/list response missing `tools` array: {v}"))
-    })?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let schema: McpToolSchema = serde_json::from_value(item.clone())
-            .map_err(|e| McpError::Protocol(format!("tool schema: {e}")))?;
-        out.push(schema);
-    }
-    let next_cursor = match v.get("nextCursor") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(cursor)) => Some(cursor.clone()),
-        Some(other) => {
-            return Err(McpError::Protocol(format!(
-                "tools/list `nextCursor` must be a string: {other}"
-            )));
+async fn fetch_catalog_pages<T>(
+    transport: &dyn McpTransport,
+    method: &str,
+    field: &str,
+    mut append: impl FnMut(&mut Vec<T>, &[serde_json::Value]) -> Result<(), McpError>,
+) -> Result<Vec<T>, McpError> {
+    let mut items = Vec::new();
+    let mut params = serde_json::json!({});
+    let mut seen = HashSet::new();
+    for _ in 0..MAX_CATALOG_PAGES {
+        let page = transport.call(method, params).await?;
+        let entries = page.get(field).and_then(|v| v.as_array()).ok_or_else(|| {
+            McpError::Protocol(format!("{method} response missing `{field}` array"))
+        })?;
+        append(&mut items, entries)?;
+        match page.get("nextCursor") {
+            None | Some(serde_json::Value::Null) => return Ok(items),
+            Some(serde_json::Value::String(cursor)) => {
+                if !seen.insert(cursor.clone()) {
+                    return Err(McpError::Protocol(format!(
+                        "{method} repeated cursor `{cursor}`"
+                    )));
+                }
+                params = serde_json::json!({"cursor": cursor});
+            }
+            _ => {
+                return Err(McpError::Protocol(format!(
+                    "{method} `nextCursor` must be a string"
+                )));
+            }
         }
-    };
-    Ok((out, next_cursor))
+    }
+    Err(McpError::Protocol(format!(
+        "{method} exceeded {MAX_CATALOG_PAGES} pages"
+    )))
 }
 
 pub fn mcp_result_to_value(result: serde_json::Value) -> crate::value::Value {

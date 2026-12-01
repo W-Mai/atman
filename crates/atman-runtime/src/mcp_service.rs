@@ -38,6 +38,7 @@ struct State {
     stopped: bool,
     commands: Option<watch::Sender<Batch>>,
     projections: Vec<Weak<McpProjection>>,
+    clients: std::collections::HashMap<String, Weak<McpClient>>,
 }
 
 #[derive(Clone)]
@@ -160,6 +161,7 @@ impl McpService {
         } else if let Some(commands) = &state.commands {
             commands.send_replace(batch.clone());
         }
+        state.clients.clear();
         state.generation = generation;
         self.core.clear_tools();
         self.core.publish_statuses(
@@ -179,6 +181,44 @@ impl McpService {
                 .collect(),
         );
         Ok(())
+    }
+
+    fn connected_client(&self, name: &str) -> io::Result<Arc<McpClient>> {
+        self.core
+            .state
+            .lock()
+            .unwrap()
+            .clients
+            .get(name)
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| io::Error::other("MCP server is not connected"))
+    }
+
+    fn check_client(&self, name: &str, original: &Arc<McpClient>) -> io::Result<()> {
+        if !Arc::ptr_eq(&self.connected_client(name)?, original) {
+            return Err(io::Error::other(
+                "MCP connection changed; reopen the catalog",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn server_tools(&self, name: &str) -> io::Result<Arc<McpToolSnapshot>> {
+        Ok(self.connected_client(name)?.tool_snapshot())
+    }
+
+    pub async fn server_resources(&self, name: &str) -> io::Result<Vec<crate::mcp::McpResource>> {
+        let client = self.connected_client(name)?;
+        let result = client.list_resources().await.map_err(io::Error::other)?;
+        self.check_client(name, &client)?;
+        Ok(result)
+    }
+
+    pub async fn server_prompts(&self, name: &str) -> io::Result<Vec<crate::mcp::McpPrompt>> {
+        let client = self.connected_client(name)?;
+        let result = client.list_prompts().await.map_err(io::Error::other)?;
+        self.check_client(name, &client)?;
+        Ok(result)
     }
 
     /// Cancel connections and wait for their background runtime to release resources.
@@ -242,6 +282,9 @@ impl Core {
             return false;
         }
         if let Some((client, snapshot)) = snapshot {
+            state
+                .clients
+                .insert(config.name.clone(), Arc::downgrade(client));
             publish_tool_snapshot(&self.tools, client.clone(), config.tier, snapshot);
         }
         let mut statuses = self.status.borrow().clone();
@@ -264,6 +307,7 @@ impl Core {
         if state.stopped {
             return;
         }
+        state.clients.clear();
         state.stopped = true;
         self.cancel.cancel();
         state.commands.take();

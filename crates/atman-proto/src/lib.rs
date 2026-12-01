@@ -15,6 +15,7 @@ pub mod inbox;
 pub mod interactions;
 pub mod knowledge;
 pub mod live;
+pub mod mcp_browser;
 pub mod methods;
 pub mod overview;
 pub mod preview;

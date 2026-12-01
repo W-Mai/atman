@@ -6,6 +6,7 @@
     goals: boolean;
     memory: boolean;
     mcp: boolean;
+    mcpBrowser: boolean;
     goalReceipts: {
       get(key: string): Dtos["FlowGoalEdit"] | undefined;
       set(key: string, edit: Dtos["FlowGoalEdit"]): void;
@@ -19,6 +20,7 @@
 <script lang="ts">
   import { ClientError } from "../src/index.ts";
   import { onDestroy, tick } from "svelte";
+  import McpBrowser from "./McpBrowser.svelte";
   import AnswerText from "./AnswerText.svelte";
   import WorkMark from "./WorkMark.svelte";
   let { target }: { target: OperatorPanelsTarget } = $props();
@@ -46,6 +48,7 @@
   const receiptKey = $derived(target.flow.address.session_id + "/" + target.flow.address.instance_id);
   let pending = $state.raw<Dtos["FlowGoalEdit"]>();
   let origin: HTMLElement;
+  let visible = $state(false);
   const hit = $derived(result?.hits[index]);
   function cancel() { read?.abort(); read = undefined; busy = false; }
   onDestroy(cancel);
@@ -58,9 +61,10 @@
     problem = ""; result = undefined; index = 0; query = ""; edit = false;
     catalog = undefined; selected = undefined; offset = 0; mcp = undefined;
     if (next === "goal") { panel = undefined; pending = target.goalReceipts.get(receiptKey); }
+    visible = true;
     dialog.showModal();
     await tick();
-    if (next === "history") field?.focus(); else await load();
+    if (next === "history") field?.focus(); else if (next !== "mcp" || !target.mcpBrowser) await load();
   }
   async function load(command?: Dtos["FlowGoalEdit"]) {
     if (!target.current() || !dialog.open) return;
@@ -139,7 +143,7 @@
 {#if target.history}<button type="button" class="nav-action" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}>⌕</button>{/if}
 {#if target.goals}<button type="button" class="nav-action" data-command="goal" data-flow={target.flow.address.session_id + "/" + target.flow.address.instance_id} title="Manage goal (Ctrl Y)" aria-label="Manage goal" onclick={e => open("goal", e.currentTarget)}>◎</button>{/if}
 <dialog bind:this={dialog} aria-label={titles[mode]} onkeydown={navigate}
-  onclose={() => { if (dialog.open) return; cancel(); if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({preventScroll:true}); }}>
+  onclose={() => { if (dialog.open) return; visible = false; cancel(); if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({preventScroll:true}); }}>
   <header><strong>{titles[mode]}</strong><button aria-label="Close" onclick={() => dialog.close()}>×</button></header>
   {#if mode === "history"}
     <form onsubmit={e => {e.preventDefault(); if (query.trim()) void load();}}>
@@ -186,6 +190,8 @@
       {#if catalog.selected}<pre class="preview" aria-label="Knowledge detail">{catalog.content ?? "Entry unavailable."}</pre>{/if}
     {/if}
     {#if problem}<button onclick={() => load()}>Retry</button>{/if}
+  {:else if mode === "mcp" && target.mcpBrowser}
+    {#if visible}<McpBrowser flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "mcp"}
     <form onsubmit={e => { e.preventDefault(); void load(); }}>
       <input aria-label="Filter MCP servers" placeholder="Filter servers…" bind:value={query} />

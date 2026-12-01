@@ -199,6 +199,7 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         | Method::FlowGet
         | Method::FlowBind
         | Method::FlowOverview
+        | Method::FlowMcpReload
         | Method::FlowOverviewResources => {
             parsed::<FlowRequest>(params, |value| Some(value.flow.session_id.0))
         }
@@ -210,6 +211,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowGoalEdit => parsed::<atman_proto::overview::FlowGoalEdit>(params, |value| {
             Some(value.flow.session_id.0)
         }),
+        Method::FlowMcpBrowse => {
+            parsed::<atman_proto::mcp_browser::BrowseMcpRequest>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
+        }
         Method::FlowKnowledge => {
             parsed::<atman_proto::knowledge::FlowKnowledgeRequest>(params, |value| {
                 Some(value.flow.session_id.0)

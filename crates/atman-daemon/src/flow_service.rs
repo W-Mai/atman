@@ -48,6 +48,7 @@ pub(crate) mod interactions;
 mod knowledge;
 mod live;
 mod management;
+mod mcp_browser;
 pub(crate) mod overview;
 mod preview;
 pub(crate) mod questions;
@@ -434,6 +435,8 @@ enum Request {
     OverviewResources(FlowRequest),
     GoalPanel(atman_proto::overview::FlowGoalPanelRequest),
     GoalEdit(atman_proto::overview::FlowGoalEdit),
+    McpReload(FlowRequest),
+    McpBrowse(atman_proto::mcp_browser::BrowseMcpRequest),
     Knowledge(atman_proto::knowledge::FlowKnowledgeRequest),
     HistorySearch(atman_proto::history::SearchHistoryRequest),
     Control(ControlFlowRequest),
@@ -567,6 +570,8 @@ impl Request {
             Method::FlowExecution => Self::ExecutionControl(decode(params)?),
             Method::FlowGoalPanel => Self::GoalPanel(decode(params)?),
             Method::FlowGoalEdit => Self::GoalEdit(decode(params)?),
+            Method::FlowMcpBrowse => Self::McpBrowse(decode(params)?),
+            Method::FlowMcpReload => Self::McpReload(decode(params)?),
             Method::FlowKnowledge => Self::Knowledge(decode(params)?),
             Method::FlowHistorySearch => Self::HistorySearch(decode(params)?),
             Method::FlowOverview => Self::Overview(decode(params)?),
@@ -702,6 +707,7 @@ impl Request {
             | Self::Bind(request)
             | Self::PrepareComposer(request)
             | Self::Overview(request)
+            | Self::McpReload(request)
             | Self::OverviewResources(request) => {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
@@ -722,6 +728,17 @@ impl Request {
                 {
                     return Err(JsonRpcError::invalid_params(
                         "invalid goal edit or observed version",
+                    ));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::McpBrowse(request) => {
+                if request.query.len() > 1024
+                    || matches!(&request.target,
+                    atman_proto::mcp_browser::McpBrowseTarget::Entries { server, .. } if server.is_empty() || server.len() > 1024)
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid MCP catalog selection",
                     ));
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
@@ -1287,6 +1304,8 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             };
             describe_session(&service.attach(descriptor.id, Some(descriptor)).await?).await
         }
+        Request::McpBrowse(request) => mcp_browser::browse(state, service, request).await,
+        Request::McpReload(request) => mcp_browser::reload(state, service, request.flow).await,
         Request::Edit(request) => catalog::edit(service, request).await,
         Request::Open(request) => {
             describe_session(&service.attach(request.session_id.0, None).await?).await
