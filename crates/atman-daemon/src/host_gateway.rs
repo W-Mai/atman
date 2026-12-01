@@ -247,6 +247,16 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowProviderTest => {
             parsed::<atman_proto::providers::ProviderProbe>(params, |v| Some(v.flow.session_id.0))
         }
+        Method::FlowProviderLogin => {
+            parsed::<atman_proto::providers::StartProviderLogin>(params, |v| {
+                Some(v.source.flow.session_id.0)
+            })
+        }
+        Method::FlowProviderLoginStatus => {
+            parsed::<atman_proto::providers::ProviderLoginSource>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
+        }
         Method::FlowProviderAccount => {
             parsed::<atman_proto::providers::ProviderAccountRequest>(params, |v| {
                 Some(v.flow.session_id.0)

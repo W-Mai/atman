@@ -144,3 +144,40 @@ pub struct ProviderEdit {
     pub name: String,
     pub change: ProviderChange,
 }
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderLoginSource {
+    pub flow: FlowAddress,
+    pub scope: String,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartProviderLogin {
+    pub source: ProviderLoginSource,
+    pub request_id: uuid::Uuid,
+    pub name: String,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ProviderLoginState {
+    Waiting { authorization_url: String },
+    Exchanging,
+    Installed { provider_id: String, models: usize },
+    Failed,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+pub struct ProviderLoginAttempt {
+    pub request_id: uuid::Uuid,
+    pub name: String,
+    pub status: ProviderLoginState,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderLoginReceipt {
+    pub source: ProviderLoginSource,
+    pub attempt: Option<ProviderLoginAttempt>,
+}

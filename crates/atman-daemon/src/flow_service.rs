@@ -55,6 +55,7 @@ mod model_definitions;
 pub(crate) mod overview;
 mod preview;
 mod project_storage;
+mod provider_login;
 mod providers;
 pub(crate) mod questions;
 mod suggestions;
@@ -75,6 +76,7 @@ pub(crate) struct SessionService {
     control_operator: Uuid,
     prompts: Option<crate::SharedPrompts>,
     interaction_replies: interactions::ReplyReceipts,
+    provider_logins: Arc<Mutex<provider_login::Logins>>,
     naming_sessions: Mutex<std::collections::HashSet<Uuid>>,
 }
 
@@ -95,6 +97,7 @@ impl SessionService {
             control_operator: CONTROL_OPERATOR,
             prompts: None,
             interaction_replies: Default::default(),
+            provider_logins: Default::default(),
             naming_sessions: Default::default(),
         }
     }
@@ -109,6 +112,7 @@ impl SessionService {
             control_operator: services.operator,
             prompts: services.prompts,
             interaction_replies: Default::default(),
+            provider_logins: Default::default(),
             naming_sessions: Default::default(),
         }
     }
@@ -502,6 +506,8 @@ enum Request {
     ModelTest(atman_proto::model_definitions::ModelProbeRequest),
     Providers(atman_proto::providers::ProviderQuery),
     ProviderTest(atman_proto::providers::ProviderProbe),
+    ProviderLogin(atman_proto::providers::StartProviderLogin),
+    ProviderLoginStatus(atman_proto::providers::ProviderLoginSource),
     ProviderAccount(atman_proto::providers::ProviderAccountRequest),
     ProviderEdit(atman_proto::providers::ProviderEdit),
     ModelDefinitions(atman_proto::model_definitions::ModelDefinitionsQuery),
@@ -658,6 +664,8 @@ impl Request {
             Method::FlowModelTest => Self::ModelTest(decode(params)?),
             Method::FlowProviders => Self::Providers(decode(params)?),
             Method::FlowProviderTest => Self::ProviderTest(decode(params)?),
+            Method::FlowProviderLogin => Self::ProviderLogin(decode(params)?),
+            Method::FlowProviderLoginStatus => Self::ProviderLoginStatus(decode(params)?),
             Method::FlowProviderAccount => Self::ProviderAccount(decode(params)?),
             Method::FlowProviderEdit => Self::ProviderEdit(decode(params)?),
             Method::FlowModelDefinitions => Self::ModelDefinitions(decode(params)?),
@@ -886,6 +894,20 @@ impl Request {
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
+            Self::ProviderLogin(request) => {
+                if request.request_id.is_nil()
+                    || request.name.is_empty()
+                    || request.name.trim() != request.name
+                    || request.name.len() > 256
+                    || request.name.chars().any(char::is_control)
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid account name or sign-in request",
+                    ));
+                }
+                provider_login::source(&request.source)?
+            }
+            Self::ProviderLoginStatus(source) => provider_login::source(source)?,
             Self::ProviderAccount(request) => {
                 providers::validate_identity(&request.scope, &request.revision, &request.id)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
@@ -1558,6 +1580,8 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::ModelTest(request) => model_definitions::test(state, service, request).await,
         Request::Providers(request) => providers::page(service, request).await,
         Request::ProviderTest(request) => providers::test(state, service, request).await,
+        Request::ProviderLogin(request) => provider_login::start(state, service, request).await,
+        Request::ProviderLoginStatus(request) => provider_login::status(service, request).await,
         Request::ProviderAccount(request) => providers::account(state, service, request).await,
         Request::ProviderEdit(request) => providers::edit(service, request).await,
         Request::ModelDefinitions(request) => model_definitions::page(service, request).await,

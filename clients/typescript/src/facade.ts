@@ -2312,6 +2312,30 @@ export class FlowClient {
     return result;
   }
 
+  #checkProviderLogin(scope: string, receipt: Dtos["ProviderLoginReceipt"]) {
+    sameFlow(this.#address, receipt.source.flow);
+    source(receipt.source.scope === scope, "Sign-in belongs to another configuration");
+    const status = receipt.attempt?.status;
+    if (status?.state === "waiting") {
+      const url = new URL(status.authorization_url);
+      source(url.origin === "https://auth.openai.com" && url.pathname === "/oauth/authorize" && !url.username && !url.password &&
+        url.searchParams.get("redirect_uri") === "http://localhost:1455/auth/callback" && url.searchParams.get("code_challenge_method") === "S256",
+        "Unexpected account authorization endpoint");
+    }
+    return receipt;
+  }
+
+  async startProviderLogin(scope:string, request_id:string, name:string, options:RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.provider_login"], {source:{flow:this.#address,scope}, request_id,name},options);
+    source(result.attempt?.request_id === request_id && result.attempt.name === name, "Sign-in belongs to another request");
+    return this.#checkProviderLogin(scope,result);
+  }
+
+  async providerLoginStatus(scope:string, options:RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.provider_login_status"], {flow:this.#address,scope},options);
+    return this.#checkProviderLogin(scope,result);
+  }
+
   async manageProviderAccount(scope: string, row: Dtos["ProviderRow"], action: Dtos["AccountAction"], options: RequestOptions = {}) {
     const account = row.account;
     if (row.source !== "sign_in" || !account) throw new Error("Select a signed-in account first");

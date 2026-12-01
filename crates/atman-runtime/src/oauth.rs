@@ -1094,6 +1094,13 @@ fn ensure_provider_kind<P: OAuthProvider>(stored: &StoredProvider) -> Result<()>
 }
 
 pub fn callback_page(ok: bool, title: &str, message: &str) -> String {
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let title = escape(title);
+    let message = escape(message);
     let icon = if ok { "✓" } else { "✗" };
     let color = if ok { "#0078a0" } else { "#c0392b" };
     let acetate = if ok {

@@ -55,6 +55,7 @@ pub mod nodegraph;
 pub mod notify;
 pub mod operator_work;
 pub mod oauth;
+pub mod oauth_login;
 pub mod oauth_server;
 mod panic_capture;
 pub mod peer_authority;

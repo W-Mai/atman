@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
+  import ProviderLogin from "./ProviderLogin.svelte";
   type Row = Dtos["ProviderRow"];
-  let { flow, current, refreshed, testAvailable, accountAvailable }: { accountAvailable:boolean; testAvailable:boolean; flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
+  let { flow, current, refreshed, testAvailable, accountAvailable, loginAvailable }: { loginAvailable:boolean; accountAvailable:boolean; testAvailable:boolean; flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
   let page = $state.raw<Dtos["ProviderPage"]>();
   let selected = $state.raw<Row>();
-  let view = $state<"list" | "details" | "edit">("list");
+  let view = $state<"list" | "details" | "edit" | "login">("list");
   let review = $state<"remove" | "discard">();
   let discard: (() => void) | undefined;
   let dirty = $state(false);
@@ -138,6 +139,7 @@
       if (active === call && current()) problem = e instanceof Error ? e.message : "Cannot update this sign-in";
     } finally { if (active === call) { active = undefined; busy = false; } }
   }
+  function closeLogin() { showList(); void load(page?.offset ?? 0); }
   function navigate(event: KeyboardEvent) {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || !list) return;
     if (!["ArrowDown","ArrowUp","Home","End"].includes(event.key)) return;
@@ -153,10 +155,13 @@
   <p>Discard unsaved provider changes?</p>
   <nav><button onclick={() => { review = undefined; discard = undefined; }}>Keep editing</button>
     <button onclick={() => { const done = discard; discard = undefined; review = undefined; dirty = false; key = ""; done?.(); }}>Discard changes</button></nav>
+{:else if view === "login" && page}
+  <ProviderLogin {flow} scope={page.scope} {current} back={closeLogin} {refreshed}/>
 {:else if view === "list"}
   <form class="bar" onsubmit={e => { e.preventDefault(); void load(); }}>
     <input bind:this={filter} aria-label="Filter providers" bind:value={query} oninput={search} onkeydown={navigate} maxlength="256" placeholder="Filter providers…"/>
     <button disabled={busy}>Refresh</button><button type="button" disabled={busy || !page} onclick={() => edit()}>Add provider</button>
+    {#if loginAvailable}<button type="button" disabled={busy || !page} onclick={() => {view="login";problem=notice="";}}>Sign in…</button>{/if}
   </form>
   {#if page}
     <div class="rows" bind:this={list} role="group" aria-label="Providers">

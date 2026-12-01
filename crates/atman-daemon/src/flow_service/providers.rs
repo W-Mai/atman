@@ -295,16 +295,16 @@ pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Res
     .await?
 }
 
-pub(super) async fn account(
+pub(super) async fn lifecycle(
     state: &Arc<DaemonState>,
     service: &SessionService,
-    request: ProviderAccountRequest,
-) -> Result<Value> {
-    use atman_runtime::oauth::create_supported_managed_oauth_provider;
-    let (descriptor, worker) = config_target(service, &request.flow).await?;
+    flow: &FlowAddress,
+    scope: &str,
+) -> Result<atman_runtime::provider_lifecycle::ProviderLifecycle> {
+    let (descriptor, worker) = config_target(service, flow).await?;
     let hub = execution::config(&descriptor)?;
     anyhow::ensure!(
-        config_binding(&hub)? == request.scope,
+        config_binding(&hub)? == scope,
         "Configuration source changed"
     );
     let project = worker.project().await?;
@@ -323,6 +323,17 @@ pub(super) async fn account(
         lifecycle.config_hub().source() == hub.source(),
         "Provider configuration changed"
     );
+    Ok(lifecycle)
+}
+
+pub(super) async fn account(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: ProviderAccountRequest,
+) -> Result<Value> {
+    use atman_runtime::oauth::create_supported_managed_oauth_provider;
+    let lifecycle = lifecycle(state, service, &request.flow, &request.scope).await?;
+    let hub = lifecycle.config_hub().clone();
     let (provider, request) = tokio::task::spawn_blocking(move || -> Result<_> {
         let provider = hub
             .load_auth()

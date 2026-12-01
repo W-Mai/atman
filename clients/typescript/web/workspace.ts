@@ -204,6 +204,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let providers = false;
   let providerTest = false;
   let providerAccount = false;
+  let providerLogin = false;
   let definitions = false;
   let modelTest = false;
   let storageSupported = false;
@@ -1929,7 +1930,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, definitions, modelTest, storage: storageSupported, suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
+      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -2237,6 +2238,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       modelTest = available("flow.model_test");
       providerTest = available("flow.provider_test");
       providerAccount = available("flow.provider_account");
+      providerLogin = available("flow.provider_login") && available("flow.provider_login_status");
       providers = available("flow.providers") && available("flow.provider_edit");
       definitions = available("flow.model_definitions") && available("flow.model_definition_edit");
       mcpConfig = available("flow.mcp_config") && available("flow.mcp_config_edit") && available("flow.mcp_test");
@@ -2408,7 +2410,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
-    coAuthorSupported = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;

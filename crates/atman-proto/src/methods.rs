@@ -113,6 +113,8 @@ methods! {
     FlowModelTest, FLOW_MODEL_TEST, "flow.model_test", Command, Some("ModelProbeRequest"), Some("ModelProbeReceipt");
     FlowProviders, FLOW_PROVIDERS, "flow.providers", Query, Some("ProviderQuery"), Some("ProviderPage");
     FlowProviderTest, FLOW_PROVIDER_TEST, "flow.provider_test", Command, Some("ProviderProbe"), Some("ModelProbeReceipt");
+    FlowProviderLogin, FLOW_PROVIDER_LOGIN, "flow.provider_login", Command, Some("StartProviderLogin"), Some("ProviderLoginReceipt");
+    FlowProviderLoginStatus, FLOW_PROVIDER_LOGIN_STATUS, "flow.provider_login_status", Query, Some("ProviderLoginSource"), Some("ProviderLoginReceipt");
     FlowProviderAccount, FLOW_PROVIDER_ACCOUNT, "flow.provider_account", Command, Some("ProviderAccountRequest"), Some("ProviderAccountReceipt");
     FlowProviderEdit, FLOW_PROVIDER_EDIT, "flow.provider_edit", Command, Some("ProviderEdit"), Some("ModelDefinitionReceipt");
     FlowModelDefinitions, FLOW_MODEL_DEFINITIONS, "flow.model_definitions", Query, Some("ModelDefinitionsQuery"), Some("ModelDefinitionsPage");
