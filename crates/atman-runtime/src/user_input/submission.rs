@@ -42,7 +42,7 @@ pub struct HumanInputRequest {
     pub expected_head: Option<HistoryHead>,
 }
 
-/// Recheck trusted device authority on the execution owner's effect boundary.
+/// Recheck the submitting host or device on the execution owner's effect boundary.
 pub type HumanInputAuthorization = Arc<dyn Fn(&FlowRef) -> io::Result<()> + Send + Sync>;
 
 /// Trusted host bindings for one original conversation owner.
@@ -118,6 +118,29 @@ impl HumanInputService {
         request: HumanInputRequest,
         authorization: Option<HumanInputAuthorization>,
     ) -> Result<Acceptance> {
+        let local = authorization.is_none();
+        self.submit_scoped(operator, request, authorization, local)
+            .await
+    }
+
+    /// The local stdio editor uses native input while fencing it to its live attachment.
+    pub async fn submit_local_with_authorization(
+        &self,
+        operator: LocalOperator,
+        request: HumanInputRequest,
+        authorization: HumanInputAuthorization,
+    ) -> Result<Acceptance> {
+        self.submit_scoped(operator, request, Some(authorization), true)
+            .await
+    }
+
+    async fn submit_scoped(
+        &self,
+        operator: LocalOperator,
+        request: HumanInputRequest,
+        authorization: Option<HumanInputAuthorization>,
+        local: bool,
+    ) -> Result<Acceptance> {
         self.validate_owner()?;
         let operation = self.host.retain_host_operation()?;
         let owner = self.session.retain_operation().await?;
@@ -127,7 +150,10 @@ impl HumanInputService {
             let _owner = owner;
             let accepted = match service.accepted(operator, &request).await? {
                 Some(accepted) => accepted,
-                None => match service.submit_new(operator, &request, authorization).await {
+                None => match service
+                    .submit_new(operator, &request, authorization, local)
+                    .await
+                {
                     Ok(accepted) => accepted,
                     Err(error) => service.accepted(operator, &request).await?.ok_or(error)?,
                 },
@@ -205,6 +231,7 @@ impl HumanInputService {
         operator: LocalOperator,
         request: &HumanInputRequest,
         authorization: Option<HumanInputAuthorization>,
+        local: bool,
     ) -> Result<Acceptance> {
         let authored = AuthoredInputFingerprint::for_request(&(self.worker.address(), request))?;
         let mut invocation = request.invocation.clone();
@@ -225,7 +252,12 @@ impl HumanInputService {
             invocation.insert("effort".into(), resolved.to_string().into());
         }
         let payload = self
-            .prepare_scoped_payload(request.content.clone(), invocation, authorization.clone())
+            .prepare_scoped_payload(
+                request.content.clone(),
+                invocation,
+                authorization.clone(),
+                local,
+            )
             .await?;
         let snapshot = self.session.snapshot().await?;
         let waiting_for_input = retained_registration(&snapshot.catalog, &self.worker)
@@ -263,7 +295,8 @@ impl HumanInputService {
         content: UserContent,
         invocation: BTreeMap<String, serde_json::Value>,
     ) -> Result<InboxPayload> {
-        self.prepare_scoped_payload(content, invocation, None).await
+        self.prepare_scoped_payload(content, invocation, None, true)
+            .await
     }
 
     async fn prepare_scoped_payload(
@@ -271,6 +304,7 @@ impl HumanInputService {
         content: UserContent,
         invocation: BTreeMap<String, serde_json::Value>,
         authorization: Option<HumanInputAuthorization>,
+        local: bool,
     ) -> Result<InboxPayload> {
         let session = self.validate_scope().await?;
         let descriptor = self.worker.descriptor().await?;
@@ -286,13 +320,7 @@ impl HumanInputService {
             if let Some(authorize) = &authorization {
                 authorize(&descriptor.address)?;
             }
-            preparation.prepare(
-                &descriptor,
-                record.as_ref(),
-                content,
-                invocation,
-                authorization.is_none(),
-            )
+            preparation.prepare(&descriptor, record.as_ref(), content, invocation, local)
         })
         .await
     }

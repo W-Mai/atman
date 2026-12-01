@@ -1,11 +1,11 @@
 use crate::value::AtmanPayload;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::error::RuntimeError;
 use crate::stream::StreamFrame;
 use crate::tool::{ApprovalLevel, BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult};
 use crate::tool_schedule::{AccessMode, ResourceAccess, ResourceKey, SchedulingClaims};
 use crate::value::Value;
+use crate::{editor_resources::EditorResources, error::RuntimeError};
 
 pub struct FsRead;
 
@@ -77,9 +77,7 @@ impl Tool for FsRead {
                 Some(Value::Int(n)) if *n >= 0 => (*n as usize).min(200),
                 _ => 5,
             };
-            let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
-                RuntimeError::ToolFailed(format!("fs.read({}): {e}", path.display()))
-            })?;
+            let content = read_text(&path, ctx.editor_resources.as_deref(), self.name()).await?;
             let canonical = canonicalize_or_owned(&path);
             ctx.note_read(&canonical);
             let anchor_line = if let Some(needle) = anchor.as_deref() {
@@ -135,6 +133,54 @@ impl Tool for FsRead {
             truncated_read_value(&out[..bounded], &content, body_end, ctx)
         })
     }
+}
+
+async fn read_text(
+    path: &Path,
+    editor: Option<&dyn EditorResources>,
+    operation: &str,
+) -> Result<String, RuntimeError> {
+    if let Some(editor) = editor
+        && let Some(content) = editor.read_text(path).await?
+    {
+        return Ok(content);
+    }
+    tokio::fs::read_to_string(path).await.map_err(|error| {
+        RuntimeError::ToolFailed(format!("{operation}({}): {error}", path.display()))
+    })
+}
+
+fn editor_writer<'a>(ctx: &'a ToolCtx, path: &Path) -> Option<&'a dyn EditorResources> {
+    ctx.editor_resources
+        .as_deref()
+        .filter(|editor| editor.can_write_text(path))
+}
+
+async fn write_text(
+    path: &Path,
+    content: &str,
+    editor: Option<&dyn EditorResources>,
+    operation: &str,
+) -> Result<(), RuntimeError> {
+    if let Some(editor) = editor {
+        if crate::fs_access::canonicalize_stable(path) == path
+            && editor.write_text(path, content).await?
+        {
+            return Ok(());
+        }
+        return Err(RuntimeError::ToolFailed(format!(
+            "{operation}({}): editor target changed",
+            path.display()
+        )));
+    }
+    tokio::fs::write(path, content.as_bytes())
+        .await
+        .map_err(|error| {
+            RuntimeError::ToolFailed(format!(
+                "{operation}({}): write failed: {error}",
+                path.display()
+            ))
+        })
 }
 
 fn truncated_read_value(
@@ -308,12 +354,9 @@ impl Tool for FsWrite {
                 .path;
             let content = extract_string(&args, "content", 1)?;
             let approved = crate::fs_access::authorize_write(ctx, &path, "fs.write", true).await?;
-            let old_content = tokio::fs::read_to_string(&path).await.ok();
-            tokio::fs::write(&path, content.as_bytes())
-                .await
-                .map_err(|e| {
-                    RuntimeError::ToolFailed(format!("fs.write({}): {e}", path.display()))
-                })?;
+            let editor = editor_writer(ctx, &path);
+            let old_content = read_text(&path, editor, self.name()).await.ok();
+            write_text(&path, &content, editor, self.name()).await?;
             crate::activity::emit_file_edit_applied(
                 ctx,
                 self.name(),
@@ -436,7 +479,9 @@ impl Tool for FsEdit {
             let new_string = extract_string(args, "new_string", 2).ok()?;
             let start_line = extract_optional_positive_usize(args, "start_line").ok()?;
             let replace_all = matches!(args.named("replace_all"), Some(Value::Bool(true)));
-            let content = tokio::fs::read_to_string(&path).await.ok()?;
+            let content = read_text(&path, editor_writer(ctx, &path), self.name())
+                .await
+                .ok()?;
             let edit =
                 plan_text_edit(&content, &old_string, &new_string, start_line, replace_all).ok()?;
             Some(unified_diff_preview(
@@ -465,9 +510,8 @@ impl Tool for FsEdit {
                     path.display()
                 )));
             }
-            let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
-                RuntimeError::ToolFailed(format!("fs.edit({}): {e}", path.display()))
-            })?;
+            let editor = editor_writer(ctx, &path);
+            let content = read_text(&path, editor, self.name()).await?;
             let PlannedTextEdit {
                 updated,
                 replaced,
@@ -476,14 +520,7 @@ impl Tool for FsEdit {
                 .map_err(|reason| {
                     RuntimeError::ToolFailed(format!("fs.edit({}): {reason}", path.display()))
                 })?;
-            tokio::fs::write(&path, updated.as_bytes())
-                .await
-                .map_err(|e| {
-                    RuntimeError::ToolFailed(format!(
-                        "fs.edit({}): write failed: {e}",
-                        path.display()
-                    ))
-                })?;
+            write_text(&path, &updated, editor, self.name()).await?;
             crate::activity::emit_file_edit_applied(ctx, self.name(), &path, &content, &updated);
             let path_str = path.display().to_string();
             let diff_patch = unified_diff_preview(&path_str, &content, &updated);

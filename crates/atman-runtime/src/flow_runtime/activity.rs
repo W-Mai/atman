@@ -135,6 +135,20 @@ async fn state_changed(states: &mut States) {
 }
 
 impl FlowWorker {
+    /// Read the native catalog and its live-owner notifications for this worker's owning Session.
+    /// The local frontend must authenticate its attachment before it uses sibling handles.
+    pub fn observe_session_directory(&self) -> io::Result<(SessionHandle, watch::Receiver<()>)> {
+        let host = self
+            .host
+            .as_ref()
+            .ok_or_else(|| io::Error::other("flow has no attached session host"))?
+            .upgrade()?;
+        Ok((
+            host.session(self.address.session_id.into())?,
+            host.changes(),
+        ))
+    }
+
     /// Observe sibling flow states and this flow's processes without loading inactive execution owners.
     pub async fn subscribe_activity(&self) -> io::Result<ActivityReader> {
         let host = self.host.as_ref().map(|host| host.upgrade()).transpose()?;

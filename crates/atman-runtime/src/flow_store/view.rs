@@ -433,7 +433,7 @@ pub enum AcceptedInput {
 
 impl AcceptedInput {
     /// Authored queue input identity; compact commands have already passed source validation.
-    pub(crate) fn editable_user_id(&self) -> Option<Uuid> {
+    pub fn editable_user_id(&self) -> Option<Uuid> {
         match self {
             Self::Command {
                 id,

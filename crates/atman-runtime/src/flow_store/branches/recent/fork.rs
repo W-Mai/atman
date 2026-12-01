@@ -243,14 +243,7 @@ impl ForkHistory {
                 if page.selected.len() >= page.request.limit.get() {
                     return Ok(true);
                 }
-                let id = ConversationItemId {
-                    record: FlowRecordId {
-                        commit: self.receipt().sequence,
-                        fact: ConversationItemId::IMPORTED_FACT,
-                        item: record.position.ordinal,
-                    },
-                    message: index,
-                };
+                let id = ConversationItemId::imported(&record.position, index);
                 let Some(body) = ConversationPagePreparation::take_body(
                     message,
                     inline_limit,

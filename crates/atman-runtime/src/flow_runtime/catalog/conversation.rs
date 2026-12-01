@@ -12,11 +12,12 @@ use crate::{
         FlowRef, RuntimeStore,
         branches::{
             ConversationCapacity, ConversationCapacityKind, ConversationPageStep,
-            ConversationPreparationStep, PreparedConversationSource, RecentConversationLimits,
-            RecentConversationPage, RecentConversationRequest,
+            ConversationPreparationStep, ConversationView, PreparedConversationSource,
+            RecentConversationLimits, RecentConversationPage, RecentConversationRequest,
         },
         source_capture::SourceCaptureControl,
     },
+    projection::flow::ImportedHistory,
 };
 
 const MAX_READERS: usize = 2;
@@ -42,6 +43,42 @@ impl Drop for Observation {
 }
 
 impl SessionCatalog {
+    /// Retain the immutable Fork prefix selected by an already captured native view. The import
+    /// is read once on a bounded storage worker, and its records keep their destination ordinals.
+    pub async fn read_imported_history(
+        &self,
+        selection: Arc<ConversationView>,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+    ) -> io::Result<Option<ImportedHistory>> {
+        let flow = selection.flow().clone();
+        authorize(&flow)?;
+        let root = self.recorded_root()?;
+        let permit = Arc::new(READERS.acquire().await.map_err(io::Error::other)?);
+        let target = flow.clone();
+        let history = read_step(&permit, move || {
+            let through = selection.through().require_durable()?;
+            let recorded = RuntimeStore::inspect_session(&root, target.session_id.0)?;
+            let Some(import) = recorded.inspect_flow_fork_import(&target)? else {
+                return Ok(None);
+            };
+            let history = import.publication.history;
+            if history.receipt.journal_id != through.journal_id
+                || history.receipt.sequence > through.sequence
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Fork import is newer than its captured view",
+                ));
+            }
+            Ok(selection
+                .contains(history.receipt.sequence)
+                .then_some(history))
+        })
+        .await?;
+        authorize(&flow)?;
+        Ok(history)
+    }
+
     /// Inspect one recent display page without opening execution. Each Flow scan/decode step
     /// yields the storage worker. Session catalog registration uses the original complete read.
     pub async fn read_recent_conversation(

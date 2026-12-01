@@ -235,7 +235,7 @@ pub(crate) fn read_bounded_with(
     Ok(bytes)
 }
 
-fn managed_read_options() -> fs::OpenOptions {
+pub(crate) fn managed_read_options() -> fs::OpenOptions {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

@@ -1488,6 +1488,25 @@ impl SessionHandle {
             .await
     }
 
+    /// Set this Session's tool permission mode without changing the profile's default.
+    pub async fn set_session_trust_mode(
+        &self,
+        id: FlowInstanceId,
+        request: Uuid,
+        expected: String,
+        mode: crate::trust::TrustMode,
+        authorize: impl Fn(&FlowRef) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<PreferenceOutcome> {
+        self.set_bound_preference(
+            id,
+            request,
+            expected,
+            PreferenceEdit::TrustMode(mode),
+            Some(Box::new(authorize)),
+        )
+        .await
+    }
+
     async fn set_bound_preference(
         &self,
         id: FlowInstanceId,

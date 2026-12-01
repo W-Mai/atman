@@ -4,7 +4,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use command_group::{AsyncCommandGroup, AsyncGroupChild};
+use command_group::AsyncCommandGroup;
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 use tokio::io::AsyncWriteExt;
 
+use crate::editor_resources::{EditorResources, EditorTerminal, EditorTerminalOutput};
 use crate::error::RuntimeError;
 use crate::stream::BashChunkStart;
 use crate::task_registry::{TaskDisplay, TaskKind, TaskRegistry, TaskStatus};
@@ -29,6 +30,9 @@ const IO_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_OUTPUT_LIMIT: usize = 32_000;
 const STREAM_FRAME_BYTES: usize = 8 * 1024;
 const LOG_QUEUE_DEPTH: usize = 64;
+const EDITOR_CREATE_TIMEOUT: Duration = Duration::from_secs(12);
+const EDITOR_RPC_TIMEOUT: Duration = Duration::from_secs(2);
+const EDITOR_OUTPUT_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct BgHandle {
@@ -330,6 +334,23 @@ struct DirectBackgroundLauncher {
     command: tokio::process::Command,
 }
 
+struct EditorLaunch {
+    editor: Arc<dyn EditorResources>,
+    cwd: std::path::PathBuf,
+    argv: Vec<String>,
+    started: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
+enum BackgroundLaunch {
+    Native(Box<dyn crate::sandbox::BackgroundLauncher>),
+    Editor(EditorLaunch),
+}
+
+enum LaunchedProcess {
+    Native(crate::sandbox::BackgroundSpawnResult),
+    Editor(EditorLaunch),
+}
+
 impl crate::sandbox::BackgroundLauncher for DirectBackgroundLauncher {
     fn launch(
         mut self: Box<Self>,
@@ -391,6 +412,23 @@ impl BgRegistry {
         max_output_bytes: u64,
         ctx: &ToolCtx,
     ) -> Result<Value, RuntimeError> {
+        self.spawn_owned(
+            BackgroundLaunch::Native(launcher),
+            cmd,
+            timeout_ms,
+            max_output_bytes,
+            ctx,
+        )
+    }
+
+    fn spawn_owned(
+        self: &Arc<Self>,
+        launcher: BackgroundLaunch,
+        cmd: String,
+        timeout_ms: Option<u64>,
+        max_output_bytes: u64,
+        ctx: &ToolCtx,
+    ) -> Result<Value, RuntimeError> {
         let mut entries = self.entries.lock().unwrap();
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(RuntimeError::ToolFailed(
@@ -421,16 +459,21 @@ impl BgRegistry {
             None => Some(Duration::from_millis(DEFAULT_SPAWN_TIMEOUT_MS)),
         };
 
-        let spawn_result = match launcher.launch() {
-            Ok(result) => result,
-            Err(error) => {
-                drop(log_file);
-                let _ = std::fs::remove_file(&log_path);
-                return Err(error.into_runtime("bash.spawn"));
-            }
+        let process = match launcher {
+            BackgroundLaunch::Native(launcher) => match launcher.launch() {
+                Ok(result) => LaunchedProcess::Native(result),
+                Err(error) => {
+                    drop(log_file);
+                    let _ = std::fs::remove_file(&log_path);
+                    return Err(error.into_runtime("bash.spawn"));
+                }
+            },
+            BackgroundLaunch::Editor(launch) => LaunchedProcess::Editor(launch),
         };
-        let crate::sandbox::BackgroundSpawnResult { child, profile } = spawn_result;
-        let pid = child.id().unwrap_or(0);
+        let pid = match &process {
+            LaunchedProcess::Native(native) => native.child.id().unwrap_or(0),
+            LaunchedProcess::Editor(_) => 0,
+        };
         let status = Arc::new(Mutex::new(BgStatus::Running {
             pid,
             started_at: now_ms(),
@@ -466,36 +509,44 @@ impl BgRegistry {
         entries.insert(handle_str.clone(), entry.clone());
         drop(entries);
 
-        let status_for_task = status.clone();
-        let log_path_for_return = log_path.clone();
-        let stream_tx = ctx.stream_tx.clone();
-        let handle_for_task = handle_str.clone();
-        let task_registry = self.task_registry.clone();
-        let task_id_for_spawn = task_id.clone();
-        let flow_run_id = ctx.flow_run_id.as_ref().map(|r| r.0.to_string());
-        let call_intent = ctx.call_intent.clone();
-        let tool_use_id = ctx.tool_use_id.clone();
         let log_journal = log::BashLogJournal::open(ctx, &handle_str);
+        let process_scope = BackgroundProcessScope {
+            status,
+            output,
+            cancel: task_cancel,
+            stream_tx: ctx.stream_tx.clone(),
+            handle: handle_str.clone(),
+            task_registry: self.task_registry.clone(),
+            task_id,
+            flow_run_id: ctx.flow_run_id.as_ref().map(|run| run.0.to_string()),
+            call_intent: ctx.call_intent.clone(),
+            tool_use_id: ctx.tool_use_id.clone(),
+        };
         tokio::spawn(async move {
-            run_bg_process(
-                child,
-                profile,
-                timeout,
-                max_output_bytes,
-                log_file,
-                status_for_task,
-                output,
-                task_cancel,
-                stream_tx,
-                handle_for_task,
-                task_registry,
-                task_id_for_spawn,
-                flow_run_id,
-                call_intent,
-                tool_use_id,
-                log_journal,
-            )
-            .await;
+            match process {
+                LaunchedProcess::Native(result) => {
+                    run_bg_process(
+                        result,
+                        timeout,
+                        max_output_bytes,
+                        log_file,
+                        process_scope,
+                        log_journal,
+                    )
+                    .await;
+                }
+                LaunchedProcess::Editor(launch) => {
+                    run_editor_process(
+                        launch,
+                        timeout,
+                        max_output_bytes,
+                        log_file,
+                        process_scope,
+                        log_journal,
+                    )
+                    .await;
+                }
+            }
         });
 
         Ok(Value::Struct(vec![
@@ -504,7 +555,7 @@ impl BgRegistry {
             ("pid".into(), Value::Int(pid as i64)),
             (
                 "log_path".into(),
-                Value::Str(log_path_for_return.to_string_lossy().into_owned()),
+                Value::Str(log_path.to_string_lossy().into_owned()),
             ),
         ]))
     }
@@ -812,75 +863,120 @@ impl Drop for BgRegistry {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_bg_process(
-    mut child: AsyncGroupChild,
-    _profile: Option<crate::sandbox::TempProfile>,
-    timeout: Option<Duration>,
-    max_output_bytes: u64,
-    log_file: File,
+struct BackgroundProcessScope {
     status: Arc<Mutex<BgStatus>>,
     output: Arc<Mutex<BgOutput>>,
     cancel: CancellationToken,
     stream_tx: Option<tokio::sync::broadcast::Sender<crate::stream::StreamFrame>>,
-    handle_for_stream: String,
+    handle: String,
     task_registry: Option<TaskRegistry>,
     task_id: Option<crate::task_registry::TaskId>,
     flow_run_id: Option<String>,
     call_intent: Option<crate::message::ToolCallIntent>,
     tool_use_id: Option<String>,
+}
+
+impl BackgroundProcessScope {
+    fn reader(
+        &self,
+        kind: StreamKind,
+        max_output_bytes: u64,
+        log_tx: mpsc::Sender<Vec<u8>>,
+    ) -> ReadStreamCtx {
+        ReadStreamCtx {
+            output: self.output.clone(),
+            log_tx,
+            kind,
+            max_output_bytes,
+            stream_tx: self.stream_tx.clone(),
+            handle: self.handle.clone(),
+            flow_run_id: self.flow_run_id.clone(),
+            call_intent: self.call_intent.clone(),
+            tool_use_id: self.tool_use_id.clone(),
+        }
+    }
+
+    async fn finish(
+        self,
+        mut result: BgStatus,
+        mut log_writer: tokio::task::JoinHandle<Result<(), String>>,
+    ) {
+        let log_result = match tokio::time::timeout(IO_DRAIN_TIMEOUT, &mut log_writer).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => Err(format!("log writer task failed: {error}")),
+            Err(_) => {
+                log_writer.abort();
+                let _ = log_writer.await;
+                Err("log writer timed out".into())
+            }
+        };
+        if let Err(error) = log_result {
+            result = BgStatus::Failed {
+                error,
+                started_at: result.started_at(),
+                ended_at: now_ms(),
+            };
+        }
+
+        *self.status.lock().unwrap() = result.clone();
+        self.output.lock().unwrap().changes.send_modify(|_| {});
+        if let Some(tx) = self.stream_tx {
+            let _ = tx.send(crate::stream::StreamFrame::BashExited {
+                handle: self.handle,
+                tool_use_id: self.tool_use_id,
+                exit_code: result.exit_code(),
+                error: result.error().map(str::to_owned),
+                call_intent: self.call_intent,
+                run_id: self.flow_run_id,
+            });
+        }
+        if let (Some(registry), Some(id)) = (self.task_registry, self.task_id) {
+            let state = match &result {
+                BgStatus::Exited { exit_code: 0, .. } => TaskStatus::Ok,
+                BgStatus::Killed { .. } | BgStatus::TimedOut { .. } => TaskStatus::Killed,
+                _ => TaskStatus::Err,
+            };
+            registry.finish(&id, state);
+        }
+    }
+}
+
+async fn run_bg_process(
+    process: crate::sandbox::BackgroundSpawnResult,
+    timeout: Option<Duration>,
+    max_output_bytes: u64,
+    log_file: File,
+    scope: BackgroundProcessScope,
     log_journal: Option<log::BashLogJournal>,
 ) {
+    let crate::sandbox::BackgroundSpawnResult {
+        mut child,
+        profile: _profile,
+    } = process;
     let stdout = child.inner().stdout.take();
     let stderr = child.inner().stderr.take();
     let (log_tx, log_rx) = mpsc::channel::<Vec<u8>>(LOG_QUEUE_DEPTH);
     let log_writer = tokio::spawn(log::write(log_file, log_rx, log_journal));
 
     let stdout_reader = stdout.map(|s| {
-        let ctx = ReadStreamCtx {
-            output: output.clone(),
-            log_tx: log_tx.clone(),
-            kind: StreamKind::Stdout,
-            max_output_bytes,
-            stream_tx: stream_tx.clone(),
-            handle: handle_for_stream.clone(),
-            flow_run_id: flow_run_id.clone(),
-            call_intent: call_intent.clone(),
-            tool_use_id: tool_use_id.clone(),
-        };
+        let ctx = scope.reader(StreamKind::Stdout, max_output_bytes, log_tx.clone());
         tokio::spawn(read_stream(BufReader::new(s), ctx))
     });
     let stderr_reader = stderr.map(|s| {
-        let ctx = ReadStreamCtx {
-            output: output.clone(),
-            log_tx: log_tx.clone(),
-            kind: StreamKind::Stderr,
-            max_output_bytes,
-            stream_tx: stream_tx.clone(),
-            handle: handle_for_stream.clone(),
-            flow_run_id: flow_run_id.clone(),
-            call_intent: call_intent.clone(),
-            tool_use_id: tool_use_id.clone(),
-        };
+        let ctx = scope.reader(StreamKind::Stderr, max_output_bytes, log_tx.clone());
         tokio::spawn(read_stream(BufReader::new(s), ctx))
     });
 
     let exit_reason = tokio::select! {
         biased;
-        _ = cancel.cancelled() => ExitReason::Cancelled,
-        _ = async {
-            if let Some(t) = timeout {
-                tokio::time::sleep(t).await;
-            } else {
-                std::future::pending::<()>().await;
-            }
-        } => ExitReason::Timeout,
+        _ = scope.cancel.cancelled() => ExitReason::Cancelled,
+        _ = wait_for_timeout(timeout) => ExitReason::Timeout,
         s = child.wait() => ExitReason::Exited(s),
     };
 
-    let started_at = status.lock().unwrap().started_at();
+    let started_at = scope.status.lock().unwrap().started_at();
     let ended_at = now_ms();
-    let mut final_status = match &exit_reason {
+    let final_status = match &exit_reason {
         ExitReason::Exited(Ok(s)) => BgStatus::Exited {
             exit_code: s.code().unwrap_or(-1),
             started_at,
@@ -931,50 +1027,160 @@ async fn run_bg_process(
         }
     }
     drop(log_tx);
-    let mut log_writer = log_writer;
-    let log_result = match tokio::time::timeout(IO_DRAIN_TIMEOUT, &mut log_writer).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(join_error)) => Err(format!("log writer task failed: {join_error}")),
-        Err(_) => {
-            log_writer.abort();
-            let _ = log_writer.await;
-            Err("log writer timed out".into())
-        }
+    scope.finish(final_status, log_writer).await;
+}
+
+async fn wait_for_timeout(timeout: Option<Duration>) {
+    match timeout {
+        Some(duration) => tokio::time::sleep(duration).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn run_editor_process(
+    launch: EditorLaunch,
+    timeout: Option<Duration>,
+    max_output_bytes: u64,
+    log_file: File,
+    scope: BackgroundProcessScope,
+    log_journal: Option<log::BashLogJournal>,
+) {
+    let (log_tx, log_rx) = mpsc::channel::<Vec<u8>>(LOG_QUEUE_DEPTH);
+    let log_writer = tokio::spawn(log::write(log_file, log_rx, log_journal));
+    let started_at = scope.status.lock().unwrap().started_at();
+    let failed = |error| BgStatus::Failed {
+        error,
+        started_at,
+        ended_at: now_ms(),
     };
-    if let Err(error) = log_result {
-        final_status = BgStatus::Failed {
-            error,
+    let result = if scope.cancel.is_cancelled() {
+        let _ = launch
+            .started
+            .send(Err("editor terminal creation cancelled".into()));
+        BgStatus::Killed {
             started_at,
             ended_at: now_ms(),
-        };
-    }
-
-    let exit_code = match &final_status {
-        BgStatus::Exited { exit_code, .. } => Some(*exit_code),
-        _ => None,
+        }
+    } else {
+        // Keep waiting for the create receipt during cancellation. The returned handle
+        // must be retired before the original Bash task can publish completion.
+        match tokio::time::timeout(
+            EDITOR_CREATE_TIMEOUT,
+            launch
+                .editor
+                .create_terminal(&launch.cwd, &launch.argv, max_output_bytes),
+        )
+        .await
+        {
+            Ok(Ok(terminal)) => {
+                let _ = launch.started.send(Ok(()));
+                let reader = scope.reader(StreamKind::Stdout, max_output_bytes, log_tx.clone());
+                observe_editor_terminal(
+                    terminal.as_ref(),
+                    &scope.cancel,
+                    reader,
+                    timeout,
+                    started_at,
+                )
+                .await
+            }
+            error => {
+                let error = match error {
+                    Ok(Err(error)) => error.to_string(),
+                    _ => "editor terminal creation did not acknowledge".into(),
+                };
+                let _ = launch.started.send(Err(error.clone()));
+                failed(error)
+            }
+        }
     };
-    *status.lock().unwrap() = final_status.clone();
-    output.lock().unwrap().changes.send_modify(|_| {});
+    drop(log_tx);
+    scope.finish(result, log_writer).await;
+}
 
-    if let Some(tx) = &stream_tx {
-        let _ = tx.send(crate::stream::StreamFrame::BashExited {
-            handle: handle_for_stream,
-            tool_use_id,
-            exit_code,
-            error: final_status.error().map(str::to_owned),
-            call_intent,
-            run_id: flow_run_id,
-        });
-    }
+async fn observe_editor_terminal(
+    terminal: &dyn EditorTerminal,
+    cancel: &CancellationToken,
+    reader: ReadStreamCtx,
+    timeout: Option<Duration>,
+    started_at: i64,
+) -> BgStatus {
+    let wait = terminal.wait();
+    let deadline = wait_for_timeout(timeout);
+    tokio::pin!(wait, deadline);
+    let mut received = String::new();
+    let mut refresh = tokio::time::interval(EDITOR_OUTPUT_INTERVAL);
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let failed = |error| BgStatus::Failed {
+        error,
+        started_at,
+        ended_at: now_ms(),
+    };
+    let mut result = loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break BgStatus::Killed { started_at, ended_at: now_ms() },
+            _ = &mut deadline => break BgStatus::TimedOut { started_at, ended_at: now_ms() },
+            exit = &mut wait => break match exit {
+                Ok(exit_code) => BgStatus::Exited { exit_code, started_at, ended_at: now_ms() },
+                Err(error) => failed(error.to_string()),
+            },
+            _ = refresh.tick() => {
+                if let Err(error) = editor_output(terminal, &reader, &mut received).await {
+                    break failed(error);
+                }
+            }
+        }
+    };
 
-    if let (Some(tr), Some(tid)) = (task_registry, task_id) {
-        let ts = match &final_status {
-            BgStatus::Exited { exit_code, .. } if *exit_code == 0 => TaskStatus::Ok,
-            BgStatus::Killed { .. } | BgStatus::TimedOut { .. } => TaskStatus::Killed,
-            _ => TaskStatus::Err,
-        };
-        tr.finish(&tid, ts);
+    if !matches!(result, BgStatus::Exited { .. }) {
+        // Release also stops a running terminal. A failed kill is reconciled by that final acknowledgement.
+        let _ = tokio::time::timeout(EDITOR_RPC_TIMEOUT, terminal.kill()).await;
     }
+    if let Err(error) = editor_output(terminal, &reader, &mut received).await
+        && matches!(result, BgStatus::Exited { .. })
+    {
+        result = failed(error);
+    }
+    if !matches!(
+        tokio::time::timeout(EDITOR_RPC_TIMEOUT, terminal.release()).await,
+        Ok(Ok(()))
+    ) {
+        return failed("editor terminal release did not acknowledge".into());
+    }
+    result
+}
+
+async fn editor_output(
+    terminal: &dyn EditorTerminal,
+    reader: &ReadStreamCtx,
+    received: &mut String,
+) -> Result<(), String> {
+    let EditorTerminalOutput { output, truncated } =
+        tokio::time::timeout(EDITOR_RPC_TIMEOUT, terminal.output())
+            .await
+            .map_err(|_| "editor terminal output timed out".to_owned())?
+            .map_err(|error| error.to_string())?;
+    if truncated {
+        reader.output.lock().unwrap().truncated = true;
+    }
+    if let Some(delta) = output.strip_prefix(received.as_str()) {
+        let mut bytes = delta.as_bytes();
+        while !bytes.is_empty() {
+            let length = complete_utf8_prefix(&bytes[..bytes.len().min(STREAM_FRAME_BYTES)]);
+            let (fragment, remaining) = bytes.split_at(length);
+            for line in fragment.split_inclusive(|byte| *byte == b'\n') {
+                if !emit_stream_segment(reader, "stdout", line).await {
+                    return Err("editor terminal output log closed".into());
+                }
+            }
+            bytes = remaining;
+        }
+    } else if !truncated {
+        return Err("editor terminal output reset unexpectedly".into());
+    }
+    *received = output;
+    Ok(())
 }
 
 fn open_log_file(log_path: &std::path::Path) -> Result<File, String> {
@@ -1163,19 +1369,35 @@ instead, or use the sleep tool to pause the workflow.",
             let shell = crate::shell::shell_command(Some(&cmd))?;
             let shell_parts = shell.string_parts();
             let shell_refs: Vec<&str> = shell_parts.iter().map(String::as_str).collect();
-            let launcher: Box<dyn crate::sandbox::BackgroundLauncher> =
-                match authorization.execution_boundary() {
-                    crate::permission::ExecutionBoundary::Sandboxed => {
-                        let sandbox = ctx.sandbox.as_ref().ok_or_else(|| {
-                            RuntimeError::ToolFailed(
-                                "bash.spawn: sandbox unavailable for controlled execution".into(),
-                            )
-                        })?;
+            let mut editor_started = None;
+            let launcher = match authorization.execution_boundary() {
+                crate::permission::ExecutionBoundary::Sandboxed => {
+                    let sandbox = ctx.sandbox.as_ref().ok_or_else(|| {
+                        RuntimeError::ToolFailed(
+                            "bash.spawn: sandbox unavailable for controlled execution".into(),
+                        )
+                    })?;
+                    BackgroundLaunch::Native(
                         sandbox
                             .prepare_background(&shell_refs, &[], &cwd, authorization)
-                            .map_err(|error| error.into_runtime("bash.spawn"))?
-                    }
-                    crate::permission::ExecutionBoundary::Direct => {
+                            .map_err(|error| error.into_runtime("bash.spawn"))?,
+                    )
+                }
+                crate::permission::ExecutionBoundary::Direct => {
+                    if let Some(editor) = ctx
+                        .editor_resources
+                        .as_ref()
+                        .filter(|editor| editor.can_run_terminal(&cwd))
+                    {
+                        let (started, wait_started) = tokio::sync::oneshot::channel();
+                        editor_started = Some(wait_started);
+                        BackgroundLaunch::Editor(EditorLaunch {
+                            editor: editor.clone(),
+                            cwd,
+                            argv: shell_parts,
+                            started,
+                        })
+                    } else {
                         let mut command = tokio::process::Command::new(&shell.program);
                         command
                             .args(&shell.args)
@@ -1183,10 +1405,21 @@ instead, or use the sleep tool to pause the workflow.",
                             .stdout(Stdio::piped())
                             .stderr(Stdio::piped())
                             .current_dir(&cwd);
-                        Box::new(DirectBackgroundLauncher { command })
+                        BackgroundLaunch::Native(Box::new(DirectBackgroundLauncher { command }))
                     }
-                };
-            let handle_str = registry.spawn(launcher, cmd, timeout_ms, max_output, ctx)?;
+                }
+            };
+            let handle_str = registry.spawn_owned(launcher, cmd, timeout_ms, max_output, ctx)?;
+            if let Some(started) = editor_started {
+                started
+                    .await
+                    .map_err(|_| {
+                        RuntimeError::ToolFailed(
+                            "editor terminal owner was lost before creation".into(),
+                        )
+                    })?
+                    .map_err(RuntimeError::ToolFailed)?;
+            }
 
             if !block {
                 return Ok(handle_str);
@@ -1502,6 +1735,63 @@ fn extract_optional_string(args: &ToolArgs, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn editor_terminal_drains_output_and_requires_release_acknowledgment() {
+        struct Terminal {
+            calls: Mutex<Vec<&'static str>>,
+        }
+        impl EditorTerminal for Terminal {
+            fn output(&self) -> BoxFut<'_, Result<EditorTerminalOutput, RuntimeError>> {
+                Box::pin(async {
+                    self.calls.lock().unwrap().push("output");
+                    Ok(EditorTerminalOutput {
+                        output: "done\n".into(),
+                        truncated: false,
+                    })
+                })
+            }
+            fn wait(&self) -> BoxFut<'_, Result<i32, RuntimeError>> {
+                Box::pin(async {
+                    self.calls.lock().unwrap().push("exit");
+                    Ok(0)
+                })
+            }
+            fn kill(&self) -> BoxFut<'_, Result<(), RuntimeError>> {
+                Box::pin(async { panic!("a finished process must not be killed") })
+            }
+            fn release(&self) -> BoxFut<'_, Result<(), RuntimeError>> {
+                Box::pin(async {
+                    self.calls.lock().unwrap().push("release");
+                    Err(RuntimeError::ToolFailed("connection lost".into()))
+                })
+            }
+        }
+        let terminal = Terminal {
+            calls: Mutex::new(Vec::new()),
+        };
+        let (log_tx, mut log_rx) = mpsc::channel(1);
+        let reader = ReadStreamCtx {
+            output: Default::default(),
+            log_tx,
+            kind: StreamKind::Stdout,
+            max_output_bytes: 100,
+            stream_tx: None,
+            handle: "test".into(),
+            flow_run_id: None,
+            call_intent: None,
+            tool_use_id: None,
+        };
+        let state =
+            observe_editor_terminal(&terminal, &CancellationToken::new(), reader, None, 1).await;
+        assert_eq!(
+            *terminal.calls.lock().unwrap(),
+            ["exit", "output", "release"]
+        );
+        assert_eq!(log_rx.try_recv().unwrap(), b"[out] done\n");
+        assert!(matches!(state, BgStatus::Failed { .. }));
+    }
+
     #[tokio::test]
     async fn persistent_watch_consumes_buffer_before_reporting_exit() {
         use crate::watch::{WatchResult, Watchable};

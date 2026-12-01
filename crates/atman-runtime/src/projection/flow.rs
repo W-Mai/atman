@@ -122,18 +122,21 @@ pub struct FlowTranscript {
 
 /// Tracks the first authored input in each committed admission, in original queue order.
 #[derive(Default)]
-pub(crate) struct AuthoredTurnInputs(HashSet<uuid::Uuid>);
+pub struct AuthoredTurnInputs(HashSet<uuid::Uuid>);
 
 impl AuthoredTurnInputs {
-    pub(crate) fn accept(&mut self, input: Option<uuid::Uuid>) {
+    /// Record the authored-input identity from a verified journal fact.
+    pub fn accept(&mut self, input: Option<uuid::Uuid>) {
         self.0.extend(input);
     }
 
-    pub(crate) fn cancel(&mut self, input: uuid::Uuid) {
+    /// Forget an input withdrawn by the journal owner.
+    pub fn cancel(&mut self, input: uuid::Uuid) {
         self.0.remove(&input);
     }
 
-    pub(crate) fn commit(&mut self, committed: &CommittedInput) -> Option<uuid::Uuid> {
+    /// Resolve the first authored input consumed by this exact native admission.
+    pub fn commit(&mut self, committed: &CommittedInput) -> Option<uuid::Uuid> {
         let mut authored = None;
         for id in &committed.message_ids {
             if self.0.remove(id) && authored.is_none() {

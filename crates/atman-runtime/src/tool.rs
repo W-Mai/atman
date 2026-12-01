@@ -106,6 +106,8 @@ enum ProjectBinding {
 #[derive(Clone, Default)]
 pub struct ToolCtx {
     pub(crate) mcp_service: Option<Arc<crate::mcp_service::McpService>>,
+    /// Optional session-bound editor file/terminal transport, after native tool policy.
+    pub editor_resources: Option<Arc<dyn crate::editor_resources::EditorResources>>,
     pub(crate) vm_run_options: Option<atman_rt::VmRunOptions>,
     pub(crate) instance_publication: Option<crate::flow_runtime::InstancePublication>,
     pub(crate) peer_client: Option<crate::flow_runtime::access::FlowClient>,

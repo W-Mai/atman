@@ -33,6 +33,7 @@ pub(super) struct PublishFork {
     authorize: Authorize,
     _source: tokio::sync::OwnedRwLockReadGuard<()>,
     _host: HostOperationToken,
+    _source_host: HostOperationToken,
 }
 
 impl PublishFork {
@@ -62,13 +63,27 @@ impl RuntimeHost {
         request: ForkPublicationRequest,
         authorize: impl FnOnce(&FlowDescriptor, &LaunchInput) -> io::Result<()> + Send + 'static,
     ) -> io::Result<ForkDestinationReceipt> {
+        self.publish_fork_import_from(self, request, authorize)
+            .await
+    }
+
+    /// Publish to this original destination owner while retaining a source owned by another
+    /// native host in the same process. The source keeps its writer and execution ownership.
+    pub async fn publish_fork_import_from(
+        &self,
+        source_host: &RuntimeHost,
+        request: ForkPublicationRequest,
+        authorize: impl FnOnce(&FlowDescriptor, &LaunchInput) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<ForkDestinationReceipt> {
         request.plan.validate()?;
-        let source = self.session(request.plan.source.flow.session_id.0)?;
+        let source = source_host.session(request.plan.source.flow.session_id.0)?;
         let destination = self.session(request.plan.destination.session_id.0)?;
         let host = self.retain_host_operation()?;
+        let source_host = source_host.retain_host_operation()?;
         let fence = source.retain_source().await?;
         let current = source.snapshot().await?;
-        if request.expected_source_catalog != current.cursor
+        if request.captured.source != request.plan.source
+            || request.expected_source_catalog != current.cursor
             || request.captured.origin.catalog != current.cursor
             || request.captured.origin.session_project != current.catalog.project
         {
@@ -81,6 +96,7 @@ impl RuntimeHost {
                     authorize: Box::new(authorize),
                     _source: fence,
                     _host: host,
+                    _source_host: source_host,
                 }),
                 reply,
             })

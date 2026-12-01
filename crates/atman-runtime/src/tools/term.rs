@@ -8,7 +8,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::RuntimeError;
@@ -236,6 +236,97 @@ pub enum TermStreamEvent {
     },
 }
 
+#[derive(Clone, Debug)]
+pub struct TermExitReceipt {
+    pub exit_code: Option<i32>,
+    pub signal: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TermOrigin {
+    pub run: atman_rt::RunId<crate::event::AtmanUuid>,
+    pub tool_use_id: String,
+}
+
+pub enum RawTermEvent {
+    Bytes(Vec<u8>),
+    Size { rows: u16, cols: u16 },
+    Exited(TermExitReceipt),
+}
+
+#[derive(Clone, Default)]
+struct RawTermProgress {
+    written: u64,
+    size: (u16, u16),
+    exit: Option<TermExitReceipt>,
+}
+
+struct RawTermSource {
+    initial_file: Option<crate::event_log::journal::ReadStamp>,
+    progress: watch::Sender<RawTermProgress>,
+}
+
+impl Default for RawTermSource {
+    fn default() -> Self {
+        Self {
+            initial_file: None,
+            progress: watch::channel(RawTermProgress::default()).0,
+        }
+    }
+}
+
+/// Independent observation of the original terminal log. Losing an observer never stops a PTY.
+pub struct RawTermReader {
+    file: Arc<Mutex<std::fs::File>>,
+    progress: watch::Receiver<RawTermProgress>,
+    offset: u64,
+    size: Option<(u16, u16)>,
+    exited: bool,
+}
+
+impl RawTermReader {
+    /// Emit every selected byte before the true process retirement receipt.
+    pub async fn next(&mut self) -> std::io::Result<Option<RawTermEvent>> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        if self.exited {
+            return Ok(None);
+        }
+        loop {
+            let progress = self.progress.borrow_and_update().clone();
+            if self.size != Some(progress.size) {
+                self.size = Some(progress.size);
+                let (rows, cols) = progress.size;
+                return Ok(Some(RawTermEvent::Size { rows, cols }));
+            }
+            if self.offset < progress.written {
+                let file = self.file.clone();
+                let offset = self.offset;
+                let len = (progress.written - offset).min(32 * 1024) as usize;
+                let bytes = tokio::task::spawn_blocking(move || {
+                    let mut bytes = vec![0; len];
+                    let mut file = file.lock().unwrap();
+                    file.seek(SeekFrom::Start(offset))?;
+                    file.read_exact(&mut bytes)?;
+                    Ok::<_, std::io::Error>(bytes)
+                })
+                .await
+                .map_err(std::io::Error::other)??;
+                self.offset += bytes.len() as u64;
+                return Ok(Some(RawTermEvent::Bytes(bytes)));
+            }
+            if let Some(exit) = progress.exit {
+                self.exited = true;
+                return Ok(Some(RawTermEvent::Exited(exit)));
+            }
+            self.progress
+                .changed()
+                .await
+                .map_err(std::io::Error::other)?;
+        }
+    }
+}
+
 #[cfg(any(windows, test))]
 #[derive(Default)]
 pub struct TerminalReplies {
@@ -304,9 +395,61 @@ pub struct TermEntry {
     profile: Arc<Mutex<Option<crate::sandbox::TempProfile>>>,
     pub started_at: Instant,
     pub task_id: Mutex<Option<crate::task_registry::TaskId>>,
+    raw: Arc<RawTermSource>,
+    origin: Option<TermOrigin>,
 }
 
 impl TermEntry {
+    pub fn origin(&self) -> Option<&TermOrigin> {
+        self.origin.as_ref()
+    }
+
+    pub fn raw_exit(&self) -> Option<TermExitReceipt> {
+        self.raw.progress.borrow().exit.clone()
+    }
+
+    pub async fn wait_raw_exit(&self) -> std::io::Result<TermExitReceipt> {
+        let mut progress = self.raw.progress.subscribe();
+        let receipt = progress
+            .wait_for(|progress| progress.exit.is_some())
+            .await
+            .map_err(std::io::Error::other)?;
+        Ok(receipt.exit.clone().expect("published terminal receipt"))
+    }
+
+    /// Start from a bounded existing tail, then read newly appended bytes in order.
+    pub async fn observe_raw_output(&self, retained_tail: u64) -> std::io::Result<RawTermReader> {
+        let initial = self
+            .raw
+            .initial_file
+            .clone()
+            .ok_or_else(|| std::io::Error::other("terminal has no original output file"))?;
+        let path = self.log_path.clone();
+        let progress = self.raw.progress.subscribe();
+        let offset = progress
+            .borrow()
+            .written
+            .saturating_sub(retained_tail)
+            .max(initial.length());
+        let file = tokio::task::spawn_blocking(move || {
+            let file = crate::retained_file::managed_read_options().open(path)?;
+            let stamp = crate::event_log::journal::ReadStamp::of(&file)?;
+            if !stamp.continues_from(&initial) {
+                return Err(std::io::Error::other("terminal output file changed"));
+            }
+            Ok(file)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        Ok(RawTermReader {
+            file: Arc::new(Mutex::new(file)),
+            progress,
+            offset,
+            size: None,
+            exited: false,
+        })
+    }
+
     pub(crate) fn watch_snapshot(&self) -> (TerminalScreen, u64, bool) {
         let running = self.state.lock().unwrap().is_running();
         let parser = self.parser.lock().unwrap();
@@ -371,6 +514,9 @@ impl TermEntry {
                     pixel_height: 0,
                 })
                 .map_err(|e| RuntimeError::ToolFailed(format!("term resize: pty resize: {e}")))?;
+            self.raw
+                .progress
+                .send_modify(|progress| progress.size = (rows, cols));
         }
         Ok(())
     }
@@ -618,6 +764,26 @@ impl TermRegistry {
                 )));
             }
         };
+        let initial_file = crate::event_log::journal::ReadStamp::of(&log_file).ok();
+        let raw = Arc::new(RawTermSource {
+            progress: watch::channel(RawTermProgress {
+                written: initial_file.as_ref().map_or(0, |stamp| stamp.length()),
+                size: (rows, cols),
+                exit: None,
+            })
+            .0,
+            initial_file,
+        });
+        let origin = flow_run_id
+            .as_deref()
+            .zip(tool_use_id.as_ref())
+            .and_then(|(run, id)| {
+                let run = uuid::Uuid::parse_str(run).ok()?;
+                Some(TermOrigin {
+                    run: atman_rt::RunId(run.into()),
+                    tool_use_id: id.clone(),
+                })
+            });
 
         let profile = Arc::new(Mutex::new(profile));
         let entry = Arc::new(TermEntry {
@@ -643,6 +809,8 @@ impl TermRegistry {
             profile: profile.clone(),
             started_at: Instant::now(),
             task_id: Mutex::new(None),
+            raw: raw.clone(),
+            origin,
         });
 
         let kill_entry = entry.clone();
@@ -691,6 +859,7 @@ impl TermRegistry {
                 output_revision,
                 stream_tx,
                 log_file,
+                raw,
                 tui_stream_tx,
                 handle_for_loop,
                 task_registry,
@@ -711,7 +880,7 @@ impl TermRegistry {
 
 fn wait_for_child(
     child: &Mutex<Option<Box<dyn portable_pty::Child + Send + Sync>>>,
-) -> std::io::Result<i32> {
+) -> std::io::Result<portable_pty::ExitStatus> {
     let (mut process, observed) = loop {
         let mut slot = child.lock().expect("child poisoned");
         let Some(process) = slot.as_mut() else {
@@ -729,7 +898,7 @@ fn wait_for_child(
     }
     let waited = process.wait();
     observed?;
-    waited.map(|status| status.exit_code() as i32)
+    waited
 }
 
 impl Drop for TermRegistry {
@@ -744,11 +913,12 @@ fn run_reader_loop(
     parser: Arc<Mutex<TerminalParser>>,
     writer: Arc<Mutex<Option<Box<dyn std::io::Write + Send>>>>,
     child: Arc<Mutex<Option<Box<dyn portable_pty::Child + Send + Sync>>>>,
-    child_exit: std::sync::mpsc::Receiver<std::io::Result<i32>>,
+    child_exit: std::sync::mpsc::Receiver<std::io::Result<portable_pty::ExitStatus>>,
     state: Arc<Mutex<TermState>>,
     output_revision: Arc<AtomicU64>,
     stream_tx: broadcast::Sender<TermStreamEvent>,
     mut log_file: std::fs::File,
+    raw: Arc<RawTermSource>,
     tui_stream_tx: Option<tokio::sync::broadcast::Sender<crate::stream::StreamFrame>>,
     handle: String,
     task_registry: Option<crate::task_registry::TaskRegistry>,
@@ -766,7 +936,14 @@ fn run_reader_loop(
             Ok(0) => break None,
             Ok(n) => {
                 let chunk = &buf[..n];
-                let _ = log_file.write_all(chunk);
+                if log_file.write_all(chunk).is_ok() {
+                    raw.progress
+                        .send_modify(|progress| progress.written += n as u64);
+                } else if let Ok(metadata) = log_file.metadata() {
+                    let written = metadata.len();
+                    raw.progress
+                        .send_modify(|progress| progress.written = written);
+                }
                 let (screen, revision) = {
                     let mut p = parser.lock().expect("parser poisoned");
                     p.process(chunk);
@@ -844,14 +1021,23 @@ fn run_reader_loop(
     let completion = child_exit
         .recv()
         .unwrap_or_else(|_| Err(std::io::Error::other("terminal child observation stopped")));
+    let original_exit = completion.as_ref().ok();
+    let raw_exit = TermExitReceipt {
+        exit_code: original_exit
+            .filter(|status| status.signal().is_none())
+            .map(|status| status.exit_code() as i32),
+        signal: original_exit
+            .and_then(|status| status.signal())
+            .map(str::to_owned),
+    };
     let writer = writer.lock().expect("writer poisoned").take();
     drop(writer);
     let (exit_code, task_status) = {
         let mut s = state.lock().expect("state poisoned");
         if matches!(*s, TermState::Running { .. }) {
             *s = match completion {
-                Ok(code) => TermState::Exited {
-                    exit_code: Some(code),
+                Ok(status) => TermState::Exited {
+                    exit_code: Some(status.exit_code() as i32),
                     ended_at: now_ms(),
                 },
                 Err(error) => TermState::Failed {
@@ -905,9 +1091,12 @@ fn run_reader_loop(
     }
 
     profile.lock().expect("profile poisoned").take();
+    drop(log_file);
     if let (Some(tr), Some(tid)) = (task_registry, task_id) {
         tr.finish(&tid, task_status);
     }
+    raw.progress
+        .send_modify(|progress| progress.exit = Some(raw_exit));
 }
 
 use std::io::Write;
@@ -3546,6 +3735,8 @@ mod tests {
             profile: Arc::new(Mutex::new(None)),
             started_at: Instant::now(),
             task_id: Mutex::new(None),
+            raw: Default::default(),
+            origin: None,
         });
         registry.insert(entry);
         let output_dir = tempfile::tempdir().unwrap();
@@ -3730,6 +3921,8 @@ mod tests {
             profile: Arc::new(Mutex::new(None)),
             started_at: Instant::now(),
             task_id: Mutex::new(None),
+            raw: Default::default(),
+            origin: None,
         });
         fn emit(entry: &TermEntry, bytes: &[u8]) {
             let (screen, revision) = {
@@ -3824,6 +4017,8 @@ mod tests {
             profile: Arc::new(Mutex::new(None)),
             started_at: Instant::now(),
             task_id: Mutex::new(None),
+            raw: Default::default(),
+            origin: None,
         });
         registry.insert(entry);
         assert!(registry.lookup(&h.to_string(), "session_a").is_ok());

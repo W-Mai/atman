@@ -57,6 +57,20 @@ impl ConversationItemId {
     // fact coordinate at the Waiting activation, separate from journal rows.
     const IMPORTED_FACT: usize = u32::MAX as usize;
 
+    pub fn imported(
+        position: &crate::projection::flow::ImportedRecordPosition,
+        message: usize,
+    ) -> Self {
+        Self {
+            record: FlowRecordId {
+                commit: position.receipt.sequence,
+                fact: Self::IMPORTED_FACT,
+                item: position.ordinal,
+            },
+            message,
+        }
+    }
+
     fn is_imported(self) -> bool {
         self.record.fact == Self::IMPORTED_FACT
     }

@@ -123,6 +123,11 @@ pub struct InstanceObservation {
 }
 
 impl InstanceObservation {
+    /// Original creation relation from the authorized catalog sample.
+    pub fn creation_parent(&self) -> Option<&FlowRef> {
+        self.parent.as_ref()
+    }
+
     pub(crate) fn live(store: &mut crate::flow_store::FlowStore) -> io::Result<Self> {
         Ok(Self {
             historical: matches!(

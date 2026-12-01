@@ -804,12 +804,38 @@ pub struct PermissionClientGuard {
 }
 
 /// Approval endpoint ownership for persistent instances. Retain this collection only while the host can receive user decisions; dropping it disconnects each registered client without retaining flow contexts.
-#[derive(Default)]
 pub struct PermissionClients {
-    clients: Mutex<HashMap<crate::flow_store::FlowRef, PermissionClientGuard>>,
+    clients: Mutex<Option<HashMap<crate::flow_store::FlowRef, PermissionClientGuard>>>,
+}
+
+impl Default for PermissionClients {
+    fn default() -> Self {
+        Self {
+            clients: Mutex::new(Some(HashMap::new())),
+        }
+    }
 }
 
 impl PermissionClients {
+    pub fn disconnected() -> Self {
+        Self {
+            clients: Mutex::new(None),
+        }
+    }
+
+    /// Enable registration before the frontend admits work that can open children.
+    pub fn connect(&self) {
+        self.clients
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new);
+    }
+
+    pub fn disconnect(&self) {
+        let clients = self.clients.lock().unwrap().take();
+        drop(clients);
+    }
+
     pub(crate) fn register(
         &self,
         flow: crate::flow_store::FlowRef,
@@ -819,7 +845,8 @@ impl PermissionClients {
             .clients
             .lock()
             .unwrap()
-            .insert(flow, broker.register_client());
+            .as_mut()
+            .and_then(|clients| clients.insert(flow, broker.register_client()));
         // Cancellation and audit emission must not run under the endpoint map lock.
         drop(previous);
     }
