@@ -39,9 +39,11 @@ use crate::DaemonState;
 mod work_diff;
 mod work_log;
 mod work_usage;
+mod workflow_panel;
 pub(super) use work_diff::{read as diff, validate as validate_diff};
 pub(super) use work_log::{read as log, validate as validate_log};
 pub(super) use work_usage::{read as usage, validate as validate_usage};
+pub(super) use workflow_panel::{read as workflow, validate as validate_workflow};
 
 const MAX_TOOL_PREVIEW_BYTES: usize = 2048;
 

@@ -2,10 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use atman_runtime::{
-    nodegraph::NodeKind,
-    workflow::{NodeStatus, WorkflowNode, WorkflowNodeKind},
-};
+use atman_runtime::workflow::{NodeStatus, WorkflowNode, WorkflowNodeKind};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Presentation {
@@ -220,214 +217,27 @@ fn toggle(set: &mut HashSet<String>, id: String) {
     }
 }
 
-pub(crate) struct Row<'a> {
-    pub node: &'a WorkflowNode,
-    pub wrapper: Option<&'a WorkflowNode>,
-    pub depth: usize,
-    pub ancestors: Vec<bool>,
-    pub last: bool,
-    pub completed: Vec<&'a WorkflowNode>,
-    pub completed_open: bool,
-}
-
-/// Direct source parentage and the recorded callee establish a transparent call.
-fn paired(node: &WorkflowNode) -> Option<&WorkflowNode> {
-    let WorkflowNodeKind::Stmt {
-        node_kind: NodeKind::ToolCall { path },
-    } = &node.kind
-    else {
-        return None;
-    };
-    let [child] = node.children.as_slice() else {
-        return None;
-    };
-    let WorkflowNodeKind::ToolCall {
-        tool,
-        result_preview,
-        ..
-    } = &child.kind
-    else {
-        return None;
-    };
-    let result = result_preview.as_ref().or(child.output_preview.as_ref());
-    (path == tool
-        && node.status == child.status
-        && node.approval.is_none()
-        && node.parallelism == atman_runtime::workflow::Parallelism::Serial
-        && node
-            .output_preview
-            .as_ref()
-            .zip(result)
-            .is_none_or(|(a, b)| a == b)
-        && node
-            .llm_stats
-            .as_ref()
-            .zip(child.llm_stats.as_ref())
-            .is_none_or(|(a, b)| a == b))
-    .then_some(child)
-}
-
-pub(crate) fn wrapper_for<'a>(nodes: &'a [WorkflowNode], id: &str) -> Option<&'a WorkflowNode> {
-    for node in nodes {
-        if paired(node).is_some_and(|child| child.id == id) {
-            return Some(node);
-        }
-        if let Some(wrapper) = wrapper_for(&node.children, id) {
-            return Some(wrapper);
-        }
-    }
-    None
-}
-
-pub(crate) fn result_preview<'a>(
-    node: &'a WorkflowNode,
-    wrapper: Option<&'a WorkflowNode>,
-) -> Option<&'a str> {
-    let result = match &node.kind {
-        WorkflowNodeKind::ToolCall { result_preview, .. } => result_preview.as_deref(),
-        _ => None,
-    };
-    result
-        .or(node.output_preview.as_deref())
-        .or_else(|| wrapper.and_then(|node| node.output_preview.as_deref()))
-}
-
-#[derive(Clone, Copy)]
-struct Facts {
-    completed: bool,
-    selected: bool,
-}
+#[cfg(test)]
+use atman_runtime::projection::workflow_outline::paired;
+pub(crate) use atman_runtime::projection::workflow_outline::{Row, result_preview, wrapper_for};
 
 pub(crate) fn rows<'a>(nodes: &'a [WorkflowNode], state: &Presentation) -> Vec<Row<'a>> {
-    fn classify<'a>(
-        nodes: &'a [WorkflowNode],
-        selected: Option<&str>,
-        facts: &mut HashMap<&'a str, Facts>,
-    ) {
-        for node in nodes {
-            classify(&node.children, selected, facts);
-            let ordinary = matches!(
-                node.kind,
-                WorkflowNodeKind::ToolCall { .. }
-                    | WorkflowNodeKind::Stmt {
-                        node_kind: NodeKind::ToolCall { .. }
-                    }
-            );
-            facts.insert(
-                &node.id,
-                Facts {
-                    completed: ordinary
-                        && node.status == NodeStatus::Ok
-                        && !matches!(
-                            node.approval,
-                            Some(
-                                atman_runtime::workflow::ApprovalState::Pending { .. }
-                                    | atman_runtime::workflow::ApprovalState::Denied { .. }
-                            )
-                        )
-                        && node
-                            .children
-                            .iter()
-                            .all(|child| facts[child.id.as_str()].completed),
-                    selected: selected == Some(node.id.as_str())
-                        || node
-                            .children
-                            .iter()
-                            .any(|child| facts[child.id.as_str()].selected),
-                },
-            );
-        }
-    }
-    fn append<'a>(
-        original: &'a WorkflowNode,
-        state: &Presentation,
-        ancestors: &[bool],
-        last: bool,
-        facts: &HashMap<&str, Facts>,
-        out: &mut Vec<Row<'a>>,
-    ) {
-        let pair = (!state.structure).then(|| paired(original)).flatten();
-        let node = pair.unwrap_or(original);
-        out.push(Row {
-            node,
-            wrapper: pair.map(|_| original),
-            depth: ancestors.len(),
-            ancestors: ancestors.to_vec(),
-            last,
-            completed: Vec::new(),
-            completed_open: false,
-        });
-        if !state.collapsed.contains(&node.id) {
-            let mut next = ancestors.to_vec();
-            next.push(last);
-            visit(&node.children, state, &next, facts, out);
-        }
-    }
-    fn visit<'a>(
-        nodes: &'a [WorkflowNode],
-        state: &Presentation,
-        ancestors: &[bool],
-        facts: &HashMap<&str, Facts>,
-        out: &mut Vec<Row<'a>>,
-    ) {
-        let mut index = 0;
-        while let Some(original) = nodes.get(index) {
-            if !state.structure && facts[original.id.as_str()].completed {
-                let count = nodes[index..]
-                    .iter()
-                    .take_while(|node| facts[node.id.as_str()].completed)
-                    .count();
-                if count >= 3 {
-                    let members = &nodes[index..index + count];
-                    let last = index + count == nodes.len();
-                    let open = state
-                        .completed
-                        .get(&original.id)
-                        .copied()
-                        .unwrap_or_else(|| {
-                            members.iter().any(|node| facts[node.id.as_str()].selected)
-                        });
-                    out.push(Row {
-                        node: original,
-                        wrapper: None,
-                        depth: ancestors.len(),
-                        ancestors: ancestors.to_vec(),
-                        last,
-                        completed: members.iter().collect(),
-                        completed_open: open,
-                    });
-                    if open {
-                        let mut next = ancestors.to_vec();
-                        next.push(last);
-                        for (member, node) in members.iter().enumerate() {
-                            append(node, state, &next, member + 1 == count, facts, out);
-                        }
-                    }
-                    index += count;
-                    continue;
-                }
-            }
-            append(
-                original,
-                state,
-                ancestors,
-                index + 1 == nodes.len(),
-                facts,
-                out,
-            );
-            index += 1;
-        }
-    }
-    let mut facts = HashMap::new();
-    classify(nodes, state.selected.as_deref(), &mut facts);
-    let mut out = Vec::new();
-    visit(nodes, state, &[], &facts, &mut out);
-    out
+    use atman_runtime::projection::workflow_outline::{self, Outline};
+    workflow_outline::rows(
+        nodes,
+        &Outline {
+            structure: state.structure,
+            selected: state.selected.as_deref(),
+            collapsed: &state.collapsed,
+            completed: &state.completed,
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atman_runtime::nodegraph::NodeKind;
 
     fn tool(id: &str) -> WorkflowNode {
         WorkflowNode {
@@ -505,6 +315,15 @@ mod tests {
         assert_eq!(paired(&wrapper).unwrap().id, "tool:run:call");
         wrapper.output_preview = Some("wrapper output".into());
         assert!(paired(&wrapper).is_some());
+        let mut graph = atman_runtime::workflow::WorkflowGraph::new(atman_rt::TurnId::now());
+        graph.root.push(wrapper.clone());
+        let projection = atman_runtime::projection::workflow::WorkflowProjection::from(graph);
+        let call = projection.find_node("tool:run:call").unwrap();
+        assert_eq!(
+            result_preview(call, wrapper_for(&projection, &call.id)),
+            Some("wrapper output")
+        );
+
         if let WorkflowNodeKind::ToolCall { result_preview, .. } = &mut wrapper.children[0].kind {
             *result_preview = Some("different result".into());
         }

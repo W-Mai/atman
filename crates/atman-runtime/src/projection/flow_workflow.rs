@@ -51,13 +51,22 @@ impl FlowTurnProjection {
 }
 
 #[derive(Default)]
-pub(super) struct FlowWorkflows {
+pub(crate) struct FlowWorkflows {
     sources: Vec<SourceWorkflows>,
     source_indices: HashMap<FlowRef, usize>,
     source_order: Vec<usize>,
 }
 
 impl FlowWorkflows {
+    pub(crate) fn into_workflow(
+        mut self,
+        lease: &TurnLease<AtmanUuid>,
+    ) -> Option<WorkflowProjection> {
+        let source = *self.source_indices.get(&lease.flow)?;
+        let turn = self.sources[source].turns.remove(&lease.epoch)?;
+        (turn.lease == *lease).then_some(turn.workflow)
+    }
+
     pub fn turns(&self) -> impl DoubleEndedIterator<Item = &FlowTurnProjection> {
         self.source_order
             .iter()
@@ -267,7 +276,7 @@ impl SourceWorkflows {
     }
 }
 
-fn permission_request(event: &Event) -> Option<&PermissionRequestAudit> {
+pub(crate) fn permission_request(event: &Event) -> Option<&PermissionRequestAudit> {
     match event {
         Event::PermissionRequestCreated { payload }
         | Event::PermissionRequestTargeted { payload }
@@ -280,7 +289,7 @@ fn permission_request(event: &Event) -> Option<&PermissionRequestAudit> {
     }
 }
 
-fn execution_run(event: &Event) -> Option<&FlowRunId> {
+pub(crate) fn execution_run(event: &Event) -> Option<&FlowRunId> {
     match event {
         Event::FlowStart { run_id, .. }
         | Event::FlowEnd { run_id, .. }

@@ -609,6 +609,7 @@ fn is_work_detail(method: Method) -> bool {
         Method::FlowConversationArtifact
             | Method::FlowConversationDiff
             | Method::FlowConversationLog
+            | Method::FlowConversationWorkflow
             | Method::FlowConversationUsage
     )
 }

@@ -6,12 +6,14 @@
   import ToolOutput from "./ToolOutput.svelte";
   import AnswerText from "./AnswerText.svelte";
   import ConversationImage from "./ConversationImage.svelte";
+  import WorkMark from "./WorkMark.svelte";
   import WorkFold from "./WorkFold.svelte";
   import WorkLog from "./WorkLog.svelte";
   import type { ArtifactTargets, ReadArtifact } from "./tool-output.ts";
   import type { ImageObservation } from "./conversation-image.ts";
   import type { DiffTargets, ReadDiff } from "./work-diff.ts";
   import type { LogObservation, LogTargets, ReadLog } from "./work-log.ts";
+  import type { WorkflowObservation } from "./workflow.ts";
   import type { UsageObservation } from "./work-usage.ts";
   import { maxWorkOverrides, type WorkOverrides } from "./conversation-reading.ts";
 
@@ -33,6 +35,7 @@
     logs?: { targets: LogTargets; read: ReadLog; clipped: boolean };
     inheritedLogs?: LogObservation & { clipped: boolean; loading: boolean; error: string;
       more?: (trigger: HTMLButtonElement) => void };
+    workflow?: (lease: Lease) => WorkflowObservation | undefined;
     usage?: (lease: Lease) => UsageObservation | undefined;
     bring?: (answer: string) => void;
   };
@@ -124,7 +127,7 @@
 </script>
 
 {#snippet mark(running: boolean)}
-  <span aria-hidden="true" class="braille" class:spinning={running}>⣿</span>
+  <WorkMark {running} />
 {/snippet}
 
 {#snippet present(part: Part, visible: boolean, markdown = false, running = false)}
@@ -260,7 +263,7 @@
           {@const lease = leaseKey(row.lease)}
           <WorkFold {row} open={isOpen(row)} active={artifactActive}
             patches={view.diffs?.targets.get(lease) ?? []} readDiff={view.diffs?.read}
-            logs={view.logs?.targets.get(lease) ?? []} readLog={view.logs?.read} usage={view.usage?.(row.lease)}
+            logs={view.logs?.targets.get(lease) ?? []} readLog={view.logs?.read} usage={view.usage?.(row.lease)} workflow={view.workflow?.(row.lease)}
             {anchor} toggle={(node) => toggle(row, node)}>
             {#snippet children(visible)}{@render units(row.units, visible, undefined, row.running)}{/snippet}
           </WorkFold>
@@ -291,7 +294,7 @@
 
 <style>
   .transcript {
-    max-inline-size: 112ch;
+    inline-size: 100%;
     min-inline-size: 0;
     min-block-size: 100%;
     margin-inline: auto;
@@ -424,18 +427,7 @@
     font-size: 0.83rem;
   }
 
-  .braille { color: var(--work-title); }
-  .spinning { display: inline-grid; color: transparent !important; position: relative; }
-  .spinning::after {
-    position: absolute; inset: 0; color: var(--accent); content: "⠋";
-    animation: work-dots 800ms steps(1, end) infinite;
-  }
-  @keyframes work-dots {
-    0% { content: "⠋"; } 10% { content: "⠙"; } 20% { content: "⠹"; } 30% { content: "⠸"; }
-    40% { content: "⠼"; } 50% { content: "⠴"; } 60% { content: "⠦"; } 70% { content: "⠧"; }
-    80% { content: "⠇"; } 90% { content: "⠏"; }
-  }
-  @media (prefers-reduced-motion: reduce) { .spinning::after { animation: none; } }
+
 
   blockquote {
     margin: 0.35rem 0;

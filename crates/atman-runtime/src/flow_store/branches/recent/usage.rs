@@ -199,6 +199,17 @@ impl PreparedConversationSource {
         item: ConversationItemId,
     ) -> io::Result<Result<WorkUsage, ConversationCapacity>> {
         let capture = self.usage.take().ok_or_else(missing_record)?;
+        if let Err(capacity) = self.check_work_owner(item, &capture.lease)? {
+            return Ok(Err(capacity));
+        }
+        Ok(capture.summarize(|commit| self.visible(commit)))
+    }
+
+    pub(super) fn check_work_owner(
+        &mut self,
+        item: ConversationItemId,
+        lease: &TurnLease<AtmanUuid>,
+    ) -> io::Result<Result<(), ConversationCapacity>> {
         if item.record.item != 0 {
             return Err(missing_record());
         }
@@ -214,9 +225,9 @@ impl PreparedConversationSource {
                     .is_some_and(|message| message.role != MessageRole::System)
             })
             .and_then(ConversationWorkMember::from_fact);
-        if !owner.is_some_and(|owner| owner.lease == capture.lease) {
+        if !owner.is_some_and(|owner| &owner.lease == lease) {
             return Err(missing_record());
         }
-        Ok(capture.summarize(|commit| self.visible(commit)))
+        Ok(Ok(()))
     }
 }

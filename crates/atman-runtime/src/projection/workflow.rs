@@ -217,6 +217,11 @@ impl WorkflowProjection {
         node_at_path(&self.graph.root, path)
     }
 
+    pub fn parent_node(&self, id: &str) -> Option<&WorkflowNode> {
+        let (_, parent) = self.index.node_paths.get(id)?.split_last()?;
+        node_at_path(&self.graph.root, parent)
+    }
+
     pub fn descendant_pending_permissions(&self, flow_node_id: &str) -> usize {
         let Some(node) = self.find_node(flow_node_id) else {
             return 0;

@@ -12,6 +12,14 @@ use super::{inspection::BranchInspection, *};
 mod diff;
 mod fork;
 mod usage;
+mod workflow;
+use workflow::WorkflowCapture;
+
+#[derive(Clone, Copy)]
+pub(crate) enum TurnDetail {
+    Usage,
+    Workflow,
+}
 mod work_log;
 use crate::{
     event::{AtmanUuid, FlowRunId},
@@ -234,6 +242,7 @@ struct ColdPreparation {
     limits: RecentConversationLimits,
     control: SourceCaptureControl,
     usage: Option<UsageCapture>,
+    workflow: Option<WorkflowCapture>,
     fork: Option<fork::ForkHistory>,
 }
 
@@ -489,6 +498,7 @@ impl SessionInspection {
                 limits,
                 control,
                 usage: None,
+                workflow: None,
                 fork,
             }),
         })
@@ -496,9 +506,10 @@ impl SessionInspection {
 }
 
 impl RecentConversationPreparation {
-    pub(crate) fn observe_work_usage(
+    pub(crate) fn observe_turn_detail(
         &mut self,
         lease: atman_rt::TurnLease<AtmanUuid>,
+        detail: TurnDetail,
     ) -> io::Result<()> {
         let pending = self
             .pending
@@ -509,8 +520,15 @@ impl RecentConversationPreparation {
             .expected
             .as_ref()
             .filter(|source| source.flow == lease.flow)
-            .ok_or_else(|| invalid("usage requires an original Flow and cursor"))?;
-        pending.usage = Some(UsageCapture::new(lease, source.cursor.sequence));
+            .ok_or_else(|| invalid("turn detail requires an original Flow and cursor"))?;
+        match detail {
+            TurnDetail::Usage => {
+                pending.usage = Some(UsageCapture::new(lease, source.cursor.sequence))
+            }
+            TurnDetail::Workflow => {
+                pending.workflow = Some(WorkflowCapture::new(lease, source.cursor.sequence))
+            }
+        }
         Ok(())
     }
 
@@ -561,6 +579,9 @@ impl RecentConversationPreparation {
                     }));
                 }
                 pending.branches.apply(&receipt, &facts, &prefix)?;
+                if let Some(workflow) = &mut pending.workflow {
+                    workflow.observe(receipt.sequence, &facts);
+                }
                 if let Some(usage) = pending.usage.as_mut() {
                     usage.observe(receipt.sequence, &facts);
                 }
@@ -655,6 +676,7 @@ impl RecentConversationPreparation {
                         limits: pending.limits,
                         control: pending.control,
                         usage: pending.usage,
+                        workflow: pending.workflow,
                         fork: pending.fork,
                     },
                 )))
@@ -666,6 +688,7 @@ impl RecentConversationPreparation {
 /// Retains only the original reader, compact metadata and validated branch selection.
 pub struct PreparedConversationSource {
     usage: Option<UsageCapture>,
+    workflow: Option<WorkflowCapture>,
     identity: Arc<()>,
     boundary: ConversationBoundary,
     reader: JournalReader,

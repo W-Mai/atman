@@ -12,6 +12,9 @@ use crate::{
     },
 };
 
+use crate::flow_store::branches::{PreparedConversationSource, TurnDetail};
+use crate::projection::workflow::WorkflowProjection;
+
 use super::{
     Observation, RecentConversationRequest, SessionCatalog,
     artifact::{MAX_READERS, READERS},
@@ -25,8 +28,8 @@ pub struct ConversationUsageRequest {
     pub lease: atman_rt::TurnLease<AtmanUuid>,
 }
 
-pub enum ConversationUsageResult {
-    Ready(WorkUsage),
+pub enum ConversationUsageResult<T = WorkUsage> {
+    Ready(T),
     Capacity(ConversationCapacity),
     SourceChanged,
     Unavailable,
@@ -38,6 +41,42 @@ impl SessionCatalog {
         request: ConversationUsageRequest,
         authorize: impl Fn(&FlowRef) -> io::Result<()>,
     ) -> io::Result<ConversationUsageResult> {
+        self.read_turn_detail(
+            request,
+            authorize,
+            TurnDetail::Usage,
+            PreparedConversationSource::read_work_usage,
+        )
+        .await
+    }
+
+    pub async fn read_conversation_workflow<T: Send + 'static>(
+        &self,
+        request: ConversationUsageRequest,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+        project: impl FnOnce(&WorkflowProjection) -> T + Send + 'static,
+    ) -> io::Result<ConversationUsageResult<T>> {
+        self.read_turn_detail(
+            request,
+            authorize,
+            TurnDetail::Workflow,
+            move |source, item| Ok(source.read_workflow(item)?.map(|graph| project(&graph))),
+        )
+        .await
+    }
+
+    async fn read_turn_detail<T: Send + 'static>(
+        &self,
+        request: ConversationUsageRequest,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+        detail: TurnDetail,
+        read: impl FnOnce(
+            &mut PreparedConversationSource,
+            ConversationItemId,
+        ) -> io::Result<Result<T, ConversationCapacity>>
+        + Send
+        + 'static,
+    ) -> io::Result<ConversationUsageResult<T>> {
         use ConversationUsageResult as Reply;
 
         let flow = request.source.flow.clone();
@@ -65,7 +104,7 @@ impl SessionCatalog {
                 },
                 &permit,
                 &observation.0,
-                Some(request.lease),
+                Some((request.lease, detail)),
             )
             .await;
         let mut source = match prepared {
@@ -84,7 +123,7 @@ impl SessionCatalog {
             if !source.storage_is_current() {
                 return Ok(Reply::SourceChanged);
             }
-            let value = match source.read_work_usage(request.item) {
+            let value = match read(&mut source, request.item) {
                 Ok(Ok(usage)) => Reply::Ready(usage),
                 Ok(Err(capacity)) => Reply::Capacity(capacity),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Reply::Unavailable,

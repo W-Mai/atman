@@ -7526,7 +7526,8 @@ fn append_fanout_horizontal(
 
 const MAX_BOX_WIDTH: u16 = crate::layout::CONTENT_MAX_WIDTH;
 const INDENT_PER_DEPTH: u16 = 4;
-pub(crate) const MAX_COLLAPSED_BODY_ROWS: usize = 19;
+pub(crate) const MAX_COLLAPSED_BODY_ROWS: usize =
+    atman_runtime::projection::workflow_outline::OVERVIEW_ROWS;
 const MAX_COLLAPSED_INDENT: u16 = 12;
 
 fn tree_prefix_spans(ancestor_last: &[bool], is_last: Option<bool>) -> Vec<Span<'static>> {

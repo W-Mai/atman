@@ -1,0 +1,264 @@
+use atman_proto::conversation::{
+    ConversationCapacityKind, ConversationWorkflowNode, ConversationWorkflowStatus as Status,
+    ConversationWorkflowSummary, ReadConversationWorkflowRequest,
+    ReadConversationWorkflowResponse as Reply,
+};
+use atman_runtime::{
+    flow_runtime::catalog::ConversationUsageResult,
+    nodegraph::NodeKind,
+    projection::{
+        workflow::{WorkflowAggregateStatus, WorkflowProjection},
+        workflow_outline::{self, Outline},
+    },
+    workflow::{ApprovalState, NodeStatus, Parallelism, WorkflowNodeKind, WorkflowPermissionState},
+};
+
+use super::*;
+
+const PAGE: usize = 96;
+const ID_BYTES: usize = 1024;
+
+pub(in crate::flow_service) fn validate(
+    request: &ReadConversationWorkflowRequest,
+) -> Result<(), JsonRpcError> {
+    work_usage::validate_locator(&request.locator)?;
+    if request.compact && (request.offset != 0 || request.structure) {
+        return Err(JsonRpcError::invalid_params(
+            "invalid compact workflow window",
+        ));
+    }
+    if request.expanded_groups.len() > 64
+        || request
+            .expanded_groups
+            .iter()
+            .any(|id| id.is_empty() || id.len() > ID_BYTES)
+    {
+        return Err(JsonRpcError::invalid_params(
+            "invalid workflow group selection",
+        ));
+    }
+    Ok(())
+}
+
+fn preview(value: &str) -> String {
+    let mut chars = value.chars();
+    let mut text: String = chars.by_ref().take(512).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
+fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest) -> Reply {
+    let completed = request
+        .expanded_groups
+        .into_iter()
+        .map(|id| (id, true))
+        .collect();
+    let outline = workflow_outline::rows(
+        &graph.root,
+        &Outline {
+            selected: None,
+            structure: request.structure,
+            completed: &completed,
+            collapsed: &Default::default(),
+        },
+    );
+    let total = outline.len();
+    let mut rows = Vec::new();
+    let tail = total.saturating_sub(workflow_outline::OVERVIEW_ROWS - 1);
+    for (_, row) in outline
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !request.compact || *i == 0 || *i >= tail)
+        .skip(request.offset)
+        .take(PAGE)
+    {
+        let node = row.node;
+        if node.id.len() > ID_BYTES {
+            return Reply::Capacity {
+                kind: ConversationCapacityKind::SelectionWork,
+                required_at_least: node.id.len(),
+                allowed: ID_BYTES,
+            };
+        }
+        let wrapper = row
+            .wrapper
+            .or_else(|| workflow_outline::wrapper_for(graph, &node.id));
+        let arguments = match &node.kind {
+            WorkflowNodeKind::ToolCall { args_preview, .. } => Some(args_preview),
+            WorkflowNodeKind::Stmt {
+                node_kind: NodeKind::When { condition_preview },
+            } => Some(condition_preview),
+            _ => None,
+        };
+        let audit = graph.permission_request_for_node(&node.id);
+        let permission = audit
+            .map(|request| match request.state {
+                WorkflowPermissionState::Pending => "Pending",
+                WorkflowPermissionState::Approved => "Approved",
+                WorkflowPermissionState::Denied => "Denied",
+                WorkflowPermissionState::Cancelled => "Cancelled",
+                WorkflowPermissionState::Interrupted => "Interrupted",
+                WorkflowPermissionState::Unrestricted => "Unrestricted",
+            })
+            .or_else(|| {
+                node.approval.as_ref().map(|approval| match approval {
+                    ApprovalState::Pending { .. } => "Pending",
+                    ApprovalState::Approved => "Approved",
+                    ApprovalState::Denied { .. } => "Denied",
+                })
+            });
+        let mut connector = String::new();
+        for &last in row.ancestors.iter().skip(1) {
+            connector.push_str(if last { "  " } else { "│ " });
+        }
+        if row.depth > 0 {
+            connector.push_str(if row.last { "└─" } else { "├─" });
+        }
+        rows.push(ConversationWorkflowNode {
+            id: node.id.clone(),
+            label: preview(&workflow_outline::label(node)),
+            kind: workflow_outline::kind_name(node).into(),
+            status: match node.status {
+                NodeStatus::Ok => Status::Ok,
+                NodeStatus::Pending => Status::Pending,
+                NodeStatus::Running => Status::Running,
+                NodeStatus::Err => Status::Error,
+                NodeStatus::Cancelled => Status::Cancelled,
+            },
+            depth: row.depth,
+            connector,
+            has_children: !node.children.is_empty(),
+            completed_group: row.completed.len(),
+            parallel: node.parallelism == Parallelism::Parallel,
+            elapsed_ms: node
+                .started_at
+                .zip(node.ended_at)
+                .map(|(a, b)| (b - a).num_milliseconds().max(0) as u64),
+            arguments: arguments
+                .filter(|value| !value.is_empty())
+                .map(|value| preview(value)),
+            result: workflow_outline::result_preview(node, wrapper).map(preview),
+            permission: permission.map(str::to_owned),
+            permission_detail: audit.map(|request| {
+                use atman_runtime::{
+                    permission::ExecutionBoundary,
+                    permission_audit::{PermissionAuditScope, PermissionAuditTarget},
+                };
+                let audit = &request.payload;
+                let mut lines = vec![format!(
+                    "Target  {}",
+                    match &audit.target {
+                        PermissionAuditTarget::User => "User".into(),
+                        PermissionAuditTarget::Flow { run_id } => format!("Flow {}", run_id.0),
+                    }
+                )];
+                if let Some(scope) = &audit.scope {
+                    lines.push(format!(
+                        "Scope   {}",
+                        match scope {
+                            PermissionAuditScope::CurrentCall => "Current call".into(),
+                            PermissionAuditScope::ChildRunSameTool { run_id, tool_name } =>
+                                format!("{} in {}", preview(tool_name), run_id.0),
+                            PermissionAuditScope::ChildRunSamePathRule {
+                                run_id,
+                                tool_name,
+                                workspace_relative_path,
+                            } => format!(
+                                "{} · {} in {}",
+                                preview(tool_name),
+                                preview(workspace_relative_path),
+                                run_id.0
+                            ),
+                        }
+                    ));
+                }
+                if let Some(boundary) = audit.execution_boundary {
+                    lines.push(format!(
+                        "Execution  {}",
+                        match boundary {
+                            ExecutionBoundary::Sandboxed => "Sandboxed",
+                            ExecutionBoundary::Direct => "Direct",
+                        }
+                    ));
+                }
+                if let Some(reason) = &audit.reason {
+                    lines.push(preview(reason));
+                }
+                lines.join("\n")
+            }),
+            model: node
+                .llm_stats
+                .as_ref()
+                .or_else(|| wrapper.and_then(|node| node.llm_stats.as_ref()))
+                .map(|stats| preview(&stats.model)),
+        });
+    }
+    let summary = graph.summary();
+    let edits = graph.applied_edits();
+    let mut metrics = ConversationWorkflowSummary {
+        status: match summary.status() {
+            WorkflowAggregateStatus::Empty => Status::Empty,
+            WorkflowAggregateStatus::Running => Status::Running,
+            WorkflowAggregateStatus::Error => Status::Error,
+            WorkflowAggregateStatus::Ok
+                if graph
+                    .root
+                    .iter()
+                    .any(|node| node.status == NodeStatus::Cancelled) =>
+            {
+                Status::Cancelled
+            }
+            WorkflowAggregateStatus::Ok => Status::Ok,
+        },
+        elapsed_secs: summary.elapsed_secs(chrono::Utc::now()).max(0) as u64,
+        nodes: summary.counts().nodes,
+        tools: summary.counts().tools,
+        calls: 0,
+        input: 0,
+        output: 0,
+        cache_read: 0,
+        insertions: edits.insertions as u64,
+        deletions: edits.deletions as u64,
+    };
+    for route in summary.llm_routes().values() {
+        metrics.calls = metrics.calls.saturating_add(route.calls);
+        metrics.input = metrics.input.saturating_add(route.total_in);
+        metrics.output = metrics.output.saturating_add(route.total_out);
+        metrics.cache_read = metrics.cache_read.saturating_add(route.cache_read);
+    }
+    Reply::Ready {
+        locator: Box::new(request.locator),
+        offset: request.offset,
+        rows,
+        total,
+        summary: metrics,
+    }
+}
+
+pub(in crate::flow_service) async fn read(
+    state: &DaemonState,
+    request: ReadConversationWorkflowRequest,
+) -> Result<serde_json::Value, JsonRpcError> {
+    let catalog = SessionCatalog::new(None, Some(state.data_dir().to_path_buf()));
+    let reply = match catalog
+        .read_conversation_workflow(
+            work_usage::core_request(&request.locator),
+            |_| Ok(()),
+            move |graph| project(graph, request),
+        )
+        .await
+    {
+        Ok(ConversationUsageResult::Ready(reply)) => reply,
+        Ok(ConversationUsageResult::Capacity(value)) => Reply::Capacity {
+            kind: capacity_kind(value.kind),
+            required_at_least: value.required_at_least,
+            allowed: value.allowed,
+        },
+        Ok(ConversationUsageResult::SourceChanged) => Reply::SourceChanged,
+        Ok(ConversationUsageResult::Unavailable) | Err(_) => Reply::Unavailable,
+    };
+    serde_json::to_value(reply)
+        .map_err(|_| JsonRpcError::internal("Workflow response could not be encoded"))
+}

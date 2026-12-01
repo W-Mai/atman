@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::workflow::{Action, Presentation, Row, Section};
+use atman_runtime::projection::workflow_outline::{kind_name, label};
 use atman_runtime::workflow::{NodeStatus, WorkflowNode, WorkflowNodeKind};
 
 mod inspector;
@@ -211,25 +212,6 @@ fn status(node: &WorkflowNode, frame: u32) -> (&'static str, Style) {
         NodeStatus::Cancelled => ("⊘", t.subtle_fg),
     };
     (glyph, Style::default().fg(color.into()))
-}
-
-fn label(node: &WorkflowNode) -> String {
-    match &node.kind {
-        WorkflowNodeKind::ToolCall {
-            tool, call_intent, ..
-        } => call_intent
-            .as_ref()
-            .map(|intent| intent.as_str())
-            .unwrap_or(tool)
-            .to_owned(),
-        WorkflowNodeKind::Stmt {
-            node_kind: atman_runtime::nodegraph::NodeKind::ToolCall { path },
-        } => path.clone(),
-        WorkflowNodeKind::FanoutBranch { branch_index } => {
-            format!("⇉ {branch_index}  {}", node.label)
-        }
-        _ => node.label.clone(),
-    }
 }
 
 fn duration(node: &WorkflowNode, precise: bool) -> Option<String> {
@@ -591,31 +573,6 @@ fn short_id(value: &str, expanded: bool) -> String {
     )
 }
 
-fn kind_name(node: &WorkflowNode) -> &'static str {
-    use atman_runtime::nodegraph::NodeKind;
-    match &node.kind {
-        WorkflowNodeKind::Flow { .. } => "Flow",
-        WorkflowNodeKind::Subflow { .. } => "Subflow",
-        WorkflowNodeKind::ToolCall { .. } => "ToolCall",
-        WorkflowNodeKind::FanoutBranch { .. } => "Branch",
-        WorkflowNodeKind::Stmt { node_kind } => match node_kind {
-            NodeKind::Llm { .. } => "LLM",
-            NodeKind::ToolCall { .. } => "Statement",
-            NodeKind::Fanout => "Fanout",
-            NodeKind::UserConfirm => "UserConfirm",
-            NodeKind::FlowFuture { .. } => "Future",
-            NodeKind::FlowAwait { .. } => "Await",
-            NodeKind::Subflow { .. } => "Subflow",
-            NodeKind::Message { .. } => "Message",
-            NodeKind::FixUntilTest => "FixUntilTest",
-            NodeKind::When { .. } => "When",
-            NodeKind::Loop => "Loop",
-            NodeKind::Yield => "Yield",
-            NodeKind::Return => "Return",
-        },
-    }
-}
-
 fn inspector(
     surface: &mut Surface,
     graph: &WorkflowProjection,
@@ -628,7 +585,7 @@ fn inspector(
     let Some(node) = graph.find_node(id) else {
         return 0;
     };
-    let wrapper = crate::workflow::wrapper_for(&graph.root, id);
+    let wrapper = crate::workflow::wrapper_for(graph, id);
     let t = crate::theme::theme();
     let mut head = vec![Span::styled(
         format!(

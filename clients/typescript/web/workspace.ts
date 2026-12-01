@@ -184,6 +184,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let workDiffsSupported = false;
   let workLogsSupported = false;
   let workUsageSupported = false;
+  let workWorkflowSupported = false;
   let projectPreviewSupported = false;
   let previewFocus: AbortController | undefined;
   let historySupported = false;
@@ -1394,7 +1395,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const [{ result: view }, { result }] = await Promise.all([
       session.open({ signal }),
       flow.conversation({
-        ...(draftsSupported || artifactsSupported || imagesSupported || workUsageSupported ? { include_source_parts: true } : {}),
+        ...(draftsSupported || artifactsSupported || imagesSupported || workUsageSupported || workWorkflowSupported ? { include_source_parts: true } : {}),
         ...(workDiffsSupported ? { include_work_diffs: true } : {}),
         ...(workLogsSupported ? { include_work_logs: true } : {}),
       }, { signal }),
@@ -1607,7 +1608,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (existingRead && !existing) throw new Error("The saved Flow is still opening.");
     const firstPage = async () => {
       const { result } = await flow.conversation({
-        ...(draftsSupported || artifactsSupported || imagesSupported || workUsageSupported ? { include_source_parts: true } : {}),
+        ...(draftsSupported || artifactsSupported || imagesSupported || workUsageSupported || workWorkflowSupported ? { include_source_parts: true } : {}),
         ...(workDiffsSupported ? { include_work_diffs: true } : {}),
         ...(workLogsSupported ? { include_work_logs: true } : {}),
       }, { signal });
@@ -1720,6 +1721,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workDiffs: workDiffsSupported,
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
+      workWorkflow: workWorkflowSupported,
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -1950,6 +1952,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workDiffsSupported = conversationSupported && available("flow.conversation_diff");
       workLogsSupported = conversationSupported && available("flow.conversation_log");
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
+      workWorkflowSupported = conversationSupported && available("flow.conversation_workflow");
       directorySupported = available("project.directory");
       if (directorySupported) projectDirectory.bind(source, connection.signal);
       projectPreviewSupported = conversationSupported && available("flow.preview");
@@ -2103,6 +2106,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workDiffsSupported = false;
     workLogsSupported = false;
     workUsageSupported = false;
+    workWorkflowSupported = false;
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;

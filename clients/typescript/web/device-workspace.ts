@@ -99,7 +99,7 @@ type Binding = {
   modelSettings?: true;
   interactions?: true;
   live?: true;
-  workDetails?: { artifacts: boolean; workDiffs: boolean; workLogs: boolean; workUsage: boolean };
+  workDetails?: { artifacts: boolean; workDiffs: boolean; workLogs: boolean; workUsage: boolean; workWorkflow: boolean };
   history?: true;
   images?: true;
   inbox?: InboxControls;
@@ -947,6 +947,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
           workDiffs: supports("flow.conversation_diff"),
           workLogs: supports("flow.conversation_log"),
           workUsage: supports("flow.conversation_usage"),
+          workWorkflow: supports("flow.conversation_workflow"),
         };
       }
       const canControl = device.scope.execution_control === true && supports("flow.control");

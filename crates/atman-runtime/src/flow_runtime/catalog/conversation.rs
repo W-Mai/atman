@@ -168,7 +168,10 @@ impl SessionCatalog {
         request: RecentConversationRequest,
         permit: &Arc<SemaphorePermit<'static>>,
         control: &SourceCaptureControl,
-        usage: Option<atman_rt::TurnLease<AtmanUuid>>,
+        detail: Option<(
+            atman_rt::TurnLease<AtmanUuid>,
+            crate::flow_store::branches::TurnDetail,
+        )>,
     ) -> io::Result<Result<Box<PreparedConversationSource>, ConversationCapacity>> {
         request.validate()?;
         let data = self.recorded_root()?;
@@ -178,8 +181,8 @@ impl SessionCatalog {
         let prepared = read_step(permit, move || {
             let session = RuntimeStore::inspect_session(&data, request.flow.session_id.0)?;
             let mut pending = session.prepare_recent_conversation(request, limits, control)?;
-            if let Some(lease) = usage {
-                pending.observe_work_usage(lease)?;
+            if let Some((lease, kind)) = detail {
+                pending.observe_turn_detail(lease, kind)?;
             }
             Ok(Box::new(pending))
         })

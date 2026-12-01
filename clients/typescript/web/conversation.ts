@@ -24,6 +24,7 @@ import { recordArtifacts, type ArtifactTargets, type ReadArtifact } from "./tool
 import { recordImages, type ImageTargets, type ReadImage } from "./conversation-image.ts";
 import { recordWorkDiffs, type DiffTargets, type ReadDiff } from "./work-diff.ts";
 import { activityLogs, LOG_PAGE_BYTES, recordWorkLogs, type LogObservation, type LogTarget, type LogTargets, type ReadLog } from "./work-log.ts";
+import type { WorkflowObservation } from "./workflow.ts";
 import type { ReadUsage, UsageObservation } from "./work-usage.ts";
 
 type Page = Dtos["ConversationPage"];
@@ -121,6 +122,7 @@ type ConversationOptions = {
   workDiffs?: boolean;
   workLogs?: boolean;
   workUsage?: boolean;
+  workWorkflow?: boolean;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
     after?: Dtos["ForkSourceReviewRequest"]) => void;
@@ -170,7 +172,7 @@ function pageIdentity(page: Page): string {
   return [page.source.cursor.journal_id, page.head.branch, page.head.version].join(":");
 }
 
-function usageWitness(item: Item): boolean {
+function workWitness(item: Item): boolean {
   return item.work != null && item.body.kind === "message" && item.body.role !== "system" && item.body.parts.length > 0;
 }
 
@@ -204,7 +206,7 @@ export function showConversation(
   const diffTargets: DiffTargets = cached?.diffTargets ?? new Map();
   const logTargets: LogTargets = cached?.logTargets ?? new Map();
   let inheritedLogs: InheritedLogDirectory | undefined;
-  const usageWitnesses = new Map<string, Item>();
+  let workWitnesses = new Map<string, Item>();
   let diffIndexClipped = cached?.diffIndexClipped ?? false;
   let logIndexClipped = cached?.logIndexClipped ?? false;
   let placeholder = "Loading conversation";
@@ -448,22 +450,38 @@ export function showConversation(
     return result;
   };
 
-  function usageObservation(item: Item | undefined): UsageObservation | undefined {
-    if (!options.workUsage || !verified || !page || !item?.work) return;
+  function workObservation(item: Item | undefined) {
+    if (!verified || !page || !item?.work) return;
     const { lease } = item.work;
     return {
       key: JSON.stringify([pageIdentity(page), leaseKey(lease)]),
       locator: { source: page.source, head: page.head, item: item.id, lease },
-      read: readUsage,
     };
   }
 
-  function updateUsageWitnesses(): void {
-    if (!options.workUsage) return;
-    usageWitnesses.clear();
-    for (const item of items) if (item.work && usageWitness(item)) {
-      usageWitnesses.set(leaseKey(item.work.lease), item);
+  function usageObservation(item: Item | undefined): UsageObservation | undefined {
+    const target = options.workUsage && item && workWitness(item) && workObservation(item);
+    if (target) return { ...target, read: readUsage };
+  }
+
+  const readWorkflow: WorkflowObservation["read"] = async (params, signal) => {
+    const request = AbortSignal.any([closed, signal]);
+    checkDetailTarget(params.locator, request);
+    const { result } = await flow.conversationWorkflow(params, { signal: request });
+    checkDetailTarget(params.locator, request);
+    return result;
+  };
+
+  function workRows(entries: readonly Item[]): Map<string, Item> {
+    const witnesses = new Map<string, Item>();
+    for (const item of entries) {
+      if (!item.work) continue;
+      const key = leaseKey(item.work.lease);
+      // An oversized message still has its address. Prefer a known visible message whenever possible.
+      if (workWitness(item) || (options.workWorkflow && item.body.kind === "deferred" && !witnesses.has(key)))
+        witnesses.set(key, item);
     }
+    return witnesses;
   }
   const artifactObservations = new WeakMap<AbortSignal, string>();
   const readArtifact: ReadArtifact = async (target, offset, signal, progress) => {
@@ -658,8 +676,8 @@ export function showConversation(
     const next = page === undefined ? undefined : project({
       flow: page.flow, head: page.head, cursor: page.source.cursor, items,
       snapshot: shown, verifiedCheckpoints: [...checkpoints.values(), ...(shown ? [shown.after] : [])],
-      ...(verified && (options.workDiffs || options.workLogs) ? {
-        workDetails: { has: key => diffTargets.has(key) || logTargets.has(key) },
+      ...(verified && (options.workDiffs || options.workLogs || options.workWorkflow) ? {
+        workDetails: { has: key => diffTargets.has(key) || logTargets.has(key) || (!!options.workWorkflow && workWitnesses.has(key)) },
       } : {}),
     }, previous);
     projection = next?.state;
@@ -681,7 +699,11 @@ export function showConversation(
         loading: inheritedLogs.request !== undefined, error: inheritedLogs.error,
         ...(inheritedLogs.next ? { more: (trigger: HTMLButtonElement) => void loadInheritedLogs(trigger) } : {}),
       } } : {}),
-      ...(options.workUsage && verified ? { usage: (lease: Lease) => usageObservation(usageWitnesses.get(leaseKey(lease))) } : {}),
+      ...(options.workWorkflow && verified ? { workflow: (lease: Lease) => {
+        const target = workObservation(workWitnesses.get(leaseKey(lease)));
+        return target && { ...target, read: readWorkflow };
+      } } : {}),
+      ...(options.workUsage && verified ? { usage: (lease: Lease) => usageObservation(workWitnesses.get(leaseKey(lease))) } : {}),
       ...(verified && options.history && !options.console ? { branches: (trigger: HTMLButtonElement) => {
         if (options.active()) options.history?.branches(history, trigger);
       } } : {}),
@@ -970,7 +992,7 @@ export function showConversation(
       before = (earlier[0] ?? next).before;
       items = incoming;
     }
-    updateUsageWitnesses();
+    if (options.workUsage || options.workWorkflow) workWitnesses = workRows(items);
     if (!sameSource) checkpoints.clear();
     page = next;
     if (live) {
@@ -994,7 +1016,7 @@ export function showConversation(
   async function readConversation(cursor?: Dtos["ConversationBefore"] | null, signal = closed) {
     const request = {
       ...(cursor == null ? {} : { before: cursor }),
-      ...(live || options.artifacts || options.images || options.workUsage ? { include_source_parts: true } : {}),
+      ...(live || options.artifacts || options.images || options.workUsage || options.workWorkflow ? { include_source_parts: true } : {}),
       ...(options.workDiffs ? { include_work_diffs: true } : {}),
       ...(options.workLogs ? { include_work_logs: true } : {}),
     };
@@ -1051,7 +1073,7 @@ export function showConversation(
         recordDetails(next);
         before = next.before;
         items = [...next.items, ...items];
-        updateUsageWitnesses();
+        if (options.workUsage || options.workWorkflow) workWitnesses = workRows(items);
         draw(false, true);
       } else {
         const restored = !page && options.reading ? options.reading.archive.read(options.reading.scope, next) : undefined;
@@ -1059,8 +1081,13 @@ export function showConversation(
         const last = items.at(-1);
         const prior = page && last && pageIdentity(page) === pageIdentity(next) ? recordKey(last.id) : undefined;
         const earlier = key
-          ? await readEarlierUntil(next, pages => project({ flow: next.flow, head: next.head, cursor: next.source.cursor,
-            items: pages.flatMap(part => part.items) }).rows.some(row => row.key === key))
+          ? await readEarlierUntil(next, pages => {
+            const entries = pages.flatMap(part => part.items);
+            const witnesses = workRows(entries);
+            return project({ flow: next.flow, head: next.head, cursor: next.source.cursor, items: entries,
+              workDetails: { has: id => (!!options.workWorkflow && witnesses.has(id)) || diffTargets.has(id) || logTargets.has(id) },
+            }).rows.some(row => row.key === key);
+          })
           : prior && next.before
             ? await readEarlierUntil(next, pages => pages.some(part => part.items.some(item => recordKey(item.id) === prior)))
             : undefined;
@@ -1278,7 +1305,7 @@ export function showConversation(
       return checkLatest();
     },
     head: () => verified && !closed.aborted ? page?.head : undefined,
-    latestUsage: () => usageObservation(page?.items.filter(usageWitness).at(-1)),
+    latestUsage: () => usageObservation(page?.items.filter(workWitness).at(-1)),
     logs: () => verified && logTargets.size > 0 ? { targets: activityLogs(logTargets), read: readLog } : undefined,
     appendQuote: (expected, text) => {
       if (closed.aborted || !verified || !sameHistoryHead(page?.head, expected)) return "Source branch changed. Review the target again.";

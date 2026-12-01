@@ -14,6 +14,7 @@ use crate::event_log::journal::CommitReceipt;
 mod inspection;
 pub use inspection::BranchConversation;
 mod recent;
+pub(crate) use recent::TurnDetail;
 pub use recent::{
     ConversationBoundary, ConversationCapacity, ConversationCapacityKind, ConversationDiffLine,
     ConversationDiffLineKind, ConversationDiffPage, ConversationDiffSource, ConversationEvidence,

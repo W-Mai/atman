@@ -1,0 +1,78 @@
+use super::*;
+
+/// Disclosure of the original execution graph for one observed turn.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadConversationWorkflowRequest {
+    pub locator: ConversationUsageLocator,
+    pub structure: bool,
+    /// Bounded document overview with the root and the most recent context.
+    pub compact: bool,
+    #[schema(max_items = 64)]
+    pub expanded_groups: Vec<String>,
+    pub offset: usize,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationWorkflowStatus {
+    Pending,
+    Running,
+    Ok,
+    Error,
+    Cancelled,
+    Empty,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct ConversationWorkflowNode {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub status: ConversationWorkflowStatus,
+    pub depth: usize,
+    pub connector: String,
+    pub has_children: bool,
+    pub completed_group: usize,
+    pub parallel: bool,
+    pub elapsed_ms: Option<u64>,
+    pub arguments: Option<String>,
+    pub result: Option<String>,
+    pub permission: Option<String>,
+    pub permission_detail: Option<String>,
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct ConversationWorkflowSummary {
+    pub status: ConversationWorkflowStatus,
+    pub elapsed_secs: u64,
+    pub nodes: usize,
+    pub tools: usize,
+    pub calls: usize,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ReadConversationWorkflowResponse {
+    Ready {
+        locator: Box<ConversationUsageLocator>,
+        summary: ConversationWorkflowSummary,
+        offset: usize,
+        total: usize,
+        #[schema(max_items = 96)]
+        rows: Vec<ConversationWorkflowNode>,
+    },
+    Capacity {
+        kind: ConversationCapacityKind,
+        required_at_least: usize,
+        allowed: usize,
+    },
+    SourceChanged,
+    Unavailable,
+}

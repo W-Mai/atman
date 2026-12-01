@@ -7,19 +7,24 @@
   import type { UsageObservation } from "./work-usage.ts";
   import WorkDiff from "./WorkDiff.svelte";
   import WorkLog from "./WorkLog.svelte";
+  import WorkflowPanel from "./WorkflowPanel.svelte";
+  import type { WorkflowObservation } from "./workflow.ts";
   import WorkUsage from "./WorkUsage.svelte";
   import { workFoldMotion } from "./work-fold-motion.ts";
 
-  let { row, open, active, patches, logs, usage, readDiff, readLog, anchor, toggle, children }: {
+  let { row, open, active, patches, logs, usage, workflow, readDiff, readLog, anchor, toggle, children }: {
     row: Extract<Row, { kind: "work" }>;
     open: boolean; active: boolean;
     patches: readonly DiffTarget[]; logs: readonly LogTarget[];
+    workflow: WorkflowObservation | undefined;
     usage: UsageObservation | undefined; readDiff: ReadDiff | undefined; readLog: ReadLog | undefined;
     anchor: (node: HTMLElement) => void; toggle: (node: HTMLElement) => void; children: Snippet<[visible: boolean]>;
   } = $props();
 
   let block: HTMLElement;
   let retained = $state(false);
+  let visitedWorkflow = $state(false);
+  $effect(() => { if (workflow && open && active) visitedWorkflow = true; });
   let visible = $derived(open || retained);
   let reported = $state.raw<{ key: string; edits: Dtos["ConversationUsageEdits"] }>();
   const edits = $derived(reported?.key === usage?.key ? reported?.edits : undefined);
@@ -48,6 +53,9 @@
   </button>
   <div class="work-fold work-clip" class:open data-expanded={open} inert={!open} use:fold={open}>
     <div class="work-body">
+      {#if workflow && (open || visitedWorkflow)}{#key workflow.key}
+        <WorkflowPanel observation={workflow} active={open && active} {anchor} />
+      {/key}{/if}
       {@render children(visible)}
       {#if usage}{#key usage.key}
         <WorkUsage observation={usage} prefetch={open && row.folded} visible={visible && active} {anchor} onEdits={(key, edits) => { reported = { key, edits }; }} />

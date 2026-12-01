@@ -136,6 +136,7 @@ methods! {
     FlowConversationDiff, FLOW_CONVERSATION_DIFF, "flow.conversation_diff", Query, Some("ReadConversationDiffRequest"), Some("ReadConversationDiffResponse");
     FlowConversationLog, FLOW_CONVERSATION_LOG, "flow.conversation_log", Query, Some("ReadConversationLogRequest"), Some("ReadConversationLogResponse");
     FlowConversationUsage, FLOW_CONVERSATION_USAGE, "flow.conversation_usage", Query, Some("ReadConversationUsageRequest"), Some("ReadConversationUsageResponse");
+    FlowConversationWorkflow, FLOW_CONVERSATION_WORKFLOW, "flow.conversation_workflow", Query, Some("ReadConversationWorkflowRequest"), Some("ReadConversationWorkflowResponse");
     FlowApprovalQueue, FLOW_APPROVAL_QUEUE, "flow.approval_queue", Query, Some("ReadFlowApprovalQueueRequest"), Some("FlowApprovalQueueResponse");
     FlowApprovalApply, FLOW_APPROVAL_APPLY, "flow.approval_apply", Command, Some("ApplyFlowApprovalRequest"), Some("FlowApprovalOperationResponse");
     FlowApprovalStatus, FLOW_APPROVAL_STATUS, "flow.approval_status", Query, Some("FlowApprovalOperation"), Some("FlowApprovalOperationResponse");

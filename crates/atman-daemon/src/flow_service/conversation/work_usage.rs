@@ -1,6 +1,6 @@
 use atman_proto::conversation::{
-    ConversationUsageEdits, ConversationUsageRoute, ConversationUsageSource,
-    ReadConversationUsageRequest, ReadConversationUsageResponse,
+    ConversationUsageEdits, ConversationUsageLocator, ConversationUsageRoute,
+    ConversationUsageSource, ReadConversationUsageRequest, ReadConversationUsageResponse,
 };
 use atman_runtime::{
     flow_runtime::catalog::{ConversationUsageRequest, ConversationUsageResult},
@@ -12,7 +12,10 @@ use super::*;
 pub(in crate::flow_service) fn validate(
     request: &ReadConversationUsageRequest,
 ) -> Result<(), JsonRpcError> {
-    let locator = &request.locator;
+    validate_locator(&request.locator)
+}
+
+pub(super) fn validate_locator(locator: &ConversationUsageLocator) -> Result<(), JsonRpcError> {
     let cursor = &locator.source.cursor;
     if locator.source.flow != locator.lease.flow
         || locator.lease.turn.is_nil()
@@ -27,10 +30,19 @@ pub(in crate::flow_service) fn validate(
         || locator.item.commit > cursor.sequence
     {
         return Err(JsonRpcError::invalid_params(
-            "usage requires an observed conversation row and its invocation",
+            "work detail requires an observed conversation row and its invocation",
         ));
     }
     Ok(())
+}
+
+pub(super) fn core_request(locator: &ConversationUsageLocator) -> ConversationUsageRequest {
+    ConversationUsageRequest {
+        source: core_source(&locator.source),
+        head: wire::core_head(locator.head.clone()),
+        item: core_item(locator.item),
+        lease: wire::core_turn(locator.lease.clone()),
+    }
 }
 
 pub(in crate::flow_service) async fn read(
@@ -42,15 +54,7 @@ pub(in crate::flow_service) async fn read(
     let locator = request.locator;
     let catalog = SessionCatalog::new(None, Some(state.data_dir().to_path_buf()));
     let result = catalog
-        .read_conversation_usage(
-            ConversationUsageRequest {
-                source: core_source(&locator.source),
-                head: wire::core_head(locator.head.clone()),
-                item: core_item(locator.item),
-                lease: wire::core_turn(locator.lease.clone()),
-            },
-            |_| Ok(()),
-        )
+        .read_conversation_usage(core_request(&locator), |_| Ok(()))
         .await;
     let reply = match result {
         Ok(ConversationUsageResult::Ready(usage)) => Reply::Ready {

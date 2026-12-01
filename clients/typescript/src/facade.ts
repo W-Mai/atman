@@ -641,21 +641,38 @@ const conversationLog = checked(methods["flow.conversation_log"], ({ locator, ve
     (!result.has_more || bytes > 0), "Invalid log byte window");
 });
 
-const conversationUsage = checked(methods["flow.conversation_usage"], ({ locator }) => {
+function workLocator(locator: Dtos["ConversationUsageLocator"]): void {
   conversationBoundary(locator.source.flow, locator);
   historyHead(locator.head);
   historyLease(locator.source.flow, locator.lease);
   const { item } = locator;
   source(item.commit > 0 && item.commit <= locator.source.cursor.sequence && item.item === 0,
-    "Usage requires a row in the observed conversation");
-}, ({ locator }, result) => {
-  if (result.state !== "ready") return;
-  const actual = result.locator;
+    "Work details require a row in the observed conversation");
+}
+
+function sameWorkLocator(locator: Dtos["ConversationUsageLocator"], actual: Dtos["ConversationUsageLocator"]): void {
   conversationBoundary(locator.source.flow, actual);
   sameReceipt(locator.source.cursor, actual.source.cursor);
   sameHead(locator.head, actual.head);
   sameLease(locator.lease, actual.lease);
-  source(conversationItemKey(locator.item) === conversationItemKey(actual.item), "Usage reply belongs to another conversation row");
+  source(conversationItemKey(locator.item) === conversationItemKey(actual.item), "Work detail belongs to another conversation row");
+}
+
+const conversationWorkflow = checked(methods["flow.conversation_workflow"], ({ locator, offset, expanded_groups }) => {
+  workLocator(locator);
+  ordinal(offset);
+  source(expanded_groups.length <= 64, "Too many expanded workflow groups");
+}, ({ locator, offset, compact }, result) => {
+  if (result.state !== "ready") return;
+  sameWorkLocator(locator, result.locator);
+  ordinal(result.total);
+  source(result.offset === offset && result.rows.length === Math.max(0, Math.min(compact ? 19 : 96, result.total - offset)),
+    "Invalid workflow row window");
+});
+
+const conversationUsage = checked(methods["flow.conversation_usage"], ({ locator }) => workLocator(locator), ({ locator }, result) => {
+  if (result.state !== "ready") return;
+  sameWorkLocator(locator, result.locator);
   const routes = new Set<string>();
   for (const row of result.routes) {
     const key = JSON.stringify([row.provider, row.model, row.purpose, row.scope, row.source]);
@@ -1771,6 +1788,12 @@ export class FlowClient {
   async conversationLog(request: Dtos["ReadConversationLogRequest"], options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadConversationLogResponse"]>> {
     sameFlow(this.#address, request.locator.source.flow);
     const result = await this.#transport.request(conversationLog, request, options);
+    return Object.freeze({ flow: this.address, result });
+  }
+
+  async conversationWorkflow(request: Dtos["ReadConversationWorkflowRequest"], options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadConversationWorkflowResponse"]>> {
+    sameFlow(this.#address, request.locator.source.flow);
+    const result = await this.#transport.request(conversationWorkflow, request, options);
     return Object.freeze({ flow: this.address, result });
   }
 

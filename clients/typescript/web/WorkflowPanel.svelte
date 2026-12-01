@@ -1,0 +1,308 @@
+<script lang="ts">
+  import { onDestroy, tick } from "svelte";
+  import type { Dtos } from "../src/index.ts";
+  import { workflowBlocks, type WorkflowObservation } from "./workflow.ts";
+  import WorkMark from "./WorkMark.svelte";
+
+  let { observation, active, anchor }: {
+    observation: WorkflowObservation; active: boolean; anchor: (node: HTMLElement) => void;
+  } = $props();
+
+  type Node = Dtos["ConversationWorkflowNode"];
+  type Report = Extract<Dtos["ReadConversationWorkflowResponse"], { state: "ready" }>;
+  type Section = "Source" | "Arguments" | "Result" | "Permission";
+  const sections = { Arguments: "{ }", Result: "↳", Permission: "!", Source: "#" } as const;
+  const sectionNames = Object.keys(sections) as Section[];
+  const statusGlyph = { pending: "○", running: "⠋", ok: "✓", error: "×", cancelled: "⊘", empty: "·" };
+  const statusName = { pending: "Pending", running: "Running", ok: "Completed", error: "Failed", cancelled: "Cancelled", empty: "Empty" };
+  let shown = $state(true);
+  let onScreen = $state(false);
+  let structure = $state(false);
+  let lanes = $state(false);
+  let metrics = $state(false);
+  let wide = $state(false);
+  let fullscreen = $state(false);
+  let modal: HTMLDialogElement;
+  let inspector = $state<HTMLElement>();
+  let slot: HTMLDivElement;
+  let collapsed = $state.raw(new Set<string>());
+  let groups = $state.raw<string[]>([]);
+  let selected = $state<string>();
+  let section = $state<Section>("Source");
+  let report = $state.raw<Report>();
+  let notice = $state("");
+  let busy = $state(false);
+  let retry = $state(0);
+  let offset = $state(0);
+  let received = "";
+  let loadedMode = "";
+  let issued: AbortController | undefined;
+  let busyTimer: ReturnType<typeof setTimeout> | undefined;
+  let attempts = 0;
+  let sampledAt = $state(0);
+  let now = $state(0);
+  onDestroy(() => clearTimeout(busyTimer));
+  const compact = $derived(!structure && !fullscreen && !groups.length && !collapsed.size && !lanes);
+  const mode = $derived(JSON.stringify([structure, compact, groups]));
+  const version = $derived(observation.locator.source.cursor.digest);
+  const desired = $derived(JSON.stringify([mode, version, offset, retry]));
+  const watching = $derived(active && (fullscreen || onScreen) && shown);
+  const blocks = $derived(workflowBlocks(report?.rows ?? [], collapsed, lanes && wide && report?.rows.length === report?.total));
+  const inspected = $derived(report?.rows.find(row => !row.completed_group && row.id === selected));
+  const stats = $derived(report?.summary);
+
+  const measurements = $derived(stats ? [["Nodes",stats.nodes],["Tools",stats.tools],["Calls",stats.calls],["Input",stats.input],["Output",stats.output],["Cache read",stats.cache_read],["Added",stats.insertions],["Removed",stats.deletions]] as const : []);
+
+  $effect(() => {
+    if (!watching || stats?.status !== "running") return;
+    const timer = setInterval(() => now = Date.now(), 1000);
+    return () => clearInterval(timer);
+  });
+
+  function observe(element: HTMLElement) {
+    const observer = new IntersectionObserver(([entry]) => { onScreen = entry?.isIntersecting ?? false; }, { rootMargin: "160px" });
+    observer.observe(element);
+    return { destroy: () => observer.disconnect() };
+  }
+  function measure(element: HTMLElement) {
+    const observer = new ResizeObserver(() => {
+      const ch = parseFloat(getComputedStyle(element).fontSize) * 0.6;
+      wide = element.clientWidth >= ch * 100;
+    });
+    observer.observe(element);
+    return { destroy: () => observer.disconnect() };
+  }
+
+  // Allow one in-flight snapshot to finish as the journal grows, then catch up to the newest receipt.
+  $effect(() => {
+    const key = desired;
+    if (!watching) return;
+    const timer = setTimeout(() => { if (key === desired) void refresh(); }, report ? 120 : 0);
+    return () => clearTimeout(timer);
+  });
+  $effect(() => {
+    if (!watching) return;
+    return () => { issued?.abort(); issued = undefined; busy = false; };
+  });
+
+  async function refresh() {
+    if (!watching || issued || received === desired) return;
+    const key = desired, layout = mode, source = version;
+    clearTimeout(busyTimer);
+    const request = new AbortController();
+    issued = request;
+    busy = true;
+    notice = "";
+    // Append only to rows from exactly the same snapshot and presentation.
+    const start = report?.locator.source.cursor.digest === source && loadedMode === layout ? offset : 0;
+    try {
+      const result = await observation.read({ locator: observation.locator, structure, compact,
+        expanded_groups: groups, offset: start }, request.signal);
+      if (request.signal.aborted || layout !== mode) return;
+      received = key;
+      if (result.state === "ready") {
+        const previous = start ? report?.rows.slice(0, start) ?? [] : [];
+        report = previous.length ? { ...result, rows: [...previous, ...result.rows] } : result;
+        loadedMode = layout;
+        attempts = 0;
+        sampledAt = now = Date.now();
+        if (start !== offset) offset = start;
+      } else {
+        if (result.state === "capacity" && result.kind === "readers_busy" && attempts < 3) {
+          busyTimer = setTimeout(() => { if (watching && desired === key) retry++; }, 300 * 2 ** attempts++);
+        }
+        notice = result.state === "capacity" ? result.kind === "readers_busy" ? "Host is busy." : "Workflow exceeds the host read limit."
+          : result.state === "source_changed" ? "Conversation changed." : "Workflow unavailable.";
+      }
+    } catch (error) {
+      if (!request.signal.aborted) { notice = error instanceof Error ? error.message : "Workflow unavailable."; received = key; }
+    } finally {
+      if (issued === request) {
+        issued = undefined;
+        busy = false;
+        if (watching && key !== desired) void refresh();
+      }
+    }
+  }
+
+  function toggleStructure(element: HTMLElement) {
+    anchor(element); structure = !structure; shown = true; offset = 0; selected = undefined;
+  }
+  function toggleNode(node: Node, element: HTMLElement) {
+    anchor(element);
+    if (node.completed_group) {
+      if (groups.includes(node.id)) groups = groups.filter(id => id !== node.id);
+      else if (groups.length < 64) groups = [...groups, node.id];
+      offset = 0;
+    } else {
+      const next = new Set(collapsed);
+      if (!next.delete(node.id)) next.add(node.id);
+      collapsed = next;
+    }
+  }
+  async function inspect(node: Node) {
+    selected = node.id;
+    section = node.permission === "Denied" || node.permission === "Pending" ? "Permission"
+      : node.status === "error" ? "Result" : node.arguments ? "Arguments" : "Source";
+    await tick();
+    if (!wide) inspector?.scrollIntoView({ block: "nearest" });
+  }
+  function expand() {
+    shown = true; fullscreen = true; modal.showModal();
+  }
+  async function closeModal() {
+    fullscreen = false;
+    await tick();
+    slot.querySelector<HTMLButtonElement>(".expand")?.focus({ preventScroll: true });
+  }
+  function elapsed(ms: number) { return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s"; }
+</script>
+
+{#snippet line(node: Node, base = 0)}
+  {@const group = node.completed_group > 0}
+  {@const expanded = group ? groups.includes(node.id) : !collapsed.has(node.id)}
+  <div class="node" class:selected={!group && inspected?.id === node.id}>
+    <span class="wire" aria-hidden="true">{node.connector.slice(base * 2)}</span>
+    {#if group || node.has_children}
+      <button class="branch" title={expanded ? "Hide descendants" : "Show descendants"} aria-label={(expanded ? "Collapse " : "Expand ") + node.label}
+        aria-expanded={expanded} onclick={e => toggleNode(node, e.currentTarget)}>{expanded ? "−" : "+"}</button>
+    {:else}<span class="spacer"></span>{/if}
+    <button class="pick" title={group ? "Completed operations" : node.kind + " · " + statusName[node.status] + " · " + node.label}
+      onclick={e => group ? toggleNode(node, e.currentTarget) : inspect(node)}>
+      <span class="glyph" data-status={node.status} aria-label={statusName[node.status]}>
+        {#if node.status === "running"}<WorkMark running={active && (onScreen || fullscreen)} />{:else}{statusGlyph[node.status]}{/if}
+      </span>
+      <span class="label">{group ? node.completed_group + " completed" : node.label}</span>
+      {#if node.permission === "Pending" || node.permission === "Denied"}<span class="audit">{node.permission}</span>{/if}
+      {#if !group && node.elapsed_ms != null}<span class="time">{elapsed(node.elapsed_ms)}</span>{/if}
+    </button>
+  </div>
+{/snippet}
+
+{#snippet panel()}
+  <section class="workflow-panel" aria-label="Workflow" use:measure>
+    <header>
+      <button class="heading" aria-expanded={shown} title="Show / hide workflow" onclick={e => { anchor(e.currentTarget); shown = !shown; }}>
+        <span class="dot" data-status={stats?.status}><WorkMark running={!!stats && stats.status === "running" && active && (onScreen || fullscreen)} /></span>
+        <strong>workflow</strong>{#if stats}<span class="clock">{stats.elapsed_secs + (stats.status === "running" ? Math.max(0, Math.floor((now - sampledAt) / 1000)) : 0)}s</span>{/if}
+      </button>
+      {#if stats && (stats.input || stats.output || stats.insertions || stats.deletions)}
+        <button class="totals" title="Workflow metrics" onclick={() => { shown = true; metrics = !metrics; }}>
+          {#if stats.input || stats.output}↑{stats.input} ↓{stats.output}{/if}
+          {#if stats.insertions || stats.deletions}+{stats.insertions} −{stats.deletions}{/if}
+        </button>
+      {/if}
+      <nav aria-label="Workflow controls">
+        <button title="Metrics" aria-label="Workflow metrics" aria-pressed={metrics} onclick={() => { shown = true; metrics = !metrics; }}>∑</button>
+        <button title="Overview / complete structure" aria-label="Complete structure" aria-pressed={structure} onclick={e => toggleStructure(e.currentTarget)}>{structure ? "┆" : "≡"}</button>
+        <button title="Outline / parallel lanes" aria-label="Parallel lanes" aria-pressed={lanes} onclick={() => { shown = true; lanes = !lanes; }}>{lanes ? "╂" : "⇄"}</button>
+        {#if fullscreen}<button aria-label="Close workflow window" title="Close" onclick={() => modal.close()}>×</button>
+        {:else}<button class="expand" aria-label="Open workflow window" title="Open workflow window" onclick={expand}>↗</button>{/if}
+      </nav>
+    </header>
+    {#if shown}
+      {#if metrics && stats}
+        <dl class="metrics" aria-label="Workflow metrics">
+          {#each measurements as [name, value]}
+            <div><dt>{name}</dt><dd>{value.toLocaleString()}</dd></div>
+          {/each}
+        </dl>
+      {/if}
+      {#if notice}<p role="status">{notice} <button onclick={() => retry++}>Retry</button></p>
+      {:else if !report}<p role="status">Reading workflow…</p>
+      {:else if !stats?.nodes}<p>No recorded workflow nodes.</p>{/if}
+      {#if report}
+        <div class="body" class:inspecting={!!inspected}>
+          <div class="tree">
+            {#each blocks as block}
+              {#if "row" in block}{@render line(block.row)}
+              {:else}
+                <div class="lanes" style:grid-template-columns={'repeat(' + block.lanes.length + ', minmax(0, 1fr))'}>
+                  {#each block.lanes as column}<div>{#each column as row}{@render line(row, block.baseDepth)}{/each}</div>{/each}
+                </div>
+                {#if block.join}<span class="wire" aria-hidden="true"> └─┴─</span>{/if}
+              {/if}
+            {/each}
+            {#if report.total > report.rows.length}
+              {#if compact}<button class="more" title="Show complete structure" onclick={e => toggleStructure(e.currentTarget)}>⋯ {report.total - report.rows.length}</button>
+              {:else}<button class="more" disabled={busy} onclick={() => offset = report?.rows.length ?? 0}>More nodes ↓</button>{/if}
+            {/if}
+          </div>
+          {#if inspected}
+            <aside bind:this={inspector} aria-label="Workflow node details">
+              <div class="detail-head"><strong>{inspected.label}</strong><button title="Close inspector" aria-label="Close node details" onclick={() => selected = undefined}>×</button></div>
+              <nav class="tabs" aria-label="Node details">
+                {#each sectionNames as name}
+                  {#if name !== "Permission" || inspected.permission}
+                    <button aria-label={name} title={name} aria-pressed={section === name} onclick={() => section = name}>{sections[name]}</button>
+                  {/if}
+                {/each}
+              </nav>
+              {#key inspected.id + section}
+                <div class="detail-content">
+                  {#if section === "Source"}
+                    <dl>{#each [["Kind",inspected.kind],["State",statusName[inspected.status]],["Model",inspected.model],["Execution",inspected.parallel ? "Parallel" : null],["Elapsed",inspected.elapsed_ms != null ? elapsed(inspected.elapsed_ms) : null],["ID",inspected.id]] as [name, value]}
+                      {#if value}<div><dt>{name}</dt><dd>{value}</dd></div>{/if}
+                    {/each}</dl>
+                  {:else}<span class="field">{section === "Permission" ? "Permission audit" : section === "Arguments" ? "Recorded arguments" : "Recorded result"}</span><pre>{(section === "Arguments" ? inspected.arguments : section === "Result" ? inspected.result : [inspected.permission, inspected.permission_detail].filter(Boolean).join("\n")) || "—"}</pre>{/if}
+                </div>
+              {/key}
+            </aside>
+          {/if}
+        </div>
+      {/if}
+    {/if}
+  </section>
+{/snippet}
+
+<div class="workflow-slot" bind:this={slot} use:observe>
+  {#if !fullscreen}{@render panel()}{/if}
+</div>
+<dialog bind:this={modal} aria-label="Workflow window" onclose={closeModal}>
+  {#if fullscreen}{@render panel()}{/if}
+</dialog>
+
+<style>
+  .workflow-slot { min-width: 0; }
+  .workflow-panel { container-type: inline-size; padding: .55lh 0; font: inherit; color: var(--fg); }
+  header, nav, .heading, .detail-head, .node, .pick { display: flex; align-items: baseline; }
+  header { align-items: center; gap: 1ch; margin-bottom: .4lh; }
+  nav { flex: none; }
+  button { font: inherit; color: var(--work-meta); background: transparent; border: 0; padding: 0 1ch; }
+  button:is(:hover,:focus-visible), button[aria-pressed="true"], .selected { background: var(--work-hover); color: var(--fg); }
+  .heading { flex: 1; min-width: 0; gap: 1.5ch; text-align: start; align-self: stretch; }
+  .heading strong { color: var(--work-title); }
+  .clock, .time { font-variant-numeric: tabular-nums; color: var(--work-meta); }
+  .dot { color: var(--work-meta); }
+  [data-status="running"] { color: var(--accent); }
+  .dot[data-status="ok"] { color: var(--success, #7ab989); }
+  [data-status="error"], .audit { color: var(--danger); }
+  [data-status="cancelled"] { color: var(--warn, #d3ad70); }
+  .body { display: grid; min-width: 0; gap: 1ch; }
+  .tree { min-width: 0; }
+  .node { min-width: 0; min-height: 1.45em; }
+  .wire { white-space: pre; flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--work-rail); }
+  .branch, .spacer { box-sizing: border-box; flex: 0 0 3ch; }
+  .pick { flex: 1; min-width: 6ch; gap: 1ch; text-align: start; color: var(--fg); }
+  .label, .detail-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .glyph { color: var(--work-meta); flex: none; }
+  .time { margin-inline-start: auto; flex: none; }
+  .lanes { display: grid; } .lanes > div { min-width: 0; border-inline-end: 1px solid var(--work-rail); }
+  aside { min-width: 0; border-inline-start: 1px dotted var(--work-rail); padding-inline-start: 1ch; align-self: start; }
+  .detail-head { justify-content: space-between; }
+  .tabs { flex-wrap: wrap; }
+  .tabs { gap: 1ch; padding-bottom: .25lh; border-bottom: 1px solid var(--work-rail); }
+  .field { color: var(--work-meta); }
+  .detail-content { max-height: min(40dvh, 20lh); overflow: auto; overscroll-behavior: contain; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+  pre, dl, dd, p { margin: 0; }
+  dl > div { display: flex; gap: 1ch; } dt, p, .more { color: var(--work-meta); }
+  dt { flex: none; } dd { overflow-wrap: anywhere; }
+  .metrics { display: flex; flex-wrap: wrap; gap: 0 2ch; padding: .5lh 1ch; }
+  .more { margin-top: .35lh; }
+  dialog { color: var(--fg); background: var(--bg); border: 1px solid var(--work-rail); padding: 1ch; width: min(110ch, 96vw); max-height: 90dvh; overflow: auto; font: 1rem/1.45 var(--atman-mono); }
+  dialog::backdrop { background: #0009; }
+  @container (max-width: 44ch) { .totals { display: none; } }
+  @container (min-width: 100ch) { .body.inspecting { grid-template-columns: minmax(0, 1fr) clamp(30ch, 33%, 42ch); } aside { position: sticky; top: 0; } }
+  @media (pointer: coarse) { button { min-height: 2rem; } .pick, .branch { align-items: center; } }
+</style>

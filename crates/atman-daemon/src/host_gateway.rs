@@ -125,7 +125,7 @@ fn parsed<T: DeserializeOwned>(
 pub(crate) fn conversation_detail_flow(method: Method, params: &Value) -> Option<FlowAddress> {
     use atman_proto::conversation::{
         ReadConversationArtifactRequest, ReadConversationDiffRequest, ReadConversationImageRequest,
-        ReadConversationLogRequest, ReadConversationUsageRequest,
+        ReadConversationLogRequest, ReadConversationUsageRequest, ReadConversationWorkflowRequest,
     };
     use serde::Deserialize;
 
@@ -160,6 +160,13 @@ pub(crate) fn conversation_detail_flow(method: Method, params: &Value) -> Option
         }
         Method::FlowConversationUsage => {
             ReadConversationUsageRequest::deserialize(params)
+                .ok()?
+                .locator
+                .source
+                .flow
+        }
+        Method::FlowConversationWorkflow => {
+            ReadConversationWorkflowRequest::deserialize(params)
                 .ok()?
                 .locator
                 .source
@@ -350,6 +357,7 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         | Method::FlowConversationImage
         | Method::FlowConversationDiff
         | Method::FlowConversationLog
+        | Method::FlowConversationWorkflow
         | Method::FlowConversationUsage => {
             conversation_detail_flow(method, params).map(|flow| Target::Session(flow.session_id.0))
         }
