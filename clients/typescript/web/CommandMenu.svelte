@@ -15,14 +15,14 @@
     ["Enter", "Send draft"], ["Shift Enter / Ctrl J", "Insert newline"], ["↑ / ↓", "Recall earlier input at the draft boundary"],
     ["Ctrl O", "Expand the latest tool"], ["Alt O", "Fold the latest Work"], ["Page Up / Down", "Scroll conversation"],
     ["F6 / F7", "Move / resize the active window with arrows; Enter saves, Esc restores"], ["F10", "Maximize or restore window"],
-    ["Ctrl Enter", "Move the active saved Flow into the main view"], ["Tab at paste", "Expand pasted text"],
+    ["Ctrl Enter", "Move the active saved Flow into the main view"], ["Tab at paste", "Expand pasted text"], ["↑ / ↓ · Tab / Enter", "Select and insert a command from the composer suggestions"],
     ["Ctrl End", "Follow latest"], ["F4", "Expand attached quote"], ["Ctrl U", "Remove quote or last image"],
     ["Ctrl T", "Cycle reasoning"], ["Ctrl A / E", "Start / end of draft"], ["Ctrl W / Alt Backspace", "Delete previous word"], ["Ctrl H", "Backspace"], ["Esc", "Close the front panel"],
   ];
-  export async function open(asHelp = false, initial = "") {
+  export async function open(asHelp = false) {
     if (!shell || document.querySelector("dialog[open]")) return;
     entries = collectCommands(shell).sort((a,b) => a.group.localeCompare(b.group) || a.label.localeCompare(b.label));
-    help = asHelp; query = initial; selected = 0;
+    help = asHelp; query = ""; selected = 0;
     dialog.showModal(); await tick();
     if (dialog.open && !help) field?.focus();
   }

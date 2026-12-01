@@ -180,10 +180,9 @@
     if (id && !event.repeat && menu.activate(id)) event.preventDefault();
   }
 
-  function localCommand(event: CustomEvent<{ id?: CommandId; query?: string }>) {
+  function localCommand(event: CustomEvent<{ id: CommandId }>) {
     if (document.querySelector("dialog[open]")) return;
-    if (event.detail.query !== undefined) { void menu.open(false, event.detail.query); event.preventDefault(); }
-    else if (event.detail.id && menu.activate(event.detail.id)) event.preventDefault();
+    if (menu.activate(event.detail.id)) event.preventDefault();
   }
 
   function projectsOpen() {

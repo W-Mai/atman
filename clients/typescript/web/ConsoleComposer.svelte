@@ -2,8 +2,8 @@
   import { selectTrustTheme, trustAppearance, withTrustTheme } from "./trust-appearance.ts";
   import ReasoningMeter from "./ReasoningMeter.svelte";
   import { PastedDraft } from "./pasted-draft.ts";
-  import { nativeCommands } from "./command-menu.ts";
-  import { flushSync } from "svelte";
+  import { collectCommands, nativeCommands, usable, type Command } from "./command-menu.ts";
+  import { flushSync, tick } from "svelte";
   import type { ApprovalView } from "./approval-activity.ts";
   import type { Dtos } from "../src/index.ts";
   import InboxQueue from "./InboxQueue.svelte";
@@ -57,6 +57,28 @@
   const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
   let composing = false;
+  let completions = $state.raw<Command[]>([]);
+  let completionIndex = $state(0);
+  const completionId = $props.id();
+
+  function completeCommand() {
+    const shell = editor?.closest<HTMLElement>(".shell");
+    const prefix = draft.text;
+    completions = !shell || composing || !view.editable || !prefix.startsWith(":") || prefix.includes("\n") || prefix !== draft.shown
+      ? [] : collectCommands(shell).filter(row => (":" + row.id).startsWith(prefix.toLowerCase()))
+        .sort((a, b) => Number(":" + b.id === prefix.toLowerCase()) - Number(":" + a.id === prefix.toLowerCase()));
+    completionIndex = 0;
+  }
+
+  function acceptCommand(row: Command) {
+    const shell = editor?.closest<HTMLElement>(".shell");
+    if (!shell || !usable(shell, row.control) || !(":" + row.id).startsWith(draft.text.toLowerCase())) {
+      completeCommand();
+      return;
+    }
+    replaceText(":" + row.id + " ", 0, draft.shown.length);
+    editor?.focus({preventScroll: true});
+  }
   let recalled: { entries: string[]; index: number; original: PastedDraft } | undefined;
   const pastes = new WeakMap<object, PastedDraft>();
   let draft = new PastedDraft();
@@ -101,6 +123,7 @@
   export function update(next: ConsoleSnapshot, identity: number, owner?: object): void {
     if (binding !== identity) {
       beforeEdit = undefined;
+      completions = [];
       identityKey = owner;
       draft = (owner && pastes.get(owner)) ?? new PastedDraft();
       if (owner) pastes.set(owner, draft);
@@ -117,6 +140,7 @@
       quoteEdit = undefined;
     }
     binding = identity;
+    if (!next.editable || next.text !== draft.text) completions = [];
     draft.sync(next.text);
     displayed = draft.shown;
     lastFold = draft.lastFold;
@@ -131,6 +155,19 @@
     if (!current(event) || event.isComposing || composing || event.keyCode === 229) return;
     if (!editor || !view.editable || event.metaKey) return;
     const key = event.key.toLowerCase();
+    if (completions.length && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      if (["arrowup", "arrowdown", "escape", "tab", "enter"].includes(key)) {
+        event.preventDefault();
+        if (key === "escape") completions = [];
+        else if (key === "tab" || key === "enter") {
+          if (!event.repeat) acceptCommand(completions[completionIndex]!);
+        } else {
+          completionIndex = (completionIndex + (key === "arrowup" ? -1 : 1) + completions.length) % completions.length;
+          void tick().then(() => document.getElementById(completionId + "-" + completionIndex)?.scrollIntoView({block: "nearest"}));
+        }
+        return;
+      }
+    }
     if (!event.shiftKey && ((event.ctrlKey && !event.altKey && ["a","e","h","w"].includes(key)) ||
         (event.altKey && !event.ctrlKey && key === "backspace"))) {
       event.preventDefault();
@@ -192,7 +229,8 @@
       return;
     }
     if (key === "tab" && !event.ctrlKey && !event.shiftKey && /^:[^\n]*$/.test(editor.value)) {
-      if (!editor.dispatchEvent(new CustomEvent("atman-command", {bubbles:true,cancelable:true,detail:{query:editor.value.slice(1)}}))) event.preventDefault();
+      completeCommand();
+      if (completions.length) event.preventDefault();
       return;
     }
     if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "j") {
@@ -233,6 +271,7 @@
       editor.setSelectionRange(caret, caret);
     }
     edit(draft.text);
+    completeCommand();
   }
 
   function replaceText(value: string, start: number, end: number, paste = false): void {
@@ -448,15 +487,29 @@
   {/if}
   <textarea bind:this={editor} data-binding={binding} rows="3" aria-label="Message" placeholder="Message…" value={displayed}
     readonly={!view.editable} enterkeyhint={view.deviceInput ? "send" : undefined}
+    aria-autocomplete="list" aria-haspopup="listbox" aria-controls={completions.length ? completionId : undefined}
+    aria-activedescendant={completions.length ? completionId + "-" + completionIndex : undefined}
+    onblur={() => completions = []} onfocus={completeCommand}
     onbeforeinput={(event) => { if (current(event)) beforeEdit = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }}
     oninput={(event) => {
       if (current(event)) { recalled = undefined; publishDraft(draft.input(event.currentTarget.value, beforeEdit)); beforeEdit = undefined; }
     }}
     oncopy={(event) => copySelection(event, false)} oncut={(event) => copySelection(event, true)}
-    oncompositionstart={(event) => { if (current(event)) composing = true; }}
-    oncompositionend={(event) => { if (current(event)) composing = false; }}
+    oncompositionstart={(event) => { if (current(event)) { composing = true; completions = []; } }}
+    oncompositionend={(event) => { if (current(event)) { composing = false; completeCommand(); } }}
     onkeydown={onKeydown} onpaste={paste}></textarea>
 
+  {#if completions.length}
+    <div class="completion-list" id={completionId} role="listbox" aria-label="Command completions">
+      {#each completions as row, index (row.id)}
+        <button type="button" role="option" id={completionId + "-" + index} tabindex="-1"
+          aria-selected={index === completionIndex} onpointermove={() => completionIndex = index}
+          onmousedown={event => event.preventDefault()} onclick={() => acceptCommand(row)}>
+          <span>:{row.id}</span><small>{row.label}</small>
+        </button>
+      {/each}
+    </div>
+  {/if}
   <div class="console-bottom">
     <div class="model-settings" role="group" aria-label="Model and reasoning">
       {#if meter && model?.status === "ready"}
@@ -533,6 +586,17 @@
 {/key}
 
 <style>
+  .completion-list {
+    position: absolute; z-index: 4; inset-inline-start: -1px; inset-block-end: calc(100% + .45lh);
+    inline-size: min(60ch, 100%); max-block-size: min(9.5lh, 34dvh); overflow-y: auto; overscroll-behavior: contain;
+    padding: .3lh 1ch; background: var(--bg); border: 1px solid var(--console-border);
+  }
+  .completion-list button {
+    width: 100%; display: flex; align-items: baseline; gap: 2ch; padding: .1lh 1ch;
+    font: inherit; text-align: start; color: var(--accent); border: 0; background: transparent;
+  }
+  .completion-list small { color: var(--work-meta); font: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .completion-list [aria-selected="true"] { background: var(--work-hover); }
   .quote-preview { flex-basis: 100%; margin: 0; padding-inline: 2ch; max-height: 7lh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-inline-start: 2px solid var(--accent); }
   .quote-attachment { display: inline-flex; gap: 1px; }
   dialog textarea { inline-size: 100%; resize: vertical; }
