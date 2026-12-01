@@ -64,23 +64,40 @@ pub struct ProviderPage {
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderDraft {
+    pub create: bool,
+    pub provider_type: String,
+    pub enabled: bool,
+    /// None keeps the observed key. The empty string explicitly clears it.
+    pub api_key: Option<String>,
+    pub api_key_env: Option<String>,
+    /// None retains the previous endpoint. The empty string uses the host default.
+    pub base_url: Option<String>,
+    pub api: Option<String>,
+    pub reasoning_format: Option<String>,
+    pub max_tokens: Option<u32>,
+    pub max_tools: Option<usize>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderChange {
     Save {
-        create: bool,
-        provider_type: String,
-        enabled: bool,
-        /// None keeps the observed key. The empty string explicitly clears it.
-        api_key: Option<String>,
-        api_key_env: Option<String>,
-        /// None retains the previous endpoint. The empty string uses the host default.
-        base_url: Option<String>,
-        api: Option<String>,
-        reasoning_format: Option<String>,
-        max_tokens: Option<u32>,
-        max_tools: Option<usize>,
+        #[serde(flatten)]
+        draft: ProviderDraft,
     },
     Remove,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProbe {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub revision: String,
+    pub request_id: uuid::Uuid,
+    pub name: String,
+    pub draft: ProviderDraft,
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]

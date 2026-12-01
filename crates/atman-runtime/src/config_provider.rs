@@ -32,6 +32,36 @@ pub fn build_config_provider(
     build_config_provider_with(name, entry, |name| std::env::var(name).ok())
 }
 
+/// Test directory access with the supplied draft without registering or enabling it.
+pub async fn test_provider_endpoint(
+    name: &str,
+    mut draft: ProviderEntry,
+) -> Result<String, crate::provider::model_probe::ProbeError> {
+    use crate::provider::model_probe::ProbeError;
+    draft.enabled = Some(true);
+    let provider = build_config_provider(name, &draft).map_err(|availability| {
+        let reason = match availability {
+            ConfigProviderAvailability::Disabled => "is disabled",
+            ConfigProviderAvailability::MissingCredential => "has no available credential",
+            ConfigProviderAvailability::UnsupportedKind => "uses an unsupported provider kind",
+            _ => "is unavailable",
+        };
+        ProbeError::Unavailable(format!("\"{name}\" {reason}"))
+    })?;
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        provider.test_connection(),
+    )
+    .await
+    {
+        Ok(Ok(msg)) => Ok(format!("Directory connection: {msg}")),
+        Ok(Err(msg)) => Err(ProbeError::Failed(format!("\"{name}\" {msg}"))),
+        Err(_) => Err(ProbeError::TimedOut(format!(
+            "\"{name}\" timed out after 15s"
+        ))),
+    }
+}
+
 /// Inspect config-backed provider availability without exposing credentials.
 pub fn config_provider_availability(entry: &ProviderEntry) -> ConfigProviderAvailability {
     if entry.supports_api_selection()

@@ -167,7 +167,7 @@ pub(super) async fn test(
     service: &SessionService,
     request: ModelProbeRequest,
 ) -> Result<Value> {
-    use atman_runtime::provider::model_probe::{DraftModelProbe, ProbeError, test_model_endpoint};
+    use atman_runtime::provider::model_probe::{DraftModelProbe, test_model_endpoint};
 
     let provider = identity(&request.provider)?;
     let model = identity(&request.model)?;
@@ -215,20 +215,26 @@ pub(super) async fn test(
         &state.shutdown_signal(),
     )
     .await;
+    Ok(serde_json::to_value(ModelProbeReceipt {
+        flow: request.flow,
+        scope,
+        revision,
+        request_id: request.request_id,
+        status: probe_status(result),
+    })?)
+}
+
+pub(super) fn probe_status(
+    result: Result<String, atman_runtime::provider::model_probe::ProbeError>,
+) -> ModelProbeStatus {
+    use atman_runtime::provider::model_probe::ProbeError;
     // Native diagnostics can contain endpoints and provider response bodies. Only return the outcome to the browser.
-    let status = match result {
+    match result {
         Ok(_) => ModelProbeStatus::Accepted,
         Err(ProbeError::Reasoning(_)) => ModelProbeStatus::UnsupportedReasoning,
         Err(ProbeError::Unavailable(_)) => ModelProbeStatus::Unavailable,
         Err(ProbeError::Failed(_)) => ModelProbeStatus::Failed,
         Err(ProbeError::TimedOut(_)) => ModelProbeStatus::TimedOut,
         Err(ProbeError::Cancelled) => ModelProbeStatus::Cancelled,
-    };
-    Ok(serde_json::to_value(ModelProbeReceipt {
-        flow: request.flow,
-        scope,
-        revision,
-        request_id: request.request_id,
-        status,
-    })?)
+    }
 }

@@ -500,6 +500,7 @@ enum Request {
     ProjectStorageSet(atman_proto::settings::SetProjectStorageRequest),
     ModelTest(atman_proto::model_definitions::ModelProbeRequest),
     Providers(atman_proto::providers::ProviderQuery),
+    ProviderTest(atman_proto::providers::ProviderProbe),
     ProviderEdit(atman_proto::providers::ProviderEdit),
     ModelDefinitions(atman_proto::model_definitions::ModelDefinitionsQuery),
     ModelDefinitionEdit(atman_proto::model_definitions::ModelDefinitionEdit),
@@ -653,6 +654,7 @@ impl Request {
             Method::FlowProjectStorageSet => Self::ProjectStorageSet(decode(params)?),
             Method::FlowModelTest => Self::ModelTest(decode(params)?),
             Method::FlowProviders => Self::Providers(decode(params)?),
+            Method::FlowProviderTest => Self::ProviderTest(decode(params)?),
             Method::FlowProviderEdit => Self::ProviderEdit(decode(params)?),
             Method::FlowModelDefinitions => Self::ModelDefinitions(decode(params)?),
             Method::FlowModelDefinitionEdit => Self::ModelDefinitionEdit(decode(params)?),
@@ -880,14 +882,15 @@ impl Request {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::ProviderEdit(request) => {
-                if request.scope.len() != 64
-                    || request.revision.len() != 64
-                    || request.name.trim().is_empty()
-                    || request.name.trim() != request.name
-                    || request.name.len() > 1024
-                    || request.name.chars().any(char::is_control)
-                {
-                    return Err(JsonRpcError::invalid_params("Invalid provider identity"));
+                providers::validate_identity(&request.scope, &request.revision, &request.name)?;
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::ProviderTest(request) => {
+                providers::validate_identity(&request.scope, &request.revision, &request.name)?;
+                if request.request_id.is_nil() {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid provider test request",
+                    ));
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
@@ -1538,6 +1541,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         }
         Request::ModelTest(request) => model_definitions::test(state, service, request).await,
         Request::Providers(request) => providers::page(service, request).await,
+        Request::ProviderTest(request) => providers::test(state, service, request).await,
         Request::ProviderEdit(request) => providers::edit(service, request).await,
         Request::ModelDefinitions(request) => model_definitions::page(service, request).await,
         Request::ModelDefinitionEdit(request) => model_definitions::edit(service, request).await,

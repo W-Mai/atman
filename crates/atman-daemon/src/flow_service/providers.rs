@@ -3,7 +3,7 @@ use atman_proto::{model_definitions::ModelDefinitionReceipt, providers::*};
 use atman_runtime::{
     config_hub::{ConfigError, ProviderConfigUpdate},
     config_provider::{ConfigProviderAvailability as Availability, config_provider_availability},
-    model_registry::{PROVIDER_PRESETS, config_provider_types},
+    model_registry::{PROVIDER_PRESETS, ProviderEntry, config_provider_types},
 };
 
 fn public_endpoint(endpoint: &str) -> bool {
@@ -129,6 +129,120 @@ pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Re
     .await?
 }
 
+pub(super) fn validate_identity(
+    scope: &str,
+    revision: &str,
+    name: &str,
+) -> Result<(), JsonRpcError> {
+    if scope.len() != 64
+        || revision.len() != 64
+        || name.trim().is_empty()
+        || name.trim() != name
+        || name.len() > 1024
+        || name.chars().any(char::is_control)
+    {
+        return Err(JsonRpcError::invalid_params("Invalid provider identity"));
+    }
+    Ok(())
+}
+
+fn resolve_draft(
+    hub: &atman_runtime::config_hub::ConfigHub,
+    expected: &str,
+    name: &str,
+    draft: &ProviderDraft,
+) -> Result<ProviderEntry> {
+    let ProviderDraft {
+        create,
+        provider_type,
+        enabled,
+        api_key,
+        api_key_env,
+        base_url,
+        api,
+        reasoning_format,
+        max_tokens,
+        max_tools,
+    } = draft;
+    let (revision, config) = hub.provider_definitions()?;
+    anyhow::ensure!(
+        revision == expected,
+        "Provider configuration changed. Reload the list."
+    );
+    let previous = config.providers.get(name);
+    anyhow::ensure!(
+        *create == previous.is_none(),
+        "Provider registration changed. Reload the list."
+    );
+    anyhow::ensure!(
+        config_provider_types().contains(&provider_type.as_str()),
+        "Choose a supported provider type"
+    );
+    anyhow::ensure!(*max_tokens != Some(0), "Output limit must be positive");
+    if let Some(value) = api_key_env.as_deref() {
+        anyhow::ensure!(
+            !value.is_empty()
+                && !value.starts_with(|c: char| c.is_ascii_digit())
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "Enter an environment variable name"
+        );
+    }
+    if let Some(endpoint) = base_url.as_deref().filter(|s| !s.is_empty()) {
+        anyhow::ensure!(
+            reqwest::Url::parse(endpoint).is_ok_and(|url| matches!(url.scheme(), "https" | "http")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()),
+            "Enter an HTTP base URL without credentials, query or fragment"
+        );
+    }
+    let previous_url = previous
+        .and_then(|p| p.base_url.as_deref())
+        .filter(|s| !s.is_empty());
+    let endpoint = base_url
+        .as_deref()
+        .or(previous_url)
+        .filter(|s| !s.is_empty());
+    let saved_key = previous
+        .and_then(|p| p.api_key.as_deref())
+        .filter(|s| !s.is_empty());
+    anyhow::ensure!(
+        api_key.is_some()
+            || saved_key.is_none()
+            || (previous_url == endpoint && previous.is_some_and(|p| p.kind == *provider_type)),
+        "Replace or clear the saved key before changing its destination"
+    );
+    anyhow::ensure!(
+        api.is_none() || matches!(provider_type.as_str(), "openai" | "openai-compat"),
+        "API selection is unavailable for this provider type"
+    );
+    Ok(ProviderEntry {
+        name: name.to_owned(),
+        kind: provider_type.clone(),
+        enabled: Some(*enabled),
+        api_key: api_key.as_deref().or(saved_key).map(str::to_owned),
+        api_key_env: api_key_env.clone(),
+        base_url: endpoint.map(str::to_owned),
+        api: api
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| anyhow::anyhow!("Unknown API"))?,
+        reasoning_format: reasoning_format
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| anyhow::anyhow!("Unknown reasoning format"))?,
+        max_tokens: *max_tokens,
+        max_tools: *max_tools,
+        prompt_cache_key: previous.and_then(|p| p.prompt_cache_key),
+    })
+}
+
 pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Result<Value> {
     let (hub, scope, _) = config_scope(service, &request.flow).await?;
     anyhow::ensure!(scope == request.scope, "Configuration source changed");
@@ -136,99 +250,25 @@ pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Res
         let name = &request.name;
         let result = match request.change {
             ProviderChange::Remove => hub.remove_observed_provider(&request.revision, name),
-            ProviderChange::Save {
-                create,
-                provider_type,
-                enabled,
-                api_key,
-                api_key_env,
-                base_url,
-                api,
-                reasoning_format,
-                max_tokens,
-                max_tools,
-            } => {
-                let (revision, config) = hub.provider_definitions()?;
-                anyhow::ensure!(
-                    revision == request.revision,
-                    "Provider configuration changed. Reload the list."
-                );
-                let previous = config.providers.get(name.as_str());
-                anyhow::ensure!(
-                    create == previous.is_none(),
-                    "Provider registration changed. Reload the list."
-                );
-                anyhow::ensure!(
-                    config_provider_types().contains(&provider_type.as_str()),
-                    "Choose a supported provider type"
-                );
-                anyhow::ensure!(max_tokens != Some(0), "Output limit must be positive");
-                if let Some(value) = api_key_env.as_deref() {
-                    anyhow::ensure!(
-                        !value.is_empty()
-                            && !value.starts_with(|c: char| c.is_ascii_digit())
-                            && value
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-                        "Enter an environment variable name"
-                    );
-                }
-                if let Some(endpoint) = base_url.as_deref().filter(|s| !s.is_empty()) {
-                    anyhow::ensure!(
-                        reqwest::Url::parse(endpoint).is_ok_and(|url| matches!(
-                            url.scheme(),
-                            "https" | "http"
-                        ) && url.host().is_some()
-                            && url.username().is_empty()
-                            && url.password().is_none()
-                            && url.query().is_none()
-                            && url.fragment().is_none()),
-                        "Enter an HTTP base URL without credentials, query or fragment"
-                    );
-                }
-                let previous_url = previous
-                    .and_then(|p| p.base_url.as_deref())
-                    .filter(|s| !s.is_empty());
-                let endpoint = base_url
-                    .as_deref()
-                    .or(previous_url)
-                    .filter(|s| !s.is_empty());
-                let saved_key = previous
-                    .and_then(|p| p.api_key.as_deref())
-                    .filter(|s| !s.is_empty());
-                anyhow::ensure!(
-                    api_key.is_some()
-                        || saved_key.is_none()
-                        || (previous_url == endpoint
-                            && previous.is_some_and(|p| p.kind == provider_type)),
-                    "Replace or clear the saved key before changing its destination"
-                );
-                anyhow::ensure!(
-                    api.is_none() || matches!(provider_type.as_str(), "openai" | "openai-compat"),
-                    "API selection is unavailable for this provider type"
-                );
-                let update = ProviderConfigUpdate {
-                    name,
-                    kind: &provider_type,
-                    enabled,
-                    api_key: api_key.as_deref().or(saved_key),
-                    api_key_env: api_key_env.as_deref(),
-                    base_url: endpoint,
-                    api: api
-                        .as_deref()
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|_| anyhow::anyhow!("Unknown API"))?,
-                    reasoning_format: reasoning_format
-                        .as_deref()
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|_| anyhow::anyhow!("Unknown reasoning format"))?,
-                    max_tokens,
-                    max_tools,
-                    prompt_cache_key: previous.and_then(|p| p.prompt_cache_key),
-                };
-                hub.save_observed_provider(&revision, create, update)
+            ProviderChange::Save { draft } => {
+                let p = resolve_draft(&hub, &request.revision, name, &draft)?;
+                hub.save_observed_provider(
+                    &request.revision,
+                    draft.create,
+                    ProviderConfigUpdate {
+                        name,
+                        kind: &p.kind,
+                        api_key: p.api_key.as_deref(),
+                        api_key_env: p.api_key_env.as_deref(),
+                        base_url: p.base_url.as_deref(),
+                        api: p.api,
+                        reasoning_format: p.reasoning_format,
+                        max_tokens: p.max_tokens,
+                        max_tools: p.max_tools,
+                        prompt_cache_key: p.prompt_cache_key,
+                        enabled: draft.enabled,
+                    },
+                )
             }
         };
         result.map_err(|e| match e {
@@ -243,4 +283,32 @@ pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Res
         })?)
     })
     .await?
+}
+
+pub(super) async fn test(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: ProviderProbe,
+) -> Result<Value> {
+    use atman_proto::model_definitions::ModelProbeReceipt;
+    let (hub, scope, _) = config_scope(service, &request.flow).await?;
+    anyhow::ensure!(scope == request.scope, "Configuration source changed");
+    let (p, request) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let p = resolve_draft(&hub, &request.revision, &request.name, &request.draft)?;
+        Ok((p, request))
+    })
+    .await??;
+    let shutdown = state.shutdown_signal();
+    let result = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => Err(atman_runtime::provider::model_probe::ProbeError::Cancelled),
+        result = atman_runtime::config_provider::test_provider_endpoint(&request.name,p) => result,
+    };
+    Ok(serde_json::to_value(ModelProbeReceipt {
+        flow: request.flow,
+        scope,
+        revision: request.revision,
+        request_id: request.request_id,
+        status: model_definitions::probe_status(result),
+    })?)
 }

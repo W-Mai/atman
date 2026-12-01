@@ -19,7 +19,7 @@ pub(crate) use worker::{background, read_only, spawn_background, urgent};
 use crate::{
     execute_model_mutation, execute_provider_mutation, loaded_rule_views,
     spawn_provider_mutation_task, suggest_confession_organization, switch_smart_model,
-    test_model_endpoint, test_provider_endpoint,
+    test_model_endpoint,
 };
 
 pub(crate) fn resolve_permission(
@@ -313,8 +313,12 @@ impl PanelServices {
             atman_tui::TuiControl::TestProviderConnection(request) => {
                 let tx = self.replies.clone();
                 spawn_background(async move {
-                    let (message, ok) = test_provider_endpoint(&request.name, &request.entry).await;
-                    let result = if ok { Ok(message) } else { Err(message) };
+                    let result = atman_runtime::config_provider::test_provider_endpoint(
+                        &request.name,
+                        request.entry,
+                    )
+                    .await
+                    .map_err(|error| error.to_string());
                     let _ = tx.send(atman_tui::TuiCommand::ProviderTestResult {
                         request_id: request.request_id,
                         result,

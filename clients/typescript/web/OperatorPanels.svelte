@@ -10,6 +10,7 @@
     mcpBrowser: boolean;
     mcpConfig: boolean;
     providers: boolean;
+    providerTest: boolean;
     definitions: boolean;
     modelTest: boolean;
     storage: boolean;
@@ -188,7 +189,7 @@
   {:else if mode === "storage"}
     {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "providers"}
-    {#if visible}<ProviderManager bind:this={providerManager} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
+    {#if visible}<ProviderManager bind:this={providerManager} testAvailable={target.providerTest} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "models" || mode === "aliases"}
     {#if visible}<ModelDefinitions testAvailable={target.modelTest} initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "memory"}

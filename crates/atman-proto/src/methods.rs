@@ -103,6 +103,7 @@ methods! {
     FlowProjectStorageSet, FLOW_PROJECT_STORAGE_SET, "flow.project_storage.set", Command, Some("SetProjectStorageRequest"), Some("FlowProjectStorage");
     FlowModelTest, FLOW_MODEL_TEST, "flow.model_test", Command, Some("ModelProbeRequest"), Some("ModelProbeReceipt");
     FlowProviders, FLOW_PROVIDERS, "flow.providers", Query, Some("ProviderQuery"), Some("ProviderPage");
+    FlowProviderTest, FLOW_PROVIDER_TEST, "flow.provider_test", Command, Some("ProviderProbe"), Some("ModelProbeReceipt");
     FlowProviderEdit, FLOW_PROVIDER_EDIT, "flow.provider_edit", Command, Some("ProviderEdit"), Some("ModelDefinitionReceipt");
     FlowModelDefinitions, FLOW_MODEL_DEFINITIONS, "flow.model_definitions", Query, Some("ModelDefinitionsQuery"), Some("ModelDefinitionsPage");
     FlowModelDefinitionEdit, FLOW_MODEL_DEFINITION_EDIT, "flow.model_definition_edit", Command, Some("ModelDefinitionEdit"), Some("ModelDefinitionReceipt");

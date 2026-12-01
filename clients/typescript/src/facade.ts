@@ -2307,6 +2307,15 @@ export class FlowClient {
     return result;
   }
 
+  async testProvider(scope: string, revision: string, name: string, draft: Dtos["ProviderDraft"], options: RequestOptions = {}) {
+    const request_id = crypto.randomUUID();
+    const result = await this.#transport.request(methods["flow.provider_test"], {flow:this.#address, scope, revision, name, request_id, draft},
+      {timeoutMs:25_000, ...options});
+    sameFlow(this.#address, result.flow);
+    source(result.request_id === request_id && result.scope === scope && result.revision === revision, "Provider test belongs to another draft");
+    return result;
+  }
+
   async editProvider(scope: string, revision: string, name: string, change: Dtos["ProviderChange"], options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.provider_edit"], {flow:this.#address, scope, revision, name, change}, options);
     sameFlow(this.#address, result.flow);

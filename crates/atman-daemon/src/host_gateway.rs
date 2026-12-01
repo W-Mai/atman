@@ -244,6 +244,9 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowProviders => {
             parsed::<atman_proto::providers::ProviderQuery>(params, |v| Some(v.flow.session_id.0))
         }
+        Method::FlowProviderTest => {
+            parsed::<atman_proto::providers::ProviderProbe>(params, |v| Some(v.flow.session_id.0))
+        }
         Method::FlowProviderEdit => {
             parsed::<atman_proto::providers::ProviderEdit>(params, |v| Some(v.flow.session_id.0))
         }

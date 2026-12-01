@@ -193,6 +193,7 @@ async fn dispatch_with_routing(
         | Method::FlowProjectStorageSet
         | Method::FlowModelTest
         | Method::FlowProviders
+        | Method::FlowProviderTest
         | Method::FlowProviderEdit
         | Method::FlowModelDefinitions
         | Method::FlowModelDefinitionEdit

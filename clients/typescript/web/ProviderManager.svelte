@@ -2,13 +2,17 @@
   import { onDestroy, onMount, tick } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
   type Row = Dtos["ProviderRow"];
-  let { flow, current, refreshed }: { flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
+  let { flow, current, refreshed, testAvailable }: { testAvailable:boolean; flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
   let page = $state.raw<Dtos["ProviderPage"]>();
   let selected = $state.raw<Row>();
   let view = $state<"list" | "details" | "edit">("list");
   let review = $state<"remove" | "discard">();
   let discard: (() => void) | undefined;
   let dirty = $state(false);
+  let testing = $state(false), tested = $state("");
+  function edited() { dirty = true; tested = ""; }
+  const probeLabels = { accepted:"Directory connection accepted", unavailable:"Provider unavailable",
+    failed:"Directory request failed", timed_out:"Timed out after 15 seconds", cancelled:"Test cancelled", unsupported_reasoning:"Unsupported reasoning" } satisfies Record<Dtos["ModelProbeStatus"],string>;
   let query = $state("");
   let name = $state(""), kind = $state(""), endpoint = $state(""), api = $state(""), format = $state("");
   let keyMode = $state<"keep" | "replace" | "clear">("keep"), key = $state(""), variable = $state("");
@@ -42,15 +46,15 @@
     timer = setTimeout(() => void load(),150);
   }
   function showList() {
-    key = ""; selected = undefined; view = "list"; review = undefined; dirty = false; problem = "";
+    tested = ""; key = ""; selected = undefined; view = "list"; review = undefined; dirty = false; problem = "";
     void tick().then(() => (list?.querySelectorAll("button")[selectedIndex] ?? filter)?.focus());
   }
   function showDetails(row: Row, index: number) {
-    selected = row; selectedIndex = index; view = "details"; review = undefined; problem = notice = "";
+    tested = ""; selected = row; selectedIndex = index; view = "details"; review = undefined; problem = notice = "";
     void tick().then(() => detail?.focus());
   }
   function edit(row?: Row) {
-    selected = row; const o = row?.options;
+    tested = ""; selected = row; const o = row?.options;
     name = row?.name ?? ""; kind = row?.kind ?? "openai-compat";
     endpoint = o?.base_url ?? ""; replaceEndpoint = false;
     api = o?.api ?? ""; format = o?.reasoning_format ?? ""; enabled = o?.enabled ?? true;
@@ -65,7 +69,7 @@
     name = p.name; kind = p.kind; endpoint = p.base_url; api = kind === "openai" ? "responses" : "chat-completions"; dirty = true;
   }
   export function leave(then: () => void) {
-    if (busy && view !== "list") return;
+    if (busy && view !== "list" && !testing) return;
     if (view === "edit" && dirty) { review = "discard"; discard = then; } else then();
   }
   function back() {
@@ -74,12 +78,28 @@
       if (view === "edit" && selected) showDetails(selected,selectedIndex); else showList();
     });
   }
-  function save() {
+  function draft(): Dtos["ProviderDraft"] {
     const secret = keyMode === "keep" ? null : keyMode === "clear" ? "" : key;
-    void change({kind:"save",create:!selected,provider_type:kind,enabled,api_key:secret,api_key_env:variable.trim() || null,
+    return {create:!selected,provider_type:kind,enabled,api_key:secret,api_key_env:variable.trim() || null,
       base_url:selected?.options?.endpoint_hidden && !replaceEndpoint ? null : endpoint.trim(),
       api:openai && api ? api : null, reasoning_format:openai ? format || null : selected?.options?.reasoning_format ?? null,
-      max_tokens:maxTokens ?? null,max_tools:maxTools ?? null});
+      max_tokens:maxTokens ?? null,max_tools:maxTools ?? null};
+  }
+  async function test(saved?: Row) {
+    if (!page || busy || !current() || !testAvailable) return;
+    const o = saved?.options;
+    const probe = saved && o ? {
+      create:false,provider_type:saved.kind,enabled:o.enabled,api_key:null,api_key_env:o.api_key_env ?? null,
+      base_url:null,api:o.api ?? null,reasoning_format:o.reasoning_format ?? null,max_tokens:o.max_tokens ?? null,max_tools:o.max_tools ?? null,
+    } : draft();
+    const registration = saved?.name ?? name.trim();
+    const call = new AbortController(); active = call; testing = busy = true; tested = notice = problem = "";
+    try {
+      const result = await flow.testProvider(page.scope,page.revision,registration,probe,{signal:call.signal});
+      if (active === call && current()) tested = probeLabels[result.status];
+    } catch (e) {
+      if (active === call && current()) problem = e instanceof Error ? e.message : "Provider test failed";
+    } finally { if (active === call) { active = undefined; busy = testing = false; } }
   }
   async function change(change: Dtos["ProviderChange"]) {
     if (!page || busy || !current()) return;
@@ -140,12 +160,14 @@
       <p>Remove {selected.name} from this configuration?</p>
       <nav><button disabled={busy} onclick={() => review = undefined}>Cancel</button><button disabled={busy} onclick={() => change({kind:"remove"})}>Confirm removal</button></nav>
     {:else}
-      <nav><button onclick={() => edit(selected)}>Edit provider</button><button onclick={() => review = "remove"}>Remove…</button></nav>
+      <nav><button disabled={busy} onclick={() => edit(selected)}>Edit provider</button>
+        {#if testAvailable}<button disabled={busy} onclick={() => test(selected)}>Test saved connection</button>{/if}
+        <button disabled={busy} onclick={() => review = "remove"}>Remove…</button></nav>
     {/if}
   {/if}
 {:else if view === "edit"}
   <nav><button disabled={busy} onclick={back}>‹ {selected?.name ?? "Providers"}</button><strong>{selected ? "Edit provider" : "Add provider"}</strong></nav>
-  <form class="editor" oninput={() => dirty = true} onchange={() => dirty = true} onsubmit={e => { e.preventDefault(); save(); }}>
+  <form class="editor" oninput={edited} onchange={edited} onsubmit={e => { e.preventDefault(); void change({kind:"save", ...draft()}); }}>
     <fieldset disabled={busy}>
       {#if !selected}<label>Preset<select onchange={e => preset(e.currentTarget.value)}><option value="">Custom</option>{#each page?.presets ?? [] as p}<option value={p.name}>{p.name}</option>{/each}</select></label>{/if}
       <div class="pair"><label>Name<input required maxlength="1024" readonly={!!selected} bind:this={nameField} bind:value={name}/></label>
@@ -164,11 +186,13 @@
       <div class="pair"><label>Max output tokens<input type="number" min="1" step="1" bind:value={maxTokens}/></label>
         <label>Max tools<input type="number" min="0" step="1" bind:value={maxTools}/></label></div>
       <label class="switch"><input type="checkbox" bind:checked={enabled}/>Enabled</label>
-      <nav><button>Save provider</button></nav>
+      <nav><button>Save provider</button>
+        {#if testAvailable}<button type="button" disabled={!name.trim()} onclick={e => { if (e.currentTarget.form?.reportValidity()) void test(); }}>Test connection</button>{/if}</nav>
     </fieldset>
   </form>
 {/if}
-{#if busy}<p role="status"><span class="loading-mark" aria-hidden="true"></span>{view === "list" ? "Loading providers…" : "Saving…"}</p>{/if}
+{#if busy}<p role="status"><span class="loading-mark" aria-hidden="true"></span>{testing ? "Testing directory connection…" : view === "list" ? "Loading providers…" : "Saving…"}</p>{/if}
+{#if tested && !review}<p role="status">{tested}</p>{/if}
 {#if problem}<p role="alert">{problem}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
 
 <style>
