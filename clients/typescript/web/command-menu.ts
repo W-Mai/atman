@@ -5,6 +5,7 @@ export const commands = {
   "move-session": ["Move Session to Project", "Session"],
   memory: ["Browse Knowledge", "Session"],
   mcp: ["MCP Servers", "Session"],
+  storage: ["Project Storage", "Settings"],
   models: ["Manage Models", "Settings"],
   aliases: ["Manage Aliases", "Settings"],
   sessions: ["Switch Session", "Navigation"],

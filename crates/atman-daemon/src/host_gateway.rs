@@ -196,6 +196,7 @@ fn target(method: Method, params: &Value) -> Option<Target> {
             parsed::<ListFlowsRequest>(params, |value| Some(value.session_id.0))
         }
         Method::SessionSelectFlow
+        | Method::FlowProjectStorage
         | Method::FlowGet
         | Method::FlowBind
         | Method::FlowOverview
@@ -216,6 +217,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         }),
         Method::FlowMcpTest => {
             parsed::<atman_proto::mcp_browser::McpConfigTest>(params, |v| Some(v.flow.session_id.0))
+        }
+        Method::FlowProjectStorageSet => {
+            parsed::<atman_proto::settings::SetProjectStorageRequest>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
         }
         Method::FlowModelDefinitions => parsed::<
             atman_proto::model_definitions::ModelDefinitionsQuery,

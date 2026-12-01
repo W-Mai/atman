@@ -125,7 +125,7 @@ type ConversationOptions = {
   workLogs?: boolean;
   workUsage?: boolean;
   workWorkflow?: boolean;
-  operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "mcp" | "mcpBrowser" | "mcpConfig" | "definitions" | "goalReceipts" | "refreshed">;
+  operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "mcp" | "mcpBrowser" | "mcpConfig" | "definitions" | "storage" | "goalReceipts" | "refreshed">;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
     after?: Dtos["ForkSourceReviewRequest"]) => void;
@@ -688,7 +688,7 @@ export function showConversation(
     projection = next?.state;
     transcript.update({
       rows: next?.rows ?? [],
-      ...(verified && page && options.operator && (options.operator.history || options.operator.goals || options.operator.memory || options.operator.mcp || options.operator.definitions)
+      ...(verified && page && options.operator && (options.operator.history || options.operator.goals || options.operator.memory || options.operator.mcp || options.operator.definitions || options.operator.storage)
         ? { operator: { ...options.operator, flow, catalogChanged: () => { options.operator?.refreshed(); void refreshSettings(); }, current: () => verified && !closed.aborted && options.active() } } : {}),
       placeholder,
       hasEarlier: before != null,

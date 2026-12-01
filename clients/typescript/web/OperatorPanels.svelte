@@ -10,6 +10,7 @@
     mcpBrowser: boolean;
     mcpConfig: boolean;
     definitions: boolean;
+    storage: boolean;
     catalogChanged: () => void;
     goalReceipts: {
       get(key: string): Dtos["FlowGoalEdit"] | undefined;
@@ -25,6 +26,7 @@
   import { ClientError } from "../src/index.ts";
   import { onDestroy, tick } from "svelte";
   import KnowledgeBrowser from "./KnowledgeBrowser.svelte";
+  import ProjectStorage from "./ProjectStorage.svelte";
   import ModelDefinitions from "./ModelDefinitions.svelte";
   import McpBrowser from "./McpBrowser.svelte";
   import AnswerText from "./AnswerText.svelte";
@@ -32,7 +34,7 @@
   let { target }: { target: OperatorPanelsTarget } = $props();
   let dialog: HTMLDialogElement;
   let field = $state<HTMLInputElement>();
-  const titles = {history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  const titles = {storage:"Project storage", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let servers = $derived(mcp?.servers.filter(row => (row.name.text + " " + row.state + " " + row.transport).toLowerCase().includes(query.trim().toLowerCase())) ?? []);
@@ -66,7 +68,7 @@
     visible = true;
     dialog.showModal();
     await tick();
-    if (next === "history") field?.focus(); else if (next !== "models" && next !== "aliases" && next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
+    if (next === "history") field?.focus(); else if (next !== "storage" && next !== "models" && next !== "aliases" && next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
   }
   async function load(command?: Dtos["FlowGoalEdit"]) {
     if (!target.current() || !dialog.open) return;
@@ -134,6 +136,7 @@
   function resetQuery() { cancel(); result = undefined; problem = ""; index = 0; }
 </script>
 
+{#if target.storage}<button type="button" class="command-action" data-command="storage" onclick={e => open("storage", e.currentTarget)}>Project storage</button>{/if}
 {#if target.definitions}
   <button type="button" class="command-action" data-command="models" onclick={e => open("models", e.currentTarget)}>Manage models</button>
   <button type="button" class="command-action" data-command="aliases" onclick={e => open("aliases", e.currentTarget)}>Manage aliases</button>
@@ -165,6 +168,8 @@
       {#if hit}{#key hit}<section bind:this={preview} class="preview" aria-label="History preview"><AnswerText text={hit.preview.join("\n\n") || hit.snippet}/></section>{/key}{/if}
       {#each result.warnings as warning}<p>{warning}</p>{/each}
     {/if}
+  {:else if mode === "storage"}
+    {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "models" || mode === "aliases"}
     {#if visible}<ModelDefinitions initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "memory"}

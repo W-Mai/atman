@@ -53,6 +53,7 @@ mod mcp_config;
 mod model_definitions;
 pub(crate) mod overview;
 mod preview;
+mod project_storage;
 pub(crate) mod questions;
 mod wire;
 
@@ -126,17 +127,25 @@ impl SessionService {
     }
 }
 
-async fn config_scope(
+async fn config_target(
     service: &SessionService,
     flow: &FlowAddress,
-) -> Result<(atman_runtime::config_hub::ConfigHub, String, FlowWorker)> {
+) -> Result<(SessionDescriptor, FlowWorker)> {
     let worker = service.host.flow(&core_address(flow.clone())).await?;
     anyhow::ensure!(
         !worker.is_stopped() && !worker.is_transient(),
         "Configuration is unavailable for this Flow"
     );
     let session = service.session(flow.session_id.0)?.snapshot().await?;
-    let hub = execution::config(&session.catalog.descriptor)?;
+    Ok((session.catalog.descriptor, worker))
+}
+
+async fn config_scope(
+    service: &SessionService,
+    flow: &FlowAddress,
+) -> Result<(atman_runtime::config_hub::ConfigHub, String, FlowWorker)> {
+    let (descriptor, worker) = config_target(service, flow).await?;
+    let hub = execution::config(&descriptor)?;
     let scope = blake3::hash(&serde_json::to_vec(&hub.source())?)
         .to_hex()
         .to_string();
@@ -456,6 +465,8 @@ enum Request {
     GoalEdit(atman_proto::overview::FlowGoalEdit),
     McpConfig(atman_proto::mcp_browser::McpConfigQuery),
     McpTest(atman_proto::mcp_browser::McpConfigTest),
+    ProjectStorage(FlowRequest),
+    ProjectStorageSet(atman_proto::settings::SetProjectStorageRequest),
     ModelDefinitions(atman_proto::model_definitions::ModelDefinitionsQuery),
     ModelDefinitionEdit(atman_proto::model_definitions::ModelDefinitionEdit),
     McpConfigEdit(atman_proto::mcp_browser::McpConfigEdit),
@@ -598,6 +609,8 @@ impl Request {
             Method::FlowMcpBrowse => Self::McpBrowse(decode(params)?),
             Method::FlowMcpConfig => Self::McpConfig(decode(params)?),
             Method::FlowMcpTest => Self::McpTest(decode(params)?),
+            Method::FlowProjectStorage => Self::ProjectStorage(decode(params)?),
+            Method::FlowProjectStorageSet => Self::ProjectStorageSet(decode(params)?),
             Method::FlowModelDefinitions => Self::ModelDefinitions(decode(params)?),
             Method::FlowModelDefinitionEdit => Self::ModelDefinitionEdit(decode(params)?),
             Method::FlowMcpConfigEdit => Self::McpConfigEdit(decode(params)?),
@@ -734,6 +747,7 @@ impl Request {
                 (request.session_id.0, request.before)
             }
             Self::Select(request)
+            | Self::ProjectStorage(request)
             | Self::Get(request)
             | Self::Bind(request)
             | Self::PrepareComposer(request)
@@ -770,6 +784,12 @@ impl Request {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::McpTest(request) => (request.flow.session_id.0, Some(request.flow.instance_id)),
+            Self::ProjectStorageSet(request) => {
+                if request.binding.len() != 64 {
+                    return Err(JsonRpcError::invalid_params("Invalid project binding"));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::ModelDefinitions(request) => {
                 if request.query.len() > 1024 {
                     return Err(JsonRpcError::invalid_params("Invalid model query"));
@@ -1384,6 +1404,12 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::KnowledgeEdit(request) => knowledge::edit(state, service, request).await,
         Request::McpConfig(request) => mcp_config::page(service, request).await,
         Request::McpTest(request) => mcp_config::test(service, request).await,
+        Request::ProjectStorage(request) => {
+            project_storage::setting(service, request.flow, None).await
+        }
+        Request::ProjectStorageSet(request) => {
+            project_storage::setting(service, request.flow.clone(), Some(request)).await
+        }
         Request::ModelDefinitions(request) => model_definitions::page(service, request).await,
         Request::ModelDefinitionEdit(request) => model_definitions::edit(service, request).await,
         Request::McpConfigEdit(request) => mcp_config::edit(service, request).await,

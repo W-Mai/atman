@@ -1,3 +1,4 @@
+import { collectCommands, usable } from "./command-menu.ts";
 import { confirmQuestionBring, includesReceipt } from "./conversation-target.ts";
 import {
   AtmanClient,
@@ -196,6 +197,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let mcpBrowser = false;
   let mcpConfig = false;
   let definitions = false;
+  let storageSupported = false;
+  let coAuthorSupported = false;
   let searchHistorySupported = false;
   let goalPanelSupported = false;
   const pendingGoals = new Map<string, Dtos["FlowGoalEdit"]>();
@@ -1819,7 +1822,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, knowledgeEdit, mcp: mcpSupported, mcpBrowser, mcpConfig, definitions, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
+      operator: { memory: knowledgeSupported, knowledgeEdit, mcp: mcpSupported, mcpBrowser, mcpConfig, definitions, storage: storageSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -1963,13 +1966,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const refreshSettings = button("Refresh", "Refresh settings", () => void loadCoAuthor());
   refreshSettings.hidden = true;
   coAuthorRow.append(element("span", "", "Commit co-author"), coAuthor);
-  settings.form.append(coAuthorRow, coAuthorStatus, refreshSettings);
+  const settingsLinks = element("div", "setting-links");
+  settings.form.append(settingsLinks, coAuthorRow, coAuthorStatus, refreshSettings);
   let coAuthorValue: boolean | undefined;
   let settingsRequest: AbortController | undefined;
 
   async function loadCoAuthor(next?: boolean): Promise<void> {
     const source = api;
-    if (!source || settingsRequest || settingsButton.hidden) return;
+    if (!source || settingsRequest || !coAuthorSupported) return;
     const request = new AbortController();
     settingsRequest = request;
     if (next === undefined) coAuthorValue = undefined;
@@ -2089,6 +2093,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
       knowledgeSupported = available("flow.knowledge");
       knowledgeEdit = available("flow.knowledge_edit");
+      storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       definitions = available("flow.model_definitions") && available("flow.model_definition_edit");
       mcpConfig = available("flow.mcp_config") && available("flow.mcp_config_edit") && available("flow.mcp_test");
       mcpBrowser = available("flow.mcp_browse") && available("flow.mcp_reload");
@@ -2109,7 +2114,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         models: questionsSupported && questionModelMethods.every(available), live: questionsSupported && available(questionLiveMethod),
         images: questionsSupported && available(questionImageMethod) };
       newSessionCommand.disabled = !available("session.create");
-      settingsButton.hidden = !["settings.git_co_author", "settings.git_co_author.set"].every(available);
+      coAuthorSupported = ["settings.git_co_author", "settings.git_co_author.set"].every(available);
+      settingsButton.hidden = !(coAuthorSupported || conversationSupported);
       preferenceScope = ["flow.composer.prepare", "flow.composer.preference.set", "flow.composer.preference.status"].every(available)
         ? draftScope : undefined;
       if (preferenceScope) preferenceArchive.connect(preferenceScope);
@@ -2254,7 +2260,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
-    definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = storageSupported = definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;
@@ -2370,8 +2376,20 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }, listener);
   settingsButton.addEventListener("click", () => {
     if (settings.node.open) return;
+    settingsLinks.replaceChildren();
+    for (const command of collectCommands(shell)) {
+      if (!["storage", "models", "aliases", "mcp", "mode-theme"].includes(command.id)) continue;
+      settingsLinks.append(button(command.label, command.label, () => {
+        settings.node.close();
+        if (usable(shell, command.control)) command.control.click();
+      }));
+    }
+    if (!settingsLinks.childElementCount && !coAuthorSupported)
+      settingsLinks.append(element("p", "dialog-copy", "Open a Flow to view its settings."));
+    coAuthorRow.hidden = coAuthorStatus.hidden = !coAuthorSupported;
+    refreshSettings.hidden = true;
     settings.node.showModal();
-    void loadCoAuthor();
+    if (coAuthorSupported) void loadCoAuthor();
   }, listener);
   settings.form.addEventListener("submit", (event) => event.preventDefault(), listener);
   newProjectButton.addEventListener("click", () => {

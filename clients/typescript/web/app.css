@@ -739,6 +739,11 @@ dialog::backdrop {
   min-height: 1.2rem;
   line-height: 1.5;
 }
+.setting-links {
+  display: grid;
+  gap: .35rem;
+}
+.setting-links button { text-align: start; }
 .setting-switch-row:not([hidden]) {
   display: flex;
   align-items: center;

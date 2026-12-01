@@ -2157,6 +2157,22 @@ export class FlowClient {
     return result;
   }
 
+  async projectStorage(options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.project_storage"], {flow: this.#address}, options);
+    sameFlow(this.#address, result.flow);
+    return result;
+  }
+
+  async setProjectStorage(observed: Dtos["ProjectStorageSetting"], scope: Dtos["ProjectStorageScope"], options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.project_storage.set"], {
+      flow: this.#address, binding: observed.binding, expected: observed.new_session_scope, scope,
+    }, options);
+    sameFlow(this.#address, result.flow);
+    source(result.project?.binding === observed.binding && result.project.new_session_scope === scope,
+      "Storage receipt belongs to another project or change");
+    return result;
+  }
+
   async modelDefinitions(section: Dtos["DefinitionSection"], query = "", offset = 0, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.model_definitions"], {flow:this.#address, section, query, offset}, options);
     sameFlow(this.#address, result.flow);

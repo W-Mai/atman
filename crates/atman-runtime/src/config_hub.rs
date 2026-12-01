@@ -361,9 +361,32 @@ impl ConfigHub {
         project_root: &Path,
         scope: crate::storage::StorageScope,
     ) -> Result<(), ConfigError> {
+        self.set_project_storage_if_current(project_root, None, scope)
+            .map(|_| ())
+    }
+
+    /// Compare the effective policy under the same project file lock used by native writers.
+    pub fn set_project_storage_if_current(
+        &self,
+        project_root: &Path,
+        expected: Option<crate::storage::StorageScope>,
+        scope: crate::storage::StorageScope,
+    ) -> Result<bool, ConfigError> {
+        if !project_root.is_dir() {
+            return Err(ConfigError::Invalid("Project directory unavailable".into()));
+        }
         let path = project_root.join(".atman/config.toml");
         let _guard = CONFIG_WRITE_LOCK.lock().unwrap();
         let _file_lock = lock_file(&lock_path_for(&path))?;
+        if let Some(expected) = expected
+            && self
+                .try_storage_config(Some(project_root))?
+                .scope
+                .unwrap_or_default()
+                != expected
+        {
+            return Ok(false);
+        }
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -379,14 +402,15 @@ impl ConfigHub {
         }
         let storage = doc
             .get_mut("storage")
-            .and_then(toml_edit::Item::as_table_mut)
+            .and_then(toml_edit::Item::as_table_like_mut)
             .ok_or_else(|| ConfigError::Invalid("storage is not a table".into()))?;
         let value = match scope {
             crate::storage::StorageScope::Global => "global",
             crate::storage::StorageScope::Local => "local",
         };
         storage.insert("scope", toml_edit::value(value));
-        write_unique_atomic(&path, doc.to_string().as_bytes())
+        write_unique_atomic(&path, doc.to_string().as_bytes())?;
+        Ok(true)
     }
 
     pub fn load_routes_source(&self) -> Result<Option<String>, ConfigError> {
@@ -2736,8 +2760,19 @@ mod tests {
             Some(crate::storage::StorageScope::Local)
         );
 
-        hub.set_project_storage_scope(project.path(), crate::storage::StorageScope::Global)
-            .unwrap();
+        use crate::storage::StorageScope::{Global, Local};
+        assert!(
+            !hub.set_project_storage_if_current(project.path(), Some(Global), Global)
+                .unwrap()
+        );
+        assert_eq!(
+            text,
+            std::fs::read_to_string(config_dir.join("config.toml")).unwrap()
+        );
+        assert!(
+            hub.set_project_storage_if_current(project.path(), Some(Local), Global)
+                .unwrap()
+        );
         assert_eq!(
             hub.storage_config(Some(project.path())).scope,
             Some(crate::storage::StorageScope::Global)
