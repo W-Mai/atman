@@ -10,10 +10,10 @@ export type WorkflowObservation = Readonly<{
 }>;
 
 type Node = Dtos["ConversationWorkflowNode"];
-type Block = { row: Node } | { lanes: Node[][]; baseDepth: number; join: boolean };
+type Block = { row: Node } | { key: string; lanes: Block[][]; baseDepth: number; join: boolean };
 
 // The host supplies TUI disclosure rows. A lane only exists for 2–4 recorded sibling branches.
-export function workflowBlocks(rows: readonly Node[], collapsed: ReadonlySet<string>, lanes: boolean): Block[] {
+export function workflowBlocks(rows: readonly Node[], collapsed: ReadonlySet<string>, width: number): Block[] {
   const visible: Node[] = [];
   let hiddenBelow = Infinity;
   for (const row of rows) {
@@ -25,7 +25,7 @@ export function workflowBlocks(rows: readonly Node[], collapsed: ReadonlySet<str
   for (let i = 0; i < visible.length; i++) {
     const row = visible[i]!;
     blocks.push({ row });
-    if (!lanes || visible[i + 1]?.kind !== "Branch" || visible[i + 1]?.depth !== row.depth + 1) continue;
+    if (width < 100 || visible[i + 1]?.kind !== "Branch" || visible[i + 1]?.depth !== row.depth + 1) continue;
     const columns: Node[][] = [];
     let end = i + 1;
     for (; end < visible.length && visible[end]!.depth > row.depth; end++) {
@@ -37,10 +37,18 @@ export function workflowBlocks(rows: readonly Node[], collapsed: ReadonlySet<str
       columns.at(-1)!.push(child);
     }
     if (columns.length < 2 || columns.length > 4 || (visible[end]?.depth ?? 0) > row.depth) continue;
-    blocks.push({ lanes: columns, baseDepth: row.depth + 1, join: row.kind === "Fanout" });
+    const laneWidth = Math.floor(width / columns.length);
+    if (laneWidth < 24) continue;
+    blocks.push({key: row.id, lanes: columns.map(column => workflowBlocks(column, collapsed, laneWidth - 1)),
+      baseDepth: row.depth + 1, join: row.kind === "Fanout"});
     i = end - 1;
   }
   return blocks;
+}
+
+export function workflowShows(blocks: readonly Block[], id: string): boolean {
+  return blocks.some(block => "row" in block ? block.row.id === id && !block.row.completed_group
+    : block.lanes.some(column => workflowShows(column, id)));
 }
 
 // The native workflow renderer reserves a numeric field beside each glyph and drops trailing

@@ -7,13 +7,27 @@ export function workFoldMotion(clip: HTMLElement, initial: boolean, retain: (vis
   let resize: ResizeObserver | undefined;
   let mutations: MutationObserver | undefined;
   let motion: MediaQueryList | undefined;
+  let candidates: HTMLElement[] = [];
   let members: HTMLElement[] = [];
   let ends: number[] = [];
   let dirty = false;
   let faded: HTMLElement | undefined;
 
+  function observeMembers() {
+    resize?.disconnect();
+    resize?.observe(body);
+    // Floating readers are outside document layout, including modal dialogs in the top layer.
+    candidates = Array.from(body.children).filter((child): child is HTMLElement => {
+      if (!(child instanceof HTMLElement) || child instanceof HTMLDialogElement) return false;
+      const position = getComputedStyle(child).position;
+      return position !== "fixed" && position !== "absolute";
+    });
+    for (const member of candidates) resize?.observe(member);
+    dirty = true;
+  }
+
   function measure() {
-    members = Array.from(body.children).filter((child): child is HTMLElement => child instanceof HTMLElement && child.offsetHeight > 0);
+    members = candidates.filter(child => child.offsetHeight > 0);
     ends = members.map((_, index) => members[index + 1]?.offsetTop ?? body.offsetHeight);
     dirty = false;
   }
@@ -42,6 +56,7 @@ export function workFoldMotion(clip: HTMLElement, initial: boolean, retain: (vis
     mutations?.disconnect();
     motion?.removeEventListener("change", settle);
     fade();
+    candidates = [];
     members = [];
     ends = [];
   }
@@ -61,9 +76,10 @@ export function workFoldMotion(clip: HTMLElement, initial: boolean, retain: (vis
     if (motion.matches) { settle(); return; }
     retain(true);
     const invalidate = () => { dirty = true; };
-    // Watch the uncut body. Observing the animated clip would remeasure it every frame.
-    (resize ??= new ResizeObserver(invalidate)).observe(body);
-    (mutations ??= new MutationObserver(invalidate)).observe(body, { childList: true });
+    // Publication can resize two members in opposite directions while their total height stays fixed.
+    resize ??= new ResizeObserver(invalidate);
+    observeMembers();
+    (mutations ??= new MutationObserver(observeMembers)).observe(body, {childList:true});
     motion.addEventListener("change", settle);
     dirty = true;
     paint();

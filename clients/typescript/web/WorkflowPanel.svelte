@@ -1,7 +1,7 @@
 <script lang="ts">
   import { flushSync, onDestroy, onMount, untrack, tick } from "svelte";
   import type { Dtos } from "../src/index.ts";
-  import { fitMetrics, metricNumber, workflowMetrics, workflowBlocks, type WorkflowObservation, type WorkflowReview } from "./workflow.ts";
+  import { fitMetrics, metricNumber, workflowMetrics, workflowBlocks, workflowShows, type WorkflowObservation, type WorkflowReview } from "./workflow.ts";
   import WorkflowPanel from "./WorkflowPanel.svelte";
   import WorkMark from "./WorkMark.svelte";
 
@@ -31,6 +31,7 @@
   let lanes = $state(seed?.lanes ?? false);
   let metrics = $state(seed?.metrics ?? false);
   let wide = $state(false);
+  let treeColumns = $state(0);
   let opened = $state.raw<ReadingState>();
   let opener: HTMLButtonElement | undefined;
   const fullscreen = $derived(!!reader);
@@ -64,7 +65,7 @@
   const version = $derived(observation.locator.source.cursor.digest);
   const desired = $derived(shown ? JSON.stringify([mode, version, offset, retry, requestedNode]) : JSON.stringify(["heading", version, retry]));
   let heading = $state.raw<{version:string; summary:Report["summary"]}>();
-  const blocks = $derived(workflowBlocks(report?.rows ?? [], collapsed, lanes && wide && report?.rows.length === report?.total));
+  const blocks = $derived(workflowBlocks(report?.rows ?? [], collapsed, lanes && report?.rows.length === report?.total ? treeColumns : 0));
   let shortcut = $state.raw<{node: Node; digest: string}>();
   const detail = $derived(report?.inspector?.node.id === selected ? report?.inspector : undefined);
   const inspected = $derived(detail?.node ?? report?.rows.find(row => !row.completed_group && row.id === selected) ??
@@ -72,9 +73,7 @@
     (shortcut?.digest === version && shortcut.node.id === selected ? shortcut.node : undefined));
   const review = $derived(active && report?.locator.source.cursor.digest === version && detail?.pending_user_request
     ? workflowReview(detail.pending_user_request) : undefined);
-  const foldedPath = $derived(!!inspected && !blocks.some(block => "row" in block
-    ? block.row.id === selected && !block.row.completed_group
-    : block.lanes.some(lane => lane.some(node => node.id === selected && !node.completed_group))));
+  const foldedPath = $derived(!!inspected && !workflowShows(blocks, inspected.id));
   const stats = $derived(heading?.summary ?? report?.summary);
   let columns = $state(0);
   let headerBudget = $state(0);
@@ -160,11 +159,37 @@
     return { destroy: () => { observer.disconnect(); element.removeEventListener("atman-workflow-tool", receive); } };
   }
   function measure(element: HTMLElement) {
+    const tree = element.querySelector<HTMLElement>(".tree")!;
+    const viewport = element.closest<HTMLElement>("dialog, .content");
     const observer = new ResizeObserver(() => {
-      wide = getComputedStyle(element).getPropertyValue("--workflow-wide").trim() === "1";
+      const style = getComputedStyle(element);
+      wide = style.getPropertyValue("--workflow-wide").trim() === "1";
+      // The row gap is one character; only the graph column is available to its branches.
+      const cell = parseFloat(style.rowGap);
+      treeColumns = cell > 0 ? Math.floor(tree.clientWidth / cell) : 0;
+      if (viewport) {
+        const available = viewport instanceof HTMLDialogElement ? parseFloat(getComputedStyle(viewport).maxHeight) : viewport.clientHeight;
+        if (available > 0) element.style.setProperty("--workflow-viewport", available + "px");
+      }
     });
     observer.observe(element);
+    observer.observe(tree);
+    if (viewport) observer.observe(viewport);
     return { destroy: () => observer.disconnect() };
+  }
+
+  function scrollInspector(node: HTMLElement) {
+    const wheel = (event: WheelEvent) => {
+      if (!wide || event.ctrlKey || event.shiftKey || !event.deltaY || !(event.target instanceof Element)) return;
+      const body = node.querySelector<HTMLElement>(".detail-content");
+      if (!body || body.contains(event.target) || body.scrollHeight <= body.clientHeight) return;
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(body).lineHeight)
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? body.clientHeight : 1;
+      event.preventDefault();
+      body.scrollTop += event.deltaY * unit;
+    };
+    node.addEventListener("wheel", wheel, {passive:false});
+    return {destroy: () => node.removeEventListener("wheel", wheel)};
   }
 
   // Allow one in-flight snapshot to finish as the journal grows, then catch up to the newest receipt.
@@ -338,6 +363,18 @@
   </div>
 {/snippet}
 
+{#snippet outline(items: ReturnType<typeof workflowBlocks>, base = 0)}
+  {#each items as block ("row" in block ? (block.row.completed_group ? "group:" : "node:") + block.row.id : "lanes:" + block.key)}
+    {#if "row" in block}{@render line(block.row, base)}
+    {:else}
+      <div class="lanes" style:grid-template-columns={'repeat(' + block.lanes.length + ', minmax(0, 1fr))'}>
+        {#each block.lanes as column}<div>{@render outline(column, block.baseDepth)}</div>{/each}
+      </div>
+      {#if block.join}<span class="wire" aria-hidden="true"> └─┴─</span>{/if}
+    {/if}
+  {/each}
+{/snippet}
+
 {#snippet counters(footer: boolean)}
   {@const fields = footer ? footerFields : headerFields}
   {#if metricsView && fields.length}
@@ -380,22 +417,14 @@
       {#if report}
         <div class="body" class:inspecting={!!inspected} use:measure>
           <div class="tree">
-            {#each blocks as block ("row" in block ? (block.row.completed_group ? "group:" : "node:") + block.row.id : "lanes:" + block.lanes[0]![0]!.id)}
-              {#if "row" in block}{@render line(block.row)}
-              {:else}
-                <div class="lanes" style:grid-template-columns={'repeat(' + block.lanes.length + ', minmax(0, 1fr))'}>
-                  {#each block.lanes as column}<div>{#each column as row ((row.completed_group ? "group:" : "node:") + row.id)}{@render line(row, block.baseDepth)}{/each}</div>{/each}
-                </div>
-                {#if block.join}<span class="wire" aria-hidden="true"> └─┴─</span>{/if}
-              {/if}
-            {/each}
+            {@render outline(blocks)}
             {#if report.total > report.rows.length}
               {#if compact}<button class="more" tabindex="-1" title="Show complete structure" onclick={e => toggleStructure(e.currentTarget)}>⋯ {report.total - report.rows.length}</button>
               {:else}<button class="more" disabled={busy} onclick={() => offset = report?.rows.length ?? 0}>More nodes ↓</button>{/if}
             {/if}
           </div>
           {#if inspected}
-            <aside bind:this={inspector} aria-label="Workflow node details">
+            <aside bind:this={inspector} use:scrollInspector aria-label="Workflow node details">
               <div class="detail-head"><strong>{inspected.label}</strong><button title="Close inspector" aria-label="Close node details" onclick={() => selected = undefined}>×</button></div>
               {#if foldedPath}<span class="field">+ folded path</span>{/if}
               <nav class="tabs" aria-label="Node details">
@@ -507,7 +536,7 @@
   .field { color: var(--work-meta); }
   .detail-content dl > div { display:grid; grid-template-columns:7ch minmax(0,1fr); align-items:baseline; }
   .detail-content dd { min-width:0; font-variant-numeric:tabular-nums; }
-  .detail-content { max-height: min(40dvh, 20lh); overflow: auto; overscroll-behavior: contain; }
+
   pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   pre, dl, dd, p { margin: 0; }
   dl > div { display: flex; gap: 1ch; } dt, p, .more { color: var(--work-meta); }
@@ -518,6 +547,12 @@
   dialog::backdrop { background: #0009; }
   @container (width < 56ch) { .heading strong { display: none; } }
   @container (width < 24ch) { .clock { display: none; } }
-  @container (min-width: 100ch) { .body { --workflow-wide: 1; } .body.inspecting { grid-template-columns: minmax(0, 1fr) clamp(30ch, 33%, 42ch); } aside { position: sticky; top: 0; } }
+  @container (min-width: 100ch) {
+    .body { --workflow-wide: 1; }
+    .body.inspecting { grid-template-columns: minmax(0, 1fr) clamp(30ch, 33.333%, 42ch); column-gap: 3ch; }
+    aside { position: sticky; top: 0; display:flex; flex-direction:column; max-height:var(--workflow-viewport, 90dvh); }
+    aside > :not(.detail-content) { flex:none; }
+    .detail-content { min-height:0; overflow:auto; overscroll-behavior:contain; }
+  }
   @media (pointer: coarse) { button { min-height: 2rem; } .pick, .branch { align-items: center; } }
 </style>
