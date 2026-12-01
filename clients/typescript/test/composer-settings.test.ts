@@ -20,3 +20,15 @@ test("meter hits stay on the active model's scale, including the last of more th
   }
   expect(projectReasoning({ ...snapshot, ordered_choices: [] })?.targets).toEqual([]);
 });
+
+test("an inherited peak shows its effective effort and special selections keep their own markers", () => {
+  const high = { type: "effort", effort: "high" } as const;
+  const source: Dtos["ComposerReasoningState"] = {
+    available: true, choices: [high], configured: high, effective: high, requested: null, error: null,
+  };
+  const inherited = projectReasoning(source)!;
+  expect([inherited.label, inherited.marker, inherited.filled]).toEqual(["Default · high", undefined, 8]);
+  expect(projectReasoning({ ...source, requested: { type: "auto" } })?.marker).toBe("A");
+  expect(projectReasoning({ ...source, requested: { type: "disabled" } })?.marker).toBe("⌀");
+  expect(projectReasoning({ ...source, error: "Unavailable" })?.marker).toBe("!");
+});

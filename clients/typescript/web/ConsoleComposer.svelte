@@ -1,5 +1,6 @@
 <script lang="ts">
   import { selectTrustTheme, trustAppearance, withTrustTheme } from "./trust-appearance.ts";
+  import ReasoningMeter from "./ReasoningMeter.svelte";
   import { PastedDraft } from "./pasted-draft.ts";
   import { nativeCommands } from "./command-menu.ts";
   import { flushSync } from "svelte";
@@ -64,13 +65,13 @@
   let identityKey: object | undefined;
   let beforeEdit: readonly [number, number] | undefined;
   let quoteExpanded = $state(false);
-  let previewLevel = $state<number>();
   let directEdit = $state<string | null>();
   let returnToEditor = false;
   let model = $derived(view.settings?.model);
   let settings = $derived(withTrustTheme(view.settings, $trustAppearance));
   let trust = $derived(settings?.trust);
   let escalation = $derived(trust?.mode === "eager" ? trust.escalation : undefined);
+  let meterControl = $state<ReasoningMeter>();
   let meter = $derived(model?.status === "ready" ? projectReasoning(model.reasoning) : undefined);
 
   let binding = $state(0);
@@ -109,7 +110,6 @@
       readingImages = false;
       imageFeedback = "";
       directEdit = undefined;
-      previewLevel = undefined;
       returnToEditor = false;
       settingsOpen = false;
       browseTrigger = undefined;
@@ -167,6 +167,7 @@
         if (!event.repeat && !view.preference.busy && !view.preference.unsettled) {
           const index = Math.max(0, choices.findIndex(choice => requested ? reasoningLabel(choice) === reasoningLabel(requested) : choice.type === "provider_default"));
           const next = choices[(index + 1) % choices.length];
+          meterControl?.showFeedback();
           directEdit = editPreference(binding, revision, { field: "reasoning", value: next && next.type !== "provider_default"
             ? {kind: "selection", selection: next} : {kind: "model_default"} }) ?? null;
         }
@@ -458,36 +459,17 @@
 
   <div class="console-bottom">
     <div class="model-settings" role="group" aria-label="Model and reasoning">
-      {#if meter}
+      {#if meter && model?.status === "ready"}
         {@const revision = view.settings?.edit_revisions?.reasoning}
-        {@const writable = !!revision && !!view.preference && !view.preference.busy && !view.preference.unsettled}
-        {@const preview = previewLevel !== undefined && meter.stops[previewLevel] ? previewLevel : undefined}
-        {@const filled = preview === undefined ? meter.filled : meter.fill(preview)}
-        <div class="reasoning" role="group" aria-label="Reasoning" data-peak={filled === 8 && (preview !== undefined || !meter.error)}
-          title={preview === undefined ? meter.title : reasoningLabel(meter.stops[preview]!)}>
-          {#if revision}
-            <button type="button" class="console-button meter-menu" data-command="reasoning" aria-label="Reasoning level" aria-haspopup="dialog"
-              data-binding={binding} onclick={(event) => openSettings(event, "reasoning")}>⋯</button>
-          {:else}<span class="meter-menu" aria-label={meter.title}>⋯</span>{/if}
-          <div class="meter" style:--fill={filled / 8} data-preview={preview !== undefined}>
-            {#each meter.targets as target (target.index)}
-              {@const choice = meter.stops[target.index]!}
-              {#if revision}
-                <button type="button" class="meter-stop" style:flex-grow={target.cells}
-                  data-binding={binding} title={reasoningLabel(choice)} aria-label={"Set reasoning to " + reasoningLabel(choice)}
-                  aria-pressed={meter.selected === target.index} disabled={!writable}
-                  onpointerenter={(event) => { if (event.pointerType !== "touch") previewLevel = target.index; }}
-                  onpointerleave={() => { previewLevel = undefined; }}
-                  onfocus={() => { previewLevel = target.index; }} onblur={() => { previewLevel = undefined; }}
-                  onclick={(event) => {
-                    if (!current(event) || !writable) return;
-                    directEdit = editPreference(binding, revision, { field: "reasoning", value: { kind: "selection", selection: choice } }) ?? null;
-                    if (view.editable && (returnToEditor || !matchMedia("(pointer: coarse)").matches)) editor?.focus({ preventScroll: true });
-                  }}></button>
-              {/if}
-            {/each}
-          </div>
-        </div>
+        {#key JSON.stringify([model.key, model.model, model.provider])}
+          <ReasoningMeter bind:this={meterControl} {meter} {binding} requested={model.reasoning.requested ?? null} editable={!!revision}
+            writable={!!revision && !!view.preference && !view.preference.busy && !view.preference.unsettled}
+            open={event => openSettings(event, "reasoning")} select={(event, choice) => {
+              if (!current(event) || !revision || view.preference?.busy || view.preference?.unsettled) return;
+              directEdit = editPreference(binding, revision, { field: "reasoning", value: { kind: "selection", selection: choice } }) ?? null;
+              if (view.editable && (returnToEditor || !matchMedia("(pointer: coarse)").matches)) editor?.focus({ preventScroll: true });
+            }} />
+        {/key}
       {/if}
       {#if view.settings}
         <button type="button" class="model" data-command="model" title="Browse Models" aria-label="Browse Models" aria-haspopup="dialog"
@@ -761,23 +743,6 @@
     color: var(--muted);
   }
 
-  .reasoning { display: inline-flex; align-items: center; gap: .3ch; }
-  .meter-menu { padding-inline: .4ch; font-size: inherit; color: var(--muted); }
-  .meter { position: relative; display: flex; align-items: stretch; width: 8ch; height: 1.8rem; }
-  .meter::before, .meter::after {
-    content: ""; position: absolute; pointer-events: none; inset: calc(50% - 2px) 0 auto; height: 3px;
-  }
-  .meter::before { background: var(--faint); }
-  .meter::after {
-    background: var(--accent); transform-origin: left; transform: scaleX(var(--fill));
-    transition: transform 180ms cubic-bezier(.33,1,.68,1);
-  }
-  .reasoning[data-peak="true"] .meter::after { background: var(--reasoning-peak); }
-  .meter[data-preview="true"]::after { opacity: .72; }
-  .meter-stop { min-width: 0; flex-basis: 0; padding: 0; border: 0; }
-  .meter-stop:focus-visible { outline-offset: -1px; }
-  @media (prefers-reduced-motion: reduce) { .meter::after { transition: none; } }
-
   .delivery {
     display: flex;
     align-items: center;
@@ -802,7 +767,7 @@
   }
   @media (pointer: coarse) {
     textarea { font-size: max(1rem, 16px); }
-    .console-button, .model, .meter { min-block-size: 44px; }
+    .console-button, .model { min-block-size: 44px; }
     .composer-buttons button { min-inline-size: 44px; }
   }
 </style>

@@ -40,11 +40,11 @@ export function projectReasoning(
 ) {
   if (!snapshot.available) return undefined;
   const current = snapshot.error ? snapshot.effective : snapshot.requested ?? snapshot.effective;
-  const displayed = snapshot.requested ?? snapshot.configured;
-  let title = "Reasoning · " + reasoningLabel(displayed);
-  if (snapshot.effective && reasoningLabel(displayed) !== reasoningLabel(snapshot.effective))
-    title += " · effective " + reasoningLabel(snapshot.effective);
-  if (snapshot.error) title += " · " + snapshot.error;
+  const requested = snapshot.requested;
+  let label = requested ? reasoningLabel(requested) : "Default";
+  if (!requested && snapshot.effective && snapshot.effective.type !== "provider_default")
+    label += " · " + reasoningLabel(snapshot.effective);
+  if (snapshot.error) label += " · " + snapshot.error;
 
   // Older hosts only send choices. New hosts use the same ordering as the native composer.
   const ordered = snapshot.ordered_choices ?? snapshot.choices.map((choice, index) => {
@@ -57,7 +57,7 @@ export function projectReasoning(
   }).filter(row => row.value >= 0).sort((a, b) => a.value - b.value).map(row => row.index);
   const stops = ordered.flatMap(index => snapshot.choices[index] ?? []);
   const selected = stops.findIndex(stop => (stop.type === "budget_tokens" && current?.type === "budget_tokens" && stop.tokens === current.tokens) ||
-    (stop.type === "effort" && current?.type === "effort" && stop.effort === current.effort && stop.execution_mode === current.execution_mode));
+    (stop.type === "effort" && current?.type === "effort" && stop.effort === current.effort && (stop.execution_mode ?? null) === (current.execution_mode ?? null)));
   const fill = (index: number) => index < 0 ? 0 : 8 * (index + 1) / stops.length;
   const targets: { index: number; cells: number }[] = [];
   for (let cell = 0; stops.length && cell < 8; cell++) {
@@ -66,5 +66,12 @@ export function projectReasoning(
     if (previous?.index === index) previous.cells++;
     else targets.push({ index, cells: 1 });
   }
-  return { title, stops, targets, selected, filled: fill(selected), fill, error: snapshot.error };
+  let marker: string | undefined;
+  if (snapshot.error) marker = "!";
+  else if (!requested) marker = selected < 0 ? "↳" : undefined;
+  else if (requested.type === "disabled" || (requested.type === "effort" && requested.effort === "none")) marker = "⌀";
+  else if (requested.type === "auto") marker = "A";
+  else if (selected < 0) marker = "◆";
+  return { label, marker, stops, targets, selected, filled: fill(selected), fill };
+
 }
