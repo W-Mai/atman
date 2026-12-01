@@ -236,6 +236,11 @@ h2 {
 .sidebar-footer { display: flex; margin-block-start: auto; padding: .55rem .25rem 0; border-block-start: 1px solid var(--line); }
 .sidebar-footer:has(> [hidden]) { display: none; }
 .sidebar-footer button { border: 0; color: var(--muted); padding: .45rem .6rem; font-size: .85rem; }
+.directory-selection:not([hidden]) {
+  display: flex; align-items: center; justify-content: space-between; gap: 1ch;
+  margin: .35lh 1ch; color: var(--work-meta);
+}
+.directory-selection button { padding-inline: 1ch; }
 .sidebar-tools {
   display: flex;
   align-items: center;

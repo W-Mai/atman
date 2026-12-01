@@ -159,6 +159,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let revision = 0;
   let listingRead: AbortController | undefined;
   let projectRead: AbortController | undefined;
+  let choosingDeletion = false;
   let sidebarOpen = false;
   let desktopSidebarOpen = true;
   const narrowProjects = matchMedia("(width < 48rem)");
@@ -491,6 +492,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   function setSidebar(open: boolean): void {
+    if (!open && narrowProjects.matches && choosingDeletion) chooseDeletion(false);
     if (sidebarOpen !== open) panelSelection++;
     sidebarOpen = open;
     shell.classList.toggle("sidebar-open", open);
@@ -503,6 +505,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   function setDesktopSidebar(open: boolean): void {
+    if (!open && !narrowProjects.matches && choosingDeletion) chooseDeletion(false);
     if (desktopSidebarOpen !== open) panelSelection++;
     desktopSidebarOpen = open;
     shell.classList.toggle("projects-collapsed", !open);
@@ -517,6 +520,23 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   sessionSearch.dataset.command = "sessions";
   const projectSearch = button("Find Project", "Find Project", focusProjectSearch, "command-action");
   projectSearch.dataset.command = "projects";
+  const deleteSessionCommand = button("Delete a Session", "Delete a Session", () => {
+    chooseDeletion(true);
+    focusSidebarSearch();
+  }, "command-action");
+  deleteSessionCommand.dataset.command = "delete-session";
+  deleteSessionCommand.disabled = true;
+  const deleteGuide = element("div", "directory-selection");
+  deleteGuide.hidden = true;
+  deleteGuide.append(element("span", "", "Choose a closed Session to delete"),
+    button("Cancel", "Cancel Session selection", focusProjectSearch));
+  sessions.before(deleteGuide);
+  function chooseDeletion(enabled: boolean) {
+    if (choosingDeletion === enabled) return;
+    choosingDeletion = enabled;
+    deleteGuide.hidden = !enabled;
+    renderSessions();
+  }
   function editorTarget(): OpenSession | undefined {
     return openingSession ? undefined : activeWindow === undefined ? selected : panelSessions.get(activeWindow);
   }
@@ -533,8 +553,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     control.disabled = true;
     return control;
   });
-  shell.append(newSessionCommand, sessionSearch, projectSearch, ...sessionEditCommands);
+  shell.append(newSessionCommand, sessionSearch, projectSearch, deleteSessionCommand, ...sessionEditCommands);
   function focusProjectSearch(): void {
+    chooseDeletion(false);
+    focusSidebarSearch();
+  }
+  function focusSidebarSearch(): void {
     if (narrowProjects.matches) setSidebar(true);
     else setDesktopSidebar(true);
     requestAnimationFrame(() => {
@@ -555,12 +579,15 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   search.maxLength = 256;
   search.addEventListener("input", updateSearch, { signal: lifetime.signal });
   sidebar.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && choosingDeletion && !event.isComposing) {
+      event.preventDefault(); event.stopPropagation(); focusProjectSearch(); return;
+    }
     const origin = event.target;
     if (origin !== search && !(origin instanceof HTMLElement && origin.classList.contains("session-row"))) return;
     if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key) || event.isComposing) return;
     if (event.key === "Enter" && origin !== search) return;
     if (directorySupported && projectDirectory.loadingQuery) return;
-    const choices = [...sessions.querySelectorAll<HTMLButtonElement>(".session-row")]
+    const choices = [...sessions.querySelectorAll<HTMLButtonElement>(".session-row:not(:disabled)")]
       .filter((row) => row.getClientRects().length > 0);
     if (!choices.length) return;
     const index = choices.findIndex((row) => row === origin);
@@ -624,7 +651,15 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   function sessionRow(row: SessionRow, allowPanel: boolean, opened: boolean): HTMLElement {
     const label = row.title || row.id.slice(0, 8);
+    const pickForDeletion = allowPanel && choosingDeletion;
     const node = button("", label, () => {
+      if (pickForDeletion) {
+        if (!choosingDeletion || !canDeleteSession(row.id)) return;
+        chooseDeletion(false);
+        search.focus({preventScroll:true});
+        openEditor(row.id,label,"delete");
+        return;
+      }
       setSidebar(false);
       sidebarProjects.set(row.project_root ?? "", true);
       if (row.persistent == null) {
@@ -650,6 +685,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     node.append(element("span", "session-marker"), copy);
     paintProjectPreview(node, row.id);
     node.classList.toggle("session-open", opened);
+    if (pickForDeletion) {
+      node.disabled = !sessionEditSupported || !row.persistent || row.status === "unavailable" || !canDeleteSession(row.id, opened);
+      node.setAttribute("aria-haspopup","dialog");
+      return node;
+    }
     if (row.persistent == null) return node;
     const editable = sessionEditSupported && row.status !== "unavailable";
     const canOpenPanel = allowPanel && conversationSupported &&
@@ -851,7 +891,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         if (!group.open) showRows();
       });
       group.append(summary, list);
-      if (project.record && opened !== undefined) {
+      if (project.record && opened !== undefined && !choosingDeletion) {
         const record = project.record;
         const actions = element("div", "project-actions");
         const create = button("+", `New Session in ${project.label}`, () => openCreateSession(project.root));
@@ -1933,8 +1973,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   const auth = dialog("Connect to this host");
   const settings = dialog("Settings");
+  function canDeleteSession(id: string, opened = openedSessions().has(id)) {
+    return !opened && requestedSession !== id && panelRequest?.session !== id;
+  }
   const sessionEditor = mount(SessionEditor, { target: document.body, props: {
-    canDelete: (id: string) => !openedSessions().has(id) && requestedSession !== id && panelRequest?.session !== id,
+    canDelete: canDeleteSession,
     installed: (source: AtmanClient, result: Dtos["EditSessionResponse"]) => {
       if (api !== source) return;
       if (result.kind === "deleted") {
@@ -1972,6 +2015,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
   const deviceManager = mount(DeviceManager, { target: document.body });
   settings.node.setAttribute("aria-label", "Settings");
+  const coAuthorCommand = button("Commit co-author", "Commit co-author", () => openSettings(true), "command-action");
+  coAuthorCommand.dataset.command = "co-author";
+  coAuthorCommand.disabled = true;
+  shell.append(coAuthorCommand);
   const coAuthorRow = element("div", "setting-switch-row");
   const coAuthor = button("…", "Commit co-author", () => {
     if (coAuthorValue !== undefined) void loadCoAuthor(!coAuthorValue);
@@ -1987,6 +2034,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   settings.form.append(settingsLinks, coAuthorRow, coAuthorStatus, refreshSettings);
   let coAuthorValue: boolean | undefined;
   let settingsRequest: AbortController | undefined;
+  let coAuthorFocusFrom: Element | null = null;
 
   async function loadCoAuthor(next?: boolean): Promise<void> {
     const source = api;
@@ -2017,6 +2065,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         coAuthorRow.hidden = coAuthorValue === undefined;
         coAuthor.textContent = coAuthorValue ? "On" : "Off";
         coAuthor.setAttribute("aria-checked", String(coAuthorValue === true));
+        if (coAuthorFocusFrom && settings.node.open && document.activeElement === coAuthorFocusFrom)
+          (coAuthor.disabled ? refreshSettings : coAuthor).focus();
+        coAuthorFocusFrom = null;
       }
     }
   }
@@ -2102,6 +2153,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       defaultFlowSupported = available("session.select_flow");
       autoNameSupported = available("session.auto_name");
       sessionEditSupported = available("session.edit") && available("session.open");
+      deleteSessionCommand.disabled = !sessionEditSupported;
       if (conversationSupported && available("flow.interactions")) interactions.connect(draftScope, connection.signal,
         available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"), available("flow.compact_start"));
       artifactsSupported = conversationSupported && available("flow.conversation_artifact");
@@ -2140,6 +2192,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         images: questionsSupported && available(questionImageMethod) };
       newSessionCommand.disabled = !available("session.create");
       coAuthorSupported = ["settings.git_co_author", "settings.git_co_author.set"].every(available);
+      coAuthorCommand.disabled = !coAuthorSupported;
       settingsButton.hidden = !(coAuthorSupported || conversationSupported);
       preferenceScope = ["flow.composer.prepare", "flow.composer.preference.set", "flow.composer.preference.status"].every(available)
         ? draftScope : undefined;
@@ -2273,6 +2326,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     overviewSupported = false;
     overview.resourcesSupported(false);
     defaultFlowSupported = false;
+    deleteSessionCommand.disabled = coAuthorCommand.disabled = true;
+    choosingDeletion = false; deleteGuide.hidden = true;
     autoNameSupported = sessionEditSupported = false;
     sessionEditor.dismiss();
     defaultFlowRequests.clear();
@@ -2400,7 +2455,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const session = view && { id: view.session_id, label: view.title || view.session_id.slice(0, 8) };
     deviceManager.open(deviceAdmin(originalCredential), session, connectionRead.signal);
   }, listener);
-  settingsButton.addEventListener("click", () => {
+  function openSettings(focusCoAuthor: boolean) {
     if (settings.node.open) return;
     settingsLinks.replaceChildren();
     for (const command of collectCommands(shell)) {
@@ -2415,8 +2470,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     coAuthorRow.hidden = coAuthorStatus.hidden = !coAuthorSupported;
     refreshSettings.hidden = true;
     settings.node.showModal();
+    coAuthorFocusFrom = focusCoAuthor ? document.activeElement : null;
     if (coAuthorSupported) void loadCoAuthor();
-  }, listener);
+  }
+  settingsButton.addEventListener("click", () => openSettings(false), listener);
   settings.form.addEventListener("submit", (event) => event.preventDefault(), listener);
   newProjectButton.addEventListener("click", () => {
     workspacePicker.show(newProjectButton);
@@ -2462,6 +2519,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     fork.unbind(false);
     void unmount(fork);
     newSessionCommand.remove(); sessionSearch.remove(); projectSearch.remove();
+    deleteSessionCommand.remove(); deleteGuide.remove(); coAuthorCommand.remove();
     for (const control of sessionEditCommands) control.remove();
     void unmount(sessionEditor);
     void unmount(workspacePicker);

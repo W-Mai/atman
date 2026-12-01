@@ -2,10 +2,12 @@
 export const commands = {
   "new-session": ["New Session", "Session"],
   "name-session": ["Generate Session Name", "Session"],
+  "delete-session": ["Delete a Session", "Session"],
   "rename-session": ["Rename Session", "Session"],
   "move-session": ["Move Session to Project", "Session"],
   memory: ["Browse Knowledge", "Session"],
   mcp: ["MCP Servers", "Session"],
+  "co-author": ["Commit Co-author", "Settings"],
   formula: ["Formula Rendering", "Settings"],
   storage: ["Project Storage", "Settings"],
   models: ["Manage Models", "Settings"],
