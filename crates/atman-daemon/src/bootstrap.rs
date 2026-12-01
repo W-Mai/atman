@@ -16,6 +16,22 @@ pub(crate) fn resolve_config_hub(
     }
 }
 
+pub fn project_confessions(
+    project: &atman_runtime::storage::ProjectContext,
+    executor: &Executor,
+    config: &atman_runtime::config_hub::ConfigHub,
+) -> atman_runtime::memory::ConfessionStore {
+    let mut store =
+        atman_runtime::memory::ConfessionStore::at(project.storage_root().join("confessions"));
+    if let Some(index) = &executor.tool_ctx.project_index {
+        store = store.with_index(index.clone());
+    }
+    if let Some(redactor) = build_redactor(Some(config.config_dir())) {
+        store = store.with_redactor(redactor);
+    }
+    store
+}
+
 pub fn attach_memory_stores(
     executor: &mut Executor,
     session: &atman_runtime::Session,

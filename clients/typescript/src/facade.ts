@@ -2162,11 +2162,21 @@ export class FlowClient {
     return result;
   }
 
-  async knowledge(request: Pick<Dtos["FlowKnowledgeRequest"], "query" | "offset" | "section" | "selected">, options: RequestOptions = {}) {
+  async knowledge(request: Pick<Dtos["FlowKnowledgeRequest"], "query" | "offset" | "section" | "selected" | "history_offset">, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.knowledge"], { ...request, flow: this.#address }, options);
     sameFlow(this.#address, result.flow);
     source(result.section === request.section && result.query === request.query && result.offset === request.offset &&
       (result.selected ?? null) === (request.selected ?? null), "Knowledge page belongs to another selection");
+    if (result.confession) source(result.section === "confessions" && result.selected === result.confession.id, "Unexpected confession record");
+    if (result.history) source(result.confession != null && request.history_offset === result.history.offset, "Unexpected confession history");
+    return result;
+  }
+
+  async editKnowledge(store: string, change: Dtos["KnowledgeChange"], options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.knowledge_edit"], { flow: this.#address, store, change }, options);
+    sameFlow(this.#address, result.flow);
+    source(result.store === store && (change.kind === "reload_rules" ? result.id == null && result.revision == null
+      : result.id === change.id && result.revision === change.revision + 1), "Knowledge receipt belongs to another change");
     return result;
   }
 

@@ -97,6 +97,7 @@ methods! {
     FlowGoalEdit, FLOW_GOAL_EDIT, "flow.goal_edit", Command, Some("FlowGoalEdit"), Some("FlowGoalPanel");
     FlowMcpBrowse, FLOW_MCP_BROWSE, "flow.mcp_browse", Command, Some("BrowseMcpRequest"), Some("McpBrowsePage");
     FlowMcpReload, FLOW_MCP_RELOAD, "flow.mcp_reload", Command, Some("FlowRequest"), Some("McpReloadReceipt");
+    FlowKnowledgeEdit, FLOW_KNOWLEDGE_EDIT, "flow.knowledge_edit", Command, Some("EditKnowledgeRequest"), Some("KnowledgeReceipt");
     FlowKnowledge, FLOW_KNOWLEDGE, "flow.knowledge", Query, Some("FlowKnowledgeRequest"), Some("FlowKnowledgePage");
     FlowHistorySearch, FLOW_HISTORY_SEARCH, "flow.history_search", Query, Some("SearchHistoryRequest"), Some("SearchHistoryResponse");
     FlowOverview, FLOW_OVERVIEW, "flow.overview", Query, Some("FlowRequest"), Some("FlowOverviewResponse");

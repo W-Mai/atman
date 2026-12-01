@@ -16,6 +16,7 @@ pub struct FlowKnowledgeRequest {
     pub section: KnowledgeSection,
     pub query: String,
     pub offset: usize,
+    pub history_offset: Option<usize>,
     /// A returned catalog identity. Never interpreted as a path.
     pub selected: Option<String>,
 }
@@ -35,7 +36,68 @@ pub struct FlowKnowledgePage {
     pub offset: usize,
     pub selected: Option<String>,
     pub content: Option<String>,
+    pub store: Option<String>,
+    pub confession: Option<KnowledgeConfession>,
+    pub history: Option<KnowledgeHistory>,
     pub total: usize,
     #[schema(max_items = 48)]
     pub rows: Vec<KnowledgeEntry>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct KnowledgeFields {
+    pub trigger: String,
+    pub rule_violated: String,
+    pub what_i_did: String,
+    pub why: String,
+    pub mitigation: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct KnowledgeConfession {
+    pub id: uuid::Uuid,
+    pub revision: u64,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    /// Oversized records can be read and archived but never edited from a truncated preview.
+    pub fields: Option<KnowledgeFields>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct KnowledgeHistory {
+    pub offset: usize,
+    pub total: usize,
+    #[schema(max_items = 8)]
+    pub entries: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeChange {
+    ReloadRules,
+    Revise {
+        id: uuid::Uuid,
+        revision: u64,
+        fields: KnowledgeFields,
+    },
+    Archive {
+        id: uuid::Uuid,
+        revision: u64,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditKnowledgeRequest {
+    pub flow: FlowAddress,
+    /// Identity from the displayed catalog. Never used to construct a path.
+    pub store: String,
+    pub change: KnowledgeChange,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct KnowledgeReceipt {
+    pub flow: FlowAddress,
+    pub store: String,
+    pub id: Option<uuid::Uuid>,
+    pub revision: Option<u64>,
 }

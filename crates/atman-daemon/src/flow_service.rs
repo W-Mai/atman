@@ -437,6 +437,7 @@ enum Request {
     GoalEdit(atman_proto::overview::FlowGoalEdit),
     McpReload(FlowRequest),
     McpBrowse(atman_proto::mcp_browser::BrowseMcpRequest),
+    KnowledgeEdit(atman_proto::knowledge::EditKnowledgeRequest),
     Knowledge(atman_proto::knowledge::FlowKnowledgeRequest),
     HistorySearch(atman_proto::history::SearchHistoryRequest),
     Control(ControlFlowRequest),
@@ -572,6 +573,7 @@ impl Request {
             Method::FlowGoalEdit => Self::GoalEdit(decode(params)?),
             Method::FlowMcpBrowse => Self::McpBrowse(decode(params)?),
             Method::FlowMcpReload => Self::McpReload(decode(params)?),
+            Method::FlowKnowledgeEdit => Self::KnowledgeEdit(decode(params)?),
             Method::FlowKnowledge => Self::Knowledge(decode(params)?),
             Method::FlowHistorySearch => Self::HistorySearch(decode(params)?),
             Method::FlowOverview => Self::Overview(decode(params)?),
@@ -743,9 +745,23 @@ impl Request {
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
+            Self::KnowledgeEdit(request) => {
+                if request.store.is_empty()
+                    || request.store.len() > 8192
+                    || !knowledge::valid_change(&request.change)
+                {
+                    return Err(JsonRpcError::invalid_params("Invalid knowledge change"));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::Knowledge(request) => {
                 if request.query.len() > 1024
                     || request.selected.as_ref().is_some_and(|id| id.len() > 4096)
+                    || (request.history_offset.is_some()
+                        && (!matches!(
+                            request.section,
+                            atman_proto::knowledge::KnowledgeSection::Confessions
+                        ) || request.selected.is_none()))
                 {
                     return Err(JsonRpcError::invalid_params("Invalid knowledge selection"));
                 }
@@ -1304,6 +1320,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             };
             describe_session(&service.attach(descriptor.id, Some(descriptor)).await?).await
         }
+        Request::KnowledgeEdit(request) => knowledge::edit(state, service, request).await,
         Request::McpBrowse(request) => mcp_browser::browse(state, service, request).await,
         Request::McpReload(request) => mcp_browser::reload(state, service, request.flow).await,
         Request::Edit(request) => catalog::edit(service, request).await,

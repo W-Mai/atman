@@ -216,6 +216,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
                 Some(v.flow.session_id.0)
             })
         }
+        Method::FlowKnowledgeEdit => {
+            parsed::<atman_proto::knowledge::EditKnowledgeRequest>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
+        }
         Method::FlowKnowledge => {
             parsed::<atman_proto::knowledge::FlowKnowledgeRequest>(params, |value| {
                 Some(value.flow.session_id.0)

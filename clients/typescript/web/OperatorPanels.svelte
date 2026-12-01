@@ -5,6 +5,7 @@
     history: boolean;
     goals: boolean;
     memory: boolean;
+    knowledgeEdit: boolean;
     mcp: boolean;
     mcpBrowser: boolean;
     goalReceipts: {
@@ -20,6 +21,7 @@
 <script lang="ts">
   import { ClientError } from "../src/index.ts";
   import { onDestroy, tick } from "svelte";
+  import KnowledgeBrowser from "./KnowledgeBrowser.svelte";
   import McpBrowser from "./McpBrowser.svelte";
   import AnswerText from "./AnswerText.svelte";
   import WorkMark from "./WorkMark.svelte";
@@ -28,10 +30,6 @@
   let field = $state<HTMLInputElement>();
   const titles = {history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers"} as const;
   let mode = $state<keyof typeof titles>("history");
-  let section = $state<Dtos["KnowledgeSection"]>("rules");
-  let catalog = $state.raw<Dtos["FlowKnowledgePage"]>();
-  let offset = $state(0);
-  let selected = $state<string>();
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let servers = $derived(mcp?.servers.filter(row => (row.name.text + " " + row.state + " " + row.transport).toLowerCase().includes(query.trim().toLowerCase())) ?? []);
   let query = $state("");
@@ -59,12 +57,12 @@
     origin = document.activeElement instanceof HTMLElement && !button.getClientRects().length ? document.activeElement : button;
     mode = next;
     problem = ""; result = undefined; index = 0; query = ""; edit = false;
-    catalog = undefined; selected = undefined; offset = 0; mcp = undefined;
+    mcp = undefined;
     if (next === "goal") { panel = undefined; pending = target.goalReceipts.get(receiptKey); }
     visible = true;
     dialog.showModal();
     await tick();
-    if (next === "history") field?.focus(); else if (next !== "mcp" || !target.mcpBrowser) await load();
+    if (next === "history") field?.focus(); else if (next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
   }
   async function load(command?: Dtos["FlowGoalEdit"]) {
     if (!target.current() || !dialog.open) return;
@@ -77,9 +75,6 @@
       if (mode === "history") {
         const reply = await target.flow.searchHistory(query.trim(), scope, { signal: controller.signal });
         if (read === controller && target.current()) { result = reply; index = 0; }
-      } else if (mode === "memory") {
-        const reply = await target.flow.knowledge({ section, query: query.trim(), offset, selected: selected ?? null }, {signal:controller.signal});
-        if (read === controller && target.current()) catalog = reply;
       } else if (mode === "mcp") {
         const reply = await target.flow.overviewResources({signal:controller.signal});
         if (read === controller && target.current()) mcp = reply.result.mcp ?? null;
@@ -127,9 +122,6 @@
       void tick().then(() => dialog.querySelector(".hits [aria-current=true]")?.scrollIntoView({block:"nearest"}));
     }
   }
-  function listKnowledge(next = 0, id?: string) {
-    offset = next; selected = id; void load();
-  }
   function splitSnippet(snippet: string, value: string): [string, string, string] {
     if (!value || (value.startsWith("/") && value.endsWith("/"))) return [snippet, "", ""];
     const at = snippet.toLowerCase().indexOf(value.toLowerCase());
@@ -166,30 +158,7 @@
       {#each result.warnings as warning}<p>{warning}</p>{/each}
     {/if}
   {:else if mode === "memory"}
-    <form onsubmit={e => { e.preventDefault(); listKnowledge(); }}>
-      <select aria-label="Knowledge section" bind:value={section} onchange={() => {catalog = undefined; listKnowledge();}}>
-        <option value="rules">Loaded rules</option><option value="confessions">Project confessions</option>
-      </select>
-      <input aria-label="Filter knowledge" placeholder="Find by name or description…" maxlength="256" bind:value={query}
-        oninput={() => { cancel(); catalog = undefined; selected = undefined; }}/>
-      <button>Find</button>
-    </form>
-    {#if catalog}
-      <div class="hits" aria-label="Knowledge entries">
-        {#each catalog.rows as row}
-          <button aria-current={row.id === catalog.selected} onclick={() => listKnowledge(catalog!.offset, row.id)}>
-            <small>{row.scope}</small><span>{row.id === row.title || section === "confessions" ? row.title : row.id + " · " + row.title}</span>
-          </button>
-        {:else}<p>No matching {section}.</p>{/each}
-      </div>
-      {#if catalog.total > 48}<nav aria-label="Knowledge pages">
-        <button disabled={busy || catalog.offset === 0} onclick={() => listKnowledge(Math.max(0, offset - 48))}>Previous</button>
-        <span>{catalog.offset + 1}–{catalog.offset + catalog.rows.length} / {catalog.total}</span>
-        <button disabled={busy || catalog.offset + catalog.rows.length >= catalog.total} onclick={() => listKnowledge(offset + 48)}>Next</button>
-      </nav>{/if}
-      {#if catalog.selected}<pre class="preview" aria-label="Knowledge detail">{catalog.content ?? "Entry unavailable."}</pre>{/if}
-    {/if}
-    {#if problem}<button onclick={() => load()}>Retry</button>{/if}
+    {#if visible}<KnowledgeBrowser flow={target.flow} current={target.current} management={target.knowledgeEdit}/>{/if}
   {:else if mode === "mcp" && target.mcpBrowser}
     {#if visible}<McpBrowser flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "mcp"}

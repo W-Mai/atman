@@ -178,12 +178,12 @@ fn build_sandbox(
     Ok(Some(Arc::new(sandbox)))
 }
 
-async fn build_rule_fetch(
+pub async fn build_rule_fetch(
     project_root: Option<&Path>,
     home: Option<&Path>,
 ) -> tools::memory_stubs::RuleFetch {
     let rule_fetch = tools::memory_stubs::RuleFetch::new();
-    if std::env::var("ATMAN_DISABLE_MIGRATION").is_ok() {
+    if std::env::var_os("ATMAN_DISABLE_MIGRATION").is_some() {
         return rule_fetch;
     }
     let rules = crate::migration::scan_rule_sources(project_root, home);

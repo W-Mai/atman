@@ -191,6 +191,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let workLogsSupported = false;
   let workUsageSupported = false;
   let knowledgeSupported = false;
+  let knowledgeEdit = false;
   let mcpSupported = false;
   let mcpBrowser = false;
   let searchHistorySupported = false;
@@ -1816,7 +1817,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, mcp: mcpSupported, mcpBrowser, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
+      operator: { memory: knowledgeSupported, knowledgeEdit, mcp: mcpSupported, mcpBrowser, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -2085,6 +2086,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogsSupported = conversationSupported && available("flow.conversation_log");
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
       knowledgeSupported = available("flow.knowledge");
+      knowledgeEdit = available("flow.knowledge_edit");
       mcpBrowser = available("flow.mcp_browse") && available("flow.mcp_reload");
       mcpSupported = available("flow.overview_resources");
       searchHistorySupported = available("flow.history_search");
@@ -2248,7 +2250,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
-    mcpBrowser = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;

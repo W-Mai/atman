@@ -177,18 +177,9 @@ impl PanelServices {
         );
         let project_root = project.as_ref().map(|project| project.root().to_path_buf());
         let knowledge = project.as_ref().map(|project| {
-            let mut store = atman_runtime::memory::ConfessionStore::at(
-                project.storage_root().join("confessions"),
-            );
-            if let Some(index) = &executor.tool_ctx.project_index {
-                store = store.with_index(index.clone());
-            }
-            if let Some(redactor) =
-                atman_daemon::bootstrap::build_redactor(Some(config.config_dir()))
-            {
-                store = store.with_redactor(redactor);
-            }
-            std::sync::Arc::new(store)
+            Arc::new(atman_daemon::bootstrap::project_confessions(
+                project, &executor, &config,
+            ))
         });
         let mut services = Self {
             session,
@@ -442,13 +433,11 @@ impl PanelServices {
                     atman_runtime::platform::user_home_dir(),
                 ) {
                     (Some(project_root), Some(home)) => {
-                        let rules = if std::env::var_os("ATMAN_DISABLE_MIGRATION").is_some() {
-                            Vec::new()
-                        } else {
-                            atman_runtime::migration::scan_migrated_rules(&project_root, &home)
-                        };
-                        let fetch = atman_runtime::tools::memory_stubs::RuleFetch::new();
-                        fetch.set_migrated(rules).await;
+                        let fetch = atman_runtime::atman_runtime::build_rule_fetch(
+                            Some(&project_root),
+                            Some(&home),
+                        )
+                        .await;
                         self.executor.tools.register(Arc::new(fetch));
                         let confessions = match &self.knowledge {
                             Some(store) => {

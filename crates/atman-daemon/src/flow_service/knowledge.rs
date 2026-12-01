@@ -1,10 +1,11 @@
 use super::*;
-use atman_proto::knowledge::{
-    FlowKnowledgePage, FlowKnowledgeRequest, KnowledgeEntry, KnowledgeSection,
-};
+use atman_proto::knowledge::*;
 use atman_runtime::{
     Value as AtValue, ValueJson,
-    memory::ConfessionStore,
+    memory::{
+        ConfessionStore, MemoryId,
+        confession::{ConfessionChange, ConfessionFields},
+    },
     tool::{ToolArgs, ToolCtx},
 };
 
@@ -26,6 +27,8 @@ pub(super) async fn read(
     let project = worker.project().await?;
     let query = request.query.trim().to_lowercase();
     let mut content = None;
+    let mut confession = None;
+    let mut history = None;
     let mut rows = Vec::new();
     let mut total = 0;
     let mut visit = |id: &str, title: &str, scope: &str| {
@@ -56,10 +59,39 @@ pub(super) async fn read(
                         &c.trigger,
                         view.category.as_deref().unwrap_or("Project"),
                     ) {
+                        if let Some(offset) = request.history_offset {
+                            // A later revision can arrive between the two reads. Only show the observed revision's prefix.
+                            let changes = store.history(&c.id).await?;
+                            let total = changes.len().min(view.revision as usize);
+                            history = Some(KnowledgeHistory {
+                                offset,
+                                total,
+                                entries: changes
+                                    .into_iter()
+                                    .take(total)
+                                    .skip(offset)
+                                    .take(8)
+                                    .map(history_entry)
+                                    .collect(),
+                            });
+                        }
                         content = Some(format!(
                             "{}\n\nRule\n{}\n\nAction\n{}\n\nReason\n{}\n\nMitigation\n{}",
                             c.trigger, c.rule_violated, c.what_i_did, c.why, c.mitigation
                         ));
+                        let fields = KnowledgeFields {
+                            trigger: c.trigger,
+                            rule_violated: c.rule_violated,
+                            what_i_did: c.what_i_did,
+                            why: c.why,
+                            mitigation: c.mitigation,
+                        };
+                        confession = Some(KnowledgeConfession {
+                            id: c.id.0,
+                            revision: view.revision,
+                            created_at: c.created_at,
+                            fields: fields_fit(&fields).then_some(fields),
+                        });
                     }
                 }
             }
@@ -123,11 +155,143 @@ pub(super) async fn read(
     Ok(serde_json::to_value(FlowKnowledgePage {
         flow: request.flow,
         section: request.section,
+        store: project
+            .as_ref()
+            .and_then(|p| p.storage_root().to_str())
+            .map(str::to_owned),
+        confession,
+        history,
         query: request.query,
         offset: request.offset,
         selected: request.selected,
         content: content.map(|text| super::history_search::bounded(text, 128 * 1024)),
         total,
         rows,
+    })?)
+}
+
+fn history_entry(change: ConfessionChange) -> String {
+    let text = match change {
+        ConfessionChange::Revised {
+            changed_at,
+            fields: f,
+            ..
+        } => format!(
+            "{changed_at} · Revised\nTrigger: {}\nRule: {}\nAction: {}\nReason: {}\nMitigation: {}",
+            f.trigger, f.rule_violated, f.what_i_did, f.why, f.mitigation
+        ),
+        ConfessionChange::Archived {
+            changed_at, reason, ..
+        } => format!("{changed_at} · Archived\n{reason}"),
+        ConfessionChange::Organized {
+            changed_at,
+            category,
+            related_ids,
+            ..
+        } => format!(
+            "{changed_at} · Organized as {category} · {} related",
+            related_ids.len()
+        ),
+    };
+    super::history_search::bounded(text, 8192)
+}
+
+fn fields_fit(f: &KnowledgeFields) -> bool {
+    [
+        &f.trigger,
+        &f.rule_violated,
+        &f.what_i_did,
+        &f.why,
+        &f.mitigation,
+    ]
+    .iter()
+    .map(|value| value.len())
+    .sum::<usize>()
+        <= 64 * 1024
+}
+
+pub(super) fn valid_change(change: &KnowledgeChange) -> bool {
+    match change {
+        KnowledgeChange::Revise { id, fields, .. } => !id.is_nil() && fields_fit(fields),
+        KnowledgeChange::Archive { id, .. } => !id.is_nil(),
+        KnowledgeChange::ReloadRules => true,
+    }
+}
+
+pub(super) async fn edit(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: EditKnowledgeRequest,
+) -> Result<Value> {
+    let worker = service
+        .host
+        .flow(&core_address(request.flow.clone()))
+        .await?;
+    anyhow::ensure!(
+        !worker.is_transient() && !worker.is_stopped(),
+        "Knowledge source is unavailable"
+    );
+    let project = worker.project().await?.context("Project is unavailable")?;
+    anyhow::ensure!(
+        project.storage_root().to_str() == Some(request.store.as_str()),
+        "Project changed. Reopen Knowledge."
+    );
+    let session = service
+        .session(request.flow.session_id.0)?
+        .snapshot()
+        .await?;
+    let descriptor = &session.catalog.descriptor;
+    let home = execution::launcher_home(state);
+    let executor = service
+        .executor(state, descriptor, Some(&project), home.clone())
+        .await?;
+    let store = || -> Result<ConfessionStore> {
+        Ok(crate::bootstrap::project_confessions(
+            &project,
+            &executor,
+            &execution::config(descriptor)?,
+        ))
+    };
+    let changed = match request.change {
+        KnowledgeChange::ReloadRules => {
+            let rules = atman_runtime::atman_runtime::build_rule_fetch(
+                Some(project.root()),
+                home.as_deref(),
+            )
+            .await;
+            executor.tools.register(Arc::new(rules));
+            None
+        }
+        KnowledgeChange::Revise {
+            id,
+            revision,
+            fields: f,
+        } => Some(
+            store()?
+                .revise(
+                    MemoryId(id),
+                    revision,
+                    ConfessionFields {
+                        trigger: f.trigger,
+                        rule_violated: f.rule_violated,
+                        what_i_did: f.what_i_did,
+                        why: f.why,
+                        mitigation: f.mitigation,
+                    },
+                )
+                .await?,
+        ),
+        KnowledgeChange::Archive { id, revision } => Some(
+            store()?
+                .archive(MemoryId(id), revision, "Archived by user".into())
+                .await?,
+        ),
+    };
+    let (id, revision) = changed.map(|v| (v.confession.id.0, v.revision)).unzip();
+    Ok(serde_json::to_value(KnowledgeReceipt {
+        flow: request.flow,
+        store: request.store,
+        id,
+        revision,
     })?)
 }
