@@ -69,7 +69,7 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
       bindingIdentity++;
     }
     current = publication;
-    const update = () => node.update(publication?.snapshot ?? idle, bindingIdentity);
+    const update = () => node.update(publication?.snapshot ?? idle, bindingIdentity, publication?.actions.draftIdentity);
     if (rebound) {
       flushSync(update);
       const field = editor();

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PastedDraft } from "./pasted-draft.ts";
   import { nativeCommands } from "./command-menu.ts";
   import { flushSync } from "svelte";
   import type { ApprovalView } from "./approval-activity.ts";
@@ -54,7 +55,13 @@
   const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
   let composing = false;
-  let recalled: { entries: string[]; index: number; draft: string } | undefined;
+  let recalled: { entries: string[]; index: number; original: PastedDraft } | undefined;
+  const pastes = new WeakMap<object, PastedDraft>();
+  let draft = new PastedDraft();
+  let displayed = $state("");
+  let lastFold = $state<number>();
+  let identityKey: object | undefined;
+  let beforeEdit: readonly [number, number] | undefined;
   let quoteExpanded = $state(false);
   let previewLevel = $state<number>();
   let directEdit = $state<string | null>();
@@ -87,8 +94,12 @@
     returnToEditor = false;
   }
 
-  export function update(next: ConsoleSnapshot, identity: number): void {
+  export function update(next: ConsoleSnapshot, identity: number, owner?: object): void {
     if (binding !== identity) {
+      beforeEdit = undefined;
+      identityKey = owner;
+      draft = (owner && pastes.get(owner)) ?? new PastedDraft();
+      if (owner) pastes.set(owner, draft);
       composing = false;
       recalled = undefined;
       quoteExpanded = false;
@@ -103,6 +114,9 @@
       quoteEdit = undefined;
     }
     binding = identity;
+    draft.sync(next.text);
+    displayed = draft.shown;
+    lastFold = draft.lastFold;
     view = next;
   }
 
@@ -128,7 +142,7 @@
           const suffix = key === "h" ? /[\s\S]$/u : /[^ \t\n\r\f\v]*[ \t\n\r\f\v]*$/;
           start -= prefix.match(suffix)?.[0].length ?? 0;
         }
-        editor.setRangeText("", start, end, "start"); recalled = undefined; edit(editor.value);
+        replaceText("", start, end);
       }
       return;
     }
@@ -158,15 +172,19 @@
     }
     if (!event.ctrlKey && !event.shiftKey && (key === "arrowup" || key === "arrowdown") &&
         editor.selectionStart === editor.selectionEnd && (recalled || (key === "arrowup" && editor.selectionStart === 0))) {
-      if (!recalled) { const entries = history(); if (!entries.length) return; recalled = {entries, index: entries.length, draft: editor.value}; }
+      if (!recalled) { const entries = history(); if (!entries.length) return; recalled = {entries, index: entries.length, original: draft}; }
       event.preventDefault();
       const next = Math.max(0, Math.min(recalled.entries.length, recalled.index + (key === "arrowup" ? -1 : 1)));
       recalled.index = next;
-      const value = recalled.entries[next] ?? recalled.draft;
+      draft = next === recalled.entries.length ? recalled.original : new PastedDraft();
       if (next === recalled.entries.length) recalled = undefined;
-      edit(value);
-      editor.value = value;
-      editor.setSelectionRange(value.length, value.length);
+      else draft.sync(recalled.entries[next]!);
+      if (identityKey) pastes.set(identityKey, draft);
+      publishDraft(draft.shown.length);
+      return;
+    }
+    if (key === "tab" && !event.ctrlKey && !event.shiftKey && expandPaste()) {
+      event.preventDefault();
       return;
     }
     if (key === "tab" && !event.ctrlKey && !event.shiftKey && /^:[^\n]*$/.test(editor.value)) {
@@ -185,7 +203,7 @@
 
   function submitDraft(): void {
     if (!editor || readingImages) return;
-    const text = editor.value;
+    const text = draft.text;
     const id = text.trim().slice(1);
     if (text.startsWith(":") && nativeCommands.has(id)) {
       const identity = binding;
@@ -199,10 +217,45 @@
 
   function insertText(text: string): void {
     if (!editor || !view.editable) return;
-    editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
-    recalled = undefined;
-    edit(editor.value);
+    replaceText(text, editor.selectionStart, editor.selectionEnd);
     editor.focus();
+  }
+
+  function publishDraft(caret?: number): void {
+    displayed = draft.shown;
+    lastFold = draft.lastFold;
+    if (editor && caret !== undefined) {
+      editor.value = displayed;
+      editor.setSelectionRange(caret, caret);
+    }
+    edit(draft.text);
+  }
+
+  function replaceText(value: string, start: number, end: number, paste = false): void {
+    recalled = undefined;
+    beforeEdit = undefined;
+    publishDraft(draft.replace(start, end, value, paste));
+  }
+
+  function expandPaste(at = editor?.selectionStart): boolean {
+    if (!editor || at === undefined) return false;
+    const caret = draft.expand(at);
+    if (caret === undefined) return false;
+    // Disclosure alone must not advance the durable draft's revision.
+    displayed = editor.value = draft.shown;
+    lastFold = draft.lastFold;
+    editor.setSelectionRange(caret, caret);
+    return true;
+  }
+
+  function copySelection(event: ClipboardEvent, cut: boolean): void {
+    if (!current(event) || !editor || !event.clipboardData) return;
+    const {selectionStart: start, selectionEnd: end} = editor;
+    const text = draft.copy(start, end);
+    if (text === undefined) return;
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", text);
+    if (cut && view.editable) replaceText("", start, end);
   }
 
   function insertNewline(event: Event): void {
@@ -236,12 +289,12 @@
   }
 
   function paste(event: ClipboardEvent): void {
-    if (!canAttachImages || !current(event) || !view.editable || !event.clipboardData) return;
-    const files = clipboardImages(event.clipboardData);
-    if (!files.length) return;
+    if (!current(event) || !view.editable || !editor || !event.clipboardData) return;
+    const files = canAttachImages ? clipboardImages(event.clipboardData) : [];
+    const raw = event.clipboardData.getData("text/plain");
+    if (!raw && !files.length) return;
     event.preventDefault();
-    const text = event.clipboardData.getData("text/plain");
-    if (text) insertText(text.replace(/\r\n?/g, "\n"));
+    if (raw) replaceText(raw.replace(/\r\n?/g, "\n"), editor.selectionStart, editor.selectionEnd, true);
     void attach(files);
   }
 
@@ -330,6 +383,10 @@
     <div class="input-heading">
       <span class="prompt" aria-hidden="true">&gt;</span>
       {#if view.targetLabel}<span class="console-target" title={view.targetLabel}>{view.targetLabel}</span>{/if}
+      {#if lastFold !== undefined}
+        <button type="button" class="console-button" title="Expand pasted text (Tab at marker)" aria-label="Expand pasted text"
+          onclick={() => { if (!expandPaste()) expandPaste(lastFold); editor?.focus(); }}>↔</button>
+      {/if}
       {#if view.hasEarlierView}
         <button type="button" class="console-button latest" aria-label="Scroll to latest" aria-keyshortcuts="Control+End"
           title="Scroll to latest · Ctrl+End" data-binding={binding}
@@ -383,9 +440,13 @@
       <input type="file" hidden multiple accept={imageMimeTypes} bind:this={filePicker} data-binding={binding} onchange={chooseFiles} />
     {/key}
   {/if}
-  <textarea bind:this={editor} data-binding={binding} rows="3" aria-label="Message" placeholder="Message…" value={view.text}
+  <textarea bind:this={editor} data-binding={binding} rows="3" aria-label="Message" placeholder="Message…" value={displayed}
     readonly={!view.editable} enterkeyhint={view.deviceInput ? "send" : undefined}
-    oninput={(event) => { if (current(event)) { recalled = undefined; edit(event.currentTarget.value); } }}
+    onbeforeinput={(event) => { if (current(event)) beforeEdit = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }}
+    oninput={(event) => {
+      if (current(event)) { recalled = undefined; publishDraft(draft.input(event.currentTarget.value, beforeEdit)); beforeEdit = undefined; }
+    }}
+    oncopy={(event) => copySelection(event, false)} oncut={(event) => copySelection(event, true)}
     oncompositionstart={(event) => { if (current(event)) composing = true; }}
     oncompositionend={(event) => { if (current(event)) composing = false; }}
     onkeydown={onKeydown} onpaste={paste}></textarea>
