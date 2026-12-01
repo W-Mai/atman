@@ -181,6 +181,12 @@
 </script>
 
 {#key binding}
+{#if view.hasEarlierView}
+  <div class="jump-row">
+    <button type="button" class="console-button latest" data-binding={binding} onclick={(event) => { if (current(event)) jumpLatest(); }}
+      title="Scroll to latest">↓ Latest</button>
+  </div>
+{/if}
 {#if view.inbox}
   {@const identity = binding}
   <InboxQueue view={view.inbox} dispatch={(action) => inbox(identity, action)} />
@@ -214,14 +220,17 @@
     {#if view.attachmentsMemoryOnly}<span class="attachment-state" role="status">Draft with attachments is only available in this tab</span>{/if}
   </div>
 {/if}
-<form class="input-console" data-binding={binding} onsubmit={(event) => { event.preventDefault(); if (current(event) && view.canSend && !readingImages) send(); }}>
+<form class="input-console" data-binding={binding} onsubmit={(event) => {
+  event.preventDefault();
+  if (current(event) && view.canSend && !readingImages) {
+    editor?.focus({ preventScroll: true });
+    send();
+  }
+}}>
   <div class="console-top">
     <div class="input-heading">
       <span class="prompt" aria-hidden="true">&gt;</span>
-      {#if view.hasEarlierView}
-        <button type="button" class="console-button latest" data-binding={binding} onclick={(event) => { if (current(event)) jumpLatest(); }}
-          title="Scroll to latest">↓ Latest</button>
-      {/if}
+      {#if view.targetLabel}<span class="console-target" title={view.targetLabel}>{view.targetLabel}</span>{/if}
     </div>
     <div class="top-controls">
       {#if trust}
@@ -272,7 +281,7 @@
       <input type="file" hidden multiple accept={imageMimeTypes} bind:this={filePicker} data-binding={binding} onchange={chooseFiles} />
     {/key}
   {/if}
-  <textarea bind:this={editor} data-binding={binding} rows="4" aria-label="Message" placeholder="Message" value={view.text}
+  <textarea bind:this={editor} data-binding={binding} rows="3" aria-label="Message" placeholder="Message…" value={view.text}
     readonly={!view.editable} enterkeyhint={view.deviceInput ? "send" : undefined}
     oninput={(event) => { if (current(event)) edit(event.currentTarget.value); }}
     oncompositionstart={(event) => { if (current(event)) composing = true; }}
@@ -284,7 +293,7 @@
       {#if meter}
         {#snippet reasoningMeter()}
           <span class="sr-only">{meter.title}</span>
-          <span class="meter" aria-hidden="true">
+          <span class="meter-menu" aria-hidden="true">⋯</span><span class="meter" aria-hidden="true">
             {#each cells as cell (cell)}
               <i class:filled={cell < meter.filled}></i>
             {/each}
@@ -395,15 +404,25 @@
 
   .input-console {
     position: relative;
-    border: 1px solid var(--line);
+    anchor-name: --active-console;
+    border: 1px solid var(--console-border);
     background: var(--bg);
-    padding: 0.55rem 0.75rem 0.65rem;
+    padding: .85rem 2ch .95rem;
   }
 
   .input-console:focus-within {
     border-color: var(--accent);
   }
 
+  .console-target {
+    color: var(--fg);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: .88rem;
+  }
+  .jump-row { position: relative; max-inline-size: 80ch; margin-inline: auto; z-index: 1; }
+  .jump-row .latest { position: absolute; inset: auto 0 calc(var(--console-control-overhang) + .25rem) auto; border: 1px solid var(--line); }
   .console-top,
   .console-bottom {
     position: absolute;
@@ -465,15 +484,17 @@
     display: block;
     inline-size: 100%;
     field-sizing: content;
-    min-block-size: min(36dvh, calc(4lh + 2 * var(--editor-padding)));
+    min-block-size: min(32dvh, calc(3lh + 2 * var(--editor-padding)));
     max-block-size: min(36dvh, calc(12lh + 2 * var(--editor-padding)));
     padding: var(--editor-padding) 0.15rem;
     border: 0;
     resize: none;
     color: var(--fg);
     background: transparent;
-    font: 0.92rem/1.55 var(--atman-mono);
+    font: 1rem/1.5 var(--atman-mono);
+    caret-color: var(--accent);
   }
+  textarea::placeholder { color: var(--faint); }
 
   textarea:focus-visible {
     outline: 0;
@@ -552,18 +573,20 @@
   .reasoning {
     display: inline-flex;
     align-items: center;
-    padding: 0.28rem 0.1rem;
+    padding: .28rem .5ch;
+    gap: .6ch;
   }
+  .meter-menu { color: var(--muted); }
 
   .meter {
     flex: none;
     display: grid;
-    grid-template-columns: repeat(8, 0.45ch);
+    grid-template-columns: repeat(8, 0.7ch);
     gap: 0.1ch;
   }
 
   .meter i {
-    height: 2px;
+    height: 3px;
     background: var(--faint);
   }
 
@@ -603,9 +626,16 @@
   }
 
   @media (max-width: 430px) {
-    .console-button:not(.latest) {
-      min-inline-size: 2rem;
-      min-block-size: 2rem;
-    }
+    .console-top, .console-bottom { inset-inline: .45rem; }
+    .console-button { min-block-size: 2.6rem; padding-inline: .4rem; }
+    .console-top, .trust, .top-controls, .model-settings, .composer-buttons { gap: .12rem; }
+    .console-target { max-inline-size: 14ch; }
+    .top-controls > button, .composer-buttons button { min-inline-size: 2rem; }
+    .input-console { padding-inline: 1.2ch; }
+  }
+  @media (pointer: coarse) {
+    textarea { font-size: max(1rem, 16px); }
+    .console-button, .model { min-block-size: 44px; }
+    .composer-buttons button { min-inline-size: 44px; }
   }
 </style>

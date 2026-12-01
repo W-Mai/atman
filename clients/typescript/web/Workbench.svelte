@@ -20,13 +20,16 @@
   import type { WorkbenchElements } from "./shell-elements.ts";
 
   let { onReady }: { onReady: (elements: WorkbenchElements) => void | (() => void) } = $props();
+  const searchShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
   let shell!: HTMLElement;
   let sidebarToggle!: HTMLButtonElement;
   let connectionState!: HTMLElement;
   let sidebar!: HTMLElement;
   let sessions!: HTMLElement;
   let search!: HTMLInputElement;
-  let targetTitle!: HTMLElement;
+  let sessionTitle = $state("No Session selected");
+  let projectRoot = $state("");
+  let projectName = $derived(projectRoot.split(/[/\\]/).filter(Boolean).at(-1) || projectRoot);
   let tabs!: HTMLElement;
   let content!: HTMLElement;
   let composer!: HTMLElement;
@@ -66,6 +69,7 @@
   let overviewOpen = $state(false);
   let projectsDrawer = $state(false);
   let compactFocus = $state(false);
+  let desktopOverview = matchMedia("(min-width: 80rem)").matches;
   let map = $state.raw<FlowMapView | undefined>();
   let mapOpen = $state(false);
   let mapBlocked = $state(false);
@@ -80,14 +84,16 @@
   }
 
   function presentFlowMap(view: FlowMapView | undefined) {
+    if (view && !map && !compactFocus) overviewOpen = desktopOverview;
     map = view;
-    if (!view) mapOpen = false;
+    if (!view) { mapOpen = false; overviewOpen = false; }
   }
 
 
   onMount(() => {
     const cleanup = onReady({
-      shell, sidebarToggle, connectionState, sidebar, sessions, search, targetTitle,
+      shell, sidebarToggle, connectionState, sidebar, sessions, search,
+      showSessionTitle: (title, project) => { sessionTitle = title; projectRoot = project || ""; },
       tabs, content, composer, status, disconnectButton, settingsButton, devicesButton, forkStatusButton, newProjectButton, refreshButton,
       showConversationTarget: (target) => { void returnToConversation(target); },
       presentFlowMap,
@@ -112,10 +118,18 @@
     const projectsMedia = matchMedia("(width < 48rem)");
     const focusMedia = matchMedia("(width < 64rem)");
     function syncLayout() {
+      const wasDrawer = projectsDrawer;
       projectsDrawer = projectsMedia.matches && shell.classList.contains("sidebar-open");
-      compactFocus = focusMedia.matches;
+      if (compactFocus !== focusMedia.matches) {
+        compactFocus = focusMedia.matches;
+        overviewOpen = !compactFocus && !!map && desktopOverview;
+      }
       mapBlocked = tabs.inert;
       if (projectsDrawer) overviewOpen = false;
+      if (projectsDrawer && !wasDrawer) void tick().then(() => {
+        if (projectsDrawer && !document.querySelector("dialog[open]") && document.activeElement !== search)
+          (sidebar.querySelector<HTMLElement>('.session-row[aria-current="true"]') ?? sidebar).focus({ preventScroll: true });
+      });
     }
     const observer = new MutationObserver(syncLayout);
     observer.observe(sidebarToggle, { attributeFilter: ["aria-expanded"] });
@@ -124,7 +138,7 @@
       const wasMap = mapOpen;
       mapOpen = false;
       if (compactFocus && overviewOpen) await focusRail?.close();
-      else if (!wasMap) return;
+      else if (!wasMap && !sidebar.contains(document.activeElement)) return;
       await tick();
       if ((compactFocus && overviewOpen) || projectsDrawer || !target.isConnected) return;
       target.focus({ preventScroll: true });
@@ -142,7 +156,7 @@
 
   function revealDesktopProjects() {
     sidebarToggle.click();
-    search.focus({ preventScroll: true });
+    (search.hidden ? sidebar : search).focus({ preventScroll: true });
   }
 
   function projectsOpen() {
@@ -157,11 +171,21 @@
 
   function setFocusPanelOpen(open: boolean) {
     if (open && projectsOpen()) closeProjects();
+    if (!compactFocus) desktopOverview = open;
     overviewOpen = open;
   }
 
   function handleEscape(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
+    if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
+    if (projectsDrawer && event.key === "Tab") {
+      const choices = [sidebarToggle, ...sidebar.querySelectorAll<HTMLElement>("button:enabled, input:enabled, select:enabled, summary")]
+        .filter(node => node.getClientRects().length > 0);
+      const end = choices.at(-1);
+      if (event.shiftKey && document.activeElement === sidebarToggle) { event.preventDefault(); end?.focus(); }
+      else if (!event.shiftKey && document.activeElement === end) { event.preventDefault(); sidebarToggle.focus(); }
+      return;
+    }
+    if (event.key !== "Escape") return;
     if (projectsOpen()) closeProjects();
     else if (overviewOpen) void focusRail?.close(true);
     else if (mapOpen) { mapOpen = false; mapToggle?.focus(); }
@@ -181,8 +205,11 @@
       <img class="brand-logo" src={logo} alt="" width="24" height="24" />
       <span>atman</span>
     </div>
-    <h1 bind:this={targetTitle} class="target-title">No Session selected</h1>
-    <div class="connection">
+    <div class="target-path">
+      {#if projectName}<span class="target-project" title={projectRoot}>{projectName}</span><span class="path-separator" aria-hidden="true">/</span>{/if}
+      <h1 class="target-title" title={sessionTitle}>{sessionTitle}</h1>
+    </div>
+    <div class="connection" inert={projectsDrawer}>
       {#if map}
         <button bind:this={mapToggle} type="button" class="icon map-toggle" aria-pressed={mapOpen}
           aria-controls="flow-map-workspace" aria-label={mapOpen ? "Show Transcript" : "Show Flow Map"}
@@ -197,8 +224,6 @@
       <span bind:this={connectionState} class="connection-state">Disconnected</span>
       <button bind:this={forkStatusButton} type="button" class="icon workspace-pending" aria-label="Resume Session Fork"
         title="Resume Session Fork" aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>⑂</button>
-      <button bind:this={devicesButton} type="button" aria-haspopup="dialog" hidden
-        inert={projectsDrawer || (overviewOpen && compactFocus)}>Devices</button>
       <button bind:this={settingsButton} type="button" class="icon settings-toggle" aria-label="Settings" title="Settings"
         aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>
         <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12M6 3.5v3M12 7.5v3M8 11.5v3"/></svg>
@@ -209,7 +234,7 @@
     </div>
   </header>
 
-  <nav bind:this={sidebar} class="sidebar" id="session-sidebar" aria-label="Projects">
+  <nav bind:this={sidebar} class="sidebar" id="session-sidebar" aria-label="Projects" tabindex="-1">
     <div class="sidebar-tools">
       <h2 class="sidebar-title">Projects</h2>
       <button bind:this={newProjectButton} type="button" class="icon" aria-label="New Project" title="New Project" aria-haspopup="dialog" hidden>
@@ -219,8 +244,15 @@
         <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 8a5.5 5.5 0 1 0-.75 4m.75-8v4h-4"/></svg>
       </button>
     </div>
-    <input bind:this={search} class="session-search" type="search" aria-label="Find project or session" placeholder="Find…" />
+    <div class="project-search">
+      <span aria-hidden="true">⌕</span>
+      <input bind:this={search} class="session-search" type="search" aria-label="Find project or session" placeholder="Find a session…" />
+      <kbd aria-hidden="true">{searchShortcut}</kbd>
+    </div>
     <div bind:this={sessions} class="session-list"></div>
+    <div class="sidebar-footer">
+      <button bind:this={devicesButton} type="button" aria-haspopup="dialog" hidden>Devices</button>
+    </div>
   </nav>
 
   <div class="projects-reveal">
@@ -241,6 +273,7 @@
 
   <button type="button" class="drawer-scrim projects-scrim" aria-label="Close Projects" tabindex="-1" onclick={closeProjects}></button>
   {#snippet overviewFlows()}
+    <h3 class="flows-heading">Flows</h3>
     <nav bind:this={tabs} class="flow-tabs" aria-label="Flows"></nav>
   {/snippet}
   {#snippet overviewContent()}
@@ -274,8 +307,8 @@
       {/each}
     {/if}
   {/snippet}
-  <FocusRail bind:this={focusRail} open={overviewOpen} compact={compactFocus} blocked={projectsDrawer}
-    setOpen={setFocusPanelOpen} {overviewContent} {showOverview}
+  <FocusRail bind:this={focusRail} open={overviewOpen} compact={compactFocus} blocked={projectsDrawer} availableTarget={!!(map || overview || activity)}
+    primaryLabel={mapOpen ? "Flow Map" : "Transcript"} setOpen={setFocusPanelOpen} {overviewContent} {showOverview}
     activity={activity || approvals || interactions || usage || logs ? {
       capability: "activity.read",
       state: activity?.attention || approvalAttention || interactions?.attention ? "busy"

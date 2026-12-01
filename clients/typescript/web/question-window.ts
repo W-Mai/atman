@@ -730,7 +730,7 @@ export class QuestionWindow {
       discard.hidden = !this.#accepted || this.#retired || !!this.#keep;
       discard.disabled = (!this.#tail && !this.#disposal) || this.#busy;
       discard.textContent = this.#disposal ? "Retry discard" : "Discard";
-      render({ text: this.#text, feedback: this.#notice || (this.#saved && this.#saved !== "saved" ? "Some draft content is available only in this tab." : ""),
+      render({ targetLabel: "Quick Ask", text: this.#text, feedback: this.#notice || (this.#saved && this.#saved !== "saved" ? "Some draft content is available only in this tab." : ""),
         ...(this.controls.device ? { deviceInput: true, ...(this.controls.device.imageInput ? { deviceImageInput: true } : {}) } : {}),
         editable: !this.#retired && !this.#disposal && !this.#keep,
         canSend: !selectingModel && this.#canSend(), canCheck: !!this.#pending && !this.#busy && !this.#disposal,

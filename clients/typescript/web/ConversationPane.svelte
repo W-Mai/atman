@@ -4,6 +4,7 @@
   import type { PendingApproval } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
   import ToolOutput from "./ToolOutput.svelte";
+  import AnswerText from "./AnswerText.svelte";
   import ConversationImage from "./ConversationImage.svelte";
   import WorkDiff from "./WorkDiff.svelte";
   import WorkLog from "./WorkLog.svelte";
@@ -111,16 +112,29 @@
     if (row.units.some(({ origin, truncated }) => origin !== "durable" || truncated)) return "";
     return row.units.flatMap(({ parts }) => parts.flatMap(part => part.kind === "text" ? [part.text] : [])).join("\n\n");
   }
+
+  function workSummary(units: readonly Unit[]): string {
+    const tools = new Map<string, number>();
+    let lastText = "";
+    let thought = false;
+    for (const unit of units) for (const part of unit.parts) {
+      if (part.kind === "tool_call") tools.set(part.name, (tools.get(part.name) ?? 0) + 1);
+      else if (part.kind === "text" && unit.assistantText) lastText = part.text;
+      else if (part.kind === "thinking") thought = true;
+    }
+    if (tools.size) return Array.from(tools, ([name, count]) => count > 1 ? name + " ×" + count : name).join("  ·  ");
+    return lastText.trimStart().split("\n", 1)[0] || (thought ? "Thinking" : "");
+  }
 </script>
 
-{#snippet present(part: Part, visible: boolean)}
+{#snippet present(part: Part, visible: boolean, markdown = false)}
   {#if part.kind === "text"}
-    <p>{part.text}</p>
+    {#if markdown}<AnswerText text={part.text} />{:else}<p>{part.text}</p>{/if}
   {:else if part.kind === "quote"}
     <blockquote>{part.text}</blockquote>
   {:else if part.kind === "thinking"}
     <details class="thinking">
-      <summary><span aria-hidden="true">⣿</span> Thinking</summary>
+      <summary onclick={(event) => anchor(event.currentTarget)}><span aria-hidden="true">⣿</span> Thinking</summary>
       <p>{part.text}</p>
     </details>
   {:else if part.kind === "tool_call"}
@@ -141,7 +155,7 @@
     <div class="conversation-unit" data-unit={unit.key} data-origin={unit.origin}>
       {#if first?.kind === "tool_call"}
         <details class="tool-group">
-          <summary>
+          <summary onclick={(event) => anchor(event.currentTarget)}>
             <span aria-hidden="true">⣿</span>
             {unit.parts.every((part) => part.kind === "tool_call" && part.name === first.name) ? first.name : "Tools"}
             {#if unit.parts.length > 1}<span class="tool-count">×{unit.parts.length}</span>{/if}
@@ -170,7 +184,7 @@
                 title={revert ? "Review revert" : "Fork this turn"} onclick={(event) => view.history?.review(authored, event.currentTarget)}>{revert ? "↶" : "⑂"}</button>
               {@render present(part, visible)}
             </div>
-          {:else}{@render present(part, visible)}{/if}
+          {:else}{@render present(part, visible, unit.assistantText)}{/if}
         {/each}
       {/if}
       {#if unit.truncated}<small class="entry-muted">Preview clipped</small>{/if}
@@ -187,7 +201,7 @@
     {/if}
     {#if view.fork}
       <button type="button" class="fork" aria-label="Fork Session" title="Fork Session" disabled={view.loading}
-        onclick={(event) => view.fork?.(event.currentTarget)}>⑂</button>
+        onclick={(event) => view.fork?.(event.currentTarget)}>⑂ Fork</button>
     {/if}
     {#if view.branches}
       <button type="button" disabled={view.loading} onclick={(event) => view.branches?.(event.currentTarget)}>Branches</button>
@@ -247,10 +261,12 @@
           {@const logs = view.logs?.targets.get(leaseKey(row.lease)) ?? []}
           {@const usage = view.usage?.(row.lease)}
           {@const count = row.units.length + diffs.length + logs.length}
+          {@const summary = workSummary(row.units) || diffs[0]?.title || (logs.length ? "Logs" : "")}
           <article data-conversation-item data-reading-key={row.key} class="entry work" style:--work-duration={`${Math.min(700, 400 + count * 40)}ms`}>
             <button type="button" class="work-toggle" aria-expanded={open} onclick={(event) => toggle(row, event)}>
-              <span aria-hidden="true">⣿</span> Work
-              <span class="work-count" aria-hidden="true">{count}</span>
+              <span class="work-mark" aria-hidden="true">∴</span><span>Work <span class="work-count">· {count}</span></span>
+              <span class="disclosure" aria-hidden="true">{open ? "▾" : "▸"}</span>
+              {#if summary}<span class="work-summary">{summary}</span>{/if}
             </button>
             <div class="work-fold" class:open>
               <div class="work-clip" inert={!open}>
@@ -300,28 +316,23 @@
 
 <style>
   .transcript {
-    max-inline-size: 62rem;
+    max-inline-size: 112ch;
+    min-inline-size: 0;
     min-block-size: 100%;
     margin-inline: auto;
-    display: grid;
-    grid-template-rows: auto 1fr;
+    display: flex;
+    flex-direction: column;
   }
 
   .transcript-nav {
-    position: relative;
     display: flex;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-end;
     min-block-size: 1.9rem;
-    margin-block-end: 1rem;
+    margin-block-end: .65rem;
+    gap: .3rem;
   }
 
-  .fork {
-    position: absolute;
-    inset-inline-start: 0;
-    padding: .15rem .65rem;
-    color: var(--muted);
-  }
   .fork-origin {
     display: flex;
     align-items: center;
@@ -357,10 +368,7 @@
     color: var(--fg);
   }
 
-  .refresh {
-    position: absolute;
-    inset-inline-end: 0;
-  }
+  .earlier { margin-inline-end: auto; }
 
   .earlier span {
     margin-inline-end: 0.2ch;
@@ -368,8 +376,7 @@
 
   .transcript-placeholder {
     align-self: center;
-    justify-self: center;
-    margin-block: 1.5rem 3rem;
+    margin-block: auto;
     color: var(--muted);
     text-align: center;
     font: 0.85rem/1.6 var(--atman-mono);
@@ -382,19 +389,18 @@
   .transcript-items {
     display: grid;
     align-content: start;
-    gap: 1.125rem;
+    gap: .7lh;
   }
 
   .entry {
     min-inline-size: 0;
     margin: 0;
-    padding-inline: 0.8rem;
-    font-size: 0.94rem;
-    line-height: 1.65;
+    padding-inline: 2ch;
+    font: 1rem/1.6 var(--atman-mono);
     overflow-wrap: anywhere;
-    white-space: pre-wrap;
   }
 
+  .entry p, .entry blockquote { white-space: pre-wrap; }
   .entry p + p {
     margin-block-start: 0.5rem;
   }
@@ -404,9 +410,17 @@
   }
 
   .authored {
-    padding-block: 0.75rem;
+    position: relative;
+    padding: .72lh 2ch .72lh 5ch;
     background: var(--user-bg);
   }
+  .authored::before {
+    position: absolute;
+    inset-inline-start: 2ch;
+    content: "❯";
+    color: var(--accent);
+  }
+  .final { padding-block: .4lh .8lh; }
 
   .authored-first, .final:has(.bring-answer) { display: flow-root; }
 
@@ -436,25 +450,29 @@
   }
 
   .work {
-    padding-inline: 0;
-    border-inline: 1px dashed var(--line);
+    padding-inline: 1.5ch;
+    border-inline: 1px dotted var(--line);
   }
 
   .work-toggle {
-    display: flex;
+    display: grid;
+    grid-template-columns: 2ch minmax(0, 1fr) auto;
     align-items: center;
-    gap: 0.55rem;
+    gap: .25lh 1ch;
     width: 100%;
-    padding: 0.5rem 0.8rem;
+    padding: .72lh 1.5ch;
     border: 0;
     border-radius: 0;
     color: var(--muted);
+    background: var(--work-bg);
     text-align: start;
-    font: 0.83rem/1.45 var(--atman-mono);
+    font: .92rem/1.45 var(--atman-mono);
   }
 
-  .work-toggle span:first-child { color: var(--accent); }
-  .work-count { margin-inline-start: auto; color: var(--faint); }
+  .work-toggle:hover, .work-toggle:focus-visible { background: var(--hover); color: var(--fg); }
+  .work-mark { color: var(--accent); }
+  .disclosure, .work-count { color: var(--muted); }
+  .work-summary { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: .85rem; }
   .work-fold {
     display: grid;
     grid-template-rows: 0fr;
@@ -462,7 +480,7 @@
   }
   .work-fold.open { grid-template-rows: 1fr; }
   .work-clip { min-block-size: 0; overflow: hidden; }
-  .work-body { padding: 0.25rem 0.8rem 0.6rem; }
+  .work-body { padding: .25lh 1.5ch .75lh; background: var(--work-bg); }
 
   blockquote {
     margin: 0.35rem 0;

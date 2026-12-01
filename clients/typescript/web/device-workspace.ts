@@ -130,7 +130,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     watch: (notify: () => void) => Promise<() => Promise<void>>;
   };
 }): () => void {
-  const { shell, sidebarToggle, sidebar, sessions, search, targetTitle, tabs, content, composer, status,
+  const { shell, sidebarToggle, sidebar, sessions, search, showSessionTitle, tabs, content, composer, status,
     connectionState, disconnectButton, settingsButton, refreshButton, forkStatusButton, presentFlowMap, showConversationTarget,
     openApprovals, openApprovalQueue, presentApprovals, bindApprovalActions, presentActivity, bindActivityActions,
     presentInteractions, bindInteractionActions, presentUsage, presentLogs, presentOverview, bindOverviewActions } = elements;
@@ -386,7 +386,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     if (!retry) notice = undefined;
     retire();
     connectionState.textContent = "Disconnected";
-    targetTitle.textContent = "Shared Session";
+    showSessionTitle("Shared Session");
     sidebarToggle.disabled = true;
     feedback();
     const box = node("section", "empty");
@@ -586,6 +586,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     showConversation(flow, content, (message, loading, failed) => {
       if (read === view && binding === source) feedback(message, loading, failed);
     }, view.signal, {
+      targetLabel: page?.instances.find(row => row.flow.instance_id === id)?.entry || id.slice(0, 8),
       pauseWhenHidden: true,
       ...(seed ? { seed } : cached ? { cached } : {}),
       reading: { archive: reading, scope: source.device.id },
@@ -1021,7 +1022,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       refreshButton.hidden = false;
       sidebarToggle.disabled = false;
       const title = open.title || "Shared Session";
-      targetTitle.textContent = title;
+      showSessionTitle(title, open.project);
       connectionState.textContent = input || current.approvals || current.interactions || (current.execution && canControl)
         ? "Connected" : "Read only";
       const row = action("", "session-row", () => { if (narrow.matches) drawer(false); showConversationTarget(content); });

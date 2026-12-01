@@ -37,6 +37,7 @@ type InheritedLogDirectory = {
   request?: AbortController;
 };
 export type ConsoleSnapshot = Readonly<{
+  targetLabel?: string;
   text: string;
   feedback: string;
   canSend: boolean;
@@ -102,6 +103,7 @@ export type ConversationDraftView = Readonly<{
 export type ConversationSeed = Pick<ConversationMemory, "page" | "followingTail">;
 
 type ConversationOptions = {
+  targetLabel?: string;
   cached?: ConversationMemory;
   seed?: ConversationSeed;
   reading?: { archive: ConversationReading; scope: string };
@@ -579,6 +581,7 @@ export function showConversation(
     }
     const queue = inbox?.snapshot();
     options.console({
+      targetLabel: options.targetLabel || flow.address.instance_id.slice(0, 8),
       text: draft.text,
       feedback: draft.feedback ?? "",
       editable: verified,
@@ -1194,11 +1197,17 @@ export function showConversation(
   resize.observe(content);
   const transcriptRoot = content.querySelector(".transcript");
   if (transcriptRoot) resize.observe(transcriptRoot);
+  let previousTop = content.scrollTop;
   content.addEventListener("scroll", () => {
+    const top = content.scrollTop;
+    const nearingStart = top < previousTop && top < Math.min(180, content.clientHeight / 3);
+    previousTop = top;
     const keep = readingAnchor?.node.isConnected &&
       (readingAnchor.manual || Math.abs(readingAnchor.node.getBoundingClientRect().top - readingAnchor.top) < 1);
     if (!keep) readingAnchor = undefined;
     updateReadingPosition();
+    if (nearingStart && !followingTail && !readingAnchor?.manual && before && verified && !loading && !earlierReadFailed &&
+      content.clientHeight > 0 && options.active()) void read(true);
   }, { signal: closed, passive: true });
   const releaseAnchor = () => { readingAnchor = undefined; };
   for (const type of ["pointerdown", "wheel", "touchmove"])

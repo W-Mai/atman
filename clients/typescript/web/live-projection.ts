@@ -35,6 +35,7 @@ export type Unit = {
   parts: readonly Part[];
   origin: "durable" | "live";
   final: boolean;
+  assistantText?: true;
   truncated: boolean;
   authoredItem?: Item;
 };
@@ -80,6 +81,7 @@ function draftUnits(call: DraftCall, lane: string, publication?: string): DraftU
     units.push({
       key: key("live", lane, draftKey(live)),
       origin: "live",
+      assistantText: true,
       final: body.kind === "final_answer",
       live,
       lease: leaseKey(call.lease),
@@ -110,6 +112,7 @@ function durableUnits(item: Item, id: string): DurableUnit[] {
     units.push({
       key: key("durable", id, start),
       origin: "durable",
+      ...(item.body.role === "assistant" ? { assistantText: true as const } : {}),
       final: item.work?.role === "final_answer" && parts[start]!.kind === "text",
       truncated: false,
       parts: parts.slice(start, end),

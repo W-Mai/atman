@@ -13,7 +13,7 @@ export type WorkbenchElements = {
   sidebar: HTMLElement;
   sessions: HTMLElement;
   search: HTMLInputElement;
-  targetTitle: HTMLElement;
+  showSessionTitle: (title: string, project?: string | null) => void;
   tabs: HTMLElement;
   content: HTMLElement;
   composer: HTMLElement;

@@ -1,0 +1,17 @@
+import { expect, test } from "bun:test";
+import { renderAnswer } from "../web/conversation-markdown.ts";
+
+test("formats an assistant answer without turning embedded content into active markup", () => {
+  const html = renderAnswer([
+    "## Result", "", "- **done**", "", "```html", "<img src=x>", "```", "",
+    "<button>Run</button> ![diagram](https://example.com/image.png)",
+    "[source](https://example.com/) [local](file:///tmp/log) [action](javascript:alert(1))",
+  ].join("\n"));
+  expect(html).toContain("<h2>Result</h2>");
+  expect(html).toContain("<strong>done</strong>");
+  expect(html).toContain("&lt;img src=x&gt;");
+  expect(html).toContain("&lt;button&gt;Run&lt;/button&gt; diagram");
+  expect(html.match(/href=/g)).toHaveLength(1);
+  expect(html).toContain('href="https://example.com/"');
+  expect(html).not.toMatch(/<(img|button)\b/);
+});

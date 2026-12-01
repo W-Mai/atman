@@ -120,27 +120,40 @@
     const revision = snapshot.edit_revisions?.[value.field];
     if (!locked && revision && revision === settings.edit_revisions?.[value.field]) edit(revision, value);
   }
+
+  function navigate(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") { event.preventDefault(); dismiss(); return; }
+    if (section !== "model") return;
+    if (event.target === search && event.ctrlKey && event.key.toLowerCase() === "u") {
+      event.preventDefault();
+      schedule("", 0);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
+    const rows = [...dialog.querySelectorAll<HTMLButtonElement>("button.model-option:enabled")];
+    const index = rows.indexOf(event.target as HTMLButtonElement);
+    if ((event.target !== search && index < 0) || !rows.length) return;
+    if (event.key === "Enter") {
+      if (event.target !== search) return;
+      event.preventDefault();
+      if (!event.repeat) rows[0]?.click();
+    } else {
+      event.preventDefault();
+      if (event.key === "ArrowUp" && index <= 0) search?.focus();
+      else rows[Math.min(rows.length - 1, index + (event.key === "ArrowUp" ? -1 : 1))]?.focus();
+    }
+  }
 </script>
 
 <dialog class="model-browser" bind:this={dialog} aria-labelledby={titleId}
-  onkeydown={(event) => {
-    if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); dismiss(); }
-  }}
+  onkeydown={navigate}
   oncancel={(event) => { event.preventDefault(); dismiss(); }}>
   <header class="dialog-heading">
     <h2 id={titleId}>{headings[section]}</h2>
     <button type="button" class="close" aria-label="Close settings" onclick={dismiss}>×</button>
   </header>
 
-  <dl class="settings" aria-label="Current settings">
-    {#each details as field (field.name)}
-      <div class="setting">
-        <dt>{field.name}</dt>
-        <dd class="value">{field.value}</dd>
-        <dd class="origin" class:local={field.origin === "session" || settings.question}>{settings.question ? "This question" : originLabel(field.origin)}</dd>
-      </div>
-    {/each}
-  </dl>
 
   {#if section === "model"}
     <input type="search" bind:this={search} value={query} aria-label="Search models" placeholder="Search models or providers"
@@ -215,6 +228,18 @@
       {#if preference.retryable}<button type="button" onclick={retry}>Retry original change</button>{/if}
     </div>
   {/if}
+  <details class="setting-details">
+    <summary>Current settings</summary>
+    <dl class="settings" aria-label="Current settings">
+      {#each details as field (field.name)}
+        <div class="setting">
+          <dt>{field.name}</dt>
+          <dd class="value">{field.value}</dd>
+          <dd class="origin" class:local={field.origin === "session" || settings.question}>{settings.question ? "This question" : originLabel(field.origin)}</dd>
+        </div>
+      {/each}
+    </dl>
+  </details>
 </dialog>
 
 <style>
@@ -228,6 +253,16 @@
   }
 
   .model-browser[open] { display: grid; gap: 0.7rem; }
+  @supports (position-area: top) {
+    @media (min-height: 36rem) and (min-width: 48rem) {
+      .model-browser { position-anchor: --active-console; position-area: top; inset: auto; margin: 0 auto .85rem; max-block-size: min(32rem, 100%); }
+    }
+  }
+  .model-browser::backdrop { background: #10141a26; }
+  .setting-details { color: var(--muted); }
+  .setting-details summary { cursor: pointer; padding: .3rem .45rem; }
+  .setting-details summary:hover { background: var(--hover); }
+  .model-option:focus-visible { background: var(--hover); outline-offset: -1px; }
   .dialog-heading h2 { margin: 0; font-size: 0.95rem; }
   .close { padding: 0.15rem 0.55rem; }
   .settings { display: grid; gap: 0.35rem; border-block: 1px solid var(--line); padding-block: 0.65rem; margin: 0; }

@@ -9,10 +9,12 @@
     content: Snippet<[visible: boolean]>;
   };
 
-  let { open, compact, blocked, setOpen, overviewContent, activity, showOverview }: {
+  let { open, compact, blocked, availableTarget, primaryLabel, setOpen, overviewContent, activity, showOverview }: {
     open: boolean;
     compact: boolean;
     blocked: boolean;
+    availableTarget: boolean;
+    primaryLabel: string;
     setOpen: (open: boolean) => void;
     overviewContent: Snippet;
     showOverview: (visible: boolean) => void;
@@ -21,6 +23,7 @@
 
   let surface = $state<Surface>("overview");
   let overviewTrigger: HTMLButtonElement;
+  let transcriptTrigger: HTMLButtonElement;
   let activityTrigger = $state<HTMLButtonElement>();
   let activityPane = $state<HTMLDivElement>();
   let available = $derived(activity?.capability === "activity.read");
@@ -64,7 +67,7 @@
     await tick();
     if (!open && !blocked) {
       const trigger = origin === "activity" && available ? activityTrigger : overviewTrigger;
-      const restore = source?.isConnected && !source.closest("[hidden], [inert]") ? source : trigger;
+      const restore = source?.isConnected && !source.closest("[hidden], [inert]") ? source : compact ? transcriptTrigger : trigger;
       restore?.focus({ preventScroll: true });
     }
   }
@@ -81,9 +84,9 @@
 </script>
 
 <div class="focus-rail" inert={blocked}>
-  <div class="focus-controls" role="group" aria-label="Focus panel view">
-    <button type="button" class="focus-back" hidden={!compact || !open} onclick={() => close(true)}>
-      <span aria-hidden="true">←</span> Back
+  <div class="focus-controls" role="group" aria-label="Focus panel view" hidden={!availableTarget && !activity}>
+    <button bind:this={transcriptTrigger} type="button" class="focus-back" hidden={!compact} aria-pressed={!open} onclick={() => close(true)}>
+      {primaryLabel}
     </button>
     <button bind:this={overviewTrigger} type="button" class="focus-trigger" aria-expanded={open && selected === "overview"}
       aria-controls={`${id}-overview`} aria-label="Overview" title="Overview" onclick={() => activate("overview")}>

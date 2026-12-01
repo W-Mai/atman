@@ -84,7 +84,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     sidebar,
     sessions,
     search,
-    targetTitle,
+    showSessionTitle,
     tabs,
     content,
     composer,
@@ -1023,7 +1023,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     closeConversation(false);
     windows.main();
     syncActivity();
-    targetTitle.textContent = label;
+    showSessionTitle(label);
     setStatus("");
     renderSessions();
     const block = empty("Open this Session in the terminal", "Resume it in atman to migrate its history.");
@@ -1270,7 +1270,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (!mainSessions.has(id)) sidebarProjects.set(view.project_root ?? "", true);
     mainSessions.delete(id);
     mainSessions.set(id, view);
-    targetTitle.textContent = view.title || id.slice(0, 8);
+    showSessionTitle(view.title || id.slice(0, 8), view.project_root);
     remember("session", id);
     setOpening(false, false);
     setStatus("");
@@ -1497,7 +1497,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     setOpening(false);
     setStatus("");
     tabs.replaceChildren();
-    targetTitle.textContent = "No Session selected";
+    showSessionTitle("No Session selected");
     renderSessions();
     renderWorkspaceLanding();
   }
@@ -1690,6 +1690,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     views.delete(key);
     read.signal.addEventListener("abort", () => { activityTargets.delete(read); }, { once: true });
     showConversation(flow, pane, notify, read.signal, {
+      targetLabel: label,
       ...(seed === undefined ? (cached === undefined ? {} : { cached }) : { seed }),
       ...(draftScope ? { reading: { archive: reading, scope: draftScope } } : {}),
       verified: (draftView) => {
@@ -2168,7 +2169,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workspaceProjects.clear();
     sessions.replaceChildren();
     tabs.replaceChildren();
-    targetTitle.textContent = "No Session selected";
+    showSessionTitle("No Session selected");
     connectionState.textContent = "Disconnected";
     setStatus("");
     renderDisconnected();
@@ -2222,7 +2223,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }, listener);
   refreshButton.addEventListener("click", refreshDirectory, listener);
   shell.addEventListener("keydown", (event) => {
-    if (auth.node.open || createDialog.open || settings.node.open) return;
+    if (event.isComposing || document.querySelector("dialog[open]")) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       focusProjectSearch();

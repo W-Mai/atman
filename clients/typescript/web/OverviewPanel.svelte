@@ -172,8 +172,8 @@
 {/if}
 
 <style>
-  .overview-planning { display: grid; gap: .3rem; margin-block: .3rem; }
-  .overview-section, .workspace-summary { background: var(--surface); min-inline-size: 0; }
+  .overview-planning { display: grid; }
+  .overview-section, .workspace-summary { min-inline-size: 0; border-block-start: 1px solid var(--line); }
   summary { list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
   summary:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
@@ -183,7 +183,7 @@
     grid-template-columns: .65rem minmax(0, 1fr) auto;
     align-items: center;
     gap: .35rem;
-    padding: .43rem .65rem;
+    padding: .65rem .65rem .4rem;
     color: var(--accent);
     font-size: .8rem;
     font-weight: 600;
@@ -216,8 +216,8 @@
   .todos details[open] > summary::after { transform: rotate(90deg); }
   .todos dl { display: grid; gap: .15rem; margin: .25rem 0 .45rem 1.25rem; }
   .todos dd { margin: 0 0 .14rem; }
-  .workspace-summary { display: grid; gap: .16rem; padding: .5rem .65rem; margin-block: .3rem; }
-  .workspace-summary h3 { margin: 0; font-size: .8rem; font-weight: 600; }
+  .workspace-summary { display: grid; gap: .32rem; padding: .7rem .65rem; margin-block: .3rem; line-height: 1.5; }
+  .workspace-summary h3 { margin: 0; font-size: .82rem; font-weight: 600; color: var(--heading); }
   .workspace-path { font-family: var(--atman-mono, monospace); }
   .overview-feedback { display: flex; align-items: center; gap: .4rem; padding: .45rem .65rem; color: var(--muted); }
   .overview-feedback button { padding: .18rem .42rem; }
