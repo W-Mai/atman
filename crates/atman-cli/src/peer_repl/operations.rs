@@ -167,25 +167,7 @@ impl<T: Clone + Send + 'static> Operations<T> {
     }
 }
 
-pub(super) async fn session_title(
-    executor: &Executor,
-    goal: Option<&str>,
-    messages: &[atman_runtime::message::Message],
-) -> Result<String> {
-    let title =
-        atman_runtime::session_naming::suggest_session_title(executor, goal, messages).await?;
-    let title: String = title
-        .trim()
-        .replace(['\n', '\r'], " ")
-        .chars()
-        .take(60)
-        .collect();
-    ensure!(
-        !title.is_empty(),
-        "the model returned an empty session name"
-    );
-    Ok(title)
-}
+pub(super) use atman_runtime::session_naming::suggest_catalog_title as session_title;
 
 #[cfg(test)]
 mod tests {

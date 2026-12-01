@@ -7,7 +7,11 @@ use atman_runtime::flow_runtime::catalog::{
 };
 use atman_runtime::flow_store::local_operator::LocalOperator;
 
+use super::{SessionService, core_address, execution};
 use crate::DaemonState;
+use serde_json::Value;
+use std::sync::Arc;
+use uuid::Uuid;
 
 pub(super) async fn input_status(
     state: &DaemonState,
@@ -237,4 +241,65 @@ pub(super) async fn edit(
         SessionDirectoryChange::Delete => unreachable!(),
     }
     Ok(serde_json::json!({"kind": "updated", "view": super::describe_session(&session).await?}))
+}
+
+pub(super) async fn auto_name(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: atman_proto::projects::NameSessionRequest,
+) -> Result<Value> {
+    let _host = service.host.retain_host_operation()?;
+    let id = request.flow.session_id.0;
+    let session = service.session(id)?;
+    let _owner = session.retain_operation().await?;
+    // One title can be published for this Session. Do not start another provider call for a concurrent click.
+    struct Naming<'a>(&'a SessionService, Uuid);
+    impl Drop for Naming<'_> {
+        fn drop(&mut self) {
+            self.0.naming_sessions.lock().unwrap().remove(&self.1);
+        }
+    }
+    anyhow::ensure!(
+        service.naming_sessions.lock().unwrap().insert(id),
+        "A name is already being generated for this Session."
+    );
+    let _naming = Naming(service, id);
+    let snapshot = session.snapshot().await?;
+    let expected = super::events::receipt(request.expected_catalog);
+    anyhow::ensure!(
+        snapshot.cursor == expected,
+        "Session catalog changed. Reload the Session."
+    );
+    let instance = core_address(request.flow).instance_id;
+    anyhow::ensure!(
+        !snapshot.catalog.archived_flows.contains(&instance)
+            && snapshot.catalog.flows.iter().any(|row| row.id == instance),
+        "The source Flow is unavailable"
+    );
+
+    let worker = session.open_flow(instance).await?;
+    let project = worker.project().await?;
+    let executor = service
+        .executor(
+            state,
+            &snapshot.catalog.descriptor,
+            project.as_ref(),
+            execution::launcher_home(state),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("The naming provider is unavailable"))?;
+    let context = worker.context();
+    let (goal, messages) = (context.goal(), context.messages_full());
+    let naming: futures::future::BoxFuture<'static, Result<String>> = Box::pin(async move {
+        atman_runtime::session_naming::suggest_catalog_title(&executor, goal.as_deref(), &messages)
+            .await
+    });
+    let title = atman_runtime::operator_work::background(naming).await
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "Session naming failed. Check the cheap model configuration and provider availability."
+        )
+    })?;
+    session.set_title(expected, Some(title)).await?;
+    Ok(serde_json::json!({"kind":"updated","view":super::describe_session(&session).await?}))
 }

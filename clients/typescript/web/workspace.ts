@@ -259,7 +259,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         else projectPreviews.unfocus();
       }
     }
-    for (const control of sessionEditCommands) control.disabled = !sessionEditSupported || !editorTarget();
+    for (const control of sessionEditCommands) {
+      control.disabled = !sessionEditSupported || !editorTarget() ||
+        (control.dataset.command === "name-session" && (!autoNameSupported || question || !target?.view));
+    }
     const pending = api !== undefined && (openingSession || (read !== undefined && target === undefined && !question));
     tabs.inert = pending;
     if (!pending) {
@@ -391,6 +394,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let projectsSupported = false;
   let directorySupported = false;
   let sessionEditSupported = false;
+  let autoNameSupported = false;
   let projectPinSupported = false;
   let pinWrite: { fingerprint: string } | undefined;
   let pinError: { fingerprint: string; message: string } | undefined;
@@ -509,10 +513,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   function editorTarget(): OpenSession | undefined {
     return openingSession ? undefined : activeWindow === undefined ? selected : panelSessions.get(activeWindow);
   }
-  const sessionEditCommands = (["rename", "move"] as const).map(mode => {
+  const sessionEditCommands = (["rename", "move", "name"] as const).map(mode => {
     const control = button(mode, mode, () => {
       const view = editorTarget();
-      if (view) openEditor(view.session_id, view.title || view.session_id.slice(0, 8), mode);
+      if (!view) return;
+      const read = activeWindow === undefined ? conversationRead : windowReads.get(activeWindow);
+      const flow = read && activityTargets.get(read)?.flow;
+      if (mode === "name" && (!flow || flow.address.session_id !== view.session_id)) return;
+      openEditor(view.session_id, view.title || view.session_id.slice(0, 8), mode, flow?.address.instance_id);
     }, "command-action");
     control.dataset.command = mode + "-session";
     control.disabled = true;
@@ -1948,11 +1956,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       refreshDirectory();
     },
   } });
-  function openEditor(id: string, title: string, mode: "rename" | "move" | "delete"): void {
+  function openEditor(id: string, title: string, mode: "rename" | "move" | "delete" | "name", instance?: string): void {
     const signal = connectionRead?.signal;
     if (!sessionEditSupported || !api || !signal || signal.aborted) return;
     const projects = groupProjects().map(project => project.root).filter(Boolean);
-    sessionEditor.show({ id, api, signal }, title, mode, projects);
+    sessionEditor.show({ id, api, signal, autoName: autoNameSupported, instance }, title,
+      mode === "name" ? "rename" : mode, projects, mode === "name");
   }
   const deviceManager = mount(DeviceManager, { target: document.body });
   settings.node.setAttribute("aria-label", "Settings");
@@ -2084,6 +2093,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       draftsSupported = negotiated.methods["flow.drafts"]?.revision === 1;
       const available = (method: string) => negotiated.methods[method]?.revision === 1;
       defaultFlowSupported = available("session.select_flow");
+      autoNameSupported = available("session.auto_name");
       sessionEditSupported = available("session.edit") && available("session.open");
       if (conversationSupported && available("flow.interactions")) interactions.connect(draftScope, connection.signal,
         available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"));
@@ -2250,7 +2260,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     overviewSupported = false;
     overview.resourcesSupported(false);
     defaultFlowSupported = false;
-    sessionEditSupported = false;
+    autoNameSupported = sessionEditSupported = false;
     sessionEditor.dismiss();
     defaultFlowRequests.clear();
     overview.select(undefined);

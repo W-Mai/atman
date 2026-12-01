@@ -270,6 +270,13 @@ pub struct WorkspaceOpenResponse {
 /// Local operator changes target the exact catalog presented for review.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct NameSessionRequest {
+    pub flow: FlowAddress,
+    pub expected_catalog: FlowCursor,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EditSessionRequest {
     pub session_id: SessionId,
     pub expected_catalog: FlowCursor,

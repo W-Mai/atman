@@ -54,17 +54,35 @@ pub async fn suggest_session_title(
     naming_executor.tool_ctx.session_messages = None;
     naming_executor.tool_ctx.session_messages_handle = None;
     naming_executor.tool_ctx.stdout_broadcast = None;
-    let value = naming_executor
-        .run(
-            &flow,
-            "session_name",
-            vec![("input".into(), Value::Str(input))],
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("running built-in session name flow: {error}"))?;
+    let value = Box::pin(naming_executor.run(
+        &flow,
+        "session_name",
+        vec![("input".into(), Value::Str(input))],
+    ))
+    .await
+    .map_err(|error| anyhow::anyhow!("running built-in session name flow: {error}"))?;
     let Value::Str(title) = value else {
         anyhow::bail!("session name flow did not return a string");
     };
+    Ok(title)
+}
+
+pub async fn suggest_catalog_title(
+    executor: &Executor,
+    goal: Option<&str>,
+    messages: &[Message],
+) -> anyhow::Result<String> {
+    let title = suggest_session_title(executor, goal, messages).await?;
+    let title: String = title
+        .trim()
+        .replace(['\n', '\r'], " ")
+        .chars()
+        .take(60)
+        .collect();
+    anyhow::ensure!(
+        !title.is_empty(),
+        "the model returned an empty session name"
+    );
     Ok(title)
 }
 

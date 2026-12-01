@@ -1,6 +1,7 @@
 // Entries point at the original control. Views, device grants and disabled states determine availability.
 export const commands = {
   "new-session": ["New Session", "Session"],
+  "name-session": ["Generate Session Name", "Session"],
   "rename-session": ["Rename Session", "Session"],
   "move-session": ["Move Session to Project", "Session"],
   memory: ["Browse Knowledge", "Session"],

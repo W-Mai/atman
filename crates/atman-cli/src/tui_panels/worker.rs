@@ -1,39 +1,13 @@
-//! Poll host work away from the UI while retaining its original Tokio services.
+//! Keep UI inspection and urgent controls off the VM workers.
 
-use futures::{FutureExt, task::SpawnExt};
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::OnceLock,
-    task::{Context, Poll},
-};
+pub(crate) use atman_runtime::operator_work::background;
+use atman_runtime::operator_work::run;
+use std::{future::Future, sync::OnceLock};
 
 pub(crate) fn spawn_background<T: Send + 'static>(
     future: impl Future<Output = T> + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
     tokio::spawn(background(future))
-}
-
-struct InRuntime<F> {
-    future: Pin<Box<F>>,
-    runtime: tokio::runtime::Handle,
-}
-
-impl<F: Future> Future for InRuntime<F> {
-    type Output = F::Output;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        let _entered = this.runtime.enter();
-        this.future.as_mut().poll(context)
-    }
-}
-
-pub(crate) async fn background<T: Send + 'static>(
-    future: impl Future<Output = T> + Send + 'static,
-) -> T {
-    static WORKERS: OnceLock<futures::executor::ThreadPool> = OnceLock::new();
-    run(WORKERS.get_or_init(|| pool("atman-control-")), future).await
 }
 
 pub(crate) async fn urgent<T: Send + 'static>(
@@ -63,24 +37,6 @@ fn pool(name: &str) -> futures::executor::ThreadPool {
         .name_prefix(name)
         .create()
         .expect("create host control workers")
-}
-
-async fn run<T: Send + 'static>(
-    pool: &futures::executor::ThreadPool,
-    future: impl Future<Output = T> + Send + 'static,
-) -> T {
-    let future = InRuntime {
-        future: Box::pin(future),
-        runtime: tokio::runtime::Handle::current(),
-    };
-    let result = pool
-        .spawn_with_handle(std::panic::AssertUnwindSafe(future).catch_unwind())
-        .expect("host worker pool remains open")
-        .await;
-    match result {
-        Ok(result) => result,
-        Err(panic) => std::panic::resume_unwind(panic),
-    }
 }
 
 #[cfg(test)]

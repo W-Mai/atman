@@ -53,6 +53,7 @@ pub mod migration;
 pub mod model_registry;
 pub mod nodegraph;
 pub mod notify;
+pub mod operator_work;
 pub mod oauth;
 pub mod oauth_server;
 mod panic_capture;

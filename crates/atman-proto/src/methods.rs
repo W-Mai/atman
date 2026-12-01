@@ -87,6 +87,7 @@ methods! {
     SettingsGitCoAuthorSet, SETTINGS_GIT_CO_AUTHOR_SET, "settings.git_co_author.set", Command, Some("GitCoAuthorSetting"), Some("GitCoAuthorSetting");
     SessionCreate, SESSION_CREATE, "session.create", Command, Some("CreateSessionRequest"), Some("SessionView");
     SessionOpen, SESSION_OPEN, "session.open", Command, Some("SessionRequest"), Some("SessionView");
+    SessionAutoName, SESSION_AUTO_NAME, "session.auto_name", Command, Some("NameSessionRequest"), Some("EditSessionResponse");
     SessionEdit, SESSION_EDIT, "session.edit", Command, Some("EditSessionRequest"), Some("EditSessionResponse");
     SessionBootstrap, SESSION_BOOTSTRAP, "session.bootstrap", Command, Some("BootstrapSessionRequest"), Some("LaunchFlowResponse");
     SessionFlows, SESSION_FLOWS, "session.flows", Query, Some("ListFlowsRequest"), Some("FlowListPage");

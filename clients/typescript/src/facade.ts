@@ -2157,6 +2157,17 @@ export class FlowClient {
     return result;
   }
 
+  async autoNameSession(expected: Dtos["FlowCursor"], options: RequestOptions = {}) {
+    journalCursor(expected, this.#address.session_id);
+    const result = await this.#transport.request(methods["session.auto_name"], {
+      flow: this.#address, expected_catalog: expected,
+    }, { timeoutMs: 75_000, ...options });
+    source(result.kind === "updated", "Session naming did not return a catalog update");
+    sessionView(this.#address.session_id, result.view);
+    source(result.view.title != null && result.view.catalog.sequence >= expected.sequence, "Invalid Session naming receipt");
+    return result;
+  }
+
   async projectStorage(options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.project_storage"], {flow: this.#address}, options);
     sameFlow(this.#address, result.flow);

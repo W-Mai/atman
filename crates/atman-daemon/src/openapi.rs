@@ -342,6 +342,7 @@ fn openapi_endpoint() {}
         atman_proto::settings::GitCoAuthorSetting,
         atman_proto::projects::ProjectListCursor,
         atman_proto::projects::ProjectListEntry,
+        atman_proto::projects::NameSessionRequest,
         atman_proto::projects::EditSessionRequest,
         atman_proto::projects::SessionDirectoryChange,
         atman_proto::projects::EditSessionResponse,

@@ -72,6 +72,7 @@ pub(crate) struct SessionService {
     control_operator: Uuid,
     prompts: Option<crate::SharedPrompts>,
     interaction_replies: interactions::ReplyReceipts,
+    naming_sessions: Mutex<std::collections::HashSet<Uuid>>,
 }
 
 impl SessionService {
@@ -91,6 +92,7 @@ impl SessionService {
             control_operator: CONTROL_OPERATOR,
             prompts: None,
             interaction_replies: Default::default(),
+            naming_sessions: Default::default(),
         }
     }
 
@@ -104,6 +106,7 @@ impl SessionService {
             control_operator: services.operator,
             prompts: services.prompts,
             interaction_replies: Default::default(),
+            naming_sessions: Default::default(),
         }
     }
 
@@ -459,6 +462,7 @@ enum Request {
     ManagementSelect(SelectManagementRequest),
     Create(CreateSessionRequest),
     Open(SessionRequest),
+    AutoName(atman_proto::projects::NameSessionRequest),
     Edit(atman_proto::projects::EditSessionRequest),
     Bootstrap(BootstrapSessionRequest),
     List(ListFlowsRequest),
@@ -608,6 +612,7 @@ impl Request {
             }
             Method::ManagementSelect => Self::ManagementSelect(decode(params)?),
             Method::SessionCreate => Self::Create(decode(params)?),
+            Method::SessionAutoName => Self::AutoName(decode(params)?),
             Method::SessionEdit => Self::Edit(decode(params)?),
             Method::SessionOpen => Self::Open(decode(params)?),
             Method::SessionBootstrap => Self::Bootstrap(decode(params)?),
@@ -724,6 +729,16 @@ impl Request {
                 (request.session_id.0, None)
             }
             Self::Open(request) => (request.session_id.0, None),
+            Self::AutoName(request) => {
+                if request.expected_catalog.journal_id != request.flow.session_id.0
+                    || request.expected_catalog.sequence == 0
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid Session catalog receipt",
+                    ));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::Edit(request) => {
                 use atman_proto::projects::SessionDirectoryChange;
                 let expected = &request.expected_catalog;
@@ -1438,6 +1453,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::McpConfigEdit(request) => mcp_config::edit(service, request).await,
         Request::McpBrowse(request) => mcp_browser::browse(state, service, request).await,
         Request::McpReload(request) => mcp_browser::reload(state, service, request.flow).await,
+        Request::AutoName(request) => Box::pin(catalog::auto_name(state, service, request)).await,
         Request::Edit(request) => catalog::edit(service, request).await,
         Request::Open(request) => {
             describe_session(&service.attach(request.session_id.0, None).await?).await

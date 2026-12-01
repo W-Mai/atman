@@ -184,6 +184,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
             parsed::<CreateSessionRequest>(params, |value| Some(value.session_id.0))
         }
         Method::SessionOpen => parsed::<SessionRequest>(params, |value| Some(value.session_id.0)),
+        Method::SessionAutoName => {
+            parsed::<atman_proto::projects::NameSessionRequest>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
+        }
         Method::SessionEdit => {
             parsed::<atman_proto::projects::EditSessionRequest>(params, |value| {
                 Some(value.session_id.0)
@@ -750,7 +755,10 @@ async fn forward_rpc_to(
     path: &str,
 ) -> Result<JsonRpcResponse, JsonRpcError> {
     let mut outgoing = routing.request(record, &routing.rpc, path).json(request);
-    if request.method == atman_proto::methods::FLOW_MODEL_TEST {
+    if matches!(
+        request.method.as_str(),
+        atman_proto::methods::FLOW_MODEL_TEST | atman_proto::methods::SESSION_AUTO_NAME
+    ) {
         outgoing = outgoing.timeout(Duration::from_secs(70));
     }
     match outgoing.send().await {

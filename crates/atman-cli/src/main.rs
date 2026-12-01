@@ -413,7 +413,7 @@ fn main() -> Result<()> {
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_stack_size(16 * 1024 * 1024)
+        .thread_stack_size(atman_runtime::operator_work::VM_STACK_BYTES)
         .build()?;
     // Construct and poll the entry future on a thread with the configured stack budget.
     // The Windows process main thread has a smaller platform-default stack.
