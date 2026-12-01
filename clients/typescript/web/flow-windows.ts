@@ -8,6 +8,10 @@ type Panel = {
   heading: HTMLElement;
   content: HTMLElement;
   feedback: HTMLElement;
+  maximize: HTMLButtonElement;
+  promote: HTMLButtonElement;
+  hint: HTMLElement;
+  maximized: boolean;
   preferred: PanelRect;
   displayed: PanelRect;
   retire: () => void;
@@ -26,10 +30,10 @@ function panelBody(label: string) {
 }
 
 export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTMLElement, composer: HTMLElement,
-  select: (key?: string) => void) {
-  const layer = document.createElement("div");
-  layer.className = "flow-window-layer";
-  main.append(layer);
+  select: (key?: string) => void, promote?: (key: string) => void) {
+  const layer = main.querySelector<HTMLElement>(".flow-window-layer")!;
+  const shell = main.closest<HTMLElement>(".shell")!;
+  const sidebar = shell.querySelector<HTMLElement>(".sidebar")!;
   const narrow = matchMedia("(width < 64rem)");
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
   const lifetime = new AbortController();
@@ -42,6 +46,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
   let last = 0;
   let motion: PanelSpring | undefined;
   let dragging: Panel | undefined;
+  let geometry: { panel: Panel; resize: boolean; original: PanelRect; wasMaximized: boolean; from: HTMLElement } | undefined;
 
   function dimensions() {
     return { width: layer.clientWidth, height: layer.clientHeight };
@@ -60,14 +65,24 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
 
   function apply(now: number): void {
     frame = 0;
+    for (const command of cycleCommands) command.disabled = !panels.size;
     const desktop = !narrow.matches;
-    content.inert = status.inert = active !== undefined && !desktop;
+    const mapped = layer.hasAttribute("hidden");
+    content.inert = mapped || (active !== undefined && !desktop);
+    status.inert = mapped || (active !== undefined && !desktop);
+    if (mapped) {
+      finishGeometry(true);
+      motion = undefined;
+      main.classList.remove("flow-console-motion");
+      composer.classList.remove("flow-console-positioned");
+      return;
+    }
     main.style.setProperty("--panel-console-height", `${composer.offsetHeight}px`);
     for (const panel of panels.values()) {
       panel.node.inert = !desktop && panel !== active;
       panel.node.classList.toggle("active", panel === active);
       if (desktop) {
-        panel.displayed = clampPanel(panel.preferred, bounds());
+        panel.displayed = panel.maximized ? { x: 0, y: 0, ...bounds() } : clampPanel(panel.preferred, bounds());
         position(panel.node, panel.displayed);
       }
     }
@@ -106,6 +121,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
 
   function focus(panel?: Panel): void {
     if (panel === active) return;
+    finishGeometry(true);
     active = panel;
     if (panel) panel.node.style.zIndex = String(++z);
     for (const candidate of panels.values()) candidate.node.classList.toggle("active", candidate === panel);
@@ -120,6 +136,8 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
 
   function move(panel: Panel, resize: boolean, dx: number, dy: number, origin: PanelRect): void {
     const canvas = bounds();
+    panel.maximized = false;
+    paintControls(panel);
     panel.preferred = clampPanel(resize ? {
       ...origin,
       width: Math.min(origin.width + dx, canvas.width - origin.x - panelGap),
@@ -137,7 +155,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
       handle.setPointerCapture(id);
       dragging = panel;
       function update(next: PointerEvent) {
-        if (next.pointerId === id) move(panel, resizing, next.clientX - x, next.clientY - y, start);
+        if (next.pointerId === id && (next.clientX !== x || next.clientY !== y)) move(panel, resizing, next.clientX - x, next.clientY - y, start);
       }
       handle.addEventListener("pointermove", update);
       handle.addEventListener("lostpointercapture", () => {
@@ -145,6 +163,45 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
         if (dragging === panel) dragging = undefined;
       }, { once: true });
     });
+  }
+
+  function paintControls(panel: Panel): void {
+    const label = panel.maximized ? "Restore panel size" : "Maximize panel";
+    panel.maximize.title = label + " (F10)";
+    panel.maximize.setAttribute("aria-label", label);
+    panel.maximize.setAttribute("aria-pressed", String(panel.maximized));
+    panel.maximize.textContent = panel.maximized ? "▣" : "□";
+  }
+
+  function maximize(panel: Panel): void {
+    if (narrow.matches) return;
+    finishGeometry(true);
+    focus(panel);
+    panel.maximized = !panel.maximized;
+    paintControls(panel);
+    queue();
+  }
+
+  function finishGeometry(cancel: boolean): void {
+    if (!geometry) return;
+    const { panel, original, wasMaximized } = geometry;
+    geometry = undefined;
+    panel.hint.hidden = true;
+    if (cancel) { panel.preferred = original; panel.maximized = wasMaximized; }
+    paintControls(panel);
+    queue();
+  }
+
+  function cycle(backwards: boolean): void {
+    const entries = [...panels.values()].sort((a,b) => a.key.localeCompare(b.key));
+    const targets = [content, ...entries.map(p => p.content)];
+    if (sidebar.getClientRects().length && !sidebar.closest("[inert]")) targets.push(sidebar);
+    const at = sidebar.contains(document.activeElement) ? targets.indexOf(sidebar) :
+      active ? targets.indexOf(active.content) : 0;
+    const next = targets[(at + targets.length + (backwards ? -1 : 1)) % targets.length]!;
+    if (next === sidebar) { sidebar.focus({preventScroll:true}); return; }
+    focus(entries.find(p => p.content === next));
+    next.focus({preventScroll:true});
   }
 
   function close(panel: Panel): void {
@@ -163,15 +220,73 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
     queue();
   }
 
+  const cycleCommands = [false, true].map(backwards => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "command-action";
+    button.dataset.command = backwards ? "previous-window" : "next-window";
+    button.textContent = backwards ? "Previous window" : "Next window";
+    button.disabled = true;
+    button.onclick = () => { if (!layer.hidden) cycle(backwards); };
+    layer.append(button);
+    return button;
+  });
   const resize = new ResizeObserver(queue);
   resize.observe(layer);
   resize.observe(composer);
-  narrow.addEventListener("change", queue, { signal: lifetime.signal });
+  narrow.addEventListener("change", () => { finishGeometry(true); queue(); }, { signal: lifetime.signal });
   reduce.addEventListener("change", queue, { signal: lifetime.signal });
   content.addEventListener("pointerdown", () => focus(), { signal: lifetime.signal });
   content.addEventListener("focus", () => focus(), { signal: lifetime.signal });
+  shell.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || layer.hidden || main.closest("[inert]") ||
+        !(event.target instanceof HTMLElement) || event.target.closest("dialog") || document.querySelector("dialog[open]")) return;
+    if (!main.contains(event.target) && !sidebar.contains(event.target)) return;
+    if (geometry) {
+      const {panel, resize: resizing, from} = geometry;
+      const delta = arrowDelta(event.key);
+      if (delta) {
+        move(panel, resizing, delta[0], delta[1], panel.preferred);
+      } else if (event.key === "Escape" || event.key === "Enter") {
+        finishGeometry(event.key === "Escape");
+        if (from.isConnected) from.focus({preventScroll:true});
+      }
+      event.preventDefault(); event.stopPropagation(); return;
+    }
+    if (event.ctrlKey && !event.altKey && !event.metaKey && event.key === "Tab" && panels.size) {
+      event.preventDefault(); event.stopPropagation(); cycle(event.shiftKey); return;
+    }
+    if (!active || !main.contains(event.target)) return;
+    if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key === "Enter") {
+      event.preventDefault(); event.stopPropagation();
+      if (!event.repeat && !active.promote.hidden) promote?.(active.key);
+      return;
+    }
+    if (!narrow.matches && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
+        ["F6", "F7", "F10"].includes(event.key)) {
+      event.preventDefault(); event.stopPropagation();
+      if (event.repeat) return;
+      if (event.key === "F10") { maximize(active); return; }
+      const resizing = event.key === "F7";
+      geometry = {panel:active, resize:resizing, original:active.preferred, wasMaximized:active.maximized, from:event.target};
+      active.preferred = active.displayed; active.maximized = false;
+      paintControls(active);
+      active.hint.textContent = (resizing ? "Resize" : "Move") + " · Arrows · Enter / Esc";
+      active.hint.hidden = false;
+      active.header.focus({preventScroll:true});
+      return;
+    }
+  }, { capture: true, signal: lifetime.signal });
+  function arrowDelta(key: string): [number, number] | undefined {
+    switch (key) {
+      case "ArrowLeft": return [-16,0];
+      case "ArrowRight": return [16,0];
+      case "ArrowUp": return [0,-16];
+      case "ArrowDown": return [0,16];
+    }
+  }
   main.addEventListener("keydown", (event) => {
-    if (event.target instanceof Element && event.target.closest("dialog")) return;
+    if (layer.hidden || (event.target instanceof Element && event.target.closest("dialog"))) return;
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !active ||
         !(event.target instanceof Node) || (!layer.contains(event.target) && !composer.contains(event.target))) return;
     event.preventDefault();
@@ -183,7 +298,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
       const panel = panels.get(key);
       if (panel) close(panel);
     },
-    open(key: string, label: string, launch: (pane: HTMLElement, status: HTMLElement) => () => void): boolean {
+    open(key: string, label: string, launch: (pane: HTMLElement, status: HTMLElement) => () => void, promotable = false): boolean {
       const old = panels.get(key);
       if (old) {
         focus(old);
@@ -204,7 +319,14 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
       dismiss.textContent = "×";
       dismiss.title = "Close panel";
       dismiss.setAttribute("aria-label", dismiss.title);
-      header.append(heading, dismiss);
+      const expand = document.createElement("button");
+      expand.type = "button"; expand.className = "panel-maximize";
+      const toMain = document.createElement("button");
+      toMain.type = "button"; toMain.textContent = "↗"; toMain.hidden = !promote || !promotable;
+      toMain.title = "Move to main view (Ctrl Enter)"; toMain.setAttribute("aria-label", "Move to main view");
+      const hint = document.createElement("small");
+      hint.setAttribute("role", "status"); hint.hidden = true;
+      header.append(heading, hint, toMain, expand, dismiss);
       const { pane, feedback } = panelBody(label);
       const grip = document.createElement("button");
       grip.type = "button";
@@ -214,18 +336,22 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
       node.append(header, pane, feedback, grip);
       layer.append(node);
       const preferred = remembered.get(key) ?? cascadePanel(ordinal++, bounds());
-      const panel = { key, node, header, heading, content: pane, feedback, preferred, displayed: preferred, retire: launch(pane, feedback) };
+      const panel = { key, node, header, heading, hint, maximize: expand, promote: toMain, maximized: false, content: pane, feedback, preferred, displayed: preferred, retire: launch(pane, feedback) };
       panels.set(key, panel);
       node.addEventListener("pointerdown", () => focus(panel));
       node.addEventListener("focusin", () => focus(panel));
+      paintControls(panel);
+      expand.onclick = () => maximize(panel);
+      toMain.onclick = () => promote?.(panel.key);
+      header.ondblclick = event => { if (!(event.target as Element).closest("button")) maximize(panel); };
       dismiss.onclick = () => close(panel);
       pointer(panel, header, false);
       pointer(panel, grip, true);
       for (const handle of [header, grip]) handle.addEventListener("keydown", (event) => {
         if (narrow.matches || event.target !== handle) return;
-        const dx = event.key === "ArrowLeft" ? -16 : event.key === "ArrowRight" ? 16 : 0;
-        const dy = event.key === "ArrowUp" ? -16 : event.key === "ArrowDown" ? 16 : 0;
-        if (!dx && !dy) return;
+        const delta = arrowDelta(event.key);
+        if (!delta) return;
+        const [dx,dy] = delta;
         event.preventDefault();
         move(panel, handle === grip, dx, dy, panel.displayed);
       });
@@ -244,6 +370,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
       panel.content.replaceWith(pane);
       panel.feedback.replaceWith(feedback);
       panel.key = next;
+      panel.promote.hidden = !promote;
       panel.content = pane;
       panel.feedback = feedback;
       panel.retire = retire;
@@ -281,8 +408,9 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
       this.reset();
       lifetime.abort();
       resize.disconnect();
+      for (const command of cycleCommands) command.remove();
       cancelAnimationFrame(frame);
-      layer.remove();
+      finishGeometry(true);
       composer.classList.remove("flow-console-positioned");
       main.classList.remove("flow-console-motion");
     },

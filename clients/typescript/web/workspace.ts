@@ -278,7 +278,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     history.focusChanged();
     fork.focusChanged();
     syncActivity();
-  });
+  }, key => void promoteWindow(key));
   async function showConversationTarget(pane: HTMLElement): Promise<void> {
     await revealConversation(pane);
     input.resumeFrom(pane);
@@ -1337,7 +1337,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   function installSession(source: AtmanClient, edition: SessionEdition, destination?: {
-    flow: FlowClient; seed: ConversationSeed;
+    flow: FlowClient; seed?: ConversationSeed;
   }): HTMLButtonElement | undefined {
     const { view, flows } = edition;
     const id = view.session_id;
@@ -1579,11 +1579,33 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     renderWorkspaceLanding();
   }
 
+  async function promoteWindow(key: string): Promise<void> {
+    const read = windowReads.get(key);
+    const target = read && activityTargets.get(read);
+    const directory = flowCatalog;
+    const source = api;
+    if (!read || !target || !directory || !source || !panelSessions.has(key)) return;
+    const id = target.flow.address.session_id;
+    const selection = panelSelection;
+    const current = () => activeWindow === key && selection === panelSelection && api === source && !read.signal.aborted && !openingSession;
+    try {
+      const edition = directory.cached(id) ?? await directory.refresh(id);
+      if (!current()) return;
+      revision++;
+      requestedSession = id;
+      requestedLegacy = false;
+      installSession(source, edition, {flow: target.flow});
+      void showConversationTarget(content);
+    } catch (error) {
+      if (current()) setStatus(message(error), false, true);
+    }
+  }
+
   function openFlowPanel(flow: FlowClient, label: string, reportLimit = true, owner = selected): boolean {
     if (openingSession || !conversationSupported || (activeFlow && flowKey(activeFlow) === flowKey(flow))) return false;
     panelSelection++;
     const key = flowKey(flow);
-    const opened = windows.open(key, label, (pane, feedback) => mountFlowPanel(flow, label, owner, pane, feedback));
+    const opened = windows.open(key, label, (pane, feedback) => mountFlowPanel(flow, label, owner, pane, feedback), true);
     if (opened) {
       const pane = windows.activeContent();
       if (pane) showConversationTarget(pane);

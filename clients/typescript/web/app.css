@@ -976,9 +976,8 @@ dialog::backdrop {
 .flow-window > header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   min-inline-size: 0;
-  gap: 0.6rem;
+  gap: .25rem;
   padding-inline: 0.7rem 0.25rem;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
@@ -986,7 +985,9 @@ dialog::backdrop {
   touch-action: none;
   user-select: none;
 }
+.flow-window > header > small { color: var(--accent); white-space: nowrap; }
 .flow-window > header > span {
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1069,7 +1070,7 @@ dialog::backdrop {
   .flow-window > header {
     cursor: default;
   }
-  .flow-window-resize {
+  .panel-maximize, .flow-window-resize {
     display: none;
   }
 }

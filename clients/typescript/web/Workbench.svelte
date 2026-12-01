@@ -296,6 +296,7 @@
     <div class="map-workspace" id="flow-map-workspace" hidden={!mapOpen}>
       {#if map && mapOpen}<FlowMap {...map} pending={mapBlocked} />{/if}
     </div>
+    <div class="flow-window-layer" hidden={mapOpen} inert={mapOpen}></div>
     <div bind:this={status} class="status-line" role="status"></div>
     <div bind:this={composer} class="composer-slot" class:map-hidden={mapOpen} inert={mapOpen}></div>
   </main>

@@ -7,6 +7,8 @@ export const commands = {
   mcp: ["MCP Servers", "Session"],
   sessions: ["Switch Session", "Navigation"],
   projects: ["Find a Project", "Navigation", "Ctrl L"],
+  "next-window": ["Next Window", "Navigation", "Ctrl Tab"],
+  "previous-window": ["Previous Window", "Navigation", "Ctrl Shift Tab"],
   "project-sidebar": ["Toggle Project Sidebar", "Navigation"],
   flows: ["Flow Map", "Navigation"],
   overview: ["Overview", "Navigation"],
