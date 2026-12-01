@@ -1631,27 +1631,17 @@ impl scopes::Scopes {
     ) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
         let session = self.execution_session(change.session).await?;
         let catalog = session.snapshot().await?.catalog;
-        let project = match change.project {
-            Some(path) => {
-                ensure!(path.is_absolute(), "Enter an absolute project directory");
-                ensure!(
-                    path.is_dir(),
-                    "Project directory does not exist: {}",
-                    path.display()
-                );
-                let SessionConfiguration::Atman(source) = &catalog.descriptor.configuration else {
-                    bail!(
-                        "Session needs a recorded Atman configuration to resolve project storage"
-                    );
-                };
-                Some(atman_runtime::storage::ProjectContext::resolve(
-                    &ConfigHub::from_source(source)?,
-                    &path.canonicalize()?,
+        let project = change
+            .project
+            .as_deref()
+            .map(|path| {
+                atman_runtime::storage::ProjectContext::for_session_move(
+                    &catalog.descriptor.configuration,
+                    path,
                     &self.root,
-                )?)
-            }
-            None => None,
-        };
+                )
+            })
+            .transpose()?;
         let root = project.as_ref().map(|project| project.root().to_owned());
         session.set_project(change.expected, project).await?;
         if let Some(replies) = replies {

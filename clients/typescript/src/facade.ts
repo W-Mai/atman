@@ -123,6 +123,19 @@ const create = checked(methods["session.create"], (request) => { canonicalUuid(r
   (request, result) => sessionView(request.session_id, result));
 const open = checked(methods["session.open"], (request) => { canonicalUuid(request.session_id); },
   (request, result) => sessionView(request.session_id, result));
+const editSession = checked(methods["session.edit"], request => {
+  journalCursor(request.expected_catalog, request.session_id);
+}, (request, response) => {
+  if (response.kind === "deleted") {
+    source(request.change.kind === "delete" && sameId(request.session_id, response.session_id),
+      "Session deletion receipt differs from the reviewed Session");
+    sameReceipt(request.expected_catalog, response.reviewed);
+  } else {
+    source(request.change.kind !== "delete", "Missing Session deletion receipt");
+    sessionView(request.session_id, response.view);
+    source(response.view.catalog.sequence >= request.expected_catalog.sequence, "Session edit returned an older catalog");
+  }
+});
 const selectDefaultFlow = checked(methods["session.select_flow"], request => { flowSource(request.flow); },
   ({ flow }, result) => {
     sessionView(flow.session_id, result);
@@ -1696,6 +1709,10 @@ export class SessionClient {
 
   async open(options: RequestOptions = {}): Promise<SessionResult<Dtos["SessionView"]>> {
     return Object.freeze({ session_id: this.id, result: await this.#transport.request(open, { session_id: this.id }, options) });
+  }
+
+  edit(expected: Dtos["FlowCursor"], change: Dtos["SessionDirectoryChange"], options: RequestOptions = {}): Promise<Dtos["EditSessionResponse"]> {
+    return this.#transport.request(editSession, { session_id: this.id, expected_catalog: expected, change }, options);
   }
 
   async selectDefaultFlow(instanceId: string, options: RequestOptions = {}): Promise<SessionResult<Dtos["SessionView"]>> {

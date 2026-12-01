@@ -184,6 +184,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
             parsed::<CreateSessionRequest>(params, |value| Some(value.session_id.0))
         }
         Method::SessionOpen => parsed::<SessionRequest>(params, |value| Some(value.session_id.0)),
+        Method::SessionEdit => {
+            parsed::<atman_proto::projects::EditSessionRequest>(params, |value| {
+                Some(value.session_id.0)
+            })
+        }
         Method::SessionBootstrap => {
             parsed::<BootstrapSessionRequest>(params, |value| Some(value.session_id.0))
         }

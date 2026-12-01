@@ -420,6 +420,7 @@ enum Request {
     ManagementSelect(SelectManagementRequest),
     Create(CreateSessionRequest),
     Open(SessionRequest),
+    Edit(atman_proto::projects::EditSessionRequest),
     Bootstrap(BootstrapSessionRequest),
     List(ListFlowsRequest),
     Select(FlowRequest),
@@ -557,6 +558,7 @@ impl Request {
             }
             Method::ManagementSelect => Self::ManagementSelect(decode(params)?),
             Method::SessionCreate => Self::Create(decode(params)?),
+            Method::SessionEdit => Self::Edit(decode(params)?),
             Method::SessionOpen => Self::Open(decode(params)?),
             Method::SessionBootstrap => Self::Bootstrap(decode(params)?),
             Method::SessionFlows => Self::List(decode(params)?),
@@ -661,6 +663,22 @@ impl Request {
                 (request.session_id.0, None)
             }
             Self::Open(request) => (request.session_id.0, None),
+            Self::Edit(request) => {
+                use atman_proto::projects::SessionDirectoryChange;
+                let expected = &request.expected_catalog;
+                if expected.journal_id != request.session_id.0
+                    || expected.sequence == 0
+                    || matches!(&request.change, SessionDirectoryChange::Rename { title: Some(title) }
+                        if title.trim().is_empty() || title.len() > 4096)
+                    || matches!(&request.change, SessionDirectoryChange::Move { project_root: Some(path) }
+                        if !Path::new(path).is_absolute())
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid Session edit or catalog receipt",
+                    ));
+                }
+                (request.session_id.0, None)
+            }
             Self::Bootstrap(request) => {
                 if request.expected_catalog.journal_id.is_nil()
                     || request.expected_catalog.sequence == 0
@@ -1269,6 +1287,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             };
             describe_session(&service.attach(descriptor.id, Some(descriptor)).await?).await
         }
+        Request::Edit(request) => catalog::edit(service, request).await,
         Request::Open(request) => {
             describe_session(&service.attach(request.session_id.0, None).await?).await
         }

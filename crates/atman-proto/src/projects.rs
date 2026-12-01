@@ -266,3 +266,32 @@ pub struct WorkspaceOpenResponse {
     pub progress: WorkspaceOpenProgress,
     pub failure: Option<WorkspaceOpenFailure>,
 }
+
+/// Local operator changes target the exact catalog presented for review.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditSessionRequest {
+    pub session_id: SessionId,
+    pub expected_catalog: FlowCursor,
+    pub change: SessionDirectoryChange,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SessionDirectoryChange {
+    Rename { title: Option<String> },
+    Move { project_root: Option<String> },
+    Delete,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EditSessionResponse {
+    Updated {
+        view: crate::responses::SessionView,
+    },
+    Deleted {
+        session_id: SessionId,
+        reviewed: FlowCursor,
+    },
+}

@@ -41,6 +41,12 @@ export class SessionCatalog {
     return entry;
   }
 
+  forget(id: string): void {
+    this.#reads.get(id)?.abort.abort();
+    this.#reads.delete(id);
+    this.#cache.delete(id);
+  }
+
   store(entry: SessionEdition): void {
     this.#cache.delete(entry.view.session_id);
     if (entry.flows.instances.length > 250) return;

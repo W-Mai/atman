@@ -266,6 +266,30 @@ pub struct ProjectContext {
 }
 
 impl ProjectContext {
+    /// Resolve an operator-selected directory using the configuration recorded with the Session.
+    pub fn for_session_move(
+        configuration: &crate::flow_store::SessionConfiguration,
+        path: &Path,
+        data: &Path,
+    ) -> Result<Self> {
+        anyhow::ensure!(path.is_absolute(), "Enter an absolute project directory");
+        anyhow::ensure!(
+            path.is_dir(),
+            "Project directory does not exist: {}",
+            path.display()
+        );
+        let crate::flow_store::SessionConfiguration::Atman(source) = configuration else {
+            anyhow::bail!(
+                "Session needs a recorded Atman configuration to resolve project storage"
+            );
+        };
+        Self::resolve(
+            &crate::config_hub::ConfigHub::from_source(source)?,
+            &path.canonicalize()?,
+            data,
+        )
+    }
+
     /// Resolve once at the host boundary without creating project or storage directories.
     pub fn resolve(
         hub: &crate::config_hub::ConfigHub,

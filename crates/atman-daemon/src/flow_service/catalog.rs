@@ -186,3 +186,55 @@ fn summary(view: SessionOverview) -> SessionSummary {
         }),
     }
 }
+
+pub(super) async fn edit(
+    service: &super::SessionService,
+    request: atman_proto::projects::EditSessionRequest,
+) -> Result<serde_json::Value> {
+    use atman_proto::projects::{EditSessionResponse, SessionDirectoryChange};
+    let id = request.session_id.0;
+    let expected = super::events::receipt(request.expected_catalog.clone());
+    if let SessionDirectoryChange::Delete = request.change {
+        service
+            .host
+            .close_and_delete_session(
+                &service.data_dir,
+                atman_runtime::flow_store::SessionRemoval {
+                    session_id: id,
+                    expected,
+                },
+            )
+            .await?;
+        return Ok(serde_json::to_value(EditSessionResponse::Deleted {
+            session_id: request.session_id,
+            reviewed: request.expected_catalog,
+        })?);
+    }
+    let session = service.session(id)?;
+    match request.change {
+        SessionDirectoryChange::Rename { title } => {
+            session.set_title(expected, title).await?;
+        }
+        SessionDirectoryChange::Move { project_root } => {
+            let project = if let Some(root) = project_root {
+                let snapshot = session.snapshot().await?;
+                let data = service.data_dir.clone();
+                Some(
+                    tokio::task::spawn_blocking(move || {
+                        atman_runtime::storage::ProjectContext::for_session_move(
+                            &snapshot.catalog.descriptor.configuration,
+                            std::path::Path::new(&root),
+                            &data,
+                        )
+                    })
+                    .await??,
+                )
+            } else {
+                None
+            };
+            session.set_project(expected, project).await?;
+        }
+        SessionDirectoryChange::Delete => unreachable!(),
+    }
+    Ok(serde_json::json!({"kind": "updated", "view": super::describe_session(&session).await?}))
+}

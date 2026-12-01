@@ -10,6 +10,7 @@ import {
 } from "../src/index.ts";
 import type { Dtos, FlowClient } from "../src/index.ts";
 import { mount, unmount } from "svelte";
+import SessionEditor from "./SessionEditor.svelte";
 import SessionFork from "./SessionFork.svelte";
 import WorkspacePicker from "./WorkspacePicker.svelte";
 import DeviceManager from "./DeviceManager.svelte";
@@ -250,6 +251,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         else projectPreviews.unfocus();
       }
     }
+    for (const control of sessionEditCommands) control.disabled = !sessionEditSupported || !editorTarget();
     const pending = api !== undefined && (openingSession || (read !== undefined && target === undefined && !question));
     tabs.inert = pending;
     if (!pending) {
@@ -380,6 +382,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let projectPage: ProjectPage | undefined;
   let projectsSupported = false;
   let directorySupported = false;
+  let sessionEditSupported = false;
   let projectPinSupported = false;
   let pinWrite: { fingerprint: string } | undefined;
   let pinError: { fingerprint: string; message: string } | undefined;
@@ -495,7 +498,19 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   sessionSearch.dataset.command = "sessions";
   const projectSearch = button("Find Project", "Find Project", focusProjectSearch, "command-action");
   projectSearch.dataset.command = "projects";
-  shell.append(newSessionCommand, sessionSearch, projectSearch);
+  function editorTarget(): OpenSession | undefined {
+    return openingSession ? undefined : activeWindow === undefined ? selected : panelSessions.get(activeWindow);
+  }
+  const sessionEditCommands = (["rename", "move"] as const).map(mode => {
+    const control = button(mode, mode, () => {
+      const view = editorTarget();
+      if (view) openEditor(view.session_id, view.title || view.session_id.slice(0, 8), mode);
+    }, "command-action");
+    control.dataset.command = mode + "-session";
+    control.disabled = true;
+    return control;
+  });
+  shell.append(newSessionCommand, sessionSearch, projectSearch, ...sessionEditCommands);
   function focusProjectSearch(): void {
     if (narrowProjects.matches) setSidebar(true);
     else setDesktopSidebar(true);
@@ -612,13 +627,28 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     node.append(element("span", "session-marker"), copy);
     paintProjectPreview(node, row.id);
     node.classList.toggle("session-open", opened);
-    if (!allowPanel || row.persistent == null) return node;
-    const canOpenPanel = conversationSupported &&
+    if (row.persistent == null) return node;
+    const editable = sessionEditSupported && row.status !== "unavailable";
+    const canOpenPanel = allowPanel && conversationSupported &&
       !(activeFlow?.address.session_id === row.id && selected?.default_flow === activeFlow.address.instance_id);
-    if (!opened && !canOpenPanel) return node;
+    if (!opened && !canOpenPanel && !editable) return node;
     const item = element("div", "project-session-actions");
     const actions = element("div", "session-actions");
     const pending = panelRequest?.session === row.id && panelRequest.selection === panelSelection ? panelRequest : undefined;
+    if (editable) {
+      const open = (mode: "rename" | "delete") => openEditor(row.id, label, mode);
+      const edit = button("⋯", `Manage ${label}`, () => open("rename"), "session-panel-launch");
+      edit.dataset.session = node.dataset.session;
+      edit.dataset.action = "manage";
+      edit.setAttribute("aria-haspopup", "dialog");
+      actions.append(edit);
+      node.addEventListener("contextmenu", event => { event.preventDefault(); open("rename"); });
+      node.addEventListener("keydown", event => {
+        if (event.key !== "F2" && event.key !== "Delete") return;
+        event.preventDefault();
+        open(event.key === "F2" ? "rename" : "delete");
+      });
+    }
     if (canOpenPanel) {
       const panel = button("▣", `Open ${label} in panel`, () => void openSessionPanel(row.id, label), "session-panel-launch");
       panel.dataset.session = node.dataset.session;
@@ -1858,6 +1888,42 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   const auth = dialog("Connect to this host");
   const settings = dialog("Settings");
+  const sessionEditor = mount(SessionEditor, { target: document.body, props: {
+    canDelete: (id: string) => !openedSessions().has(id) && requestedSession !== id && panelRequest?.session !== id,
+    installed: (source: AtmanClient, result: Dtos["EditSessionResponse"]) => {
+      if (api !== source) return;
+      if (result.kind === "deleted") {
+        flowCatalog?.forget(result.session_id);
+        if (openedSessions().has(result.session_id) || requestedSession === result.session_id) closeSession(result.session_id);
+      } else {
+        const view = result.view;
+        const id = view.session_id;
+        const previous = flowCatalog?.cached(id) ?? (selected?.session_id === id ? selectedEdition : undefined);
+        if (!previous || previous.view.catalog.sequence <= view.catalog.sequence) {
+          const edition = previous && { ...previous, view };
+          if (edition) flowCatalog?.store(edition);
+          if (mainSessions.has(id)) mainSessions.set(id, view);
+          for (const [key, owner] of panelSessions) if (owner.session_id === id) panelSessions.set(key, view);
+          for (const target of activityTargets.values()) if (target.view?.session_id === id) target.view = view;
+          if (selected?.session_id === id) {
+            selected = view;
+            if (edition) selectedEdition = edition;
+            showSessionTitle(view.title || id.slice(0, 8), view.project_root);
+          }
+          if (overviewSession === id && edition) renderFlows(source, edition);
+          sidebarProjects.set(view.project_root ?? "", true);
+          syncActivity();
+        }
+      }
+      refreshDirectory();
+    },
+  } });
+  function openEditor(id: string, title: string, mode: "rename" | "move" | "delete"): void {
+    const signal = connectionRead?.signal;
+    if (!sessionEditSupported || !api || !signal || signal.aborted) return;
+    const projects = groupProjects().map(project => project.root).filter(Boolean);
+    sessionEditor.show({ id, api, signal }, title, mode, projects);
+  }
   const deviceManager = mount(DeviceManager, { target: document.body });
   settings.node.setAttribute("aria-label", "Settings");
   const coAuthorRow = element("div", "setting-switch-row");
@@ -1987,6 +2053,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       draftsSupported = negotiated.methods["flow.drafts"]?.revision === 1;
       const available = (method: string) => negotiated.methods[method]?.revision === 1;
       defaultFlowSupported = available("session.select_flow");
+      sessionEditSupported = available("session.edit") && available("session.open");
       if (conversationSupported && available("flow.interactions")) interactions.connect(draftScope, connection.signal,
         available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"));
       artifactsSupported = conversationSupported && available("flow.conversation_artifact");
@@ -2145,6 +2212,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     overviewSupported = false;
     overview.resourcesSupported(false);
     defaultFlowSupported = false;
+    sessionEditSupported = false;
+    sessionEditor.dismiss();
     defaultFlowRequests.clear();
     overview.select(undefined);
     activitySupported = false;
@@ -2319,6 +2388,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     fork.unbind(false);
     void unmount(fork);
     newSessionCommand.remove(); sessionSearch.remove(); projectSearch.remove();
+    for (const control of sessionEditCommands) control.remove();
+    void unmount(sessionEditor);
     void unmount(workspacePicker);
     void unmount(deviceManager);
     historyUI.destroy();
