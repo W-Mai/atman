@@ -82,7 +82,9 @@ impl RuntimeHost {
         let source_host = source_host.retain_host_operation()?;
         let fence = source.retain_source().await?;
         let current = source.snapshot().await?;
-        if request.captured.source != request.plan.source
+        // The import retains the resolved cutoff. The plan's source cursor is the
+        // later observation that authorized choosing that cutoff.
+        if request.captured.source != request.plan.boundary.source
             || request.expected_source_catalog != current.cursor
             || request.captured.origin.catalog != current.cursor
             || request.captured.origin.session_project != current.catalog.project

@@ -495,7 +495,7 @@ impl Attachment {
             self.host.clone(),
             self.session.clone(),
             worker.clone(),
-            self.executor.clone(),
+            self.executors.with_editor_resources(self.executor.clone()),
             self.config.clone(),
             self.project.clone(),
             YIELD,

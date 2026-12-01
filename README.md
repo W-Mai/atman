@@ -438,6 +438,7 @@ atman upgrade [--yes] [--verbose] [--no-modify-path]
 atman monitor [--port 65098]       # event monitor
 atman preview serve [--port 65097] # artifact preview workbench
 atman daemon start | stop | status | run [--reasoning <level>] [--image <path>]...
+atman acp                         # local ACP Agent over stdio
 atman flow run <name> --revision <id-or-hash> [--mock] [--ephemeral]
 atman flow snapshot | versions | diff | rollback | lint | test
 atman sync init | push | pull      # git-based cross-machine memory sync
@@ -454,6 +455,18 @@ Managed agents continue across turns while their goal is active. Root and child 
 In the TUI, `:panel` opens the same command palette as `Ctrl+P`, including when the terminal intercepts that shortcut. Every palette action has a colon command shown beside it. Direct panel commands include `:providers`, `:models`, `:aliases`, `:mcp`, `:memory`, `:history`, `:formula`, and `:keybindings`. Panel commands open immediately during a running flow and preserve pending quotes and attachments. Enter accepts a command completion first; press Enter again to execute it.
 
 `Ctrl+K` or `:history` searches committed conversations and retained legacy indexes. `Enter` or **search** runs the query; `Tab` or **scope** selects the current Session or its project. Selecting a result with the keyboard or mouse updates its context preview. Main and floating conversations retain separate queries and results.
+
+### ACP editors
+
+Add `atman acp` as a local external agent. Atman negotiates ACP v1 or v2 with the editor and uses your existing Atman model and provider configuration. In Zed, add this entry to `settings.json` and choose **Atman** from the Agent panel’s new thread menu. Set `command` to the absolute path to `atman` if the editor cannot find it on `PATH`. [Zed’s external agent settings](https://zed.dev/docs/ai/external-agents#custom-agents)
+
+```json
+{
+  "agent_servers": {
+    "Atman": { "type": "custom", "command": "atman", "args": ["acp"] }
+  }
+}
+```
 
 ## Configuration
 

@@ -9,6 +9,8 @@ pub(super) type ScopeExecutors = Arc<ExecutionServices>;
 pub(super) struct ExecutionServices {
     client_mcp: Vec<atman_runtime::mcp::McpServerConfig>,
     use_native_forms: bool,
+    editor_resources:
+        std::sync::Mutex<Option<Arc<dyn atman_runtime::editor_resources::EditorResources>>>,
     pub(super) slots:
         std::sync::Mutex<HashMap<Option<ProjectContext>, Arc<tokio::sync::OnceCell<Executor>>>>,
     refreshes: std::sync::Mutex<tokio::task::JoinSet<()>>,
@@ -22,6 +24,18 @@ impl ExecutionServices {
             use_native_forms: true,
             ..Self::default()
         }
+    }
+
+    pub(super) fn set_editor_resources(
+        &self,
+        resources: Option<Arc<dyn atman_runtime::editor_resources::EditorResources>>,
+    ) {
+        *self.editor_resources.lock().unwrap() = resources;
+    }
+
+    pub(super) fn with_editor_resources(&self, mut executor: Executor) -> Executor {
+        executor.tool_ctx.editor_resources = self.editor_resources.lock().unwrap().clone();
+        executor
     }
 
     fn refresh(&self, task: impl Future<Output = ()> + Send + 'static) {
@@ -84,7 +98,7 @@ pub(super) async fn executor(
         .entry(project.cloned())
         .or_default()
         .clone();
-    Ok(slot
+    let executor = slot
         .get_or_try_init(|| async {
             let mut events = EventSink::new();
             if let Some(redactor) =
@@ -120,7 +134,8 @@ pub(super) async fn executor(
             Ok::<_, anyhow::Error>(executor)
         })
         .await?
-        .clone())
+        .clone();
+    Ok(executors.with_editor_resources(executor))
 }
 
 impl Attachment {

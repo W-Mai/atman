@@ -9,31 +9,40 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use atman_rt::{RunId, TurnLease};
+use atman_rt::{RunId, TurnLease, instance::TurnPhase};
 use atman_runtime::{
     event::{AtmanUuid, Event},
     flow_runtime::{
         FlowWorker,
+        catalog::{
+            ConversationArtifactSources, ConversationImageRequest, ConversationImageResult,
+            SessionCatalog,
+        },
         live::{DraftHandoffPart, DraftObservation, DraftObservationReader, ObservedDraftPartBody},
     },
     flow_store::{
         FlowTransition,
-        branches::ConversationView,
+        branches::{ConversationItemId, ConversationView},
         completion::Completion,
-        inbox::InputContent,
+        inbox::{InboxChange, InputContent},
         planning::PlanningEdit,
         position::{FlowBatch, FlowPosition},
         publication::MessagePublication,
+        source_capture::{ConversationCutoff, SourceSelection},
         trace::ExecutionEvent,
         view::FlowUpdate,
     },
     memory::plan::Plan,
     message::{Message, MessageOrigin, MessagePart, MessageRole},
+    projection::flow::{AuthoredTurnInputs, FlowRecord, FlowRecordId, ImportedHistoryRecord},
     redact::Redactor,
     tools::final_answer::FINAL_ANSWER_TOOL,
 };
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use tokio::sync::watch;
 use uuid::Uuid;
+
+use super::subagents::{SubagentControls, SubagentUpdate, Subagents};
 
 const PAGE: usize = 8;
 const UPDATE_TEXT: usize = 64 * 1024;
@@ -46,6 +55,12 @@ static BUILTIN_REDACTOR: OnceLock<Redactor> = OnceLock::new();
 pub(super) enum TextKind {
     Answer,
     Thought,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ImageRole {
+    User,
+    Answer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +127,21 @@ pub(super) enum Update {
         text: String,
         replace: bool,
     },
+    Image {
+        id: String,
+        role: ImageRole,
+        mime_type: String,
+        data: String,
+    },
+    Subagent(SubagentUpdate),
+    SubagentEvent {
+        id: String,
+        update: Box<Update>,
+    },
+    ForkCursor {
+        anchor: String,
+        cutoff: ConversationCutoff,
+    },
     Tool(ToolUpdate),
     Plan(ProjectedPlan),
     InputCommitted {
@@ -119,6 +149,10 @@ pub(super) enum Update {
         lease: TurnLease<AtmanUuid>,
     },
     Started(TurnLease<AtmanUuid>),
+    Phase {
+        lease: TurnLease<AtmanUuid>,
+        phase: TurnPhase,
+    },
     Completed(Completion),
     ReplayComplete,
 }
@@ -127,6 +161,24 @@ struct Replay {
     through: FlowPosition,
     history: Option<Arc<ConversationView>>,
     plans: Vec<ProjectedPlan>,
+    imported: Option<std::vec::IntoIter<ImportedHistoryRecord>>,
+}
+
+struct HistoryImages {
+    catalog: SessionCatalog,
+    cache: Arc<ConversationArtifactSources>,
+}
+
+struct RetainedImage {
+    id: String,
+    role: ImageRole,
+    item: ConversationItemId,
+    part: u32,
+}
+
+enum PendingUpdate {
+    Ready(Update),
+    Image(RetainedImage),
 }
 
 pub(super) struct Observation {
@@ -135,7 +187,12 @@ pub(super) struct Observation {
     drafts: Option<DraftObservationReader>,
     cursor: Option<FlowPosition>,
     replay: Option<Replay>,
-    pending: VecDeque<Update>,
+    pending: VecDeque<PendingUpdate>,
+    history_images: Option<HistoryImages>,
+    subagents: Option<Subagents>,
+    prefer_child: bool,
+    authored_inputs: Option<AuthoredTurnInputs>,
+    last_replayed_user: Option<String>,
     plans: Vec<ProjectedPlan>,
     active: Option<TurnLease<AtmanUuid>>,
     live_text: HashMap<String, String>,
@@ -154,6 +211,18 @@ impl Observation {
         let drafts = worker.observe_workbench_drafts();
         let view = worker.view_snapshot().await?;
         let plans = project_plans(&view.planning.plans);
+        let mut authored = AuthoredTurnInputs::default();
+        if !replay {
+            for input in &view.pending_order {
+                let envelope = &input.envelope;
+                authored.accept(
+                    envelope
+                        .request
+                        .is_editable_user_input()
+                        .then_some(envelope.id),
+                );
+            }
+        }
         let (cursor, replay, initial_plans) = if replay {
             (
                 None,
@@ -161,6 +230,7 @@ impl Observation {
                     through: view.status.cursor,
                     history: view.history,
                     plans,
+                    imported: None,
                 }),
                 Vec::new(),
             )
@@ -174,6 +244,11 @@ impl Observation {
             cursor,
             replay,
             pending: VecDeque::new(),
+            history_images: None,
+            subagents: None,
+            prefer_child: false,
+            authored_inputs: Some(authored),
+            last_replayed_user: None,
             plans: Vec::new(),
             active: None,
             live_text: HashMap::new(),
@@ -186,24 +261,148 @@ impl Observation {
         Ok(observation)
     }
 
+    pub(super) fn enable_history_images(&mut self, catalog: SessionCatalog) {
+        self.history_images = Some(HistoryImages {
+            catalog,
+            cache: Arc::default(),
+        });
+    }
+
+    pub(super) async fn enable_subagents(&mut self) -> io::Result<SubagentControls> {
+        let (subagents, controls) = Subagents::start(&self.worker)?;
+        self.subagents = Some(subagents);
+        Ok(controls)
+    }
+
+    pub(super) fn disable_fork_cursors(&mut self) {
+        self.authored_inputs = None;
+    }
+
+    async fn initialize_imported(&mut self) -> io::Result<()> {
+        let records = match (
+            &self.history_images,
+            self.replay
+                .as_ref()
+                .and_then(|replay| replay.history.clone()),
+        ) {
+            (Some(history), Some(view)) => history
+                .catalog
+                .read_imported_history(view, |target| self.authorize_history(target))
+                .await?
+                .map_or_else(Vec::new, |history| history.records),
+            _ => Vec::new(),
+        };
+        self.replay.as_mut().expect("current replay").imported = Some(records.into_iter());
+        Ok(())
+    }
+
+    fn observe_imported(&mut self, record: ImportedHistoryRecord) {
+        let position = record.position;
+        let prefix = format!(
+            "import:{}:{}",
+            position.receipt.journal_id, position.ordinal
+        );
+        match record.record {
+            FlowRecord::Input(input) => {
+                for (index, message) in input.messages.iter().enumerate() {
+                    let id = format!("{prefix}:{index}");
+                    self.replay_message(id.clone(), message);
+                    self.queue_images(
+                        message,
+                        ConversationItemId::imported(&position, index),
+                        |_| id.clone(),
+                    );
+                }
+            }
+            FlowRecord::Publication(publication) if publication.context_run.is_none() => {
+                let item = ConversationItemId::imported(&position, 0);
+                self.publication(
+                    &publication,
+                    &FlowPosition::Durable(position.receipt),
+                    None,
+                    Some(&prefix),
+                );
+                self.queue_images(&publication.message, item, |part| {
+                    format!("{prefix}:{part}")
+                });
+            }
+            FlowRecord::Execution(event) => self.execution(&event),
+            FlowRecord::Completion(_) => {
+                self.tools.clear();
+                self.hidden_tools.clear();
+            }
+            _ => {}
+        }
+    }
+
     /// Cancel-safe. Acquiring an update does not wait for the transport to send it.
     pub(super) async fn next(&mut self) -> io::Result<Option<Update>> {
         loop {
-            if let Some(update) = self.pending.pop_front() {
-                return Ok(Some(update));
+            match self.pending.front() {
+                Some(PendingUpdate::Image(image)) => {
+                    let result = self.read_history_image(image).await;
+                    self.pending.pop_front();
+                    if let Some(update) = result? {
+                        if let Update::Image {
+                            id,
+                            role: ImageRole::User,
+                            ..
+                        } = &update
+                        {
+                            self.last_replayed_user = Some(id.clone());
+                        }
+                        return Ok(Some(update));
+                    }
+                    continue;
+                }
+                Some(PendingUpdate::Ready(_)) => {
+                    let Some(PendingUpdate::Ready(update)) = self.pending.pop_front() else {
+                        unreachable!()
+                    };
+                    if self.replay.is_some() {
+                        match &update {
+                            Update::User { id, .. } => self.last_replayed_user = Some(id.clone()),
+                            Update::ForkCursor { anchor, .. }
+                                if self.last_replayed_user.as_ref() != Some(anchor) =>
+                            {
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.prefer_child = true;
+                    return Ok(Some(update));
+                }
+                None => {}
             }
             if let Some(replay) = &self.replay {
+                if replay.imported.is_none() {
+                    self.initialize_imported().await?;
+                }
+                let replay = self.replay.as_mut().expect("current replay");
+                if let Some(record) = replay.imported.as_mut().and_then(Iterator::next) {
+                    self.observe_imported(record);
+                    continue;
+                }
                 if self.cursor.as_ref() == Some(&replay.through) {
                     let replay = self.replay.take().expect("current replay");
+                    self.last_replayed_user = None;
                     self.observe_plans(replay.plans);
                     self.tools.clear();
                     self.hidden_tools.clear();
-                    self.pending.push_back(Update::ReplayComplete);
+                    self.emit(Update::ReplayComplete);
                     continue;
                 }
                 let target = replay.through.clone();
                 self.read_through(&target, None).await?;
                 continue;
+            }
+
+            if self.prefer_child
+                && let Some(update) = self.subagents.as_mut().and_then(Subagents::try_next)
+            {
+                self.prefer_child = false;
+                return Ok(Some(update));
             }
 
             let commit = self.commits.borrow_and_update().clone();
@@ -239,19 +438,29 @@ impl Observation {
             if self.worker.is_stopped() {
                 return Ok(None);
             }
-            match &mut self.drafts {
-                Some(reader) => tokio::select! {
-                    result = self.commits.changed() => {
-                        if result.is_err() { return Ok(None); }
+            tokio::select! {
+                result = self.commits.changed() => {
+                    if result.is_err() { return Ok(None); }
+                }
+                changed = async {
+                    match &mut self.drafts {
+                        Some(reader) => reader.changed().await,
+                        None => std::future::pending().await,
                     }
-                    changed = reader.changed() => {
-                        if !changed { self.drafts = None; }
+                } => {
+                    if !changed { self.drafts = None; }
+                }
+                child = async {
+                    match &mut self.subagents {
+                        Some(reader) => reader.next().await,
+                        None => std::future::pending().await,
                     }
-                },
-                None => {
-                    if self.commits.changed().await.is_err() {
-                        return Ok(None);
+                } => {
+                    if let Some(child) = child {
+                        self.prefer_child = false;
+                        return Ok(Some(child));
                     }
+                    self.subagents = None;
                 }
             }
         }
@@ -309,15 +518,21 @@ impl Observation {
         draft: Option<&DraftObservation>,
     ) -> io::Result<()> {
         let replaying = self.replay.is_some();
-        if self
+        let visible = !self
             .replay
             .as_ref()
             .and_then(|replay| replay.history.as_ref())
-            .is_some_and(|history| !history.contains(batch.receipt.sequence()))
-        {
-            return Ok(());
-        }
+            .is_some_and(|history| !history.contains(batch.receipt.sequence()));
         for (fact_index, fact) in batch.facts.iter().enumerate() {
+            let authored = self.observe_authored_input(fact);
+            if !visible {
+                continue;
+            }
+            let record = FlowRecordId {
+                commit: batch.receipt.sequence(),
+                fact: fact_index,
+                item: 0,
+            };
             match fact {
                 FlowUpdate::Activated { .. } if replaying => {
                     for (index, message) in fact.shared_messages().iter().enumerate() {
@@ -325,13 +540,21 @@ impl Observation {
                             "inherited:{}:{fact_index}:{index}",
                             batch.receipt.sequence()
                         );
-                        self.replay_message(id, message);
+                        self.replay_message(id.clone(), message);
+                        self.queue_images(
+                            message,
+                            ConversationItemId {
+                                record,
+                                message: index,
+                            },
+                            |_| id.clone(),
+                        );
                     }
                 }
                 FlowUpdate::InputCommitted(input) => {
                     if !replaying {
                         self.started(&input.lease);
-                        self.pending.push_back(Update::InputCommitted {
+                        self.emit(Update::InputCommitted {
                             ids: input.message_ids.clone(),
                             lease: input.lease.clone(),
                         });
@@ -342,24 +565,52 @@ impl Observation {
                         InputContent::WaitingContinuation { .. } => &[],
                     };
                     for (index, message) in messages.iter().enumerate() {
-                        let id = if input.message_ids.len() == messages.len() {
-                            input.message_ids[index].to_string()
-                        } else {
-                            format!("input:{}:{fact_index}:{index}", batch.receipt.sequence())
-                        };
-                        self.user_message(id, message);
+                        let matched = (input.message_ids.len() == messages.len())
+                            .then(|| input.message_ids[index]);
+                        let id = matched.map_or_else(
+                            || format!("input:{}:{fact_index}:{index}", batch.receipt.sequence()),
+                            |id| id.to_string(),
+                        );
+                        self.user_message(id.clone(), message);
+                        self.queue_images(
+                            message,
+                            ConversationItemId {
+                                record,
+                                message: index,
+                            },
+                            |_| id.clone(),
+                        );
+                        if let Some(input_id) = authored.filter(|authored| Some(*authored) == matched)
+                            && let FlowPosition::Durable(receipt) = &batch.receipt
+                            && is_user_message(message)
+                            && message.parts.iter().any(|part| matches!(part, MessagePart::Image { .. }) || matches!(part, MessagePart::Text { text } if !text.is_empty()))
+                        {
+                            self.emit(Update::ForkCursor {
+                                anchor: id,
+                                cutoff: ConversationCutoff::BeforeUserTurn { lease: input.lease.clone(), input: input_id, receipt: receipt.clone() },
+                            });
+                        }
                     }
                 }
-                FlowUpdate::Transition(FlowTransition::PhaseChanged { lease, .. })
+                FlowUpdate::Transition(FlowTransition::PhaseChanged { lease, phase })
                     if !replaying =>
                 {
                     self.started(lease);
+                    self.emit(Update::Phase {
+                        lease: lease.clone(),
+                        phase: *phase,
+                    });
                 }
                 FlowUpdate::MessagePublished(publication) if publication.context_run.is_none() => {
                     if !replaying {
                         self.started(&publication.lease);
                     }
-                    self.publication(publication, &batch.receipt, draft);
+                    self.publication(publication, &batch.receipt, draft, None);
+                    self.queue_images(
+                        &publication.message,
+                        ConversationItemId { record, message: 0 },
+                        |part| text_id(publication.id, part),
+                    );
                 }
                 FlowUpdate::ExecutionEvents(events) => {
                     for event in events {
@@ -373,8 +624,7 @@ impl Observation {
                     self.hidden_tools.clear();
                     self.active = None;
                     if !replaying {
-                        self.pending
-                            .push_back(Update::Completed((**completion).clone()));
+                        self.emit(Update::Completed((**completion).clone()));
                     }
                 }
                 FlowUpdate::HistoryHeadChanged(_) if !replaying => {
@@ -391,14 +641,30 @@ impl Observation {
     fn started(&mut self, lease: &TurnLease<AtmanUuid>) {
         if self.active.as_ref() != Some(lease) {
             self.active = Some(lease.clone());
-            self.pending.push_back(Update::Started(lease.clone()));
+            self.emit(Update::Started(lease.clone()));
         }
+    }
+
+    fn observe_authored_input(&mut self, fact: &FlowUpdate) -> Option<Uuid> {
+        let authored = self.authored_inputs.as_mut()?;
+        match fact {
+            FlowUpdate::Activated { input, .. } => {
+                authored.accept(input.as_deref().and_then(|input| input.editable_user_id()));
+            }
+            FlowUpdate::InputAccepted(input) => authored.accept(input.editable_user_id()),
+            FlowUpdate::InboxEdited(edit) if matches!(&edit.change, InboxChange::Cancel) => {
+                authored.cancel(edit.message);
+            }
+            FlowUpdate::InputCommitted(input) => return authored.commit(input),
+            _ => {}
+        }
+        None
     }
 
     fn observe_plans(&mut self, projected: Vec<ProjectedPlan>) {
         for plan in &projected {
             if !self.plans.contains(plan) {
-                self.pending.push_back(Update::Plan(plan.clone()));
+                self.emit(Update::Plan(plan.clone()));
             }
         }
         self.plans = projected;
@@ -436,7 +702,7 @@ impl Observation {
                     continue;
                 }
                 let (new, replace) = text_delta(prior, &text);
-                self.pending.push_back(Update::Text {
+                self.emit(Update::Text {
                     id: id.clone(),
                     kind,
                     text: new.to_owned(),
@@ -452,6 +718,7 @@ impl Observation {
         publication: &MessagePublication,
         receipt: &FlowPosition,
         draft: Option<&DraftObservation>,
+        prefix: Option<&str>,
     ) {
         let read_handoff = draft.and_then(|draft| {
             draft.handoffs.iter().find(|handoff| {
@@ -461,14 +728,19 @@ impl Observation {
                     && handoff.run == publication.run
             })
         });
+        let display_id = |index| {
+            prefix.map_or_else(
+                || text_id(publication.id, index),
+                |prefix| format!("{prefix}:{index}"),
+            )
+        };
         for (index, part) in publication.message.parts.iter().enumerate() {
             match part {
                 MessagePart::Text { text }
                     if publication.message.role == MessageRole::Assistant =>
                 {
                     self.publish_text(
-                        publication.id,
-                        index,
+                        display_id(index),
                         read_handoff.as_ref().and_then(|handoff| {
                             handoff
                                 .parts
@@ -483,8 +755,7 @@ impl Observation {
                     if publication.message.role == MessageRole::Assistant =>
                 {
                     self.publish_text(
-                        publication.id,
-                        index,
+                        display_id(index),
                         read_handoff.as_ref().and_then(|handoff| {
                             handoff
                                 .parts
@@ -528,16 +799,12 @@ impl Observation {
 
     fn publish_text(
         &mut self,
-        publication: Uuid,
-        index: usize,
+        id: String,
         handoff: Option<&DraftHandoffPart>,
         kind: TextKind,
         text: &str,
     ) {
-        let id = handoff.map_or_else(
-            || text_id(publication, index),
-            |part| text_id(part.live.call, part.live.part),
-        );
+        let id = handoff.map_or(id, |part| text_id(part.live.call, part.live.part));
         self.retired_text.insert(id.clone());
         let prior = self.live_text.remove(&id).unwrap_or_default();
         let (text, replace) = text_delta(&prior, text);
@@ -555,26 +822,110 @@ impl Observation {
     }
 
     fn user_message(&mut self, id: String, message: &Message) {
-        if message.role != MessageRole::User
-            || !matches!(
-                message.origin,
-                MessageOrigin::User | MessageOrigin::Interjection
-            )
-        {
+        if !is_user_message(message) {
             return;
         }
         let text = message
             .input_presentation()
             .map_or_else(|| visible_text(message), |input| input.model_text());
         if !text.is_empty() {
-            self.pending.push_back(Update::User { id, text });
+            self.emit(Update::User { id, text });
         }
+    }
+
+    fn queue_images(
+        &mut self,
+        message: &Message,
+        item: ConversationItemId,
+        id: impl Fn(usize) -> String,
+    ) {
+        if self.history_images.is_none()
+            || self
+                .replay
+                .as_ref()
+                .and_then(|replay| replay.history.as_ref())
+                .is_none()
+        {
+            return;
+        }
+        let role = match message.role {
+            MessageRole::Assistant => ImageRole::Answer,
+            MessageRole::User if is_user_message(message) => ImageRole::User,
+            _ => return,
+        };
+        for (index, part) in message.parts.iter().enumerate() {
+            if matches!(part, MessagePart::Image { .. })
+                && let Ok(part) = u32::try_from(index)
+            {
+                self.pending.push_back(PendingUpdate::Image(RetainedImage {
+                    id: id(index),
+                    role,
+                    item,
+                    part,
+                }));
+            }
+        }
+    }
+
+    async fn read_history_image(&self, image: &RetainedImage) -> io::Result<Option<Update>> {
+        let (Some(images), Some(view)) = (
+            &self.history_images,
+            self.replay
+                .as_ref()
+                .and_then(|replay| replay.history.as_ref()),
+        ) else {
+            return Ok(None);
+        };
+        let request = ConversationImageRequest {
+            source: SourceSelection {
+                flow: view.flow().clone(),
+                branch: view.head().branch.clone(),
+                cursor: view.through().require_durable()?.clone(),
+            },
+            head: view.head().clone(),
+            item: image.item,
+            part: image.part,
+        };
+        let result = images
+            .catalog
+            .read_conversation_image(request, images.cache.clone(), |target| {
+                self.authorize_history(target)
+            })
+            .await?;
+        match result {
+            ConversationImageResult::Ready { media_type, bytes } => Ok(Some(Update::Image {
+                id: image.id.clone(),
+                role: image.role,
+                mime_type: media_type,
+                data: BASE64.encode(bytes),
+            })),
+            ConversationImageResult::SourceChanged => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "ACP image replay source changed",
+            )),
+            _ => Ok(None),
+        }
+    }
+
+    fn authorize_history(&self, target: &atman_runtime::flow_store::FlowRef) -> io::Result<()> {
+        if target == self.worker.address() && !self.worker.is_stopped() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "ACP replay owner changed",
+            ))
+        }
+    }
+
+    fn emit(&mut self, update: Update) {
+        self.pending.push_back(PendingUpdate::Ready(update));
     }
 
     fn emit_text(&mut self, id: String, kind: TextKind, mut text: &str, mut replace: bool) {
         while !text.is_empty() || replace {
             let prefix = bounded(text, UPDATE_TEXT);
-            self.pending.push_back(Update::Text {
+            self.emit(Update::Text {
                 id: id.clone(),
                 kind,
                 text: prefix.to_owned(),
@@ -681,7 +1032,7 @@ impl Observation {
             }
         }
         self.tools.insert(update.id.clone(), update.status);
-        self.pending.push_back(Update::Tool(update));
+        self.emit(Update::Tool(update));
     }
 
     fn redactor(&self) -> &Redactor {
@@ -698,6 +1049,14 @@ impl Observation {
 
 fn text_id(message: Uuid, part: usize) -> String {
     format!("{message}:{part}")
+}
+
+fn is_user_message(message: &Message) -> bool {
+    message.role == MessageRole::User
+        && matches!(
+            message.origin,
+            MessageOrigin::User | MessageOrigin::Interjection
+        )
 }
 
 fn plan_changed(fact: &FlowUpdate) -> bool {

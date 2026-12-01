@@ -27,13 +27,12 @@ pub(super) async fn ask_v1(
     };
     let schema = serde_json::from_value(schema).map_err(super::runtime_error)?;
     let mode = ElicitationFormMode::new(ElicitationSessionScope::new(session), schema);
-    let reply = connection
-        .send_request(CreateElicitationRequest::new(
-            mode,
-            "Atman requests your input",
-        ))
-        .block_task()
-        .await?;
+    let request = connection.send_request(CreateElicitationRequest::new(
+        mode,
+        "Atman requests your input",
+    ));
+    let _cancel = super::CancelPendingRequest(request.cancellation_handle());
+    let reply = request.block_task().await?;
     match reply.action {
         ElicitationAction::Accept(accepted) => {
             accepted_content(accepted.content.unwrap_or_default())
@@ -52,13 +51,12 @@ pub(super) async fn ask_v2(
     };
     let schema = serde_json::from_value(schema).map_err(super::runtime_error)?;
     let mode = ElicitationFormMode::new(ElicitationSessionScope::new(session), schema);
-    let reply = connection
-        .send_request(CreateElicitationRequest::new(
-            mode,
-            "Atman requests your input",
-        ))
-        .block_task()
-        .await?;
+    let request = connection.send_request(CreateElicitationRequest::new(
+        mode,
+        "Atman requests your input",
+    ));
+    let _cancel = super::CancelPendingRequest(request.cancellation_handle());
+    let reply = request.block_task().await?;
     match reply.action {
         ElicitationAction::Accept(accepted) => {
             accepted_content(accepted.content.unwrap_or_default())

@@ -26,7 +26,7 @@ name = "atman"
 path = "src/main.rs"
 
 [dependencies]
-agent-client-protocol = { version = "=5.6.1", features = ["stdio", "unstable_protocol_v2"] }
+agent-client-protocol = { version = "=5.6.1", features = ["stdio", "unstable_protocol_v2", "unstable_session_cursors", "unstable_session_fork"] }
 blake3.workspace = true
 eventsource-stream.workspace = true
 atman-rt       = { path = "../atman-rt", version = "1.24.0" }

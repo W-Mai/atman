@@ -7,19 +7,24 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use agent_client_protocol::{Agent, ConnectTo, Error, Stdio};
+use agent_client_protocol::{
+    Agent, ConnectTo, Error, RequestCancellation, RequestCancellationHandle, Stdio,
+};
 use atman_rt::{
     RunId,
     instance::{Interruption, TurnOutcome},
 };
 use atman_runtime::{
     event::AtmanUuid,
+    flow_runtime::catalog::SessionCatalog,
+    flow_runtime::source_capture::ConversationCutoff,
     flow_store::{
         completion::Completion, inbox::UserContent, input_observation::InputDisposition,
         local_operator::LocalOperator,
     },
     mcp::McpServerConfig,
     message::{ImageData, ImageSource},
+    provider::ReasoningSelection,
     tool::Tier,
 };
 use tokio::sync::{Mutex, watch};
@@ -27,20 +32,35 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::peer_repl::acp_host::{Host, Session};
+use foreground::Foreground;
 use interactions::{ApprovalChoice, Approvals, Forms, PendingApproval};
 use observation::{Observation, Update};
+use prompt_queue::{PromptQueue, PromptSlot, QueuedPrompt};
+use subagents::SubagentControls;
 
+mod child_requests;
+mod editor_resources;
 mod elicitation;
+mod foreground;
 mod interactions;
 mod observation;
+mod prompt_queue;
+mod settings;
+mod subagents;
+mod terminals;
 mod v1;
 mod v2;
 
 pub(crate) async fn run(root: &Path) -> anyhow::Result<()> {
     let state = Arc::new(State {
         host: Host::new(root),
+        data_root: root.to_owned(),
         bindings: Mutex::new(HashMap::new()),
         forms_enabled: AtomicBool::new(false),
+        auth_locked: AtomicBool::new(false),
+        subagents_enabled: AtomicBool::new(false),
+        cursors_enabled: AtomicBool::new(false),
+        editor_capabilities: std::sync::Mutex::new(None),
     });
     let result = Agent
         .protocol_router()
@@ -58,11 +78,45 @@ pub(crate) async fn run(root: &Path) -> anyhow::Result<()> {
 
 struct State {
     host: Host,
+    data_root: PathBuf,
     bindings: Mutex<HashMap<Uuid, Arc<Binding>>>,
     forms_enabled: AtomicBool,
+    auth_locked: AtomicBool,
+    subagents_enabled: AtomicBool,
+    cursors_enabled: AtomicBool,
+    editor_capabilities:
+        std::sync::Mutex<Option<agent_client_protocol::v1::schema::ClientCapabilities>>,
 }
 
 impl State {
+    fn check_auth(&self) -> Result<(), Error> {
+        if self.auth_locked.load(std::sync::atomic::Ordering::Acquire) {
+            Err(Error::auth_required())
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn login(&self, method: &str) -> Result<(), Error> {
+        settings::browser_login(method).await?;
+        self.auth_locked
+            .store(false, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    async fn logout(&self) -> Result<(), Error> {
+        self.auth_locked
+            .store(true, std::sync::atomic::Ordering::Release);
+        let mut error = None;
+        let sessions: Vec<_> = self.bindings.lock().await.keys().copied().collect();
+        for id in sessions {
+            if let Err(close) = self.close(id).await {
+                error.get_or_insert(close);
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+
     async fn attach(
         &self,
         id: Option<Uuid>,
@@ -70,6 +124,7 @@ impl State {
         mcp: Vec<McpServerConfig>,
         replay: bool,
     ) -> Result<(Arc<Binding>, Observation), Error> {
+        self.check_auth()?;
         if !cwd.is_absolute() {
             return Err(invalid("session working directory must be absolute"));
         }
@@ -78,6 +133,7 @@ impl State {
             return Err(invalid("MCP server names must be unique"));
         }
         let mut bindings = self.bindings.lock().await;
+        self.check_auth()?;
         if let Some(id) = id
             && bindings.contains_key(&id)
         {
@@ -88,34 +144,110 @@ impl State {
             None => self.host.create(cwd, mcp).await,
         }
         .map_err(runtime_error)?;
-        let observer = match Observation::open(&session.worker, replay).await {
+        self.bind_session(&mut bindings, session, replay).await
+    }
+
+    async fn bind_session(
+        &self,
+        bindings: &mut HashMap<Uuid, Arc<Binding>>,
+        session: Session,
+        replay: bool,
+    ) -> Result<(Arc<Binding>, Observation), Error> {
+        let observed = async {
+            let mut observer = Observation::open(&session.worker, replay).await?;
+            observer.enable_history_images(SessionCatalog::new(None, Some(self.data_root.clone())));
+            let children = if self
+                .subagents_enabled
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                Some(observer.enable_subagents().await?)
+            } else {
+                None
+            };
+            Ok::<_, std::io::Error>((observer, children))
+        }
+        .await;
+        let (observer, children) = match observed {
             Ok(observer) => observer,
             Err(error) => {
                 self.host.close(session.id).await.map_err(runtime_error)?;
                 return Err(runtime_error(error));
             }
         };
+        if children.is_some() {
+            session.enable_child_approvals();
+        }
         let binding = Arc::new(Binding {
+            terminals: terminals::Terminals::new(&session.worker),
+            child_terminals: Default::default(),
             session,
-            prompt_gate: Mutex::new(()),
-            cancel_generation: std::sync::Mutex::new(CancellationToken::new()),
+            children,
+            cursors: std::sync::Mutex::new(HashMap::new()),
+            settings: settings::Settings::default(),
+            prompts: Arc::new(PromptQueue::default()),
             lifetime: CancellationToken::new(),
             observation_ended: CancellationToken::new(),
-            ready: AtomicBool::new(false),
+            ready: watch::channel(false).0,
             presenting_input: watch::channel(InputPresentation::Idle).0,
-            active: std::sync::Mutex::new(None),
+            foreground: Arc::new(Foreground::default()),
             completion: watch::channel(None).0,
         });
         bindings.insert(binding.session.id, binding.clone());
         Ok((binding, observer))
     }
 
+    async fn fork(
+        &self,
+        id: Uuid,
+        cwd: &Path,
+        mcp: Vec<McpServerConfig>,
+        cursor: Option<&str>,
+    ) -> Result<(Arc<Binding>, Observation), Error> {
+        self.check_auth()?;
+        let cutoff = if let Some(cursor) = cursor {
+            let source = self.binding(id).await?;
+            Some(
+                source
+                    .cursors
+                    .lock()
+                    .unwrap()
+                    .get(cursor)
+                    .cloned()
+                    .ok_or_else(|| invalid("unknown or expired fork cursor"))?,
+            )
+        } else {
+            None
+        };
+        let mut bindings = self.bindings.lock().await;
+        self.check_auth()?;
+        let session = self
+            .host
+            .fork(id, cwd, mcp, cutoff)
+            .await
+            .map_err(runtime_error)?;
+        self.bind_session(&mut bindings, session, false).await
+    }
+
+    async fn cancel_child(&self, id: &str) -> Result<(), Error> {
+        self.check_auth()?;
+        let Some(session) = child_session_owner(id) else {
+            return Ok(());
+        };
+        if let Ok(binding) = self.binding(session).await
+            && let Some(children) = &binding.children
+        {
+            children.cancel(id).await.map_err(runtime_error)?;
+        }
+        Ok(())
+    }
+
     async fn binding(&self, id: Uuid) -> Result<Arc<Binding>, Error> {
+        self.check_auth()?;
         self.bindings
             .lock()
             .await
             .get(&id)
-            .filter(|binding| binding.ready.load(std::sync::atomic::Ordering::Acquire))
+            .filter(|binding| *binding.ready.borrow() && !binding.lifetime.is_cancelled())
             .cloned()
             .ok_or_else(|| session_not_found(id))
     }
@@ -131,7 +263,15 @@ impl State {
         Ok(())
     }
 
+    async fn stop_accepting(&self, id: Uuid) {
+        if let Some(binding) = self.bindings.lock().await.get(&id) {
+            binding.lifetime.cancel();
+            binding.prompts.cancel_received();
+        }
+    }
+
     async fn delete(&self, id: Uuid) -> Result<(), Error> {
+        self.check_auth()?;
         self.close(id).await?;
         self.host.delete(id).await.map_err(|error| {
             if error
@@ -146,15 +286,23 @@ impl State {
     }
 }
 
+fn child_session_owner(id: &str) -> Option<Uuid> {
+    Uuid::parse_str(id.strip_prefix("atman-child-")?.get(..36)?).ok()
+}
+
 struct Binding {
     session: Session,
-    prompt_gate: Mutex<()>,
-    cancel_generation: std::sync::Mutex<CancellationToken>,
+    terminals: terminals::Terminals,
+    child_terminals: terminals::ChildTerminals,
+    children: Option<SubagentControls>,
+    cursors: std::sync::Mutex<HashMap<String, ConversationCutoff>>,
+    settings: settings::Settings,
+    prompts: Arc<PromptQueue>,
     lifetime: CancellationToken,
     observation_ended: CancellationToken,
-    ready: AtomicBool,
+    ready: watch::Sender<bool>,
     presenting_input: watch::Sender<InputPresentation>,
-    active: std::sync::Mutex<Option<RunId<AtmanUuid>>>,
+    foreground: Arc<Foreground>,
     completion: watch::Sender<Option<Completion>>,
 }
 
@@ -173,17 +321,42 @@ impl Drop for PresentInput<'_> {
 }
 
 impl Binding {
+    fn fork_cursor(&self, anchor: &str, boundary: ConversationCutoff) -> String {
+        let id = format!("before-{anchor}");
+        self.cursors.lock().unwrap().insert(id.clone(), boundary);
+        id
+    }
+
     fn ready(&self) {
-        self.ready.store(true, std::sync::atomic::Ordering::Release);
+        self.ready.send_replace(true);
+    }
+
+    async fn wait_ready(&self) -> bool {
+        let mut ready = self.ready.subscribe();
+        tokio::select! {
+            _ = self.lifetime.cancelled() => false,
+            result = ready.wait_for(|ready| *ready) => result.is_ok(),
+        }
     }
 
     fn prompt_scope(&self) -> CancellationToken {
-        self.cancel_generation.lock().unwrap().clone()
+        self.prompts.scope()
+    }
+
+    fn queue_prompt(&self, key: Option<Uuid>, cancellation: RequestCancellation) -> QueuedPrompt {
+        self.prompts.enqueue(key, cancellation)
+    }
+
+    fn cancel_received(&self) -> Option<RunId<AtmanUuid>> {
+        self.prompts.cancel_received();
+        self.foreground.run()
     }
 
     async fn cancel(&self) -> Result<(), Error> {
-        std::mem::take(&mut *self.cancel_generation.lock().unwrap()).cancel();
-        let run = self.active.lock().unwrap().clone();
+        self.cancel_run(self.cancel_received()).await
+    }
+
+    async fn cancel_run(&self, run: Option<RunId<AtmanUuid>>) -> Result<(), Error> {
         if let Some(run) = run {
             self.session.cancel_run(run).await.map_err(runtime_error)?;
         }
@@ -192,43 +365,75 @@ impl Binding {
 
     async fn prompt(
         &self,
-        scope: CancellationToken,
+        slot: &PromptSlot,
         request_id: Uuid,
         content: UserContent,
-        wait_for_output: bool,
-        inserted: impl FnOnce(Uuid) -> Result<(), Error>,
+        effort: Option<ReasoningSelection>,
+        inserted: impl FnOnce(Uuid, bool) -> Result<(), Error>,
     ) -> Result<TurnOutcome, Error> {
-        let _turn = tokio::select! {
-            biased;
-            _ = scope.cancelled() => return Err(prompt_cancelled()),
-            _ = self.lifetime.cancelled() => return Err(prompt_cancelled()),
-            turn = self.prompt_gate.lock() => turn,
-        };
+        slot.enter(&self.lifetime).await?;
         if self.observation_ended.is_cancelled() {
             return Err(runtime_error("session observation ended"));
         }
         let mut completion = self.completion.subscribe();
+        let mut request_id = request_id;
+        while let Some(old) = self
+            .session
+            .worker
+            .observe_operator_input(LocalOperator::NATIVE, request_id)
+            .await
+            .map_err(runtime_error)?
+        {
+            match old.input {
+                InputDisposition::Committed { lease, .. } => {
+                    slot.complete(old.message_id);
+                    inserted(old.message_id, false)?;
+                    return self
+                        .session
+                        .wait_completion(&lease)
+                        .await
+                        .map(|value| value.outcome)
+                        .map_err(runtime_error);
+                }
+                InputDisposition::Cancelled { .. } => request_id = next_prompt_attempt(request_id),
+                InputDisposition::Pending => break,
+            }
+        }
         self.presenting_input
             .send_replace(InputPresentation::Submitting);
         let presentation = PresentInput(&self.presenting_input);
-        let acceptance = self
+        let admission = slot.session.child_token();
+        let invocation = self.settings.invocation(&self.session, effort).await?;
+        let submit = self
             .session
-            .submit(request_id, content, Default::default(), scope.clone())
-            .await
-            .map_err(|error| {
-                if scope.is_cancelled() {
-                    prompt_cancelled()
-                } else {
-                    runtime_error(error)
-                }
-            })?;
+            .submit(request_id, content, invocation, admission.clone());
+        tokio::pin!(submit);
+        let acceptance = tokio::select! {
+            biased;
+            _ = slot.cancelled_before_insertion() => {
+                admission.cancel();
+                submit.await
+            }
+            _ = self.lifetime.cancelled() => {
+                admission.cancel();
+                submit.await
+            }
+            result = &mut submit => result,
+        }
+        .map_err(|error| {
+            if admission.is_cancelled() {
+                prompt_cancelled()
+            } else {
+                runtime_error(error)
+            }
+        })?;
         self.presenting_input
             .send_replace(InputPresentation::Accepted(acceptance.message_id));
         let wait = self.session.wait_insertion(request_id, &acceptance);
         tokio::pin!(wait);
         let observation = tokio::select! {
             result = &mut wait => result,
-            _ = scope.cancelled() => {
+            _ = slot.cancelled_before_insertion() => {
                 self.session.withdraw_pending(request_id, &acceptance).await.map_err(runtime_error)?;
                 wait.await
             }
@@ -236,27 +441,33 @@ impl Binding {
         let InputDisposition::Committed { lease, .. } = observation.input else {
             return Err(prompt_cancelled());
         };
-        if scope.is_cancelled() {
+        if slot.session.is_cancelled() {
             self.session
                 .cancel_run(lease.run.clone())
                 .await
                 .map_err(runtime_error)?;
         }
-        inserted(acceptance.message_id)?;
+        slot.complete(acceptance.message_id);
+        inserted(acceptance.message_id, true)?;
         drop(presentation);
-        if !wait_for_output {
-            return self
-                .session
+        let observed = tokio::select! {
+            result = completion.wait_for(|value| value.as_ref().is_some_and(|value| value.lease.epoch >= lease.epoch)) => {
+                result.map_err(runtime_error)?.clone().unwrap()
+            }
+            _ = self.observation_ended.cancelled() => return Err(if self.lifetime.is_cancelled() {
+                prompt_cancelled()
+            } else {
+                runtime_error("session observation ended")
+            }),
+        };
+        if observed.lease == lease {
+            Ok(observed.outcome)
+        } else {
+            self.session
                 .wait_completion(&lease)
                 .await
-                .map(|completion| completion.outcome)
-                .map_err(runtime_error);
-        }
-        tokio::select! {
-            result = completion.wait_for(|value| value.as_ref().is_some_and(|value| value.lease == lease)) => {
-                Ok(result.map_err(runtime_error)?.as_ref().unwrap().outcome)
-            }
-            _ = self.observation_ended.cancelled() => Err(runtime_error("session observation ended")),
+                .map(|value| value.outcome)
+                .map_err(runtime_error)
         }
     }
 
@@ -266,6 +477,9 @@ impl Binding {
         mut emit: impl FnMut(Update, bool) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let _end = self.observation_ended.clone().drop_guard();
+        if !self.wait_ready().await {
+            return Ok(());
+        }
         let mut input = self.presenting_input.subscribe();
         loop {
             let Some(update) = (tokio::select! {
@@ -276,7 +490,7 @@ impl Binding {
             };
             match &update {
                 Update::InputCommitted { ids, lease }
-                    if self.active.lock().unwrap().as_ref() == Some(&lease.run) =>
+                    if self.foreground.run().as_ref() == Some(&lease.run) =>
                 {
                     tokio::select! {
                         _ = self.lifetime.cancelled() => return Ok(()),
@@ -288,25 +502,21 @@ impl Binding {
                     }
                 }
                 Update::Started(lease) => {
-                    *self.active.lock().unwrap() = Some(lease.run.clone());
+                    self.foreground.started(&lease.run);
+                }
+                Update::Phase { lease, phase } => {
+                    self.foreground.phase(&lease.run, *phase);
                 }
                 Update::Completed(completion) => {
-                    let run = &completion.lease.run;
-                    let mut active = self.active.lock().unwrap();
-                    if active.as_ref() == Some(run) {
-                        *active = None;
-                    }
+                    let completion = completion.clone();
+                    self.foreground
+                        .finish_with(&completion.lease.run, || emit(update, false))?;
+                    self.completion.send_replace(Some(completion));
+                    continue;
                 }
                 _ => {}
             }
-            let completion = match &update {
-                Update::Completed(completion) => Some(completion.clone()),
-                _ => None,
-            };
             emit(update, false)?;
-            if let Some(completion) = completion {
-                self.completion.send_replace(Some(completion));
-            }
         }
     }
 
@@ -320,6 +530,9 @@ impl Binding {
         // Register before the client can submit its first request.
         let mut approvals = Approvals::new(&binding.session.worker, LocalOperator::NATIVE.id());
         tokio::spawn(async move {
+            if !binding.wait_ready().await {
+                return;
+            }
             let mut shown = HashSet::new();
             loop {
                 let pending = match approvals.pending() {
@@ -339,6 +552,9 @@ impl Binding {
                     .find(|row| shown.insert((row.request_id.clone(), row.revision)))
                 {
                     let scope = binding.prompt_scope();
+                    let _interaction = binding
+                        .foreground
+                        .interaction(approval.run.clone(), scope.clone());
                     let result = tokio::select! {
                         _ = binding.lifetime.cancelled() => return,
                         _ = scope.cancelled() => continue,
@@ -377,6 +593,9 @@ impl Binding {
         let binding = self.clone();
         let mut forms = Forms::new(&self.session.worker);
         tokio::spawn(async move {
+            if !binding.wait_ready().await {
+                return;
+            }
             let mut shown = HashSet::new();
             loop {
                 let pending = forms.pending();
@@ -386,6 +605,11 @@ impl Binding {
                     .find(|offer| shown.insert(offer.form.form_id.clone()))
                 {
                     let scope = binding.prompt_scope();
+                    let _interaction = (enabled && offer.blocks_foreground()).then(|| {
+                        binding
+                            .foreground
+                            .interaction(offer.form.run_id.clone(), scope.clone())
+                    });
                     let values = if enabled {
                         tokio::select! {
                             _ = binding.lifetime.cancelled() => return,
@@ -461,6 +685,14 @@ fn prompt_cancelled() -> Error {
     Error::new(-32800, "Prompt cancelled")
 }
 
+struct CancelPendingRequest(RequestCancellationHandle);
+
+impl Drop for CancelPendingRequest {
+    fn drop(&mut self) {
+        let _ = self.0.cancel();
+    }
+}
+
 fn was_cancelled(outcome: TurnOutcome) -> bool {
     matches!(outcome, TurnOutcome::Interrupted(Interruption::Cancelled))
 }
@@ -474,6 +706,17 @@ fn request_id(session: Uuid, key: Option<&str>) -> Uuid {
     hash.update(key.as_bytes());
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&hash.finalize().as_bytes()[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
+
+fn next_prompt_attempt(retired: Uuid) -> Uuid {
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(
+        &blake3::derive_key(
+            "atman ACP prompt after a retired insertion",
+            retired.as_bytes(),
+        )[..16],
+    );
     uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 

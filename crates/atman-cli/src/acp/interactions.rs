@@ -299,6 +299,12 @@ pub(super) struct FormOffer {
     flow: FlowRef,
 }
 
+impl FormOffer {
+    pub(super) fn blocks_foreground(&self) -> bool {
+        self.timing == FormAnswerTiming::Waiting
+    }
+}
+
 impl Forms {
     pub fn new(worker: &FlowWorker) -> Self {
         let context = worker.context();

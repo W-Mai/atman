@@ -10,7 +10,7 @@ use atman_runtime::{
     event::AtmanUuid,
     flow_runtime::{FlowWorker, access::PeerControl, scheduler::SchedulingStatus},
     flow_store::{
-        RuntimeStore, SessionProjection, SessionRemoval,
+        FlowInstanceId, RuntimeStore, SessionProjection, SessionRemoval,
         completion::Completion,
         control::ControlRequest,
         inbox::{Acceptance, DeliveryMode, OperatorInboxChange, OperatorInboxEdit, UserContent},
@@ -18,6 +18,7 @@ use atman_runtime::{
         local_operator::LocalOperator,
     },
     mcp::McpServerConfig,
+    permission::PermissionClients,
     storage::ProjectContext,
     user_input::HumanInputRequest,
 };
@@ -31,6 +32,8 @@ use std::{
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+mod fork;
 
 const OPERATOR: LocalOperator = LocalOperator::NATIVE;
 const MARKER: &str = ".acp-session-v1";
@@ -48,6 +51,7 @@ pub(crate) struct SessionInfo {
     pub id: Uuid,
     pub cwd: PathBuf,
     pub title: Option<String>,
+    entry: FlowInstanceId,
 }
 
 #[derive(Clone)]
@@ -87,7 +91,8 @@ impl Host {
         let mut attached = self.attached.lock().await;
         ensure!(!self.stopping.is_cancelled(), "ACP host is shutting down");
         let id = Uuid::now_v7();
-        let runtime = runtime_host();
+        let permissions = Arc::new(PermissionClients::disconnected());
+        let runtime = runtime_host(Some(&permissions));
         let prompts = disconnected_prompts();
         let scopes = Arc::new(scopes::Scopes::empty(
             &self.root,
@@ -111,17 +116,17 @@ impl Host {
                 )
                 .await?;
             let session = self
-                .attach(runtime.clone(), prompts, id, Some(&cwd), client_mcp)
+                .attach(
+                    runtime.clone(),
+                    permissions,
+                    prompts,
+                    id,
+                    atman_rt::FlowInstanceId(id.into()),
+                    &cwd,
+                    Arc::new(execution::ExecutionServices::for_acp(client_mcp)),
+                )
                 .await?;
-            let marker = marker(&self.root, id);
-            tokio::task::spawn_blocking(move || {
-                atman_runtime::platform::atomic_replace(&marker, id.as_bytes())?;
-                #[cfg(unix)]
-                std::fs::File::open(marker.parent().expect("ACP marker is inside a Session"))?
-                    .sync_all()?;
-                Ok::<_, io::Error>(())
-            })
-            .await??;
+            self.mark_session(session.worker.address()).await?;
             Ok::<_, anyhow::Error>(session)
         }
         .await;
@@ -198,14 +203,17 @@ impl Host {
             directory(&info.cwd).await? == info.cwd,
             "ACP session directory has changed"
         );
-        let runtime = runtime_host();
+        let permissions = Arc::new(PermissionClients::disconnected());
+        let runtime = runtime_host(Some(&permissions));
         let result = self
             .attach(
                 runtime.clone(),
+                permissions,
                 disconnected_prompts(),
                 id,
-                Some(&info.cwd),
-                client_mcp,
+                info.entry,
+                &info.cwd,
+                Arc::new(execution::ExecutionServices::for_acp(client_mcp)),
             )
             .await;
         match result {
@@ -223,19 +231,21 @@ impl Host {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn attach(
         &self,
         runtime: RuntimeHost,
+        permissions: Arc<PermissionClients>,
         prompts: Arc<Prompts>,
         id: Uuid,
-        cwd: Option<&Path>,
-        client_mcp: Vec<McpServerConfig>,
+        instance: FlowInstanceId,
+        cwd: &Path,
+        executors: execution::ScopeExecutors,
     ) -> Result<Session> {
         let owner = runtime.open_session(&self.root, id).await?;
         let catalog = owner.snapshot().await?.catalog;
-        let info = session_info(&catalog, id)?;
-        check_directory(cwd, &info.cwd)?;
-        let instance = atman_rt::FlowInstanceId(id.into());
+        let info = session_info(&catalog, id, instance.clone())?;
+        check_directory(Some(cwd), &info.cwd)?;
         let worker = owner.open_flow(instance.clone()).await?;
         let recorded_cwd = worker
             .launch_record()
@@ -250,10 +260,10 @@ impl Host {
             &self.root,
             id,
             runtime,
-            None,
+            Some(permissions),
             prompts,
             Some(instance),
-            Arc::new(execution::ExecutionServices::for_acp(client_mcp)),
+            executors,
         )
         .await?;
         Ok(Session {
@@ -321,7 +331,7 @@ impl Host {
         }
         let root = self.root.clone();
         let request = tokio::task::spawn_blocking(move || deletion_request(&root, id)).await??;
-        let runtime = runtime_host();
+        let runtime = runtime_host(None);
         let result = runtime.close_and_delete_session(&self.root, request).await;
         let cleanup = runtime.shutdown().await;
         result?;
@@ -335,9 +345,49 @@ impl Host {
         attached.clear();
         results.into_iter().collect()
     }
+
+    async fn mark_session(&self, address: &atman_runtime::flow_store::FlowRef) -> Result<()> {
+        let id = address.session_id.0;
+        let entry_id = address.instance_id.0.0;
+        let marker = marker(&self.root, id);
+        tokio::task::spawn_blocking(move || {
+            let mut content = Vec::from(*id.as_bytes());
+            content.extend_from_slice(entry_id.as_bytes());
+            atman_runtime::platform::atomic_replace(&marker, &content)?;
+            #[cfg(unix)]
+            std::fs::File::open(marker.parent().expect("ACP marker is inside a Session"))?
+                .sync_all()?;
+            Ok::<_, io::Error>(())
+        })
+        .await??;
+        Ok(())
+    }
 }
 
 impl Session {
+    /// Native child creation enrolls approval endpoints before starting their runtimes.
+    /// The connection must enable its child observer before the first prompt is accepted.
+    pub(crate) fn enable_child_approvals(&self) {
+        if let Some(permissions) = &self.attachment.permissions {
+            permissions.connect();
+        }
+    }
+
+    pub(crate) fn owner(&self) -> &atman_runtime::flow_runtime::host::SessionHandle {
+        &self.attachment.session
+    }
+
+    pub(crate) fn config(&self) -> &ConfigHub {
+        &self.attachment.config
+    }
+
+    pub(crate) fn set_editor_resources(
+        &self,
+        resources: Option<Arc<dyn atman_runtime::editor_resources::EditorResources>>,
+    ) {
+        self.attachment.executors.set_editor_resources(resources);
+    }
+
     pub(crate) async fn submit(
         &self,
         request_id: Uuid,
@@ -404,10 +454,10 @@ impl Session {
         }
         let closing = self.closing.clone();
         let acceptance = input
-            .submit_with_authorization(
+            .submit_local_with_authorization(
                 OPERATOR,
                 request,
-                Some(Arc::new(move |_| check_prompt_scope(&closing, &scope))),
+                Arc::new(move |_| check_prompt_scope(&closing, &scope)),
             )
             .await?;
         pending.insert(request_id, acceptance.clone());
@@ -562,6 +612,10 @@ impl Session {
 
     async fn close(&self) -> Result<()> {
         self.closing.cancel();
+        if let Some(permissions) = &self.attachment.permissions {
+            permissions.disconnect();
+        }
+        self.set_editor_resources(None);
         let mut pending = self.pending.lock().await;
         let mut failure = self
             .attachment
@@ -581,10 +635,11 @@ impl Session {
     }
 }
 
-fn runtime_host() -> RuntimeHost {
+fn runtime_host(permissions: Option<&Arc<PermissionClients>>) -> RuntimeHost {
     // The process owns only ACP-created sessions. Give each one its native retirement boundary.
     RuntimeHost::with_services(HostServices {
         session_redactor: Some(Arc::new(session_redactor)),
+        permission_clients: permissions.map(Arc::downgrade).unwrap_or_default(),
         ..HostServices::default()
     })
 }
@@ -639,18 +694,18 @@ fn marker(root: &Path, id: Uuid) -> PathBuf {
 }
 
 fn recorded_session(root: &Path, id: Uuid) -> Result<SessionInfo> {
-    verify_session_marker(root, id)?;
+    let entry = verify_session_marker(root, id)?;
     let recorded = RuntimeStore::inspect_session(root, id)?;
-    session_info(&recorded.projection, id)
+    session_info(&recorded.projection, id, entry)
 }
 
 fn deletion_request(root: &Path, id: Uuid) -> Result<SessionRemoval> {
-    verify_session_marker(root, id)?;
+    let entry = verify_session_marker(root, id)?;
     if let Some(request) = RuntimeStore::inspect_session_removal(root, id)? {
         return Ok(request);
     }
     let recorded = RuntimeStore::inspect_session(root, id)?;
-    session_info(&recorded.projection, id)?;
+    session_info(&recorded.projection, id, entry)?;
     ensure!(
         recorded.journal.trailing_bytes == 0,
         "ACP Session journal is incomplete"
@@ -664,7 +719,7 @@ fn deletion_request(root: &Path, id: Uuid) -> Result<SessionRemoval> {
     })
 }
 
-fn verify_session_marker(root: &Path, id: Uuid) -> io::Result<()> {
+fn verify_session_marker(root: &Path, id: Uuid) -> io::Result<FlowInstanceId> {
     let path = marker(root, id);
     let directory = path.parent().expect("ACP marker is inside a Session");
     if !std::fs::symlink_metadata(directory)?.is_dir() {
@@ -674,23 +729,37 @@ fn verify_session_marker(root: &Path, id: Uuid) -> io::Result<()> {
         ));
     }
     let metadata = std::fs::symlink_metadata(&path)?;
-    if !metadata.is_file()
-        || metadata.len() != id.as_bytes().len() as u64
-        || std::fs::read(path)?.as_slice() != id.as_bytes()
-    {
+    if !metadata.is_file() || !matches!(metadata.len(), 16 | 32) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "unknown ACP session",
         ));
     }
-    Ok(())
+    let content = std::fs::read(path)?;
+    let owner = content.get(..16).filter(|owner| *owner == id.as_bytes());
+    let entry = match (owner, content.len()) {
+        (Some(_), 16) => id,
+        (Some(_), 32) => Uuid::from_slice(&content[16..]).expect("16-byte entry UUID"),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "unknown ACP session",
+            ));
+        }
+    };
+    Ok(atman_rt::FlowInstanceId(entry.into()))
 }
 
-fn session_info(catalog: &SessionProjection, id: Uuid) -> Result<SessionInfo> {
+fn session_info(
+    catalog: &SessionProjection,
+    id: Uuid,
+    entry: FlowInstanceId,
+) -> Result<SessionInfo> {
+    ensure!(catalog.descriptor.id == id, "ACP Session owner changed");
     let entry = catalog
         .flows
         .iter()
-        .find(|row| row.id.0.0 == id)
+        .find(|row| row.id == entry)
         .context("ACP session has no original entry")?;
     let project = entry
         .project
@@ -700,5 +769,6 @@ fn session_info(catalog: &SessionProjection, id: Uuid) -> Result<SessionInfo> {
         id,
         cwd: project.root().to_owned(),
         title: catalog.title.clone(),
+        entry: entry.id.clone(),
     })
 }

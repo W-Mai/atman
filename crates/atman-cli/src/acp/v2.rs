@@ -12,8 +12,9 @@ use super::{
     Binding, Prompt, State, approval_tool_id,
     interactions::{ApprovalChoice, PendingApproval},
     invalid,
-    observation::{TextKind, ToolStatus, Update},
+    observation::{ImageRole, TextKind, ToolStatus, Update},
     replay, request_id, runtime_error, session_id,
+    settings::v2 as config,
 };
 
 pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
@@ -27,6 +28,12 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                     super::elicitation::supports_v2(&request.capabilities),
                     std::sync::atomic::Ordering::Relaxed,
                 );
+                initialization
+                    .subagents_enabled
+                    .store(true, std::sync::atomic::Ordering::Release);
+                initialization
+                    .cursors_enabled
+                    .store(true, std::sync::atomic::Ordering::Release);
                 responder.respond(
                     schema::InitializeResponse::new(
                         agent_client_protocol::schema::ProtocolVersion::V2,
@@ -37,6 +44,7 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                         schema::AgentCapabilities::new().session(
                             schema::SessionCapabilities::new()
                                 .delete(schema::SessionDeleteCapabilities::new())
+                                .fork(schema::SessionForkCapabilities::new())
                                 .prompt(
                                     schema::PromptCapabilities::new()
                                         .image(schema::PromptImageCapabilities::new()),
@@ -47,8 +55,46 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                                         .http(schema::McpHttpCapabilities::new()),
                                 ),
                         ),
-                    ),
+                    )
+                    .auth_methods(vec![config::auth_method()]),
                 )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |request: schema::LoginAuthRequest, responder, connection| {
+                    let state = state.clone();
+                    connection.spawn(async move {
+                        responder.respond_with_result(
+                            state
+                                .login(&request.method_id.0)
+                                .await
+                                .map(|()| schema::LoginAuthResponse::new()),
+                        )
+                    })
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |_: schema::LogoutAuthRequest, responder, connection| {
+                    state
+                        .auth_locked
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    let state = state.clone();
+                    connection.spawn(async move {
+                        responder.respond_with_result(
+                            state
+                                .logout()
+                                .await
+                                .map(|()| schema::LogoutAuthResponse::new()),
+                        )
+                    })
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -70,8 +116,64 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                         match result {
                             Ok(binding) => {
                                 let id = schema::SessionId::new(binding.session.id.to_string());
-                                responder.respond(schema::NewSessionResponse::new(id.clone()))?;
-                                send(&connection, &id, idle(None))
+                                let snapshot =
+                                    match binding.settings.snapshot(&binding.session).await {
+                                        Ok(snapshot) => snapshot,
+                                        Err(error) => return responder.respond_with_error(error),
+                                    };
+                                let commands = match config::commands(&binding.session).await {
+                                    Ok(commands) => commands,
+                                    Err(error) => return responder.respond_with_error(error),
+                                };
+                                responder.respond(
+                                    schema::NewSessionResponse::new(id.clone())
+                                        .config_options(config::options(&snapshot))
+                                        .available_commands(commands),
+                                )?;
+                                send(&connection, &id, idle(None, binding.terminals.background()))?;
+                                binding.ready();
+                                Ok(())
+                            }
+                            Err(error) => responder.respond_with_error(error),
+                        }
+                    })
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |request: schema::ForkSessionRequest, responder, connection| {
+                    let state = state.clone();
+                    connection.clone().spawn(async move {
+                        let result = async {
+                            let (binding, observation) = state
+                                .fork(
+                                    session_id(&request.session_id.0)?,
+                                    request.cwd.as_ref(),
+                                    mcp(request.mcp_servers)?,
+                                    request.cursor_id.as_ref().map(|cursor| cursor.0.as_ref()),
+                                )
+                                .await?;
+                            let binding =
+                                attach_view(&state, binding, observation, false, &connection)
+                                    .await?;
+                            let snapshot = binding.settings.snapshot(&binding.session).await?;
+                            let commands = config::commands(&binding.session).await?;
+                            let id = schema::SessionId::new(binding.session.id.to_string());
+                            let response = schema::ForkSessionResponse::new(id.clone())
+                                .config_options(config::options(&snapshot))
+                                .available_commands(commands);
+                            Ok((binding, id, response))
+                        }
+                        .await;
+                        match result {
+                            Ok((binding, id, response)) => {
+                                responder.respond(response)?;
+                                send(&connection, &id, idle(None, binding.terminals.background()))?;
+                                binding.ready();
+                                Ok(())
                             }
                             Err(error) => responder.respond_with_error(error),
                         }
@@ -87,6 +189,7 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                     let state = state.clone();
                     connection.spawn(async move {
                         let result = async {
+                            state.check_auth()?;
                             if request.cursor.is_some() {
                                 return Err(invalid("unknown session list cursor"));
                             }
@@ -124,7 +227,7 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                                 Some(_) => return Err(invalid("unknown history replay cursor")),
                             };
                             let id = session_id(&request.session_id.0)?;
-                            attach(
+                            let binding = attach(
                                 &state,
                                 Some(id),
                                 request.cwd.as_ref(),
@@ -133,11 +236,29 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                                 &connection,
                             )
                             .await?;
-                            send(&connection, &request.session_id, idle(None))?;
-                            Ok(schema::ResumeSessionResponse::new())
+                            let snapshot = binding.settings.snapshot(&binding.session).await?;
+                            let commands = config::commands(&binding.session).await?;
+                            send(
+                                &connection,
+                                &request.session_id,
+                                idle(None, binding.terminals.background()),
+                            )?;
+                            Ok((
+                                binding,
+                                schema::ResumeSessionResponse::new()
+                                    .config_options(config::options(&snapshot))
+                                    .available_commands(commands),
+                            ))
                         }
                         .await;
-                        responder.respond_with_result(result)
+                        match result {
+                            Ok((binding, response)) => {
+                                responder.respond(response)?;
+                                binding.ready();
+                                Ok(())
+                            }
+                            Err(error) => responder.respond_with_error(error),
+                        }
                     })
                 }
             },
@@ -147,10 +268,15 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
             {
                 let state = state.clone();
                 async move |request: schema::CloseSessionRequest, responder, connection| {
+                    let id = match session_id(&request.session_id.0) {
+                        Ok(id) => id,
+                        Err(error) => return responder.respond_with_error(error),
+                    };
+                    state.stop_accepting(id).await;
                     let state = state.clone();
                     connection.spawn(async move {
                         let result = async {
-                            state.close(session_id(&request.session_id.0)?).await?;
+                            state.close(id).await?;
                             Ok(schema::CloseSessionResponse::new())
                         }
                         .await;
@@ -164,10 +290,15 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
             {
                 let state = state.clone();
                 async move |request: schema::DeleteSessionRequest, responder, connection| {
+                    let id = match session_id(&request.session_id.0) {
+                        Ok(id) => id,
+                        Err(error) => return responder.respond_with_error(error),
+                    };
+                    state.stop_accepting(id).await;
                     let state = state.clone();
                     connection.spawn(async move {
                         let result = async {
-                            state.delete(session_id(&request.session_id.0)?).await?;
+                            state.delete(id).await?;
                             Ok(schema::DeleteSessionResponse::new())
                         }
                         .await;
@@ -180,44 +311,151 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
         .on_receive_request(
             {
                 let state = state.clone();
-                async move |request: schema::PromptRequest, responder, connection| {
+                async move |request: schema::SetSessionConfigOptionRequest,
+                            responder,
+                            connection| {
                     let state = state.clone();
+                    connection.spawn(async move {
+                        let result = async {
+                            let binding = state.binding(session_id(&request.session_id.0)?).await?;
+                            let (option, selected) = config::selection(&request)?;
+                            let snapshot = binding
+                                .settings
+                                .set(&binding.session, option, selected)
+                                .await?;
+                            Ok(schema::SetSessionConfigOptionResponse::new(
+                                config::options(&snapshot),
+                            ))
+                        }
+                        .await;
+                        responder.respond_with_result(result)
+                    })
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |request: schema::CancelTerminalRequest, responder, connection| {
+                    let state = state.clone();
+                    connection.spawn(async move {
+                        let result = async {
+                            let id = &request.session_id;
+                            let child = super::child_session_owner(&id.0);
+                            let root = child.map_or_else(|| session_id(&id.0), Ok)?;
+                            let binding = state.binding(root).await?;
+                            let _owner = binding
+                                .session
+                                .owner()
+                                .retain_operation()
+                                .await
+                                .map_err(runtime_error)?;
+                            let lifetime = binding.lifetime.clone();
+                            let (terminals, child_lifetime) = if child.is_some() {
+                                let route = binding
+                                    .child_terminals
+                                    .get(id)
+                                    .ok_or_else(|| super::session_not_found(&id.0))?;
+                                let (_, owner) = binding
+                                    .children
+                                    .as_ref()
+                                    .and_then(|children| children.observe_worker(&id.0))
+                                    .filter(|(worker, _)| {
+                                        worker.address().session_id.0 == root && route.owns(worker)
+                                    })
+                                    .ok_or_else(|| super::session_not_found(&id.0))?;
+                                (route.terminals.clone(), Some(owner))
+                            } else {
+                                (binding.terminals.clone(), None)
+                            };
+                            terminals
+                                .cancel(&request.terminal_id, move || {
+                                    !lifetime.is_cancelled()
+                                        && child_lifetime.is_none_or(|owner| !owner.is_cancelled())
+                                })
+                                .await?;
+                            Ok(schema::CancelTerminalResponse::new())
+                        }
+                        .await;
+                        responder.respond_with_result(result)
+                    })
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |request: schema::PromptRequest, responder, connection| {
+                    let id = match session_id(&request.session_id.0) {
+                        Ok(id) => id,
+                        Err(error) => return responder.respond_with_error(error),
+                    };
+                    let binding = match state.binding(id).await {
+                        Ok(binding) => binding,
+                        Err(error) => return responder.respond_with_error(error),
+                    };
+                    let key = request
+                        .idempotency_key
+                        .as_ref()
+                        .map(schema::IdempotencyKey::as_str);
+                    let request_id = request_id(id, key);
+                    let slot = match binding
+                        .queue_prompt(key.map(|_| request_id), responder.cancellation())
+                    {
+                        super::QueuedPrompt::New(slot) => slot,
+                        super::QueuedPrompt::Retry(retry) => {
+                            return connection.spawn(async move {
+                                responder.respond_with_result(
+                                    retry
+                                        .result()
+                                        .await
+                                        .map(|id| schema::PromptResponse::new(id.to_string())),
+                                )
+                            });
+                        }
+                    };
+                    let effort = binding.settings.prompt_effort().await;
                     connection.clone().spawn(async move {
                         let mut responder = Some(responder);
-                        let result = async {
-                            let id = session_id(&request.session_id.0)?;
-                            let binding = state.binding(id).await?;
+                        let result: Result<(), Error> = async {
                             let authored = request.prompt;
                             let content = content(authored.clone())?;
-                            let request_id = request_id(
-                                id,
-                                request
-                                    .idempotency_key
-                                    .as_ref()
-                                    .map(schema::IdempotencyKey::as_str),
-                            );
                             binding
-                                .prompt(binding.prompt_scope(), request_id, content, false, |id| {
-                                    let message_id = schema::MessageId::new(id.to_string());
-                                    send(
-                                        &connection,
-                                        &request.session_id,
-                                        schema::SessionUpdate::UserMessage(
-                                            schema::UserMessage::new(message_id.clone())
-                                                .content(authored),
-                                        ),
-                                    )?;
-                                    responder
-                                        .take()
-                                        .unwrap()
-                                        .respond(schema::PromptResponse::new(message_id))
-                                })
+                                .prompt(
+                                    &slot,
+                                    request_id,
+                                    content,
+                                    effort,
+                                    |id, first_insertion| {
+                                        let message_id = schema::MessageId::new(id.to_string());
+                                        if first_insertion {
+                                            send(
+                                                &connection,
+                                                &request.session_id,
+                                                schema::SessionUpdate::UserMessage(
+                                                    schema::UserMessage::new(message_id.clone())
+                                                        .content(authored),
+                                                ),
+                                            )?;
+                                        }
+                                        responder
+                                            .take()
+                                            .unwrap()
+                                            .respond(schema::PromptResponse::new(message_id))
+                                    },
+                                )
                                 .await?;
                             Ok(())
                         }
                         .await;
+                        if let Err(error) = &result {
+                            slot.fail(error.clone());
+                        }
                         match (result, responder) {
                             (Err(error), Some(responder)) => responder.respond_with_error(error),
+                            (Err(_), None) if binding.lifetime.is_cancelled() => Ok(()),
                             (result, _) => result,
                         }
                     })
@@ -227,14 +465,18 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
         )
         .on_receive_notification(
             async move |notification: schema::CancelSessionNotification, connection| {
-                let state = state.clone();
-                connection.spawn(async move {
-                    state
-                        .binding(session_id(&notification.session_id.0)?)
-                        .await?
-                        .cancel()
-                        .await
-                })
+                let id = &notification.session_id.0;
+                if id.starts_with("atman-child-") {
+                    let state = state.clone();
+                    return connection.spawn(async move {
+                        state.cancel_child(&notification.session_id.0).await
+                    });
+                }
+                let Ok(binding) = state.binding(session_id(id)?).await else {
+                    return Ok(());
+                };
+                let run = binding.cancel_received();
+                connection.spawn(async move { binding.cancel_run(run).await })
             },
             agent_client_protocol::on_receive_notification!(),
         )
@@ -248,8 +490,28 @@ async fn attach(
     history: bool,
     connection: &ConnectionTo<Client>,
 ) -> Result<Arc<Binding>, Error> {
-    let (binding, mut observation) = state.attach(id, cwd, mcp(servers)?, history).await?;
+    let (binding, observation) = state.attach(id, cwd, mcp(servers)?, history).await?;
+    attach_view(state, binding, observation, history, connection).await
+}
+
+async fn attach_view(
+    state: &State,
+    binding: Arc<Binding>,
+    mut observation: super::Observation,
+    history: bool,
+    connection: &ConnectionTo<Client>,
+) -> Result<Arc<Binding>, Error> {
     let session_id = schema::SessionId::new(binding.session.id.to_string());
+    let activity_connection = connection.clone();
+    let activity_session = session_id.clone();
+    let terminals = binding.terminals.clone();
+    binding.foreground.report_to(move |activity| {
+        let _ = send(
+            &activity_connection,
+            &activity_session,
+            state_update(Some(activity), terminals.background()),
+        );
+    });
     let approval_connection = connection.clone();
     let approval_session = session_id.clone();
     binding.start_approvals(move |approval, _| {
@@ -259,33 +521,245 @@ async fn attach(
     });
     let form_connection = connection.clone();
     let form_session = session_id.clone();
-    binding.start_forms(
-        state
-            .forms_enabled
-            .load(std::sync::atomic::Ordering::Relaxed),
-        move |schema| {
-            super::elicitation::ask_v2(form_connection.clone(), form_session.clone(), schema)
-        },
-    );
-    let connection = connection.clone();
+    let forms_enabled = state
+        .forms_enabled
+        .load(std::sync::atomic::Ordering::Relaxed);
+    binding.start_forms(forms_enabled, move |schema| {
+        super::elicitation::ask_v2(form_connection.clone(), form_session.clone(), schema)
+    });
+    if let Some(children) = &binding.children {
+        let approval = connection.clone();
+        let form = connection.clone();
+        children.configure_requests(super::child_requests::ChildRequests::new(
+            forms_enabled,
+            move |id, request| {
+                ask_permission(approval.clone(), schema::SessionId::new(id), request)
+            },
+            move |id, request| {
+                super::elicitation::ask_v2(form.clone(), schema::SessionId::new(id), request)
+            },
+        ));
+    }
+    let output_connection = connection.clone();
+    let output_session = session_id.clone();
+    let output_binding = binding.clone();
     let mut emit = move |update, history| {
-        if let Some(update) = update_message(update, history) {
-            send(&connection, &session_id, update)?;
+        if let Update::ForkCursor { anchor, cutoff } = update {
+            let id = output_binding.fork_cursor(&anchor, cutoff);
+            let report = schema::CursorUpdate::new(id)
+                .capabilities(
+                    schema::CursorCapabilities::new().fork(schema::CursorForkCapabilities::new()),
+                )
+                .anchor(schema::CursorAnchor::UserMessage(
+                    schema::CursorMessageAnchor::new(anchor, schema::CursorAnchorPosition::Before),
+                ));
+            return send(
+                &output_connection,
+                &output_session,
+                schema::SessionUpdate::CursorUpdate(report),
+            );
         }
-        Ok(())
+        send_observed(
+            &output_connection,
+            &output_session,
+            update,
+            history,
+            &output_binding,
+        )
     };
     if history && let Err(error) = replay(&mut observation, &mut emit).await {
         state.close(binding.session.id).await?;
         return Err(error);
     }
-    binding.ready();
     let observer_binding = binding.clone();
     tokio::spawn(async move {
         if let Err(error) = observer_binding.observe(observation, emit).await {
             eprintln!("Atman ACP observation stopped: {error}");
         }
     });
+    let terminal_binding = binding.clone();
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        use super::terminals::TerminalEvent;
+        if terminal_binding.wait_ready().await {
+            let terminals = &terminal_binding.terminals;
+            let result = terminals
+                .observe(
+                    terminal_binding.lifetime.clone(),
+                    None,
+                    |event| match event {
+                        TerminalEvent::Update(update) => send(&connection, &session_id, update),
+                        TerminalEvent::BackgroundChanged => {
+                            terminal_binding.foreground.with_activity(|activity| {
+                                send(
+                                    &connection,
+                                    &session_id,
+                                    state_update(activity, terminals.background()),
+                                )
+                            })
+                        }
+                    },
+                )
+                .await;
+            if let Err(error) = result {
+                eprintln!("Atman ACP terminal observation stopped: {error}");
+            }
+        }
+    });
     Ok(binding)
+}
+
+fn observe_child_terminals(
+    connection: &ConnectionTo<Client>,
+    binding: &Binding,
+    id: &schema::SessionId,
+    initial: Option<schema::StateUpdate>,
+) -> Option<Arc<super::terminals::ChildTerminalRoute>> {
+    use super::terminals::TerminalEvent;
+
+    let (worker, owner) = binding.children.as_ref()?.observe_worker(&id.0)?;
+    let directory = &binding.child_terminals;
+    if let Some(route) = directory.attach(id, &worker, owner, initial) {
+        let directory = directory.clone();
+        let connection = connection.clone();
+        let lifetime = binding.lifetime.clone();
+        let mut ready = binding.ready.subscribe();
+        let id = id.clone();
+        tokio::spawn(async move {
+            let ready = tokio::select! {
+                _ = lifetime.cancelled() => false,
+                result = ready.wait_for(|ready| *ready) => result.is_ok(),
+            };
+            if ready {
+                let result = route
+                    .terminals
+                    .observe(lifetime, Some(route.owner.clone()), |event| match event {
+                        TerminalEvent::Update(update) => {
+                            directory.with_current(&id, &route, || send(&connection, &id, update))
+                        }
+                        TerminalEvent::BackgroundChanged => {
+                            directory.with_current(&id, &route, || {
+                                route.report_background(|state| {
+                                    send(
+                                        &connection,
+                                        &id,
+                                        schema::SessionUpdate::StateUpdate(state),
+                                    )
+                                })
+                            })
+                        }
+                    })
+                    .await;
+                if let Err(error) = result {
+                    eprintln!("Atman ACP child {id} terminal observation stopped: {error}");
+                }
+            }
+            directory.retire(&id, &route);
+        });
+    }
+    directory.get(id)
+}
+
+fn send_observed(
+    connection: &ConnectionTo<Client>,
+    root: &schema::SessionId,
+    update: Update,
+    history: bool,
+    binding: &Binding,
+) -> Result<(), Error> {
+    use super::subagents::ChildState;
+    match update {
+        Update::Subagent(child) => {
+            let id = schema::SessionId::new(child.id.clone());
+            let parent = child
+                .parent_id
+                .map_or_else(|| root.clone(), schema::SessionId::new);
+            let report = schema::SubagentUpdate::new(id.clone())
+                .title(child.title)
+                .capabilities(
+                    schema::SubagentSessionCapabilities::new().cancel(
+                        child
+                            .can_cancel
+                            .then(schema::SessionCancelCapabilities::new),
+                    ),
+                );
+            let state = match child.state {
+                ChildState::Unknown => None,
+                ChildState::Running => Some(schema::StateUpdate::Running(
+                    schema::RunningStateUpdate::new().background(Vec::new()),
+                )),
+                ChildState::RequiresAction => Some(schema::StateUpdate::RequiresAction(
+                    schema::RequiresActionStateUpdate::new().background(Vec::new()),
+                )),
+                ChildState::Idle(outcome) => Some(schema::StateUpdate::Idle(
+                    schema::IdleStateUpdate::new()
+                        .stop_reason(outcome.map(stop_reason))
+                        .background(Vec::new()),
+                )),
+            };
+            let emit = |state: Option<schema::StateUpdate>| {
+                let report = if let Some(state) = &state {
+                    report.state(state.clone())
+                } else {
+                    report
+                };
+                send(
+                    connection,
+                    &parent,
+                    schema::SessionUpdate::SubagentUpdate(report),
+                )?;
+                if let Some(state) = state {
+                    send(connection, &id, schema::SessionUpdate::StateUpdate(state))?;
+                }
+                Ok(())
+            };
+            let route = observe_child_terminals(connection, binding, &id, state.clone());
+            if let Some(route) = &route {
+                route.report_state(state.clone(), emit)?;
+            } else {
+                emit(state.clone())?;
+            }
+            if let Some(children) = &binding.children {
+                children.announced(&child.id);
+                if route.is_none() {
+                    observe_child_terminals(connection, binding, &id, state);
+                }
+            }
+        }
+        Update::SubagentEvent { id, update } => {
+            if !matches!(*update, Update::Completed(_))
+                && let Some(update) = update_message(*update, false)
+            {
+                let id = schema::SessionId::new(id);
+                match (
+                    observe_child_terminals(connection, binding, &id, None),
+                    update,
+                ) {
+                    (Some(route), schema::SessionUpdate::ToolCallUpdate(update)) => route
+                        .terminals
+                        .report_tool_update(update, |wire| send(connection, &id, wire))?,
+                    (_, update) => send(connection, &id, update)?,
+                }
+            }
+        }
+        Update::Completed(completion) if !history => send(
+            connection,
+            root,
+            schema::SessionUpdate::StateUpdate(schema::StateUpdate::Idle(
+                schema::IdleStateUpdate::new()
+                    .stop_reason(stop_reason(completion.outcome))
+                    .background(binding.terminals.background()),
+            )),
+        )?,
+        update => match update_message(update, history) {
+            Some(schema::SessionUpdate::ToolCallUpdate(update)) => binding
+                .terminals
+                .report_tool_update(update, |wire| send(connection, root, wire))?,
+            Some(update) => send(connection, root, update)?,
+            None => {}
+        },
+    }
+    Ok(())
 }
 
 async fn ask_permission(
@@ -321,7 +795,9 @@ async fn ask_permission(
     let request = schema::RequestPermissionRequest::new(id, approval.title.clone(), options)
         .description(approval.description())
         .subject(schema::RequestPermissionSubject::from(tool));
-    let response = connection.send_request(request).block_task().await?;
+    let request = connection.send_request(request);
+    let _cancel = super::CancelPendingRequest(request.cancellation_handle());
+    let response = request.block_task().await?;
     let choice = match response.outcome {
         RequestPermissionOutcome::Selected(selected)
             if approval.can_allow && selected.option_id.0.as_ref() == "allow" =>
@@ -341,10 +817,39 @@ fn send(
     connection.send_notification(schema::UpdateSessionNotification::new(id.clone(), update))
 }
 
-fn idle(reason: Option<schema::StopReason>) -> schema::SessionUpdate {
+fn idle(
+    reason: Option<schema::StopReason>,
+    background: Vec<schema::BackgroundWork>,
+) -> schema::SessionUpdate {
     schema::SessionUpdate::StateUpdate(schema::StateUpdate::Idle(
-        schema::IdleStateUpdate::new().stop_reason(reason),
+        schema::IdleStateUpdate::new()
+            .stop_reason(reason)
+            .background(background),
     ))
+}
+
+fn state_update(
+    activity: Option<super::foreground::Activity>,
+    background: Vec<schema::BackgroundWork>,
+) -> schema::SessionUpdate {
+    use super::foreground::Activity;
+    schema::SessionUpdate::StateUpdate(match activity {
+        Some(Activity::Running) => {
+            schema::StateUpdate::Running(schema::RunningStateUpdate::new().background(background))
+        }
+        Some(Activity::RequiresAction) => schema::StateUpdate::RequiresAction(
+            schema::RequiresActionStateUpdate::new().background(background),
+        ),
+        None => schema::StateUpdate::Idle(schema::IdleStateUpdate::new().background(background)),
+    })
+}
+
+fn stop_reason(outcome: TurnOutcome) -> schema::StopReason {
+    match outcome {
+        TurnOutcome::Completed => schema::StopReason::EndTurn,
+        outcome if super::was_cancelled(outcome) => schema::StopReason::Cancelled,
+        _ => schema::StopReason::Error(schema::ErrorStopReason::new()),
+    }
 }
 
 fn update_message(update: Update, replay: bool) -> Option<schema::SessionUpdate> {
@@ -353,6 +858,22 @@ fn update_message(update: Update, replay: bool) -> Option<schema::SessionUpdate>
         Update::User { id, text } if replay => SessionUpdate::UserMessage(
             schema::UserMessage::new(id).content(vec![ContentBlock::from(text)]),
         ),
+        Update::Image {
+            id,
+            role,
+            mime_type,
+            data,
+        } => {
+            let chunk = ContentChunk::new(
+                ContentBlock::Image(schema::ImageContent::new(data, mime_type)),
+                id,
+            );
+            match role {
+                ImageRole::User if replay => SessionUpdate::UserMessageChunk(chunk),
+                ImageRole::Answer => SessionUpdate::AgentMessageChunk(chunk),
+                _ => return None,
+            }
+        }
         Update::Text {
             id,
             kind,
@@ -435,14 +956,6 @@ fn update_message(update: Update, replay: bool) -> Option<schema::SessionUpdate>
                     .collect(),
             )),
         )),
-        Update::Started(_) if !replay => SessionUpdate::StateUpdate(schema::StateUpdate::Running(
-            schema::RunningStateUpdate::new(),
-        )),
-        Update::Completed(completion) if !replay => idle(Some(match completion.outcome {
-            TurnOutcome::Completed => schema::StopReason::EndTurn,
-            outcome if super::was_cancelled(outcome) => schema::StopReason::Cancelled,
-            _ => schema::StopReason::Error(schema::ErrorStopReason::new()),
-        })),
         Update::ReplayComplete => SessionUpdate::ReplayComplete(schema::ReplayComplete::new()),
         _ => return None,
     })
