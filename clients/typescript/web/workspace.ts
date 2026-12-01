@@ -280,6 +280,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       syncOverviewDirectory((activeWindow === undefined ? selected : target?.view),
         target?.flow.address.instance_id);
     }
+    syncOrigin(!question ? target?.view?.session_id : undefined);
     activity.select(activitySupported ? target : undefined);
     approvals.select(approvalsSupported ? target : undefined);
     interactions.select(target, target?.draft.head());
@@ -522,6 +523,31 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   sessionSearch.dataset.command = "sessions";
   const projectSearch = button("Find Project", "Find Project", focusProjectSearch, "command-action");
   projectSearch.dataset.command = "projects";
+  let originSupported = false;
+  let originSelection: {api:AtmanClient; session:string; read:AbortController; original?:string} | undefined;
+  const deleteOriginalCommand = button("Delete original history", "Delete original history", () => {
+    if (!originSelection?.original || !connectionRead || originSelection.api !== api) return;
+    const {api:source, session, original} = originSelection;
+    sessionEditor.show({id:original, api:source, signal:connectionRead.signal, original:true, continuation:session, autoName:false, instance:undefined},
+      "Original Session history", "delete", []);
+  }, "command-action");
+  deleteOriginalCommand.dataset.command = "delete-old-session";
+  deleteOriginalCommand.disabled = true;
+  function syncOrigin(session?:string, refresh=false) {
+    if (!refresh && originSelection?.session === session && originSelection?.api === api) return;
+    originSelection?.read.abort();
+    originSelection = undefined;
+    deleteOriginalCommand.disabled = true;
+    if (!session || !originSupported || !api || !connectionRead) return;
+    const request = {api, session, read:new AbortController()};
+    originSelection = request;
+    const signal = AbortSignal.any([connectionRead.signal, request.read.signal]);
+    void api.continuationOrigin(session, false, {signal}).then(result => {
+      if (originSelection !== request || signal.aborted || !result.original) return;
+      originSelection.original = result.original;
+      deleteOriginalCommand.disabled = false;
+    }).catch(() => { /* Navigation or an explicit directory refresh retries this optional command. */ });
+  }
   const deleteSessionCommand = button("Delete a Session", "Delete a Session", () => {
     chooseDeletion(true);
     focusSidebarSearch();
@@ -555,7 +581,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     control.disabled = true;
     return control;
   });
-  shell.append(newSessionCommand, sessionSearch, projectSearch, deleteSessionCommand, ...sessionEditCommands);
+  shell.append(newSessionCommand, sessionSearch, projectSearch, deleteSessionCommand, deleteOriginalCommand, ...sessionEditCommands);
   function focusProjectSearch(): void {
     chooseDeletion(false);
     focusSidebarSearch();
@@ -2011,7 +2037,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }});
   const sessionEditor = mount(SessionEditor, { target: document.body, props: {
     canDelete: canDeleteSession,
-    originalEdited: (source: AtmanClient) => { if (source === api) refreshDirectory(); },
+    originalEdited: (source: AtmanClient) => { if (source === api) { refreshDirectory(); syncOrigin(originSelection?.session, true); } },
     installed: (source: AtmanClient, result: Dtos["EditSessionResponse"]) => {
       if (api !== source) return;
       if (result.kind === "deleted") {
@@ -2185,6 +2211,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       draftsSupported = negotiated.methods["flow.drafts"]?.revision === 1;
       const available = (method: string) => negotiated.methods[method]?.revision === 1;
       originalEditSupported = ["history.original_review","history.original_edit"].every(available);
+      originSupported = originalEditSupported && available("history.continuation_origin");
       historicalSessionsSupported=["history.session_review","history.session_continue"].every(available);
       indexedHistoryButton.hidden=!historicalSessionsSupported || !["history.index_list","history.index_review","history.index_recover"].every(available);
       defaultFlowSupported = available("session.select_flow");
@@ -2367,7 +2394,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     deleteSessionCommand.disabled = coAuthorCommand.disabled = true;
     choosingDeletion = false; deleteGuide.hidden = true;
     autoNameSupported = sessionEditSupported = false;
-    sessionEditor.dismiss(); historicalSessions.dismiss(); originalEditSupported=false; historicalSessionsSupported=false; indexedHistoryButton.hidden=true;
+    sessionEditor.dismiss(); historicalSessions.dismiss(); originSupported=false; syncOrigin(); originalEditSupported=false; historicalSessionsSupported=false; indexedHistoryButton.hidden=true;
     defaultFlowRequests.clear();
     overview.select(undefined);
     activitySupported = false;
@@ -2517,7 +2544,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workspacePicker.show(newProjectButton);
   }, listener);
   indexedHistoryButton.addEventListener("click",()=>{if(api && connectionRead)historicalSessions.show(api,connectionRead.signal);},listener);
-  refreshButton.addEventListener("click", refreshDirectory, listener);
+  refreshButton.addEventListener("click", () => { refreshDirectory(); syncOrigin(originSelection?.session, true); }, listener);
   shell.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -2558,7 +2585,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     fork.unbind(false);
     void unmount(fork);
     newSessionCommand.remove(); sessionSearch.remove(); projectSearch.remove();
-    deleteSessionCommand.remove(); deleteGuide.remove(); coAuthorCommand.remove();
+    deleteSessionCommand.remove(); deleteOriginalCommand.remove(); deleteGuide.remove(); coAuthorCommand.remove();
     for (const control of sessionEditCommands) control.remove();
     void unmount(sessionEditor); void unmount(historicalSessions);
     void unmount(workspacePicker);

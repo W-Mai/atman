@@ -72,6 +72,50 @@ impl RuntimeStore {
         .map_err(io::Error::other)?
     }
 
+    pub async fn local_original_available(
+        data: PathBuf,
+        source: super::history::LegacyArchive,
+    ) -> io::Result<bool> {
+        crate::read_work::capture(move || {
+            let original = data
+                .join("sessions")
+                .join(source.session_id.to_string())
+                .join("events.jsonl");
+            if crate::fs_access::canonicalize_stable(&original) != source.source.path {
+                return Ok(false);
+            }
+            if original.try_exists()? {
+                return Ok(true);
+            }
+            Ok(
+                Self::inspect_legacy_removal(&data, source.session_id)?.is_some()
+                    && Self::pending_legacy_removals(&data)?.contains(&source.session_id),
+            )
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
+    /// Recheck the retained log identity for an action invoked from its independent continuation.
+    pub async fn verify_continuation_removal(
+        data: PathBuf,
+        source: super::history::LegacyArchive,
+        review: LegacySessionRemoval,
+        cleanup: bool,
+    ) -> anyhow::Result<()> {
+        crate::read_work::capture(move || {
+            ensure!(review.session_id == source.session_id && review.directory.join("events.jsonl") == source.source.path,
+                "original history belongs to another storage location");
+            if cleanup {
+                ensure!(Self::pending_legacy_removals(&data)?.contains(&source.session_id), "the original Session has already been deleted");
+            } else {
+                use anyhow::Context;
+                source.source.verify().context("original history changed since continuation; inspect it separately before deleting")?;
+            }
+            Ok(())
+        }).await.map_err(anyhow::Error::msg)?
+    }
+
     pub fn rename_legacy_session(&self, id: Uuid, title: Option<String>) -> io::Result<()> {
         self.rename_legacy_if_current(id, None, title)
     }

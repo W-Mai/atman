@@ -3,6 +3,7 @@ export const commands = {
   "new-session": ["New Session", "Session"],
   "name-session": ["Generate Session Name", "Session"],
   "delete-session": ["Delete a Session", "Session"],
+  "delete-old-session": ["Delete Original Session History", "Session"],
   "rename-session": ["Rename Session", "Session"],
   "move-session": ["Move Session to Project", "Session"],
   memory: ["Browse Knowledge", "Session"],

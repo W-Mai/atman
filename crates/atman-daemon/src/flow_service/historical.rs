@@ -306,6 +306,46 @@ async fn continue_session(
     Ok(receipt)
 }
 
+async fn continuation_origin(
+    state: &Arc<DaemonState>,
+    query: ContinuationOriginQuery,
+) -> Result<ContinuationOrigin> {
+    let session = service(state).session(query.session)?;
+    use atman_runtime::flow_store::RuntimeStore;
+    let data = state.data_dir().to_owned();
+    let local = match session.historical_origin().await? {
+        Some(origin)
+            if RuntimeStore::local_original_available(data.clone(), origin.clone()).await? =>
+        {
+            Some(origin)
+        }
+        _ => None,
+    };
+    let original = local.as_ref().map(|s| s.session_id);
+    let removal = if query.review_removal {
+        let source = local.context("This Session has no local original history to delete")?;
+        let (title, removal, cleanup_pending) =
+            RuntimeStore::review_legacy_edit(data.clone(), source.session_id, true).await?;
+        let review = removal.context("Original history deletion receipt is missing")?;
+        let digest = review.digest.clone();
+        let id = review.session_id;
+        RuntimeStore::verify_continuation_removal(data, source, review, cleanup_pending).await?;
+        Some(OriginalHistoryReview {
+            session: id,
+            title,
+            removal_digest: Some(digest),
+            cleanup_pending,
+        })
+    } else {
+        None
+    };
+    Ok(ContinuationOrigin {
+        session: query.session,
+        original,
+        removal,
+    })
+}
+
 pub(crate) async fn dispatch(
     state: &Arc<DaemonState>,
     method: Method,
@@ -315,6 +355,11 @@ pub(crate) async fn dispatch(
     authorize_operator(principal)?;
     let invalid = |_| JsonRpcError::invalid_params("Invalid historical Session selection");
     match method {
+        Method::ContinuationOrigin => serde_json::to_value(
+            continuation_origin(state, serde_json::from_value(params).map_err(invalid)?)
+                .await
+                .map_err(wire::application_error)?,
+        ),
         Method::HistoricalSessionReview => serde_json::to_value(
             read(state, serde_json::from_value(params).map_err(invalid)?)
                 .await

@@ -166,6 +166,8 @@ fn openapi_endpoint() {}
         atman_proto::knowledge::KnowledgeProposal,
         atman_proto::indexed_history::HistoricalSession,
         atman_proto::indexed_history::HistoryPartition,
+        atman_proto::indexed_history::ContinuationOriginQuery,
+        atman_proto::indexed_history::ContinuationOrigin,
         atman_proto::indexed_history::OriginalHistoryQuery,
         atman_proto::indexed_history::OriginalHistoryChange,
         atman_proto::indexed_history::OriginalHistoryReview,

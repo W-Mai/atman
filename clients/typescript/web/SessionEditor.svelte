@@ -3,7 +3,7 @@
   import type { AtmanClient, Dtos } from "../src/index.ts";
 
   type Mode = Dtos["SessionDirectoryChange"]["kind"];
-  type Target = { id: string; api: AtmanClient; signal: AbortSignal; autoName: boolean; instance: string | undefined; original?: boolean };
+  type Target = { id: string; api: AtmanClient; signal: AbortSignal; autoName: boolean; instance: string | undefined; original?: boolean; continuation?: string };
   type View = Dtos["SessionView"];
   let { canDelete, installed, originalEdited }: {
     canDelete: (id: string) => boolean;
@@ -55,7 +55,10 @@
     error = "";
     try {
       if (source.original) {
-        const result = await source.api.reviewOriginalHistory(source.id, mode === "delete", {signal:source.signal});
+        const result = source.continuation
+          ? (await source.api.continuationOrigin(source.continuation, true, {signal:source.signal})).removal
+          : await source.api.reviewOriginalHistory(source.id, mode === "delete", {signal:source.signal});
+        if (!result || result.session !== source.id) throw new Error("The original Session changed. Reopen its removal review.");
         if (current !== generation || source.signal.aborted) return;
         original = result;
         name = result.title ?? "";
@@ -151,7 +154,7 @@
       <button type="button" class="icon" aria-label="Close Session actions" onclick={dismiss}>×</button>
     </div>
     <nav aria-label="Session actions">
-      {#each modes.filter(([kind]) => !target?.original || kind !== "move") as [kind, title]}
+      {#each modes.filter(([kind]) => target?.continuation ? kind === "delete" : !target?.original || kind !== "move") as [kind, title]}
         <button type="button" aria-pressed={mode === kind} disabled={busy || (original?.cleanup_pending && kind !== "delete")} onclick={() => select(kind)}>{title}</button>
       {/each}
     </nav>

@@ -79,6 +79,7 @@ methods! {
     ProjectList, PROJECT_LIST, "project.list", Query, Some("ListProjectsRequest"), Some("ProjectListPage");
     OriginalHistoryReview, ORIGINAL_HISTORY_REVIEW, "history.original_review", Query, Some("OriginalHistoryQuery"), Some("OriginalHistoryReview");
     OriginalHistoryEdit, ORIGINAL_HISTORY_EDIT, "history.original_edit", Command, Some("EditOriginalHistory"), Some("OriginalHistoryReceipt");
+    ContinuationOrigin, CONTINUATION_ORIGIN, "history.continuation_origin", Query, Some("ContinuationOriginQuery"), Some("ContinuationOrigin");
     HistoricalSessionReview, HISTORICAL_SESSION_REVIEW, "history.session_review", Query, Some("HistoricalSessionQuery"), Some("HistoricalSessionReview");
     HistoricalSessionContinue, HISTORICAL_SESSION_CONTINUE, "history.session_continue", Command, Some("ContinueHistoricalSession"), Some("HistoricalContinuation");
     IndexedHistoryList, INDEXED_HISTORY_LIST, "history.index_list", Query, Some("IndexedHistoryQuery"), Some("IndexedHistoryPage");

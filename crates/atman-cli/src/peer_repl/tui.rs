@@ -22,34 +22,9 @@ impl Attachment {
     pub(super) async fn continued_session(
         &self,
     ) -> Result<Option<atman_runtime::flow_store::FlowRef>> {
-        // CLI continuation sessions retain their initial entry identity even if the default flow changes.
-        let initial = atman_rt::FlowInstanceId(self.session.id().into());
-        if !self
-            .session
-            .snapshot()
-            .await?
-            .catalog
-            .flows
-            .iter()
-            .any(|flow| flow.id == initial)
-        {
-            return Ok(None);
-        }
-        let worker = self.session.open_flow(initial).await?;
-        let Some(source) = worker
-            .launch_record()
-            .await?
-            .and_then(|record| record.input.continued_from)
-        else {
+        let Some(source) = self.session.historical_origin().await? else {
             return Ok(None);
         };
-        ensure!(
-            atman_runtime::flow_store::history::LegacyArchive::continuation_id(
-                source.session_id,
-                &source.owner
-            )? == self.session.id(),
-            "historical provenance does not belong to this continuation session"
-        );
         // Indexed recovery retains no original Session directory to delete.
         let root = self
             .data_root
@@ -62,7 +37,11 @@ impl Attachment {
         {
             return Ok(None);
         }
-        Ok(Some(worker.address().clone()))
+        let id = self.session.id();
+        Ok(Some(atman_runtime::flow_store::FlowRef {
+            session_id: id.into(),
+            instance_id: atman_rt::FlowInstanceId(id.into()),
+        }))
     }
 
     pub(super) async fn interact_tui(
@@ -1550,9 +1529,8 @@ impl scopes::Scopes {
             .host
             .flow(&owner)
             .await?
-            .launch_record()
+            .continued_from()
             .await?
-            .and_then(|record| record.input.continued_from)
             .context("this session has no inherited legacy history")?;
         let mut page = directory::removal(
             &self.root,
@@ -1562,23 +1540,13 @@ impl scopes::Scopes {
         let atman_tui::flow_hub::SessionRemovalRequest::Legacy(request) = &page.request else {
             bail!("historical source is not an original session");
         };
-        ensure!(
-            request.directory.join("events.jsonl") == source.source.path,
-            "original history belongs to another storage location; no local session was selected for deletion"
-        );
-        let root = self.root.clone();
-        let cleanup = page.cleanup;
-        crate::tui_panels::read_only(move || -> Result<()> {
-            if cleanup {
-                ensure!(RuntimeStore::pending_legacy_removals(&root)?.contains(&source.session_id),
-                    "the original session has already been deleted");
-            } else {
-                source.source.verify().context(
-                    "original history changed since continuation; inspect it separately before deleting"
-                )?;
-            }
-            Ok(())
-        }).await??;
+        RuntimeStore::verify_continuation_removal(
+            self.root.clone(),
+            source,
+            request.clone(),
+            page.cleanup,
+        )
+        .await?;
         page.continuation = Some(owner);
         Ok(page)
     }

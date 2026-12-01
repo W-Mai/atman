@@ -2504,6 +2504,14 @@ export class AtmanClient {
     return this.session(sessionId).open(options);
   }
 
+  async continuationOrigin(session: string, reviewRemoval: boolean, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["history.continuation_origin"], {session, review_removal:reviewRemoval}, options);
+    source(result.session === session && (reviewRemoval
+      ? result.original != null && result.removal?.session === result.original && !!result.removal.removal_digest
+      : result.removal == null), "Continuation source belongs to another Session");
+    return result;
+  }
+
   async reviewOriginalHistory(session: string, deletion: boolean, options: RequestOptions = {}) {
     const review = await this.#transport.request(methods["history.original_review"], {session, deletion}, options);
     source(review.session === session && (review.removal_digest != null) === deletion, "Original history review belongs to another action");

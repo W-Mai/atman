@@ -188,3 +188,17 @@ pub enum OriginalHistoryReceipt {
         digest: String,
     },
 }
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContinuationOriginQuery {
+    pub session: Uuid,
+    pub review_removal: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct ContinuationOrigin {
+    pub session: Uuid,
+    pub original: Option<Uuid>,
+    pub removal: Option<OriginalHistoryReview>,
+}

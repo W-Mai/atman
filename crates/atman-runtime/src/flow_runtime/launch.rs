@@ -115,8 +115,51 @@ impl FlowWorker {
         self.request(|store| Ok(store.descriptor().clone())).await
     }
 
+    pub async fn continued_from(
+        &self,
+    ) -> io::Result<Option<crate::flow_store::history::LegacyArchive>> {
+        self.request(|store| Ok(store.continued_from().cloned()))
+            .await
+    }
+
     pub async fn launch_record(&self) -> io::Result<Option<LaunchRecord>> {
         self.request(|store| Ok(store.launch_record())).await
+    }
+}
+
+impl super::host::SessionHandle {
+    /// Continuations keep the original canonical entry even after changing the default Flow.
+    pub async fn historical_origin(
+        &self,
+    ) -> io::Result<Option<crate::flow_store::history::LegacyArchive>> {
+        let id = self.id();
+        // continuation_id is a custom UUID. Ordinary time-based Sessions never need a cold Flow read here.
+        if id.get_version() != Some(uuid::Version::Custom) {
+            return Ok(None);
+        }
+        let initial = atman_rt::FlowInstanceId(id.into());
+        if !self
+            .snapshot()
+            .await?
+            .catalog
+            .flows
+            .iter()
+            .any(|f| f.id == initial)
+        {
+            return Ok(None);
+        }
+        let source = self.open_flow(initial).await?.continued_from().await?;
+        if let Some(archive) = &source
+            && crate::flow_store::history::LegacyArchive::continuation_id(
+                archive.session_id,
+                &archive.owner,
+            )? != id
+        {
+            return Err(invalid(
+                "historical provenance does not belong to this continuation Session",
+            ));
+        }
+        Ok(source)
     }
 }
 

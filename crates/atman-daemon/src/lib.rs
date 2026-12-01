@@ -316,7 +316,9 @@ async fn dispatch_with_routing(
                 Err(error) => JsonRpcResponse::err(id, error),
             }
         }
-        Method::HistoricalSessionReview | Method::HistoricalSessionContinue => {
+        Method::ContinuationOrigin
+        | Method::HistoricalSessionReview
+        | Method::HistoricalSessionContinue => {
             match Box::pin(flow_service::historical::dispatch(
                 &state,
                 method,

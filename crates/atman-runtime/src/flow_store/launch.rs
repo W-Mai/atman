@@ -381,6 +381,10 @@ impl FlowStore {
         self.names.display_title(&self.descriptor.content)
     }
 
+    pub fn continued_from(&self) -> Option<&super::history::LegacyArchive> {
+        self.activation.as_ref()?.0.input.continued_from.as_ref()
+    }
+
     pub fn launch_record(&self) -> Option<LaunchRecord> {
         self.activation
             .as_ref()

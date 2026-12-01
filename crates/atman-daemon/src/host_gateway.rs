@@ -267,6 +267,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowKnowledgeOrganize => parsed::<
             atman_proto::knowledge::KnowledgeOrganizationRequest,
         >(params, |v| Some(v.flow.session_id.0)),
+        Method::ContinuationOrigin => {
+            parsed::<atman_proto::indexed_history::ContinuationOriginQuery>(params, |q| {
+                Some(q.session)
+            })
+        }
         Method::HistoricalSessionContinue => parsed::<
             atman_proto::indexed_history::ContinueHistoricalSession,
         >(params, |v| Some(v.destination)),
