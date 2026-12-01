@@ -36,6 +36,7 @@ export type Unit = {
   origin: "durable" | "live";
   final: boolean;
   assistantText?: true;
+  thinkingDone?: true;
   truncated: boolean;
   authoredItem?: Item;
   deferred?: Item;
@@ -84,6 +85,7 @@ function draftUnits(call: DraftCall, lane: string, publication?: string): DraftU
       key: key("live", lane, draftKey(live)),
       origin: "live",
       assistantText: true,
+      ...(body.kind === "thinking" && end < call.parts.length ? {thinkingDone: true as const} : {}),
       final: body.kind === "final_answer",
       live,
       lease: leaseKey(call.lease),

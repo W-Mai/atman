@@ -3,7 +3,7 @@
   import DiagramReader from "./DiagramReader.svelte";
   import { DiagramPreviews } from "./diagram-previews.ts";
   import { renderAnswer } from "./conversation-markdown.ts";
-  let { text }: { text: string } = $props();
+  let { text, streaming = false }: { text: string; streaming?: boolean } = $props();
   const html = $derived(renderAnswer(text));
 
   let root: HTMLDivElement;
@@ -11,6 +11,31 @@
   let opened = $state.raw<{source: string; trigger: HTMLButtonElement}>();
   let previews = $state.raw<DiagramPreviews>();
   const hasDiagram = $derived(html.includes(" data-open-diagram "));
+  $effect(() => {
+    if (!streaming) return;
+    // Reattach to the last rendered line after each Markdown replacement.
+    const last = html && root.lastElementChild;
+    const cursor = document.createElement("span");
+    cursor.className = "stream-cursor";
+    cursor.setAttribute("aria-hidden", "true");
+    let tailText: Text | null = null;
+    let remainder: Text | undefined;
+    if (last && !last.matches("hr, .answer-diagram")) {
+      const walker = document.createTreeWalker(last, NodeFilter.SHOW_TEXT, node =>
+        node.textContent?.trim().length && !node.parentElement?.closest("figcaption, .code-gutter")
+          ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+      tailText = walker.lastChild() as Text | null;
+    }
+    if (tailText) {
+      const offset = tailText.data.replace(/\n+$/, "").length;
+      if (offset < tailText.length) remainder = tailText.splitText(offset);
+      tailText.after(cursor);
+    } else root.append(cursor);
+    return () => {
+      cursor.remove();
+      if (tailText && remainder && tailText.nextSibling === remainder) { tailText.appendData(remainder.data); remainder.remove(); }
+    };
+  });
   $effect(() => {
     if (!hasDiagram) return;
     const media = matchMedia("(prefers-color-scheme: dark)");
@@ -67,6 +92,9 @@
 
 <style>
   .answer-text { white-space: normal; display: flow-root; overflow-wrap: anywhere; }
+  .answer-text :global(.stream-cursor)::after { content: "▏"; font: inherit; color: var(--fg); animation: stream-blink 1s step-end infinite; }
+  @keyframes stream-blink { 50% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .answer-text :global(.stream-cursor)::after { animation: none; } }
   .answer-text :global(:is(p, ul, ol, pre, table, blockquote, hr, h1, h2, h3, h4, h5, h6)) { margin: .75lh 0; }
   .answer-text :global(:first-child) { margin-block-start: 0; }
   .answer-text :global(:last-child) { margin-block-end: 0; }

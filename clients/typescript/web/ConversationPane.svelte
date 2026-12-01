@@ -256,7 +256,7 @@
 
 {#snippet present(part: Part, visible: boolean, markdown = false, running = false)}
   {#if part.kind === "text"}
-    {#if markdown}<AnswerText text={part.text} />{:else}<p>{part.text}</p>{/if}
+    {#if markdown}<AnswerText text={part.text} streaming={running} />{:else}<p>{part.text}</p>{/if}
   {:else if part.kind === "quote"}
     <blockquote>{part.text}</blockquote>
   {:else if part.kind === "thinking"}
@@ -317,7 +317,7 @@
                 title={revert ? "Review revert" : "Fork this turn"} onclick={(event) => view.history?.review(authored, event.currentTarget)}>{revert ? "↶" : "⑂"}</button>
               {@render present(part, visible)}
             </div>
-          {:else}<div class="read-part" data-read-part={partIndex}>{@render present(part, visible, unit.assistantText, live)}</div>{/if}
+          {:else}<div class="read-part" data-read-part={partIndex}>{@render present(part, visible, unit.assistantText, live && !unit.thinkingDone && (part.kind !== "text" || !unit.truncated))}</div>{/if}
         {/each}
       {/if}
       {#if unit.truncated}<small class="entry-muted">Preview clipped</small>{/if}
@@ -407,7 +407,7 @@
               <button type="button" class="bring-answer" aria-label="Bring answer to source" title="Bring answer to source"
                 onclick={() => view.bring?.(answer)}>↩</button>
             {/if}
-            {@render units(row.units, true)}
+            {@render units(row.units, true, undefined, true)}
           </article>
         {:else}
           {@const body = row.item.body}
