@@ -124,6 +124,15 @@ impl WorkspaceReader {
         base: Option<PathBuf>,
         prefix: String,
     ) -> Result<Vec<(String, bool)>> {
+        self.path_completions(base, prefix, false).await
+    }
+
+    pub async fn path_completions(
+        self,
+        base: Option<PathBuf>,
+        prefix: String,
+        include_files: bool,
+    ) -> Result<Vec<(String, bool)>> {
         self.read(false, move |reader, cancelled| {
             let (parent, name) = prefix.split_at(prefix.rfind('/').map_or(0, |i| i + 1));
             let path = if Path::new(parent).is_absolute() {
@@ -157,7 +166,7 @@ impl WorkspaceReader {
             let prefix = name.to_ascii_lowercase();
             let (mut rows, _, _) =
                 reader.observe_directory(root, &parts, profile, policy, |dir| {
-                    unix::entries(dir, Some(&prefix), &cancelled)
+                    unix::entries(dir, Some(&prefix), include_files, &cancelled)
                 })?;
             rows.sort_unstable();
             rows.truncate(32);

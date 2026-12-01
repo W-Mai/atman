@@ -19,9 +19,10 @@ use uuid::Uuid;
 
 use crate::DaemonState;
 
-pub(super) async fn image_paths(
+pub(super) async fn path_completions(
     state: &DaemonState,
     request: ImagePathQuery,
+    include_files: bool,
 ) -> anyhow::Result<Value> {
     use atman_proto::projects::WorkspaceBrowseFailure;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -31,7 +32,7 @@ pub(super) async fn image_paths(
             .get()
             .context("Session is not attached")?;
         let (_, worker) = super::interactions::loaded_flow(service, &request.flow)
-            .context("Image path source is unavailable")?;
+            .context("Path completion source is unavailable")?;
         let record = worker.launch_record().await?;
         let project = worker.project().await?;
         let base = atman_runtime::user_input::image_path_base(record.as_ref(), project.as_ref())
@@ -41,7 +42,7 @@ pub(super) async fn image_paths(
                 let shutdown = state.shutdown_signal();
                 tokio::select! {
                     _ = shutdown.cancelled() => Err(WorkspaceBrowseFailure::DirectoryUnavailable),
-                    result = reader.image_paths(base, request.prefix.clone()) => result.map_err(crate::workspace_directory::failure),
+                    result = reader.path_completions(base, request.prefix.clone(), include_files) => result.map_err(crate::workspace_directory::failure),
                 }
             }
             Err(error) => Err(error),
@@ -49,7 +50,7 @@ pub(super) async fn image_paths(
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let result: Result<Vec<(String, bool)>, _> = {
-        let _ = state;
+        let _ = (state, include_files);
         Err(WorkspaceBrowseFailure::Unsupported)
     };
     let (entries, unavailable) = match result {

@@ -896,6 +896,12 @@ export const methods = Object.freeze({
     validate: (value) => { decode("FlowRequest", value); },
     decode: (value) => decode("FlowOverviewResourcesResponse", value),
   }),
+  "flow.path_completions": defineMethod<Dtos["ImagePathQuery"], Dtos["ImagePathCompletions"]>({
+    name: "flow.path_completions", revision: 1, operation: "query",
+    request_schema: "ImagePathQuery", response_schema: "ImagePathCompletions",
+    validate: (value) => { decode("ImagePathQuery", value); },
+    decode: (value) => decode("ImagePathCompletions", value),
+  }),
   "flow.preview": defineMethod<Dtos["ReadFlowPreviewRequest"], Dtos["ReadFlowPreviewResponse"]>({
     name: "flow.preview", revision: 1, operation: "query",
     request_schema: "ReadFlowPreviewRequest", response_schema: "ReadFlowPreviewResponse",

@@ -213,6 +213,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let storageSupported = false;
   let suggestSupported = false;
   let imagePaths = false;
+  let filePaths = false;
   let commandCompletions = false;
   let coAuthorSupported = false;
   let searchHistorySupported = false;
@@ -1927,7 +1928,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         overview.invalidate(flow);
         syncWorkDetails();
       },
-      live: draftsSupported, commandCompletions, imagePaths,
+      live: draftsSupported, commandCompletions, imagePaths, filePaths,
       artifacts: artifactsSupported,
       images: imagesSupported, messagePages: messagePagesSupported, recordedText,
       workDiffs: workDiffsSupported,
@@ -2240,7 +2241,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       knowledgeOrganize = available("flow.knowledge_organize");
       knowledgeEdit = available("flow.knowledge_edit");
       suggestSupported = available("flow.suggest");
-      imagePaths = available("flow.image_paths");
+      filePaths = available("flow.path_completions");
+      imagePaths = filePaths || available("flow.image_paths");
       commandCompletions = available("flow.command_completions");
       storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       modelTest = available("flow.model_test");
@@ -2420,7 +2422,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
-    coAuthorSupported = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;

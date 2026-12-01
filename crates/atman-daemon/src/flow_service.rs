@@ -221,8 +221,8 @@ pub(crate) async fn dispatch(
             .await
             .map_err(wire::application_error);
     }
-    if let Request::ImagePaths(request) = request {
-        return composer::image_paths(&state, request)
+    if let Request::PathCompletions(request, include_files) = request {
+        return composer::path_completions(&state, request, include_files)
             .await
             .map_err(wire::application_error);
     }
@@ -492,7 +492,7 @@ enum Request {
     ExecutionControl(atman_proto::execution::FlowExecutionRequest),
     Composer(FlowComposerRequest),
     CommandCompletions(atman_proto::composer::CommandCompletionQuery),
-    ImagePaths(atman_proto::composer::ImagePathQuery),
+    PathCompletions(atman_proto::composer::ImagePathQuery, bool),
     PrepareComposer(FlowRequest),
     SetComposerPreference(SetComposerPreferenceRequest),
     ComposerPreferenceStatus(ComposerPreferenceStatusRequest),
@@ -659,7 +659,9 @@ impl Request {
             Method::SessionSelectFlow => Self::Select(decode(params)?),
             Method::FlowGet => Self::Get(decode(params)?),
             Method::FlowCommandCompletions => Self::CommandCompletions(decode(params)?),
-            Method::FlowImagePaths => Self::ImagePaths(decode(params)?),
+            Method::FlowImagePaths | Method::FlowPathCompletions => {
+                Self::PathCompletions(decode(params)?, method == Method::FlowPathCompletions)
+            }
             Method::FlowExecution => Self::ExecutionControl(decode(params)?),
             Method::FlowGoalPanel => Self::GoalPanel(decode(params)?),
             Method::FlowGoalEdit => Self::GoalEdit(decode(params)?),
@@ -880,9 +882,9 @@ impl Request {
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
-            Self::ImagePaths(request) => {
+            Self::PathCompletions(request, _) => {
                 if request.prefix.len() > 4096 || request.prefix.chars().any(char::is_control) {
-                    return Err(JsonRpcError::invalid_params("Invalid image path prefix"));
+                    return Err(JsonRpcError::invalid_params("Invalid path prefix"));
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
@@ -1503,7 +1505,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         | Request::QuestionKeep(_)
         | Request::QuestionKeepInstalled(_) => unreachable!("Quick Ask has its own dispatch"),
         Request::Bootstrap(request) => service.bootstrap(state, request).await,
-        Request::Composer(_) | Request::CommandCompletions(_) | Request::ImagePaths(_) => {
+        Request::Composer(_) | Request::CommandCompletions(_) | Request::PathCompletions(..) => {
             unreachable!("read-only composer settings are dispatched without ownership")
         }
         Request::SetComposerPreference(request) => {

@@ -126,6 +126,7 @@ type ConversationOptions = {
   pauseWhenHidden?: boolean;
   live?: boolean;
   imagePaths?: boolean;
+  filePaths?: boolean;
   commandCompletions?: boolean;
   artifacts?: boolean;
   images?: boolean;
@@ -563,7 +564,8 @@ export function showConversation(
       pane: content, draftIdentity: owner,
       completePaths: async (prefix, signal) => {
         if (!options.imagePaths || !isCurrent() || !options.active()) return;
-        const result = await flow.imagePaths(prefix, {signal: AbortSignal.any([signal, closed])});
+        const request = {signal: AbortSignal.any([signal, closed])};
+        const result = options.filePaths ? await flow.pathCompletions(prefix, request) : await flow.imagePaths(prefix, request);
         return isCurrent() && options.active() ? result : undefined;
       },
       completeCommands: async (prefix, signal) => {

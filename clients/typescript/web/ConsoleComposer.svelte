@@ -125,7 +125,11 @@
           completions = result.entries.map(({name, directory}) => {
             const path = base + name;
             const token = "@" + path + (directory ? "/" : "");
-            return {token, label: directory ? "dir" : "image", insert: directory ? token : "@" + (/\s/u.test(path) ? JSON.stringify(path) : path) + " "};
+            if (directory) return {token, label: "dir", insert: token};
+            const image = /\.(png|jpe?g|gif|webp)$/i.test(name);
+            // A bare absolute path at the start of a draft would be parsed as a slash command.
+            const quoted = /\s/u.test(path) || (!image && path.startsWith("/")) ? JSON.stringify(path) : path;
+            return {token, label: image ? "image" : "file", insert: (image ? "@" : "") + quoted + " "};
           });
         }
       } catch {
@@ -595,7 +599,7 @@
     onkeydown={onKeydown} onpaste={paste}></textarea>
 
   {#if completions.length}
-    <div class="completion-list" id={completionId} role="listbox" aria-label={displayed.startsWith("@") ? "Image path completions" : displayed.startsWith("!") ? "Interjection completions" : "Command completions"}>
+    <div class="completion-list" id={completionId} role="listbox" aria-label={displayed.startsWith("@") ? "Path completions" : displayed.startsWith("!") ? "Interjection completions" : "Command completions"}>
       {#each completions as row, index (row.token)}
         <button type="button" role="option" id={completionId + "-" + index} tabindex="-1"
           aria-selected={index === completionIndex} onpointermove={() => completionIndex = index}

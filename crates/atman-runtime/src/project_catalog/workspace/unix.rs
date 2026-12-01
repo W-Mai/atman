@@ -233,16 +233,17 @@ pub(super) fn names(
     directory: &File,
     cancellation: &CancellationToken,
 ) -> super::Result<Vec<String>> {
-    Ok(entries(directory, None, cancellation)?
+    Ok(entries(directory, None, false, cancellation)?
         .into_iter()
         .map(|(name, _)| name)
         .collect())
 }
 
-/// Folder discovery and inline image completion enumerate the same opened directory.
+/// Folder discovery and composer completion enumerate the same opened directory.
 pub(super) fn entries(
     directory: &File,
-    image_prefix: Option<&str>,
+    prefix: Option<&str>,
+    include_files: bool,
     cancellation: &CancellationToken,
 ) -> super::Result<Vec<(String, bool)>> {
     let mut stream = DirectoryStream::new(directory).map_err(super::directory_error)?;
@@ -263,7 +264,7 @@ pub(super) fn entries(
             return Err(BrowseError::TooLarge);
         }
         if !matches!(entry.d_type, libc::DT_DIR | libc::DT_UNKNOWN)
-            && !(image_prefix.is_some() && entry.d_type == libc::DT_REG)
+            && !(prefix.is_some() && entry.d_type == libc::DT_REG)
         {
             continue;
         }
@@ -271,24 +272,25 @@ pub(super) fn entries(
             continue;
         };
         if !valid_name(text)
-            || image_prefix.is_some_and(|prefix| !text.to_ascii_lowercase().starts_with(prefix))
+            || prefix.is_some_and(|prefix| !text.to_ascii_lowercase().starts_with(prefix))
         {
             continue;
         }
         if let Some(kind) = child_kind(directory, name, device) {
             let folder = kind == libc::S_IFDIR;
-            let image = image_prefix.is_some()
+            let file = prefix.is_some()
                 && kind == libc::S_IFREG
-                && Path::new(text)
-                    .extension()
-                    .and_then(OsStr::to_str)
-                    .is_some_and(|ext| {
-                        matches!(
-                            ext.to_ascii_lowercase().as_str(),
-                            "png" | "jpg" | "jpeg" | "gif" | "webp"
-                        )
-                    });
-            if folder || image {
+                && (include_files
+                    || Path::new(text)
+                        .extension()
+                        .and_then(OsStr::to_str)
+                        .is_some_and(|ext| {
+                            matches!(
+                                ext.to_ascii_lowercase().as_str(),
+                                "png" | "jpg" | "jpeg" | "gif" | "webp"
+                            )
+                        }));
+            if folder || file {
                 names.push((text.to_owned(), folder));
             }
         }

@@ -359,7 +359,7 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowComposerPrepare => {
             parsed::<FlowRequest>(params, |value| Some(value.flow.session_id.0))
         }
-        Method::FlowImagePaths => {
+        Method::FlowImagePaths | Method::FlowPathCompletions => {
             parsed::<atman_proto::composer::ImagePathQuery>(params, |v| Some(v.flow.session_id.0))
         }
         Method::FlowCommandCompletions => {

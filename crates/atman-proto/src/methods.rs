@@ -134,6 +134,7 @@ methods! {
     FlowComposer, FLOW_COMPOSER, "flow.composer", Query, Some("FlowComposerRequest"), Some("FlowComposerResponse");
     FlowComposerPrepare, FLOW_COMPOSER_PREPARE, "flow.composer.prepare", Command, Some("FlowRequest"), Some("FlowComposerResponse");
     FlowCommandCompletions, FLOW_COMMAND_COMPLETIONS, "flow.command_completions", Query, Some("CommandCompletionQuery"), Some("CommandCompletions");
+    FlowPathCompletions, FLOW_PATH_COMPLETIONS, "flow.path_completions", Query, Some("ImagePathQuery"), Some("ImagePathCompletions");
     FlowImagePaths, FLOW_IMAGE_PATHS, "flow.image_paths", Query, Some("ImagePathQuery"), Some("ImagePathCompletions");
     FlowComposerPreferenceSet, FLOW_COMPOSER_PREFERENCE_SET, "flow.composer.preference.set", Command, Some("SetComposerPreferenceRequest"), Some("ComposerPreferenceResponse");
     FlowComposerPreferenceStatus, FLOW_COMPOSER_PREFERENCE_STATUS, "flow.composer.preference.status", Query, Some("ComposerPreferenceStatusRequest"), Some("ComposerPreferenceResponse");

@@ -213,6 +213,7 @@ async fn dispatch_with_routing(
         | Method::FlowComposer
         | Method::FlowComposerPrepare
         | Method::FlowCommandCompletions
+        | Method::FlowPathCompletions
         | Method::FlowImagePaths
         | Method::FlowComposerPreferenceSet
         | Method::FlowComposerPreferenceStatus
