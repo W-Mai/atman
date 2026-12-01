@@ -27,6 +27,17 @@ pub(in crate::flow_service) fn validate(
             "invalid compact workflow window",
         ));
     }
+    if request.summary_only
+        && (request.offset != 0
+            || request.structure
+            || request.inspect.is_some()
+            || !request.expanded_groups.is_empty()
+            || !request.collapsed_groups.is_empty())
+    {
+        return Err(JsonRpcError::invalid_params(
+            "A workflow summary has no outline selection",
+        ));
+    }
     if request
         .inspect
         .as_ref()
@@ -190,7 +201,69 @@ fn project_node(
     }
 }
 
+fn heading_summary(graph: &WorkflowProjection) -> ConversationWorkflowSummary {
+    let summary = graph.summary();
+    let edits = graph.applied_edits();
+    let mut metrics = ConversationWorkflowSummary {
+        status: match summary.status() {
+            WorkflowAggregateStatus::Empty => Status::Empty,
+            WorkflowAggregateStatus::Running => Status::Running,
+            WorkflowAggregateStatus::Error => Status::Error,
+            WorkflowAggregateStatus::Ok
+                if graph
+                    .root
+                    .iter()
+                    .any(|node| node.status == NodeStatus::Cancelled) =>
+            {
+                Status::Cancelled
+            }
+            WorkflowAggregateStatus::Ok => Status::Ok,
+        },
+        elapsed_secs: summary.elapsed_secs(chrono::Utc::now()).max(0) as u64,
+        heading_usage: atman_runtime::projection::workflow::workflow_llm_display(
+            summary.llm_routes(),
+        )
+        .map(|display| atman_proto::conversation::WorkflowHeadingUsage {
+            routes: format!("{:016x}", display.identity),
+            single: display.routes == 1,
+            input: display.stats.total_in,
+            output: display.stats.total_out,
+            cache: display.stats.cache_read,
+        }),
+        files: Some(edits.files),
+        nodes: summary.counts().nodes,
+        tools: summary.counts().tools,
+        calls: 0,
+        input: 0,
+        output: 0,
+        cache_read: 0,
+        insertions: edits.insertions as u64,
+        deletions: edits.deletions as u64,
+    };
+    for route in summary.llm_routes().values() {
+        metrics.calls = metrics.calls.saturating_add(route.calls);
+        metrics.input = metrics.input.saturating_add(route.total_in);
+        metrics.output = metrics.output.saturating_add(route.total_out);
+        metrics.cache_read = metrics.cache_read.saturating_add(route.cache_read);
+    }
+    metrics
+}
+
 fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest) -> Reply {
+    let metrics = heading_summary(graph);
+    if request.summary_only {
+        return Reply::Ready {
+            locator: Box::new(request.locator),
+            summary: metrics,
+            supports_inspection: Some(true),
+            supports_summary_only: Some(true),
+            inspector: None,
+            last_tool: None,
+            offset: 0,
+            total: 0,
+            rows: Vec::new(),
+        };
+    }
     let inspector = request.inspect.as_deref().and_then(|id| {
         use atman_proto::conversation::{
             WorkflowInspector, WorkflowSourceField, WorkflowSourceKind,
@@ -279,50 +352,6 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
         }
         rows.push(projected);
     }
-    let summary = graph.summary();
-    let edits = graph.applied_edits();
-    let mut metrics = ConversationWorkflowSummary {
-        status: match summary.status() {
-            WorkflowAggregateStatus::Empty => Status::Empty,
-            WorkflowAggregateStatus::Running => Status::Running,
-            WorkflowAggregateStatus::Error => Status::Error,
-            WorkflowAggregateStatus::Ok
-                if graph
-                    .root
-                    .iter()
-                    .any(|node| node.status == NodeStatus::Cancelled) =>
-            {
-                Status::Cancelled
-            }
-            WorkflowAggregateStatus::Ok => Status::Ok,
-        },
-        elapsed_secs: summary.elapsed_secs(chrono::Utc::now()).max(0) as u64,
-        heading_usage: atman_runtime::projection::workflow::workflow_llm_display(
-            summary.llm_routes(),
-        )
-        .map(|display| atman_proto::conversation::WorkflowHeadingUsage {
-            routes: format!("{:016x}", display.identity),
-            single: display.routes == 1,
-            input: display.stats.total_in,
-            output: display.stats.total_out,
-            cache: display.stats.cache_read,
-        }),
-        files: Some(edits.files),
-        nodes: summary.counts().nodes,
-        tools: summary.counts().tools,
-        calls: 0,
-        input: 0,
-        output: 0,
-        cache_read: 0,
-        insertions: edits.insertions as u64,
-        deletions: edits.deletions as u64,
-    };
-    for route in summary.llm_routes().values() {
-        metrics.calls = metrics.calls.saturating_add(route.calls);
-        metrics.input = metrics.input.saturating_add(route.total_in);
-        metrics.output = metrics.output.saturating_add(route.total_out);
-        metrics.cache_read = metrics.cache_read.saturating_add(route.cache_read);
-    }
     Reply::Ready {
         locator: Box::new(request.locator),
         offset: request.offset,
@@ -330,6 +359,7 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
         total,
         summary: metrics,
         supports_inspection: Some(true),
+        supports_summary_only: Some(true),
         inspector,
         last_tool: graph
             .last_tool()

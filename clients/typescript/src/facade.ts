@@ -675,10 +675,11 @@ const conversationWorkflow = checked(methods["flow.conversation_workflow"], ({ l
   workLocator(locator);
   ordinal(offset);
   source(expanded_groups.length <= 64, "Too many expanded workflow groups");
-}, ({ locator, offset, compact, inspect }, result) => {
+}, ({ locator, offset, compact, inspect, summary_only }, result) => {
   if (result.state !== "ready") return;
   sameWorkLocator(locator, result.locator);
   ordinal(result.total);
+  if (summary_only) source(result.supports_summary_only === true && result.total === 0 && !result.inspector && !result.last_tool, "Unexpected outline in a workflow heading");
   source(!result.inspector || result.inspector.node.id === inspect, "Workflow inspector belongs to another node");
   source(result.offset === offset && result.rows.length === Math.max(0, Math.min(compact ? 19 : 96, result.total - offset)),
     "Invalid workflow row window");

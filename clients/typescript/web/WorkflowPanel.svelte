@@ -34,7 +34,8 @@
   let opened = $state.raw<ReadingState>();
   let opener: HTMLButtonElement | undefined;
   const fullscreen = $derived(!!reader);
-  const presented = $derived(active && !opened && (fullscreen || (visible && onScreen)));
+  let pageVisible = $state(document.visibilityState === "visible");
+  const presented = $derived(active && pageVisible && !opened && (fullscreen || (visible && onScreen)));
   let modal = $state<HTMLDialogElement>();
   let inspector = $state<HTMLElement>();
   let slot = $state<HTMLDivElement>();
@@ -61,8 +62,8 @@
   const compact = $derived(!structure && !fullscreen && !groups.length && !collapsed.size && !lanes);
   const mode = $derived(JSON.stringify([structure, compact, groups, closedGroups, structure ? null : requestedNode]));
   const version = $derived(observation.locator.source.cursor.digest);
-  const desired = $derived(JSON.stringify([mode, version, offset, retry, requestedNode]));
-  const watching = $derived(presented && shown);
+  const desired = $derived(shown ? JSON.stringify([mode, version, offset, retry, requestedNode]) : JSON.stringify(["heading", version, retry]));
+  let heading = $state.raw<{version:string; summary:Report["summary"]}>();
   const blocks = $derived(workflowBlocks(report?.rows ?? [], collapsed, lanes && wide && report?.rows.length === report?.total));
   let shortcut = $state.raw<{node: Node; digest: string}>();
   const detail = $derived(report?.inspector?.node.id === selected ? report?.inspector : undefined);
@@ -74,7 +75,7 @@
   const foldedPath = $derived(!!inspected && !blocks.some(block => "row" in block
     ? block.row.id === selected && !block.row.completed_group
     : block.lanes.some(lane => lane.some(node => node.id === selected && !node.completed_group))));
-  const stats = $derived(report?.summary);
+  const stats = $derived(heading?.summary ?? report?.summary);
   let columns = $state(0);
   let headerBudget = $state(0);
   const metricsView = $derived(stats && workflowMetrics(stats));
@@ -96,7 +97,6 @@
   }
 
   let animateHere = $state(false);
-  let pageVisible = $state(document.visibilityState === "visible");
   onMount(() => {
     const preference = matchMedia("(prefers-reduced-motion: reduce)");
     const update = () => {
@@ -116,7 +116,7 @@
   onDestroy(() => cancelAnimationFrame(motionFrame));
   $effect(() => {
     const current = stats;
-    const enabled = watching && animateHere && observation.animateMetrics && current?.status === "running";
+    const enabled = presented && animateHere && observation.animateMetrics && current?.status === "running";
     if (!metricsView) return;
     const key = observation.key + "/" + metricsView.policy;
     const next = metricsView.values;
@@ -140,7 +140,7 @@
   const measurements = $derived(stats ? [["Nodes",stats.nodes],["Tools",stats.tools],["Calls",stats.calls],["Input",stats.input],["Output",stats.output],["Cache read",stats.cache_read],["Added",stats.insertions],["Removed",stats.deletions]] as const : []);
 
   $effect(() => {
-    if (!pageVisible || !watching || stats?.status !== "running") return;
+    if (!presented || stats?.status !== "running") return;
     const timer = setInterval(() => now = Date.now(), 1000);
     return () => clearInterval(timer);
   });
@@ -170,17 +170,19 @@
   // Allow one in-flight snapshot to finish as the journal grows, then catch up to the newest receipt.
   $effect(() => {
     const key = desired;
-    if (!watching) return;
+    if (!presented) return;
     const timer = setTimeout(() => { if (key === desired) void refresh(); }, report ? 120 : 0);
     return () => clearTimeout(timer);
   });
   $effect(() => {
-    if (!watching) return;
+    if (!presented) return;
     return () => { issued?.abort(); issued = undefined; busy = false; };
   });
 
   async function refresh() {
-    if (!watching || issued || received === desired) return;
+    if (!presented || issued || received === desired) return;
+    const headerOnly = !shown;
+    if (headerOnly && (heading?.version ?? report?.locator.source.cursor.digest) === version) return;
     const key = desired, layout = mode, source = version, inspect = requestedNode;
     clearTimeout(busyTimer);
     const request = new AbortController();
@@ -190,20 +192,23 @@
     // Append only to rows from exactly the same snapshot and presentation.
     const start = report?.locator.source.cursor.digest === source && loadedMode === layout ? offset : 0;
     try {
-      const result = await observation.read({ locator: observation.locator, structure, compact,
+      const result = await observation.read(headerOnly ? {locator:observation.locator,structure:false,compact:true,offset:0,expanded_groups:[],
+        ...(report?.supports_summary_only ? {summary_only:true} : {})} : { locator: observation.locator, structure, compact,
         expanded_groups: groups, offset: start, ...(closedGroups.length && report?.supports_inspection ? {collapsed_groups:closedGroups} : {}), ...(inspect ? { inspect } : {}) }, request.signal);
-      if (request.signal.aborted || layout !== mode || inspect !== requestedNode) return;
+      if (request.signal.aborted || headerOnly !== !shown || (!headerOnly && (layout !== mode || inspect !== requestedNode))) return;
       received = key;
       if (result.state === "ready") {
+        attempts = 0;
+        sampledAt = now = Date.now();
+        if (headerOnly) { heading = {version:source, summary:result.summary}; return; }
+        heading = undefined;
         const previous = start ? report?.rows.slice(0, start) ?? [] : [];
         report = previous.length ? { ...result, rows: [...previous, ...result.rows] } : result;
         loadedMode = layout;
-        attempts = 0;
-        sampledAt = now = Date.now();
         if (start !== offset) offset = start;
       } else {
         if (result.state === "capacity" && result.kind === "readers_busy" && attempts < 3) {
-          busyTimer = setTimeout(() => { if (watching && desired === key) retry++; }, 300 * 2 ** attempts++);
+          busyTimer = setTimeout(() => { if (presented && desired === key) retry++; }, 300 * 2 ** attempts++);
         }
         notice = result.state === "capacity" ? result.kind === "readers_busy" ? "Host is busy." : "Workflow exceeds the host read limit."
           : result.state === "source_changed" ? "Conversation changed." : "Workflow unavailable.";
@@ -214,7 +219,7 @@
       if (issued === request) {
         issued = undefined;
         busy = false;
-        if (watching && key !== desired) void refresh();
+        if (presented && key !== desired) void refresh();
       }
     }
   }

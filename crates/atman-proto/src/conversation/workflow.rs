@@ -8,6 +8,9 @@ pub struct ReadConversationWorkflowRequest {
     pub structure: bool,
     /// Bounded document overview with the root and the most recent context.
     pub compact: bool,
+    /// Refresh only the visible heading of a folded workflow. No outline or inspector is requested.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub summary_only: bool,
     #[schema(max_items = 64)]
     pub expanded_groups: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -128,6 +131,8 @@ pub enum ReadConversationWorkflowResponse {
         summary: ConversationWorkflowSummary,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supports_inspection: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supports_summary_only: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inspector: Option<Box<WorkflowInspector>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
