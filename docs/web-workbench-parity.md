@@ -24,6 +24,7 @@ This inventory covers the local operator Web workbench. A paired device uses the
 
 | Interaction | Implementation |
 | --- | --- |
+| Return to latest | The Latest button and Ctrl+End use the native 300 ms spring. Each frame follows the current end of the document, including output arriving during the scroll. Scrolling manually takes control immediately. Quick Ask uses the same motion, and reduced motion goes straight to the current end. |
 | Work folds and final publication | The browser retains the closing body through the fold and keeps disclosure on its source. A manual toggle preserves the reading anchor. The fold and the docked composer have separate motion controllers. |
 | Running marks and attention | Thinking and workflow use the ten-frame terminal dot pattern at 100 ms per frame. Opening a transcript shows a centered history readout with elapsed time. The Activity tab and host reads use the terminal’s two-cell sweep. Reduced motion keeps the indicators stationary. |
 | Reasoning meter | The fixed 12-column control shows eight half-step fill cells. A committed intensity change eases out over 180 ms and displays its label for 1.1 seconds. Hover or keyboard focus previews the target. Default, auto, disabled and incompatible selections have their native markers. |

@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, FlowClient } from "../src/index.ts";
-import { atTranscriptEnd, visibleInPane } from "./conversation-reading.ts";
+import { atTranscriptEnd, tailScroll, visibleInPane } from "./conversation-reading.ts";
 import ConversationPane from "./ConversationPane.svelte";
 import { fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
 import { questionEffort, type ConsoleSettings } from "./composer-settings.ts";
@@ -468,7 +468,8 @@ export class QuestionWindow {
     let followTail = true;
     let contentBelow = false;
     let readingAnchor: { node: HTMLElement; top: number } | undefined;
-    const releaseReadingAnchor = () => { readingAnchor = undefined; };
+    const tail = tailScroll(pane, signal, () => updatePosition());
+    const releaseReadingAnchor = () => { tail.cancel(); readingAnchor = undefined; };
     let resumeKeep = !!this.#keep;
     let readerNotice = "";
     let bringNotice = "";
@@ -491,6 +492,7 @@ export class QuestionWindow {
     const transcript = mount(ConversationPane, { target: pane, props: {
       loadEarlier: () => {}, refresh: () => { void observe(); }, reviewApproval: () => {},
       anchor: (node) => {
+        tail.cancel();
         followTail = false;
         readingAnchor = visibleInPane(node, pane) ? { node, top: node.getBoundingClientRect().top } : undefined;
         update();
@@ -641,7 +643,7 @@ export class QuestionWindow {
       },
       send: () => { if (!selectingModel) void this.#submit(); }, retry: () => { if (!selectingModel) void this.#submit(true); },
       checkDelivery: () => { void this.#check(); },
-      jumpLatest: () => { releaseReadingAnchor(); followTail = true; pane.scrollTop = pane.scrollHeight; update(); },
+      jumpLatest: () => { readingAnchor = undefined; tail.start(); },
       addImages: (images) => {
         if (this.controls.device?.imageInput === false) return "Image attachments are outside this device’s access.";
         if (this.#pending || this.#busy || this.#keep) return;
@@ -681,7 +683,7 @@ export class QuestionWindow {
       update();
     };
     const resize = new ResizeObserver(() => {
-      if (!pane.clientHeight) return;
+      if (!pane.clientHeight || tail.running) return;
       if (readingAnchor?.node.isConnected) pane.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
       else if (followTail) pane.scrollTop = pane.scrollHeight;
       updatePosition();
@@ -691,6 +693,7 @@ export class QuestionWindow {
     for (const event of ["pointerdown", "wheel", "touchmove"])
       pane.addEventListener(event, releaseReadingAnchor, { signal, passive: true });
     pane.addEventListener("keydown", (event) => {
+      if (event.ctrlKey && event.key === "End") return;
       if (["ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"].includes(event.key)) releaseReadingAnchor();
     }, { signal });
     pane.addEventListener("scroll", updatePosition, { signal });
@@ -739,7 +742,7 @@ export class QuestionWindow {
         bring: (answer) => { void bringAnswer(answer); } }));
       renderedTail = this.#tail;
       renderedDrafts = this.#drafts;
-      if (followTail) pane.scrollTop = pane.scrollHeight;
+      if (followTail && !tail.running) pane.scrollTop = pane.scrollHeight;
     };
 
     const update = () => {

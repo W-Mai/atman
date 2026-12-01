@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, DurableCursor, FlowClient } from "../src/index.ts";
 import ConversationPane from "./ConversationPane.svelte";
-import { atTranscriptEnd, visibleInPane, type ConversationReading, type ReadingPosition, type WorkOverrides } from "./conversation-reading.ts";
+import { atTranscriptEnd, tailScroll, visibleInPane, type ConversationReading, type ReadingPosition, type WorkOverrides } from "./conversation-reading.ts";
 import type { ApprovalView } from "./approval-activity.ts";
 import type { PendingApproval } from "../src/approvals.ts";
 import { deviceImageSizeMessage, fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
@@ -274,6 +274,8 @@ export function showConversation(
   const checkpoints = new Map<string, DurableCursor>();
   let frame = 0;
   let readingAnchor: { node: HTMLElement; top: number; manual: boolean } | undefined;
+  const tail = tailScroll(content, closed, updateReadingPosition);
+  const releaseAnchor = () => { tail.cancel(); readingAnchor = undefined; };
   const live = options.live ? createDraftObserver({ flow, signal: closed, onState: newDraftState }) : undefined;
   if (options.pauseWhenHidden && document.visibilityState === "hidden") live?.pause();
 
@@ -369,6 +371,7 @@ export function showConversation(
       },
       refresh: () => { void read(); },
       anchor: (node: HTMLElement) => {
+        tail.cancel();
         followingTail = false;
         readingAnchor = visibleInPane(node, content) ? { node, top: node.getBoundingClientRect().top, manual: true } : undefined;
         syncComposer();
@@ -390,6 +393,7 @@ export function showConversation(
   }
   function refreshArtifactFocus(): void {
     const active = options.active() && (!options.pauseWhenHidden || document.visibilityState !== "hidden");
+    if (!active) tail.cancel();
     transcript.updateArtifactFocus(active);
     if (!active && inheritedLogs?.request) {
       inheritedLogs.request.abort();
@@ -543,7 +547,7 @@ export function showConversation(
         const rows = await flow.commandCompletions(prefix, {signal: AbortSignal.any([signal, closed])});
         return isCurrent() && options.active() ? rows : [];
       },
-      releaseReadingAnchor: () => { readingAnchor = undefined; },
+      releaseReadingAnchor: releaseAnchor,
       toggleLatestWork: () => transcript.toggleLatestWork(),
       toggleLatestTool: () => transcript.toggleLatestTool(), inputHistory: () => transcript.inputHistory(),
       inbox: (action) => { if (isCurrent()) inbox?.act(action); },
@@ -608,11 +612,7 @@ export function showConversation(
       jumpLatest: () => {
         if (!isCurrent()) return;
         readingAnchor = undefined;
-        updateReadingPosition();
-        content.scrollTo({
-          top: content.scrollHeight,
-          behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-        });
+        tail.start();
       },
     };
   }
@@ -800,6 +800,8 @@ export function showConversation(
   }
 
   function draw(scrollToTail: boolean, preserveAnchor: boolean, restored?: ReadingPosition["anchor"]): void {
+    if (!preserveAnchor || restored) tail.cancel();
+    if (tail.running) { flushSync(syncTranscript); return; }
     const manual = preserveAnchor && readingAnchor?.manual && readingAnchor.node.isConnected;
     const keepTail = scrollToTail && !manual;
     const anchor = !keepTail && preserveAnchor ? visibleAnchor(content) : undefined;
@@ -1251,7 +1253,7 @@ export function showConversation(
   }
 
   const resize = new ResizeObserver(() => {
-    if (content.clientHeight === 0) return;
+    if (content.clientHeight === 0 || tail.running) return;
     if (readingAnchor?.manual && readingAnchor.node.isConnected)
       content.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
     else if (followingTail && page !== undefined) content.scrollTop = content.scrollHeight;
@@ -1271,13 +1273,13 @@ export function showConversation(
       (readingAnchor.manual || Math.abs(readingAnchor.node.getBoundingClientRect().top - readingAnchor.top) < 1);
     if (!keep) readingAnchor = undefined;
     updateReadingPosition();
-    if (nearingStart && !followingTail && !readingAnchor?.manual && before && verified && !loading && !earlierReadFailed &&
+    if (nearingStart && !tail.running && !followingTail && !readingAnchor?.manual && before && verified && !loading && !earlierReadFailed &&
       content.clientHeight > 0 && options.active()) void read(true);
   }, { signal: closed, passive: true });
-  const releaseAnchor = () => { readingAnchor = undefined; };
   for (const type of ["pointerdown", "wheel", "touchmove"])
     content.addEventListener(type, releaseAnchor, { signal: closed, passive: true });
   content.addEventListener("keydown", (event) => {
+    if (event.ctrlKey && event.key === "End") return;
     if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(event.key)) releaseAnchor();
   }, { signal: closed });
   window.addEventListener("pagehide", () => {

@@ -4,6 +4,48 @@ export function atTranscriptEnd(pane: HTMLElement): boolean {
   return pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 1;
 }
 
+/** Native animate_to_tail solves against the current document extent on every frame. */
+export function tailScroll(pane: HTMLElement, signal: AbortSignal, settled: () => void) {
+  let frame = 0;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  function cancel() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    reduced.removeEventListener("change", finish);
+    document.removeEventListener("visibilitychange", finish);
+  }
+  function finish() {
+    cancel();
+    if (pane.clientHeight) {
+      pane.scrollTop = pane.scrollHeight;
+      settled();
+    }
+  }
+  signal.addEventListener("abort", cancel, {once:true});
+  return {
+    get running() { return frame !== 0; },
+    cancel,
+    start() {
+      if (frame || signal.aborted || !pane.clientHeight) return;
+      if (atTranscriptEnd(pane) || reduced.matches || document.hidden) { finish(); return; }
+      const from = pane.scrollTop;
+      const started = performance.now();
+      function advance(now: number) {
+        if (!pane.clientHeight) { cancel(); return; }
+        const elapsed = Math.max(0, now - started);
+        if (elapsed >= 300) { finish(); return; }
+        const end = pane.scrollHeight - pane.clientHeight;
+        const t = 28 * elapsed / 1000;
+        pane.scrollTop = end - Math.max(0, end - from) * (1 + t) * Math.exp(-t);
+        frame = requestAnimationFrame(advance);
+      }
+      reduced.addEventListener("change", finish);
+      document.addEventListener("visibilitychange", finish);
+      frame = requestAnimationFrame(advance);
+    },
+  };
+}
+
 export function visibleInPane(node: HTMLElement, pane: HTMLElement): boolean {
   const row = node.getBoundingClientRect();
   const viewport = pane.getBoundingClientRect();
