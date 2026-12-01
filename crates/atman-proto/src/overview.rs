@@ -175,3 +175,39 @@ pub enum OverviewWorkspaceKind {
     Allocate,
     Share,
 }
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct FlowGoalPanelRequest {
+    pub flow: FlowAddress,
+    pub request_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct FlowGoalPanel {
+    pub flow: FlowAddress,
+    pub head: crate::history::HistoryHead,
+    pub goal: Option<OverviewGoal>,
+    pub editable: bool,
+    pub committed_request: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkbenchGoalAction {
+    Set,
+    Pause,
+    Resume,
+    Clear,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlowGoalEdit {
+    pub flow: FlowAddress,
+    pub head: crate::history::HistoryHead,
+    pub request_id: Uuid,
+    pub goal_id: Option<String>,
+    pub expected_revision: Option<u64>,
+    pub action: WorkbenchGoalAction,
+    pub text: Option<String>,
+}

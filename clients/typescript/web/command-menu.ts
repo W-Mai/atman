@@ -1,0 +1,60 @@
+// Entries point at the original control. Views, device grants and disabled states determine availability.
+export const commands = {
+  "new-session": ["New Session", "Session"],
+  memory: ["Browse Knowledge", "Session"],
+  mcp: ["MCP Servers", "Session"],
+  sessions: ["Switch Session", "Navigation"],
+  projects: ["Find a Project", "Navigation", "Ctrl L"],
+  "project-sidebar": ["Toggle Project Sidebar", "Navigation"],
+  flows: ["Flow Map", "Navigation"],
+  overview: ["Overview", "Navigation"],
+  activity: ["Activity", "Navigation", "Ctrl ]"],
+  goal: ["Manage Goal", "Session", "Ctrl Y"],
+  history: ["Search History", "Session", "Ctrl K"],
+  "question refresh": ["Refresh Question Reference", "Quick Ask"],
+  "question keep": ["Keep as a Flow", "Quick Ask"],
+  "question stop": ["Stop Question Response", "Quick Ask"],
+  "question discard": ["Discard Temporary Question", "Quick Ask"],
+  quickask: ["Quick Ask", "Session"],
+  revert: ["Revert to a User Turn", "Session"],
+  branches: ["Conversation Branches", "Session"],
+  fork: ["Fork Session", "Session"],
+  model: ["Switch Model", "Composer"],
+  reasoning: ["Reasoning Level", "Composer"],
+  mode: ["Permissions", "Composer"],
+  escalation: ["Eager Escalation", "Composer"],
+  quote: ["Edit Quote", "Composer"],
+  yank: ["Select and Copy a Message", "Copy"],
+  "copy last-message": ["Copy Last Assistant Message", "Copy"],
+  "copy last-tool": ["Copy Last Tool Preview", "Copy"],
+  "new-project": ["New Project", "Project"],
+  settings: ["Settings", "Workbench"],
+  devices: ["Devices", "Workbench"],
+  keybindings: ["Keybindings", "Workbench", "F1"],
+} as const;
+
+export const nativeCommands = new Set([
+  ...Object.keys(commands), "revert", "question", "name-session", "move-session", "delete-session", "delete-old-session",
+  "storage", "formula", "co-author", "compact", "providers", "aliases", "models", "mode-theme", "suggest", "links",
+  "watchers", "inbox", "worktrees", "workspace", "atman",
+]);
+export type CommandId = keyof typeof commands;
+export type Command = { id: CommandId; control: HTMLButtonElement; label: string; group: string; shortcut: string };
+export function collectCommands(shell: HTMLElement): Command[] {
+  const unique = new Map<CommandId, Command>();
+  for (const control of shell.querySelectorAll<HTMLButtonElement>("button[data-command]")) {
+    const id = control.dataset.command as CommandId;
+    if (!Object.hasOwn(commands, id) || unique.has(id) || !usable(shell, control)) continue;
+    const [label, group, shortcut = ""] = commands[id];
+    unique.set(id, { id, label, group, shortcut, control });
+  }
+  return [...unique.values()];
+}
+export function usable(shell: HTMLElement, control: HTMLButtonElement): boolean {
+  if (!shell.contains(control) || control.disabled || control.getAttribute("aria-disabled") === "true" ||
+      control.closest("dialog, [hidden], [inert]")) return false;
+  const window = control.closest(".flow-window");
+  if (window && !window.classList.contains("active")) return false;
+  const pane = control.closest(".transcript");
+  return !pane || !!pane.closest("[data-active-pane]");
+}

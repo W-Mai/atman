@@ -1,3 +1,6 @@
+.command-action { display: none; }
+.composer-slot.map-hidden { display: none; }
+
 :root {
   color-scheme: dark light;
   --bg: var(--atman-bg-panel);

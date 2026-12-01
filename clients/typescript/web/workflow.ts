@@ -1,6 +1,7 @@
 import type { Dtos } from "../src/index.ts";
 
 export type WorkflowObservation = Readonly<{
+  animateMetrics: boolean;
   key: string;
   locator: Dtos["ConversationUsageLocator"];
   read: (request: Dtos["ReadConversationWorkflowRequest"], signal: AbortSignal) => Promise<Dtos["ReadConversationWorkflowResponse"]>;

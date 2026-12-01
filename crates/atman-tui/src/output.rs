@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use atman_runtime::projection::workflow::{
     WorkflowAggregateStatus, WorkflowLlmAggregate as LlmStatsAggregate,
-    WorkflowLlmRoute as LlmStatsRoute, WorkflowProjection, WorkflowSummary,
+    WorkflowLlmRoute as LlmStatsRoute, WorkflowProjection, WorkflowSummary, workflow_llm_display,
 };
 use atman_runtime::stream::CompactionPhase;
 use ratatui::style::{Color, Modifier, Style};
@@ -6429,38 +6429,6 @@ fn aggregate_llm_stats(nodes: &[atman_runtime::workflow::WorkflowNode]) -> Optio
     let mut summary = LlmStatsSummary::default();
     visit(nodes, &mut summary);
     (!summary.routes.is_empty()).then_some(summary)
-}
-
-struct WorkflowLlmDisplay {
-    stats: LlmStatsAggregate,
-    routes: usize,
-    auxiliary_calls: usize,
-    primary: bool,
-}
-
-fn workflow_llm_display(
-    routes: &std::collections::HashMap<LlmStatsRoute, LlmStatsAggregate>,
-) -> Option<WorkflowLlmDisplay> {
-    if routes.is_empty() {
-        return None;
-    }
-    let primary = routes.keys().any(LlmStatsRoute::is_primary);
-    let mut display = WorkflowLlmDisplay {
-        stats: LlmStatsAggregate::default(),
-        routes: 0,
-        auxiliary_calls: 0,
-        primary,
-    };
-    for (route, stats) in routes {
-        if !route.is_primary() {
-            display.auxiliary_calls += stats.calls;
-        }
-        if route.is_primary() || !primary {
-            display.stats.merge(*stats);
-            display.routes += 1;
-        }
-    }
-    Some(display)
 }
 
 fn format_workflow_stats_footer(

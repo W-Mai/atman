@@ -182,6 +182,10 @@ async fn dispatch_with_routing(
         | Method::FlowGet
         | Method::FlowExecution
         | Method::FlowOverview
+        | Method::FlowGoalEdit
+        | Method::FlowGoalPanel
+        | Method::FlowKnowledge
+        | Method::FlowHistorySearch
         | Method::FlowOverviewResources
         | Method::FlowComposer
         | Method::FlowComposerPrepare

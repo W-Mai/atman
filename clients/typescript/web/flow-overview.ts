@@ -5,6 +5,7 @@ export type OverviewView = {
   snapshot: Dtos["FlowOverviewResponse"] | undefined;
   resources?: Dtos["FlowOverviewResourcesResponse"] | undefined;
   resourcesOnly?: true;
+  manageGoal?: () => void;
   reading: boolean;
   failed: boolean;
 };
@@ -23,7 +24,8 @@ export class FlowOverview {
   #dirty = false;
   readonly #present: (view: OverviewView | undefined) => void;
 
-  constructor(present: (view: OverviewView | undefined) => void) {
+  constructor(present: (view: OverviewView | undefined) => void,
+    private readonly goalAction?: (flow: FlowClient) => (() => void) | undefined) {
     this.#present = present;
   }
 
@@ -42,7 +44,8 @@ export class FlowOverview {
     if (target === this.#target) return;
     this.#cancel();
     this.#target = target;
-    this.#install(target && { key: `${target.flow.address.session_id}/${target.flow.address.instance_id}`,
+    const manageGoal = target && this.goalAction?.(target.flow);
+    this.#install(target && { ...(manageGoal ? {manageGoal} : {}), key: `${target.flow.address.session_id}/${target.flow.address.instance_id}`,
       snapshot: undefined, reading: true, failed: false,
       ...(target.resourcesOnly ? { resourcesOnly: true } : {}) });
     this.refresh();

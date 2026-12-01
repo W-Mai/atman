@@ -1,0 +1,243 @@
+<script module lang="ts">
+  import type { Dtos, FlowClient } from "../src/index.ts";
+  export type OperatorPanelsTarget = {
+    flow: FlowClient;
+    history: boolean;
+    goals: boolean;
+    memory: boolean;
+    mcp: boolean;
+    goalReceipts: {
+      get(key: string): Dtos["FlowGoalEdit"] | undefined;
+      set(key: string, edit: Dtos["FlowGoalEdit"]): void;
+      delete(key: string): void;
+    };
+    current: () => boolean;
+    refreshed: () => void;
+  };
+</script>
+
+<script lang="ts">
+  import { ClientError } from "../src/index.ts";
+  import { onDestroy, tick } from "svelte";
+  import AnswerText from "./AnswerText.svelte";
+  import WorkMark from "./WorkMark.svelte";
+  let { target }: { target: OperatorPanelsTarget } = $props();
+  let dialog: HTMLDialogElement;
+  let field = $state<HTMLInputElement>();
+  const titles = {history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers"} as const;
+  let mode = $state<keyof typeof titles>("history");
+  let section = $state<Dtos["KnowledgeSection"]>("rules");
+  let catalog = $state.raw<Dtos["FlowKnowledgePage"]>();
+  let offset = $state(0);
+  let selected = $state<string>();
+  let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
+  let servers = $derived(mcp?.servers.filter(row => (row.name.text + " " + row.state + " " + row.transport).toLowerCase().includes(query.trim().toLowerCase())) ?? []);
+  let query = $state("");
+  let scope = $state<Dtos["SearchHistoryScope"]>("session");
+  let result = $state.raw<Dtos["SearchHistoryResponse"]>();
+  let index = $state(0);
+  let preview = $state<HTMLElement>();
+  let panel = $state.raw<Dtos["FlowGoalPanel"]>();
+  let edit = $state(false);
+  let text = $state("");
+  let problem = $state("");
+  let busy = $state(false);
+  let read: AbortController | undefined;
+  const receiptKey = $derived(target.flow.address.session_id + "/" + target.flow.address.instance_id);
+  let pending = $state.raw<Dtos["FlowGoalEdit"]>();
+  let origin: HTMLElement;
+  const hit = $derived(result?.hits[index]);
+  function cancel() { read?.abort(); read = undefined; busy = false; }
+  onDestroy(cancel);
+
+  async function open(next: typeof mode, button: HTMLElement) {
+    if (!target.current() || dialog.open) return;
+    cancel();
+    origin = document.activeElement instanceof HTMLElement && !button.getClientRects().length ? document.activeElement : button;
+    mode = next;
+    problem = ""; result = undefined; index = 0; query = ""; edit = false;
+    catalog = undefined; selected = undefined; offset = 0; mcp = undefined;
+    if (next === "goal") { panel = undefined; pending = target.goalReceipts.get(receiptKey); }
+    dialog.showModal();
+    await tick();
+    if (next === "history") field?.focus(); else await load();
+  }
+  async function load(command?: Dtos["FlowGoalEdit"]) {
+    if (!target.current() || !dialog.open) return;
+    cancel();
+    const controller = new AbortController();
+    read = controller;
+    busy = true;
+    problem = "";
+    try {
+      if (mode === "history") {
+        const reply = await target.flow.searchHistory(query.trim(), scope, { signal: controller.signal });
+        if (read === controller && target.current()) { result = reply; index = 0; }
+      } else if (mode === "memory") {
+        const reply = await target.flow.knowledge({ section, query: query.trim(), offset, selected: selected ?? null }, {signal:controller.signal});
+        if (read === controller && target.current()) catalog = reply;
+      } else if (mode === "mcp") {
+        const reply = await target.flow.overviewResources({signal:controller.signal});
+        if (read === controller && target.current()) mcp = reply.result.mcp ?? null;
+      } else {
+        const reply = command ? await target.flow.editGoal(command, { signal: controller.signal })
+          : await target.flow.goalPanel(pending?.request_id, { signal: controller.signal });
+        if (read !== controller || !target.current()) return;
+        panel = reply;
+        if (command || (pending && reply.committed_request === pending.request_id)) { target.goalReceipts.delete(receiptKey); pending = undefined; edit = false; target.refreshed(); }
+      }
+    } catch (error) {
+      if (read === controller && target.current()) {
+        problem = error instanceof Error ? error.message : "Request failed";
+        // Only an authoritative rejection releases an attempted write; transport loss keeps its exact request.
+        if (command && error instanceof ClientError && error.outcome === "not_sent") { target.goalReceipts.delete(receiptKey); pending = undefined; }
+      }
+    } finally {
+      if (read === controller) { read = undefined; busy = false; }
+    }
+  }
+  function send(action: Dtos["WorkbenchGoalAction"]) {
+    if (!panel?.editable || !target.current() || pending) return;
+    pending = {flow: panel.flow, head: panel.head, goal_id: panel.goal?.id ?? null,
+      expected_revision: panel.goal?.revision ?? null, request_id: crypto.randomUUID(), action,
+      text: action === "set" ? text : null};
+    panel = undefined;
+    target.goalReceipts.set(receiptKey, pending);
+    void load(pending);
+  }
+  function navigate(event: KeyboardEvent) {
+    if (mode !== "history" || event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Tab" && !event.shiftKey && event.target === field) {
+      event.preventDefault();
+      scope = scope === "session" ? "project" : "session";
+      resetQuery(); if (query.trim()) void load();
+    } else if ((event.key === "PageUp" || event.key === "PageDown") && preview) {
+      event.preventDefault();
+      const line = parseFloat(getComputedStyle(preview).lineHeight) || 20;
+      preview.scrollBy({ top: (event.key === "PageUp" ? -10 : 10) * line });
+    } else if (event.key === "Enter" && event.target === field) {
+      event.preventDefault(); if (query.trim()) void load();
+    } else if (["ArrowDown", "ArrowUp"].includes(event.key) && result?.hits.length) {
+      event.preventDefault();
+      index = Math.max(0, Math.min(result.hits.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+      void tick().then(() => dialog.querySelector(".hits [aria-current=true]")?.scrollIntoView({block:"nearest"}));
+    }
+  }
+  function listKnowledge(next = 0, id?: string) {
+    offset = next; selected = id; void load();
+  }
+  function splitSnippet(snippet: string, value: string): [string, string, string] {
+    if (!value || (value.startsWith("/") && value.endsWith("/"))) return [snippet, "", ""];
+    const at = snippet.toLowerCase().indexOf(value.toLowerCase());
+    return at < 0 ? [snippet, "", ""] : [snippet.slice(0, at), snippet.slice(at, at + value.length), snippet.slice(at + value.length)];
+  }
+  function resetQuery() { cancel(); result = undefined; problem = ""; index = 0; }
+</script>
+
+{#if target.memory}<button type="button" class="command-action" data-command="memory" onclick={e => open("memory", e.currentTarget)}>Knowledge</button>{/if}
+{#if target.mcp}<button type="button" class="command-action" data-command="mcp" onclick={e => open("mcp", e.currentTarget)}>MCP servers</button>{/if}
+{#if target.history}<button type="button" class="nav-action" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}>⌕</button>{/if}
+{#if target.goals}<button type="button" class="nav-action" data-command="goal" data-flow={target.flow.address.session_id + "/" + target.flow.address.instance_id} title="Manage goal (Ctrl Y)" aria-label="Manage goal" onclick={e => open("goal", e.currentTarget)}>◎</button>{/if}
+<dialog bind:this={dialog} aria-label={titles[mode]} onkeydown={navigate}
+  onclose={() => { if (dialog.open) return; cancel(); if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({preventScroll:true}); }}>
+  <header><strong>{titles[mode]}</strong><button aria-label="Close" onclick={() => dialog.close()}>×</button></header>
+  {#if mode === "history"}
+    <form onsubmit={e => {e.preventDefault(); if (query.trim()) void load();}}>
+      <input bind:this={field} aria-label="Search past messages" maxlength="512" bind:value={query} oninput={resetQuery} placeholder="Text or /pattern/" />
+      <select aria-label="Search scope" bind:value={scope} onchange={() => {resetQuery(); if (query.trim()) void load();}}>
+        <option value="session">This Session</option><option value="project">Whole project</option>
+      </select>
+      <button disabled={!query.trim() || busy}>Search</button>
+    </form>
+    {#if result}
+      <div class="hits" aria-label="History matches">
+        {#each result.hits as row, i}
+          {@const parts = splitSnippet(row.snippet, result.query)}
+          <button aria-current={index === i} onclick={() => index = i}>
+            <small>{row.kind} · {row.session.slice(0,8)} · {row.sequence}</small><span>{parts[0]}{#if parts[1]}<mark>{parts[1]}</mark>{/if}{parts[2]}</span>
+          </button>
+        {:else}<p>No matching messages.</p>{/each}
+      </div>
+      {#if hit}{#key hit}<section bind:this={preview} class="preview" aria-label="History preview"><AnswerText text={hit.preview.join("\n\n") || hit.snippet}/></section>{/key}{/if}
+      {#each result.warnings as warning}<p>{warning}</p>{/each}
+    {/if}
+  {:else if mode === "memory"}
+    <form onsubmit={e => { e.preventDefault(); listKnowledge(); }}>
+      <select aria-label="Knowledge section" bind:value={section} onchange={() => {catalog = undefined; listKnowledge();}}>
+        <option value="rules">Loaded rules</option><option value="confessions">Project confessions</option>
+      </select>
+      <input aria-label="Filter knowledge" placeholder="Find by name or description…" maxlength="256" bind:value={query}
+        oninput={() => { cancel(); catalog = undefined; selected = undefined; }}/>
+      <button>Find</button>
+    </form>
+    {#if catalog}
+      <div class="hits" aria-label="Knowledge entries">
+        {#each catalog.rows as row}
+          <button aria-current={row.id === catalog.selected} onclick={() => listKnowledge(catalog!.offset, row.id)}>
+            <small>{row.scope}</small><span>{row.id === row.title || section === "confessions" ? row.title : row.id + " · " + row.title}</span>
+          </button>
+        {:else}<p>No matching {section}.</p>{/each}
+      </div>
+      {#if catalog.total > 48}<nav aria-label="Knowledge pages">
+        <button disabled={busy || catalog.offset === 0} onclick={() => listKnowledge(Math.max(0, offset - 48))}>Previous</button>
+        <span>{catalog.offset + 1}–{catalog.offset + catalog.rows.length} / {catalog.total}</span>
+        <button disabled={busy || catalog.offset + catalog.rows.length >= catalog.total} onclick={() => listKnowledge(offset + 48)}>Next</button>
+      </nav>{/if}
+      {#if catalog.selected}<pre class="preview" aria-label="Knowledge detail">{catalog.content ?? "Entry unavailable."}</pre>{/if}
+    {/if}
+    {#if problem}<button onclick={() => load()}>Retry</button>{/if}
+  {:else if mode === "mcp"}
+    <form onsubmit={e => { e.preventDefault(); void load(); }}>
+      <input aria-label="Filter MCP servers" placeholder="Filter servers…" bind:value={query} />
+      <button disabled={busy}>Refresh</button>
+    </form>
+    {#if mcp}<p>{mcp.connected} / {mcp.total} connected</p>
+      {#each servers as server}
+        <p><strong>{server.name.text}</strong> · {server.transport} · {server.state}{server.tool_count != null ? " · " + server.tool_count + " tools" : ""}</p>
+      {:else}<p>No matching servers.</p>{/each}
+      {#if mcp.servers.length < mcp.total}<p>Showing {mcp.servers.length} of {mcp.total} servers.</p>{/if}
+    {:else if mcp === null}<p>No MCP status reported for this Flow.</p>{/if}
+  {:else if pending}
+    <p>{busy ? "Applying goal change…" : "This change has an outstanding receipt."}</p>
+    {#if !busy}<button onclick={() => load(pending)}>Retry original change</button><button onclick={() => load()}>Check receipt</button>{#if panel && !panel.committed_request}<button onclick={() => { target.goalReceipts.delete(receiptKey); pending = undefined; edit = false; }}>Return to observed goal</button>{/if}{/if}
+  {:else if panel}
+    {#if edit}
+      <form class="edit" onsubmit={e => {e.preventDefault(); send("set");}}>
+        <textarea aria-label="Goal objective" rows="5" bind:value={text}></textarea>
+        <div><button type="button" onclick={() => edit = false}>Cancel</button><button disabled={!text.trim() || busy}>Save goal</button></div>
+      </form>
+    {:else}
+      {#if panel.goal}
+        <small>{panel.goal.status} {panel.goal.pause_reason?.replaceAll("_", " ") ?? ""}</small>
+        <p class="objective">{panel.goal.objective.text}{panel.goal.objective.truncated ? "…" : ""}</p>
+      {:else}<p>No goal set.</p>{/if}
+      {#if panel.editable}<div class="actions">
+        <button disabled={busy || panel.goal?.objective.truncated} onclick={() => {text = panel?.goal?.objective.text ?? ""; edit = true; void tick().then(() => dialog.querySelector("textarea")?.focus());}}>{panel.goal ? "Edit" : "Set goal"}</button>
+        {#if panel.goal}
+          <button disabled={busy || panel.goal.pause_reason === "parent_requested"} onclick={() => send(panel?.goal?.status === "active" ? "pause" : "resume")}>{panel.goal.status === "active" ? "Pause" : "Resume and start turn"}</button>
+          <button disabled={busy} onclick={() => {if (confirm("Clear this Flow’s goal?")) send("clear");}}>Clear goal</button>
+        {/if}
+      </div>{/if}
+    {/if}
+  {/if}
+  {#if busy}<span role="status"><WorkMark running /> {mode === "history" ? "Searching…" : "Working…"}</span>{/if}
+  {#if problem}<p role="alert">{problem}</p>{#if !pending && mode === "goal"}<button onclick={() => { edit = false; void load(); }}>Reload goal</button>{/if}{/if}
+</dialog>
+
+<style>
+  .nav-action { padding: 0 1ch; color: var(--work-meta); background: transparent; border: 0; font: inherit; }
+  dialog { width: min(74ch,95vw); max-height: 85dvh; overflow: auto; padding: 1lh 2ch; background: var(--bg); color: var(--fg); border: 1px solid var(--console-border); font: inherit; }
+  header, form, .actions { display: flex; align-items: center; gap: 1ch; }
+  header { justify-content: space-between; padding-bottom: .65lh; }
+  mark { background: transparent; color: var(--accent); font-weight: bold; }
+  form select { padding: .35lh .6ch; border: 1px solid var(--line); color: var(--fg); background: var(--bg); font: inherit; max-width: 42%; }
+  form input { min-width: 0; flex: 1; }
+  .hits, .preview { overflow: auto; max-height: 26dvh; overscroll-behavior: contain; }
+  .hits button { display: flex; width: 100%; text-align: start; gap: 2ch; border: 0; background: transparent; }
+  .hits button[aria-current="true"] { background: var(--work-hover); }
+  .hits span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hits small { white-space: nowrap; } small { color: var(--work-meta); }
+  .preview, .objective { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+  .preview { border-block-start: 1px dotted var(--work-rail); padding-block-start: .7lh; }
+  .edit { display: grid; } textarea { width: 100%; font: inherit; }
+</style>

@@ -2233,30 +2233,15 @@ impl AppState {
     }
 
     fn toggle_last_workflow_tool_node(&mut self) -> bool {
-        use atman_runtime::workflow::WorkflowNode;
-        fn last_tool_path(nodes: &[WorkflowNode], prefix: &str) -> Option<String> {
-            for (i, n) in nodes.iter().enumerate().rev() {
-                let cur = if prefix.is_empty() {
-                    format!("{i}")
-                } else {
-                    format!("{prefix}/{i}")
-                };
-                if let Some(hit) = last_tool_path(&n.children, &cur) {
-                    return Some(hit);
-                }
-                if matches!(
-                    n.kind,
-                    atman_runtime::workflow::WorkflowNodeKind::ToolCall { .. }
-                ) {
-                    return Some(cur);
-                }
-            }
-            None
-        }
         for (idx, item) in self.items.iter().enumerate().rev() {
             if let OutputItem::WorkflowPanel { graph, .. } = item
-                && let Some(path) = last_tool_path(&graph.root, "")
+                && let Some((_, path)) = graph.last_tool()
             {
+                let path = path
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join("/");
                 self.toggle_workflow_node(idx, &path);
                 return true;
             }

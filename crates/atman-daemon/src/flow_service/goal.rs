@@ -40,13 +40,77 @@ pub(crate) async fn dispatch(
         ));
     }
     // The single-writer operation survives a disconnected caller.
-    tokio::spawn(async move { apply(&state, &method, request).await })
+    tokio::spawn(async move {
+        let (flow, view, committed) = apply(&state, &method, request).await?;
+        Ok(json!({"flow": flow, "goal": view.goal, "history_head": super::wire::head(&view.history_head),
+            "execution": execution(&view.execution), "committed": committed}))
+    })
         .await
         .map_err(|error| JsonRpcError::internal(error.to_string()))?
         .map_err(super::wire::application_error)
 }
 
-async fn apply(state: &DaemonState, method: &str, request: GoalRequest) -> Result<Value> {
+pub(super) const MAX_OBJECTIVE_BYTES: usize = 64 * 1024;
+
+type Applied = (
+    atman_proto::flows::FlowAddress,
+    atman_runtime::flow_runtime::goal::GoalView,
+    Option<atman_runtime::flow_store::goal::CommittedGoalUpdate>,
+);
+
+pub(super) async fn panel(
+    state: &DaemonState,
+    flow: atman_proto::flows::FlowAddress,
+    edit: Option<atman_proto::overview::FlowGoalEdit>,
+    check: Option<uuid::Uuid>,
+) -> Result<Value> {
+    use atman_proto::overview::{FlowGoalPanel, WorkbenchGoalAction};
+    let mut request = GoalRequest {
+        session_id: flow.session_id,
+        instance_id: Some(flow.instance_id),
+        request_id: None,
+        target_handle: None,
+        goal_id: None,
+        expected_revision: None,
+        expected_head: None,
+        text: None,
+    };
+    let method = if let Some(edit) = edit {
+        request.expected_head = Some(edit.head);
+        request.goal_id = edit.goal_id;
+        request.expected_revision = edit.expected_revision;
+        request.request_id = Some(edit.request_id);
+        request.text = edit.text;
+        match edit.action {
+            WorkbenchGoalAction::Set => methods::GOAL_SET,
+            WorkbenchGoalAction::Pause => methods::GOAL_PAUSE,
+            WorkbenchGoalAction::Resume => methods::GOAL_RESUME,
+            WorkbenchGoalAction::Clear => methods::GOAL_CLEAR,
+        }
+    } else {
+        methods::GOAL_GET
+    };
+    let (flow, view, mut committed) = apply(state, method, request).await?;
+    if let Some(id) = check {
+        let service = state.session_service.get().context("session unavailable")?;
+        let worker = service.host.flow(&core_address(flow.clone())).await?;
+        committed = worker
+            .operator_goal_update(LocalOperator::new(service.operator), id)
+            .await?;
+    }
+    Ok(serde_json::to_value(FlowGoalPanel {
+        flow,
+        head: super::wire::head(&view.history_head),
+        goal: view
+            .goal
+            .as_ref()
+            .map(|goal| super::overview::project_goal(goal, MAX_OBJECTIVE_BYTES)),
+        editable: matches!(view.execution.state(), atman_rt::InstanceState::Open(_)),
+        committed_request: committed.map(|value| value.update.request.id),
+    })?)
+}
+
+async fn apply(state: &DaemonState, method: &str, request: GoalRequest) -> Result<Applied> {
     ensure!(!state.is_stopping(), "daemon is stopping");
     let service = state
         .session_service
@@ -105,8 +169,5 @@ async fn apply(state: &DaemonState, method: &str, request: GoalRequest) -> Resul
     };
     let view = worker.goal().await?;
     // A fast turn may already have changed the goal again; keep the command receipt separate.
-    Ok(
-        json!({"flow": address(&flow), "goal": view.goal, "history_head": super::wire::head(&view.history_head),
-        "execution": execution(&view.execution), "committed": committed}),
-    )
+    Ok((address(&flow), view, committed))
 }

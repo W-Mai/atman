@@ -92,6 +92,10 @@ methods! {
     SessionSelectFlow, SESSION_SELECT_FLOW, "session.select_flow", Command, Some("FlowRequest"), Some("SessionView");
     FlowGet, FLOW_GET, "flow.get", Command, Some("FlowRequest"), None;
     FlowExecution, FLOW_EXECUTION, "flow.execution", Query, Some("FlowExecutionRequest"), Some("FlowExecutionResponse");
+    FlowGoalPanel, FLOW_GOAL_PANEL, "flow.goal_panel", Query, Some("FlowGoalPanelRequest"), Some("FlowGoalPanel");
+    FlowGoalEdit, FLOW_GOAL_EDIT, "flow.goal_edit", Command, Some("FlowGoalEdit"), Some("FlowGoalPanel");
+    FlowKnowledge, FLOW_KNOWLEDGE, "flow.knowledge", Query, Some("FlowKnowledgeRequest"), Some("FlowKnowledgePage");
+    FlowHistorySearch, FLOW_HISTORY_SEARCH, "flow.history_search", Query, Some("SearchHistoryRequest"), Some("SearchHistoryResponse");
     FlowOverview, FLOW_OVERVIEW, "flow.overview", Query, Some("FlowRequest"), Some("FlowOverviewResponse");
     FlowOverviewResources, FLOW_OVERVIEW_RESOURCES, "flow.overview_resources", Query, Some("FlowRequest"), Some("FlowOverviewResourcesResponse");
     FlowComposer, FLOW_COMPOSER, "flow.composer", Query, Some("FlowComposerRequest"), Some("FlowComposerResponse");

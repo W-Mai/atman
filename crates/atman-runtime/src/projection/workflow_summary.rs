@@ -50,6 +50,44 @@ pub struct WorkflowLlmAggregate {
     pub speed_count: usize,
 }
 
+pub struct WorkflowLlmDisplay {
+    pub identity: u64,
+    pub stats: WorkflowLlmAggregate,
+    pub routes: usize,
+    pub auxiliary_calls: usize,
+    pub primary: bool,
+}
+
+pub fn workflow_llm_display(
+    routes: &HashMap<WorkflowLlmRoute, WorkflowLlmAggregate>,
+) -> Option<WorkflowLlmDisplay> {
+    if routes.is_empty() {
+        return None;
+    }
+    let primary = routes.keys().any(WorkflowLlmRoute::is_primary);
+    let mut display = WorkflowLlmDisplay {
+        stats: WorkflowLlmAggregate::default(),
+        identity: 0,
+        routes: 0,
+        auxiliary_calls: 0,
+        primary,
+    };
+    for (route, stats) in routes {
+        if !route.is_primary() {
+            display.auxiliary_calls += stats.calls;
+        }
+        if route.is_primary() || !primary {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hash = DefaultHasher::new();
+            route.hash(&mut hash);
+            display.identity = display.identity.wrapping_add(hash.finish());
+            display.stats.merge(*stats);
+            display.routes += 1;
+        }
+    }
+    Some(display)
+}
+
 impl WorkflowLlmAggregate {
     pub fn record(&mut self, stats: &LlmStats) {
         self.calls = self.calls.saturating_add(1);

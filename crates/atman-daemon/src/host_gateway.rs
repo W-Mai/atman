@@ -197,6 +197,22 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         | Method::FlowOverviewResources => {
             parsed::<FlowRequest>(params, |value| Some(value.flow.session_id.0))
         }
+        Method::FlowGoalPanel => {
+            parsed::<atman_proto::overview::FlowGoalPanelRequest>(params, |value| {
+                Some(value.flow.session_id.0)
+            })
+        }
+        Method::FlowGoalEdit => parsed::<atman_proto::overview::FlowGoalEdit>(params, |value| {
+            Some(value.flow.session_id.0)
+        }),
+        Method::FlowKnowledge => {
+            parsed::<atman_proto::knowledge::FlowKnowledgeRequest>(params, |value| {
+                Some(value.flow.session_id.0)
+            })
+        }
+        Method::FlowHistorySearch => {
+            parsed::<SearchHistoryRequest>(params, |value| Some(value.flow.session_id.0))
+        }
         Method::FlowExecution => {
             parsed::<atman_proto::execution::FlowExecutionRequest>(params, |value| {
                 Some(value.flow.session_id.0)

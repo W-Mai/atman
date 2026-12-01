@@ -3,10 +3,13 @@
   import type { Dtos } from "../src/index.ts";
   import type { PendingApproval } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
+  import { tick } from "svelte";
+  import TranscriptReader from "./TranscriptReader.svelte";
   import ToolOutput from "./ToolOutput.svelte";
   import AnswerText from "./AnswerText.svelte";
   import ConversationImage from "./ConversationImage.svelte";
   import WorkMark from "./WorkMark.svelte";
+  import OperatorPanels, { type OperatorPanelsTarget } from "./OperatorPanels.svelte";
   import WorkFold from "./WorkFold.svelte";
   import WorkLog from "./WorkLog.svelte";
   import type { ArtifactTargets, ReadArtifact } from "./tool-output.ts";
@@ -22,6 +25,7 @@
     placeholder: string;
     hasEarlier: boolean;
     loading: boolean;
+    operator?: OperatorPanelsTarget;
     readProblem?: string;
     history?: { canRevert: (item: Dtos["ConversationItem"]) => boolean;
       canForkBefore: (item: Dtos["ConversationItem"]) => boolean;
@@ -61,6 +65,7 @@
   let artifactActive = $state(false);
   let inheritedLogsOpen = $state(false);
   export function updateArtifactFocus(active: boolean): void {
+    if (!active) toolRead?.abort();
     artifactActive = active;
   }
 
@@ -108,6 +113,108 @@
       toggle(row, root.querySelector<HTMLElement>(`[data-reading-key="${CSS.escape(row.key)}"]`));
       return;
     }
+  }
+
+  let selection = $state.raw<Range>();
+  $effect(() => {
+    if (!artifactActive) { selection = undefined; return; }
+    const inspect = () => {
+      const range = window.getSelection();
+      const inBody = (node: Node | null) => node && root.contains(node) && (node instanceof Element ? node : node.parentElement)?.closest("[data-unit]");
+      selection = range && range.rangeCount === 1 && !range.isCollapsed && inBody(range.anchorNode) && inBody(range.focusNode) ? range.getRangeAt(0).cloneRange() : undefined;
+    };
+    document.addEventListener("selectionchange", inspect);
+    return () => document.removeEventListener("selectionchange", inspect);
+  });
+  function quoteSelection() {
+    if (!selection || !artifactActive || !root.contains(selection.commonAncestorContainer)) return;
+    root.dispatchEvent(new CustomEvent("atman-quote-selection", {bubbles:true, detail:selection.toString()}));
+  }
+  let reader = $state<TranscriptReader>();
+  export function inputHistory(): string[] {
+    const values: string[] = [];
+    const append = (item?: Dtos["ConversationItem"]) => {
+      if (item?.body.kind !== "message" || item.body.role !== "user") return;
+      const value = item.body.parts.flatMap(part => part.kind === "text" ? [part.text] : []).join("\n");
+      if (value.trim() && values.at(-1) !== value) values.push(value);
+    };
+    for (const row of view.rows) {
+      if (row.kind === "item") append(row.item);
+      else for (const unit of row.units) append(unit.authoredItem);
+    }
+    return values;
+  }
+  let toolRead: AbortController | undefined;
+  export async function toggleLatestTool() {
+    toolRead?.abort();
+    toolNotice = "";
+    const request = new AbortController();
+    toolRead = request;
+    try {
+      for (let i = view.rows.length - 1; i >= 0 && artifactActive && !request.signal.aborted; i--) {
+        const row = view.rows[i]!;
+        const article = root.querySelector<HTMLElement>(`[data-reading-key="${CSS.escape(row.key)}"]`);
+        if (!article) continue;
+        const workflow = row.kind === "work" && view.workflow?.(row.lease);
+        if (workflow) {
+          const reply = await workflow.read({locator: workflow.locator, structure:false, compact:true, expanded_groups:[], offset:0}, request.signal);
+          if (request.signal.aborted || !article.isConnected || !artifactActive) return;
+          if (reply.state === "ready") {
+            const node = reply.last_tool ?? [...reply.rows].reverse().find(node => node.kind === "ToolCall" && !node.completed_group);
+            if (node) {
+              if (row.kind === "work" && !isOpen(row)) { toggle(row, article); await tick(); }
+              if (!request.signal.aborted) article.querySelector("[data-workflow-slot]")?.dispatchEvent(new CustomEvent("atman-workflow-tool",
+                { detail:{node, digest: reply.locator.source.cursor.digest} }));
+              return;
+            }
+          }
+        }
+        const unit = [...row.units].reverse().find(unit => unit.parts.some(part => part.kind === "tool_call" ||
+          (part.kind === "tool_result" && (part.preview || view.artifacts?.targets.has(part)))));
+        if (!unit) continue;
+        if (row.kind === "work" && !isOpen(row)) { toggle(row, article); await tick(); }
+        if (artifactActive && article.isConnected) article.querySelector<HTMLElement>(
+          `[data-unit="${CSS.escape(unit.key)}"] :is(.tool-group, .tool-preview) > summary`)?.click();
+        return;
+      }
+    } catch (error) {
+      if (!request.signal.aborted && artifactActive) toolNotice = error instanceof Error ? error.message : "Tool unavailable.";
+    } finally {
+      if (toolRead === request) toolRead = undefined;
+    }
+  }
+  let turns: HTMLDialogElement;
+  let pickTurn = $state(false);
+  let turnQuery = $state("");
+  const historyTurns = $derived.by(() => {
+    if (!pickTurn || !view.history) return [];
+    const items = view.rows.flatMap(row => row.kind === "item" ? [row.item] : row.units.flatMap(unit => unit.authoredItem ?? []));
+    return items.flatMap(item => {
+      if (item.body.kind !== "message" || item.body.role !== "user" || !view.history?.canRevert(item)) return [];
+      const text = item.body.parts.flatMap(part => part.kind === "text" ? [part.text] : []).join(" ");
+      return text.toLowerCase().includes(turnQuery.trim().toLowerCase()) ? [{item, text}] : [];
+    }).reverse();
+  });
+  async function openTurns() {
+    if (!view.history || !artifactActive || turns.open) return;
+    pickTurn = true; turnQuery = ""; turns.showModal(); await tick(); turns.querySelector("input")?.focus();
+  }
+  function reviewPicked(item: Dtos["ConversationItem"], trigger: HTMLButtonElement) {
+    if (!artifactActive || !view.history?.canRevert(item)) return;
+    turns.close();
+    view.history.review(item, trigger);
+  }
+  let toolNotice = $state("");
+  function readUnit(event: MouseEvent) {
+    if (event.shiftKey && event.target instanceof Element && !window.getSelection()?.toString()) {
+      const unit = event.target.closest<HTMLElement>("[data-unit]");
+      if (unit?.dataset.unit) { event.preventDefault(); event.stopPropagation(); void reader?.open(unit.dataset.unit); }
+    }
+  }
+  function reviewTurn(event: MouseEvent) {
+    if (!(event.target instanceof Element) || window.getSelection()?.toString()) return;
+    const trigger = event.target.closest(".authored-first")?.querySelector<HTMLButtonElement>(".history-turn");
+    if (trigger) { event.preventDefault(); trigger.click(); }
   }
 
   function toggle(row: Extract<Row, { kind: "work" }>, block: HTMLElement | null) {
@@ -196,15 +303,20 @@
   {/each}
 {/snippet}
 
-<section bind:this={root} class="transcript" aria-label="Conversation" aria-busy={view.loading}>
+<section bind:this={root} class="transcript" onclickcapture={readUnit} oncontextmenu={reviewTurn} aria-label="Conversation" aria-busy={view.loading}>
+  {#if selection}<div class="selection-tools"><button type="button" onmousedown={e => e.preventDefault()} onclick={quoteSelection}>Quote selection</button></div>{/if}
   <div class="transcript-nav">
+    {#if toolNotice}<small role="status">{toolNotice}</small>{/if}
+    {#if view.rows.length}<TranscriptReader bind:this={reader} rows={view.rows} active={artifactActive} />{/if}
+    {#if view.history}<button type="button" class="command-action" data-command="revert" onclick={openTurns}>Revert to a user turn</button>{/if}
+    {#if view.operator}<OperatorPanels target={view.operator} />{/if}
     {#if view.hasEarlier}
       <button type="button" class="earlier" onclick={loadEarlier} disabled={view.loading}>
         <span aria-hidden="true">↑</span> {view.readProblem ? "Retry earlier" : "Earlier"}
       </button>
     {/if}
     {#if view.fork}
-      <button type="button" class="fork" aria-label="Fork Session" title="Fork Session" disabled={view.loading}
+      <button type="button" class="fork" data-command="fork" aria-label="Fork Session" title="Fork Session" disabled={view.loading}
         onclick={(event) => view.fork?.(event.currentTarget)}>⑂ Fork</button>
     {/if}
     {#if view.branches}
@@ -291,8 +403,22 @@
     </div>
   {/if}
 </section>
+<dialog bind:this={turns} class="turn-picker" aria-label="Revert to a user turn" onclose={() => { if (!turns.open) pickTurn = false; }}>
+  {#if pickTurn}
+    <header><strong>Revert to a user turn</strong><button aria-label="Close" onclick={() => turns.close()}>×</button></header>
+    <input aria-label="Find a loaded user turn" placeholder="Find a loaded user turn…" bind:value={turnQuery} />
+    {#each historyTurns as turn}
+      <button class="turn" onclick={e => reviewPicked(turn.item, e.currentTarget)}>{turn.text}</button>
+    {:else}<p>No matching user turns in the loaded history.</p>{/each}
+  {/if}
+</dialog>
 
 <style>
+  .turn-picker { background: var(--bg); color: var(--fg); border: 1px solid var(--console-border); width: min(68ch,95vw); max-height: 75dvh; overflow: auto; }
+  .turn-picker header { display: flex; justify-content: space-between; align-items: center; }
+  .turn { display: block; width: 100%; text-align: start; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; border: 0; }
+  .selection-tools { position: sticky; top: .25lh; z-index: 2; height: 0; text-align: end; }
+  .selection-tools button { background: var(--bg); color: var(--accent); }
   .transcript {
     inline-size: 100%;
     min-inline-size: 0;

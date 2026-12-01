@@ -2126,6 +2126,37 @@ export class FlowClient {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(control, { ...request, flow: this.#address }, options) });
   }
 
+  async knowledge(request: Pick<Dtos["FlowKnowledgeRequest"], "query" | "offset" | "section" | "selected">, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.knowledge"], { ...request, flow: this.#address }, options);
+    sameFlow(this.#address, result.flow);
+    source(result.section === request.section && result.query === request.query && result.offset === request.offset &&
+      (result.selected ?? null) === (request.selected ?? null), "Knowledge page belongs to another selection");
+    return result;
+  }
+
+  async searchHistory(query: string, scope: Dtos["SearchHistoryScope"], options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.history_search"], { flow: this.#address, query, scope }, options);
+    sameFlow(this.#address, result.flow);
+    source(result.query === query && result.scope === scope, "History search reply belongs to another query");
+    return result;
+  }
+
+  async goalPanel(requestId?: string, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.goal_panel"], { flow: this.#address, request_id: requestId ?? null }, options);
+    sameFlow(this.#address, result.flow);
+    historyHead(result.head);
+    source(result.committed_request == null || result.committed_request === requestId, "Goal panel has a different receipt");
+    return result;
+  }
+
+  async editGoal(request: Dtos["FlowGoalEdit"], options: RequestOptions = {}) {
+    sameFlow(this.#address, request.flow);
+    const result = await this.#transport.request(methods["flow.goal_edit"], request, options);
+    sameFlow(this.#address, result.flow);
+    source(result.committed_request === request.request_id, "Goal edit has a different receipt");
+    return result;
+  }
+
   async overview(options: RequestOptions = {}): Promise<FlowResult<Dtos["FlowOverviewResponse"]>> {
     const result = await this.#transport.request(overview, { flow: this.#address }, options);
     return Object.freeze({ flow: this.address, result });

@@ -13,6 +13,7 @@ pub mod history;
 pub mod hosts;
 pub mod inbox;
 pub mod interactions;
+pub mod knowledge;
 pub mod live;
 pub mod methods;
 pub mod overview;

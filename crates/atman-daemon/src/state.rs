@@ -25,6 +25,7 @@ struct PendingPrompt {
 }
 
 pub struct DaemonState {
+    pub(crate) history_search: atman_runtime::history_search::SearchService,
     pub(crate) session_service: std::sync::OnceLock<crate::flow_service::SessionService>,
     data_dir: PathBuf,
     pub(crate) project_sessions: crate::project_directory::SessionDirectory,
@@ -91,6 +92,7 @@ impl DaemonState {
             _observe_forms: observe_forms,
             launcher: Mutex::new(None),
             provider_lifecycles: Mutex::new(HashMap::new()),
+            history_search: Default::default(),
             stopping: CancellationToken::new(),
             live_changed: tokio::sync::watch::channel(()).0,
             owns_host: true,

@@ -6,6 +6,7 @@ import {
   canonicalUuid,
   contract,
   cursorId,
+  decodeDto,
 } from "../src/index.ts";
 import type { Dtos, FlowClient } from "../src/index.ts";
 import { mount, unmount } from "svelte";
@@ -110,7 +111,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     bindInteractionActions,
   } = elements;
 
-  const overview = new FlowOverview(presentOverview);
+  const overview = new FlowOverview(presentOverview, flow => goalPanelSupported ? () => {
+    const key = flow.address.session_id + "/" + flow.address.instance_id;
+    const control = [...shell.querySelectorAll<HTMLButtonElement>("[data-active-pane] [data-command=goal]")].find(node => node.dataset.flow === key);
+    control?.click();
+  } : undefined);
   bindOverviewActions({ refresh: () => overview.refresh(), visible: (value) => overview.visible(value) });
   const activity = new ExecutionActivity(presentActivity, tabStorage());
   bindActivityActions({
@@ -184,6 +189,34 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let workDiffsSupported = false;
   let workLogsSupported = false;
   let workUsageSupported = false;
+  let knowledgeSupported = false;
+  let mcpSupported = false;
+  let searchHistorySupported = false;
+  let goalPanelSupported = false;
+  const pendingGoals = new Map<string, Dtos["FlowGoalEdit"]>();
+  const goalReceipts = {
+    get(key: string) {
+      const local = pendingGoals.get(key);
+      if (local || !draftScope) return local;
+      try {
+        const raw = sessionStorage.getItem("atman.goal." + draftScope + "." + key);
+        if (!raw || raw.length > 512 * 1024) return;
+        const request = decodeDto("FlowGoalEdit", JSON.parse(raw));
+        if (request.flow.session_id + "/" + request.flow.instance_id !== key) return;
+        canonicalUuid(request.request_id);
+        pendingGoals.set(key, request);
+        return request;
+      } catch { return; }
+    },
+    set(key: string, request: Dtos["FlowGoalEdit"]) {
+      pendingGoals.set(key, request);
+      try { if (draftScope) sessionStorage.setItem("atman.goal." + draftScope + "." + key, JSON.stringify(request)); } catch { /* Retain the exact edit in this tab. */ }
+    },
+    delete(key: string) {
+      pendingGoals.delete(key);
+      try { if (draftScope) sessionStorage.removeItem("atman.goal." + draftScope + "." + key); } catch { /* A later read can reconcile the committed receipt. */ }
+    },
+  };
   let workWorkflowSupported = false;
   let projectPreviewSupported = false;
   let previewFocus: AbortController | undefined;
@@ -455,6 +488,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (projectPreviewSupported) projectPreviews.wake();
   }
 
+  const newSessionCommand = button("New Session", "New Session", () => openCreateSession(), "command-action");
+  newSessionCommand.disabled = true;
+  newSessionCommand.dataset.command = "new-session";
+  const sessionSearch = button("Switch Session", "Switch Session", focusProjectSearch, "command-action");
+  sessionSearch.dataset.command = "sessions";
+  const projectSearch = button("Find Project", "Find Project", focusProjectSearch, "command-action");
+  projectSearch.dataset.command = "projects";
+  shell.append(newSessionCommand, sessionSearch, projectSearch);
   function focusProjectSearch(): void {
     if (narrowProjects.matches) setSidebar(true);
     else setDesktopSidebar(true);
@@ -1722,6 +1763,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
+      operator: { memory: knowledgeSupported, mcp: mcpSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -1952,6 +1994,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workDiffsSupported = conversationSupported && available("flow.conversation_diff");
       workLogsSupported = conversationSupported && available("flow.conversation_log");
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
+      knowledgeSupported = available("flow.knowledge");
+      mcpSupported = available("flow.overview_resources");
+      searchHistorySupported = available("flow.history_search");
+      goalPanelSupported = available("flow.goal_panel") && available("flow.goal_edit");
       workWorkflowSupported = conversationSupported && available("flow.conversation_workflow");
       directorySupported = available("project.directory");
       if (directorySupported) projectDirectory.bind(source, connection.signal);
@@ -1965,6 +2011,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         refresh: questionsSupported && questionRefreshMethods.every(available), keep: questionsSupported && questionKeepMethods.every(available),
         models: questionsSupported && questionModelMethods.every(available), live: questionsSupported && available(questionLiveMethod),
         images: questionsSupported && available(questionImageMethod) };
+      newSessionCommand.disabled = !available("session.create");
       settingsButton.hidden = !["settings.git_co_author", "settings.git_co_author.set"].every(available);
       preferenceScope = ["flow.composer.prepare", "flow.composer.preference.set", "flow.composer.preference.status"].every(available)
         ? draftScope : undefined;
@@ -2093,6 +2140,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     settingsRequest = undefined;
     coAuthorValue = undefined;
     settings.node.close();
+    newSessionCommand.disabled = true;
     settingsButton.hidden = true;
     overviewSupported = false;
     overview.resourcesSupported(false);
@@ -2107,6 +2155,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
+    knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;
@@ -2231,7 +2280,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }, listener);
   refreshButton.addEventListener("click", refreshDirectory, listener);
   shell.addEventListener("keydown", (event) => {
-    if (event.isComposing || document.querySelector("dialog[open]")) return;
+    if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       focusProjectSearch();
@@ -2269,6 +2318,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     input.destroy();
     fork.unbind(false);
     void unmount(fork);
+    newSessionCommand.remove(); sessionSearch.remove(); projectSearch.remove();
     void unmount(workspacePicker);
     void unmount(deviceManager);
     historyUI.destroy();

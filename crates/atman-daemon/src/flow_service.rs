@@ -40,10 +40,12 @@ mod conversation;
 pub(crate) mod fork;
 pub(crate) mod goal;
 pub(crate) mod history;
+mod history_search;
 mod history_wire;
 mod human;
 pub(crate) mod inbox;
 pub(crate) mod interactions;
+mod knowledge;
 mod live;
 mod management;
 pub(crate) mod overview;
@@ -131,6 +133,29 @@ pub(crate) async fn dispatch(
     let request = Request::parse(method, params)?;
     if let Request::ExecutionControl(request) = request {
         return catalog::execution_control(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::GoalPanel(request) = request {
+        return goal::panel(&state, request.flow, None, request.request_id)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::GoalEdit(request) = request {
+        return tokio::spawn(async move {
+            goal::panel(&state, request.flow.clone(), Some(request), None).await
+        })
+        .await
+        .map_err(|e| JsonRpcError::internal(e.to_string()))?
+        .map_err(wire::application_error);
+    }
+    if let Request::Knowledge(request) = request {
+        return knowledge::read(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::HistorySearch(request) = request {
+        return history_search::read(&state, request)
             .await
             .map_err(wire::application_error);
     }
@@ -406,6 +431,10 @@ enum Request {
     ComposerPreferenceStatus(ComposerPreferenceStatusRequest),
     Overview(FlowRequest),
     OverviewResources(FlowRequest),
+    GoalPanel(atman_proto::overview::FlowGoalPanelRequest),
+    GoalEdit(atman_proto::overview::FlowGoalEdit),
+    Knowledge(atman_proto::knowledge::FlowKnowledgeRequest),
+    HistorySearch(atman_proto::history::SearchHistoryRequest),
     Control(ControlFlowRequest),
     ControlBatch(ControlFlowBatchRequest),
     ControlStatus(ControlFlowStatusRequest),
@@ -534,6 +563,10 @@ impl Request {
             Method::SessionSelectFlow => Self::Select(decode(params)?),
             Method::FlowGet => Self::Get(decode(params)?),
             Method::FlowExecution => Self::ExecutionControl(decode(params)?),
+            Method::FlowGoalPanel => Self::GoalPanel(decode(params)?),
+            Method::FlowGoalEdit => Self::GoalEdit(decode(params)?),
+            Method::FlowKnowledge => Self::Knowledge(decode(params)?),
+            Method::FlowHistorySearch => Self::HistorySearch(decode(params)?),
             Method::FlowOverview => Self::Overview(decode(params)?),
             Method::FlowOverviewResources => Self::OverviewResources(decode(params)?),
             Method::FlowComposer => Self::Composer(decode(params)?),
@@ -652,6 +685,43 @@ impl Request {
             | Self::PrepareComposer(request)
             | Self::Overview(request)
             | Self::OverviewResources(request) => {
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::GoalPanel(request) => (request.flow.session_id.0, Some(request.flow.instance_id)),
+            Self::GoalEdit(request) => {
+                let set = matches!(
+                    request.action,
+                    atman_proto::overview::WorkbenchGoalAction::Set
+                );
+                if request.request_id.is_nil()
+                    || request.head.branch.is_nil()
+                    || request.goal_id.is_some() != request.expected_revision.is_some()
+                    || (set
+                        && !request.text.as_ref().is_some_and(|text| {
+                            !text.trim().is_empty() && text.len() <= goal::MAX_OBJECTIVE_BYTES
+                        }))
+                    || (!set && (request.goal_id.is_none() || request.text.is_some()))
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "invalid goal edit or observed version",
+                    ));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::Knowledge(request) => {
+                if request.query.len() > 1024
+                    || request.selected.as_ref().is_some_and(|id| id.len() > 4096)
+                {
+                    return Err(JsonRpcError::invalid_params("Invalid knowledge selection"));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::HistorySearch(request) => {
+                if request.query.trim().is_empty() || request.query.chars().count() > 512 {
+                    return Err(JsonRpcError::invalid_params(
+                        "enter a history query of up to 512 characters",
+                    ));
+                }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::ExecutionControl(request) => {
@@ -1111,7 +1181,11 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::ComposerPreferenceStatus(_) => {
             unreachable!("read-only preference status is dispatched without ownership")
         }
-        Request::Overview(_) => unreachable!("overview is dispatched without ownership"),
+        Request::GoalPanel(_)
+        | Request::GoalEdit(_)
+        | Request::Knowledge(_)
+        | Request::HistorySearch(_)
+        | Request::Overview(_) => unreachable!("overview is dispatched without ownership"),
         Request::OverviewResources(_) => {
             unreachable!("overview resources are dispatched without ownership")
         }

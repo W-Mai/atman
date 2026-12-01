@@ -43,7 +43,7 @@
 
 {#if view}
   {#key view.key}
-    {#if snapshot?.goal || plan || total > 0}
+    {#if snapshot?.goal || plan || total > 0 || (snapshot && view?.manageGoal)}
       <div class="overview-planning">
         {#if snapshot?.goal}
           {@const goal = snapshot.goal}
@@ -51,9 +51,11 @@
             <summary><span>Goal</span><span class="meter" class:active={goal.status === "active"}>
               {goal.status === "active" ? "Active" : goal.pause_reason ? pauseReason[goal.pause_reason] : "Paused"}
             </span></summary>
+            {#if view?.manageGoal}<button class="goal-edit" onclick={view.manageGoal}>Manage goal</button>{/if}
             <p class="goal-text">{@render text(goal.objective)}</p>
           </details>
         {/if}
+        {#if !snapshot?.goal && view?.manageGoal}<button class="goal-edit" onclick={view.manageGoal}>Set goal</button>{/if}
         {#if plan}
           <details class="overview-section" open>
             <summary><span>Plan</span><span class="meter" aria-label={plan.done + " of " + plan.total + " steps done"}>{plan.done}/{plan.total}</span></summary>
@@ -172,6 +174,7 @@
 {/if}
 
 <style>
+  .goal-edit { color: var(--accent); padding: .15lh 1ch; }
   .overview-planning { display: grid; }
   .overview-section, .workspace-summary { min-inline-size: 0; border-block-start: 1px solid var(--line); }
   summary { list-style: none; cursor: pointer; }

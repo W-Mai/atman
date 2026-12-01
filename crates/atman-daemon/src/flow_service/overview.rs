@@ -150,23 +150,14 @@ fn text(value: &str) -> OverviewText {
     clipped(value, MAX_TEXT_BYTES)
 }
 
-fn project(
-    flow: FlowAddress,
-    facts: FlowOverviewFacts<'_>,
-    device: bool,
-) -> io::Result<FlowOverviewResponse> {
-    let display_path = |path: &std::path::Path| {
-        let display = if device {
-            path.file_name().unwrap_or_default().to_string_lossy()
-        } else {
-            path.to_string_lossy()
-        };
-        clipped(&display, MAX_PATH_BYTES)
-    };
-    let goal = facts.goal.map(|goal| OverviewGoal {
+pub(super) fn project_goal(
+    goal: &atman_runtime::memory::goal::GoalRecord,
+    max_bytes: usize,
+) -> OverviewGoal {
+    OverviewGoal {
         id: goal.id.clone(),
         revision: goal.revision,
-        objective: text(&goal.objective),
+        objective: clipped(&goal.objective, max_bytes),
         status: match goal.status {
             GoalStatus::Active => OverviewGoalStatus::Active,
             GoalStatus::Paused => OverviewGoalStatus::Paused,
@@ -181,7 +172,23 @@ fn project(
             GoalPauseReason::RunFailed => OverviewGoalPauseReason::RunFailed,
             GoalPauseReason::Interrupted => OverviewGoalPauseReason::Interrupted,
         }),
-    });
+    }
+}
+
+fn project(
+    flow: FlowAddress,
+    facts: FlowOverviewFacts<'_>,
+    device: bool,
+) -> io::Result<FlowOverviewResponse> {
+    let display_path = |path: &std::path::Path| {
+        let display = if device {
+            path.file_name().unwrap_or_default().to_string_lossy()
+        } else {
+            path.to_string_lossy()
+        };
+        clipped(&display, MAX_PATH_BYTES)
+    };
+    let goal = facts.goal.map(|goal| project_goal(goal, MAX_TEXT_BYTES));
     let plan = facts.planning.plan(None).map(|plan| {
         let (done, total) = plan.progress();
         OverviewPlan {

@@ -20,6 +20,7 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
     props: {
       openApprovals,
       inbox: (identity, action) => { if (identity === bindingIdentity) current?.actions.inbox(action); },
+      history: () => current?.actions.inputHistory() ?? [],
       edit: (value) => current?.actions.edit(value),
       send: () => current?.actions.send(),
       checkDelivery: () => current?.actions.checkDelivery(),
@@ -63,6 +64,8 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
       if (field && current?.snapshot.editable) selections.set(current.actions.draftIdentity, {
         text: field.value, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
       });
+      current?.actions.pane.removeAttribute("data-active-pane");
+      publication?.actions.pane.setAttribute("data-active-pane", "");
       bindingIdentity++;
     }
     current = publication;
@@ -76,6 +79,13 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
     if (resumePane) resume();
   }
 
+  target.parentElement?.addEventListener("atman-quote-selection", event => {
+    const value = (event as CustomEvent<unknown>).detail;
+    if (current?.snapshot.editable && !current.snapshot.hasPending && typeof value === "string" &&
+        event.target instanceof Element && current.actions.pane.contains(event.target) && !document.querySelector("dialog[open]"))
+      node.quoteSelection(value);
+  }, { signal: lifetime.signal });
+
   target.parentElement?.addEventListener("focusout", (event) => {
     if (event.target === resumePane) resumePane = undefined;
   }, { signal: lifetime.signal });
@@ -88,6 +98,9 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
     if (event.altKey && !event.ctrlKey && (event.code === "KeyO" || event.key.toLowerCase() === "o")) {
       event.preventDefault();
       if (!event.repeat) toggleLatestWork();
+    } else if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "o") {
+      event.preventDefault();
+      if (!event.repeat) current.actions.toggleLatestTool();
     } else if (event.key === "End" && event.ctrlKey && !event.altKey) {
       event.preventDefault();
       jumpLatest();
@@ -122,6 +135,7 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
       if (active === owner) install(publication);
     },
     destroy(): void {
+      current?.actions.pane.removeAttribute("data-active-pane");
       lifetime.abort();
       resumePane = undefined;
       current = undefined;

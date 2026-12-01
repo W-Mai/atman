@@ -2,7 +2,6 @@
 
 use std::{
     cell::Cell,
-    hash::{DefaultHasher, Hash, Hasher},
     time::{Duration, Instant},
 };
 
@@ -101,17 +100,7 @@ impl MetricSnapshot {
             edits: edits.applied_edits > 0,
         };
         if let Some(display) = usage {
-            // Order-independent presentation identity; route changes install exact values.
-            for route in graph
-                .summary()
-                .llm_routes()
-                .keys()
-                .filter(|route| route.is_primary() || !display.primary)
-            {
-                let mut hash = DefaultHasher::new();
-                route.hash(&mut hash);
-                value.routes = value.routes.wrapping_add(hash.finish());
-            }
+            value.routes = display.identity;
             value.numbers[0] = display.stats.total_in;
             value.numbers[1] = display.stats.total_out;
             value.numbers[2] = display.stats.cache_read;

@@ -34,6 +34,7 @@ pub struct InputControlSource {
 
 #[derive(Debug, Serialize)]
 pub struct InputControlsSnapshot {
+    pub metrics_animation: Option<bool>,
     pub revision: String,
     pub model: InputModelControl,
     pub trust: TrustConfig,
@@ -221,7 +222,7 @@ impl InputControlSource {
         }
         crate::read_work::capture(move || {
             let source = self;
-            let (model, catalog, edit_revisions) = match source.model_source() {
+            let (model, catalog, edit_revisions, metrics_animation) = match source.model_source() {
                 Ok((config, models)) => {
                     let edit_revisions = source.writable.as_ref().and_then(|(binding, sparse)| {
                         let observed = source.preferences.as_ref()?;
@@ -244,9 +245,10 @@ impl InputControlSource {
                         source.project_model(&models, key, requested),
                         catalog,
                         edit_revisions,
+                        config.metrics_animation_enabled().ok(),
                     )
                 }
-                Err(model) => (model, None, None),
+                Err(model) => (model, None, None, None),
             };
             let origins = source.preferences.as_ref().map(|value| value.origins);
             let encoded = serde_json::to_vec(&(
@@ -258,6 +260,7 @@ impl InputControlSource {
             ))
             .map_err(io::Error::other)?;
             Ok(InputControlsSnapshot {
+                metrics_animation,
                 revision: blake3::hash(&encoded).to_hex().to_string(),
                 model,
                 trust: source.trust,

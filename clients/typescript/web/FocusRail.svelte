@@ -88,13 +88,13 @@
     <button bind:this={transcriptTrigger} type="button" class="focus-back" hidden={!compact} aria-pressed={!open} onclick={() => close(true)}>
       {primaryLabel}
     </button>
-    <button bind:this={overviewTrigger} type="button" class="focus-trigger" aria-expanded={open && selected === "overview"}
+    <button bind:this={overviewTrigger} data-command="overview" type="button" class="focus-trigger" aria-expanded={open && selected === "overview"}
       aria-controls={`${id}-overview`} aria-label="Overview" title="Overview" onclick={() => activate("overview")}>
       <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M6 4.5h8M6 9h8m-8 4.5h8M3.5 4.5h.1M3.5 9h.1m-.1 4.5h.1"/></svg>
       <span class="focus-label">Overview</span>
     </button>
     {#if available}
-      <button bind:this={activityTrigger} type="button" class="focus-trigger" aria-expanded={open && selected === "activity"}
+      <button bind:this={activityTrigger} data-command="activity" type="button" class="focus-trigger" aria-expanded={open && selected === "activity"}
         aria-controls={`${id}-activity`} aria-label={activityLabel} title={activityLabel} onclick={() => activate("activity")}>
         <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 9h3l2-4.5 2.5 9 2-4.5h3.5"/></svg>
         <span class="focus-label">Activity</span>

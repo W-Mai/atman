@@ -16,7 +16,7 @@ use crate::workflow::{
 use super::workflow_permission::{PermissionProjection, ToolKey};
 pub use super::workflow_summary::{
     WorkflowAggregateStatus, WorkflowCounts, WorkflowLlmAggregate, WorkflowLlmRoute,
-    WorkflowSummary,
+    WorkflowSummary, workflow_llm_display,
 };
 
 type NodePath = Vec<usize>;
@@ -210,6 +210,19 @@ impl WorkflowProjection {
     /// Applied edit receipts in this projection's original source scope.
     pub fn applied_edits(&self) -> crate::activity::ActivitySummary {
         self.edits.summary()
+    }
+
+    /// Last tool in the same depth-first order used by the workflow outline.
+    pub fn last_tool(&self) -> Option<(&WorkflowNode, &[usize])> {
+        fn visit(nodes: &[WorkflowNode]) -> Option<&WorkflowNode> {
+            nodes.iter().rev().find_map(|node| {
+                visit(&node.children).or_else(|| {
+                    matches!(node.kind, WorkflowNodeKind::ToolCall { .. }).then_some(node)
+                })
+            })
+        }
+        let node = visit(&self.graph.root)?;
+        Some((node, self.index.node_paths.get(&node.id)?.as_slice()))
     }
 
     pub fn find_node(&self, id: &str) -> Option<&WorkflowNode> {

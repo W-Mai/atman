@@ -49,6 +49,119 @@ fn preview(value: &str) -> String {
     text
 }
 
+fn project_node(
+    graph: &WorkflowProjection,
+    node: &atman_runtime::workflow::WorkflowNode,
+    wrapper: Option<&atman_runtime::workflow::WorkflowNode>,
+    depth: usize,
+    connector: String,
+    completed_group: usize,
+) -> ConversationWorkflowNode {
+    let wrapper = wrapper.or_else(|| workflow_outline::wrapper_for(graph, &node.id));
+    let arguments = match &node.kind {
+        WorkflowNodeKind::ToolCall { args_preview, .. } => Some(args_preview),
+        WorkflowNodeKind::Stmt {
+            node_kind: NodeKind::When { condition_preview },
+        } => Some(condition_preview),
+        _ => None,
+    };
+    let audit = graph.permission_request_for_node(&node.id);
+    let permission = audit
+        .map(|request| match request.state {
+            WorkflowPermissionState::Pending => "Pending",
+            WorkflowPermissionState::Approved => "Approved",
+            WorkflowPermissionState::Denied => "Denied",
+            WorkflowPermissionState::Cancelled => "Cancelled",
+            WorkflowPermissionState::Interrupted => "Interrupted",
+            WorkflowPermissionState::Unrestricted => "Unrestricted",
+        })
+        .or_else(|| {
+            node.approval.as_ref().map(|approval| match approval {
+                ApprovalState::Pending { .. } => "Pending",
+                ApprovalState::Approved => "Approved",
+                ApprovalState::Denied { .. } => "Denied",
+            })
+        });
+    ConversationWorkflowNode {
+        id: node.id.clone(),
+        label: preview(&workflow_outline::label(node)),
+        kind: workflow_outline::kind_name(node).into(),
+        status: match node.status {
+            NodeStatus::Ok => Status::Ok,
+            NodeStatus::Pending => Status::Pending,
+            NodeStatus::Running => Status::Running,
+            NodeStatus::Err => Status::Error,
+            NodeStatus::Cancelled => Status::Cancelled,
+        },
+        depth,
+        connector,
+        has_children: !node.children.is_empty(),
+        completed_group,
+        parallel: node.parallelism == Parallelism::Parallel,
+        elapsed_ms: node
+            .started_at
+            .zip(node.ended_at)
+            .map(|(a, b)| (b - a).num_milliseconds().max(0) as u64),
+        arguments: arguments
+            .filter(|value| !value.is_empty())
+            .map(|value| preview(value)),
+        result: workflow_outline::result_preview(node, wrapper).map(preview),
+        permission: permission.map(str::to_owned),
+        permission_detail: audit.map(|request| {
+            use atman_runtime::{
+                permission::ExecutionBoundary,
+                permission_audit::{PermissionAuditScope, PermissionAuditTarget},
+            };
+            let audit = &request.payload;
+            let mut lines = vec![format!(
+                "Target  {}",
+                match &audit.target {
+                    PermissionAuditTarget::User => "User".into(),
+                    PermissionAuditTarget::Flow { run_id } => format!("Flow {}", run_id.0),
+                }
+            )];
+            if let Some(scope) = &audit.scope {
+                lines.push(format!(
+                    "Scope   {}",
+                    match scope {
+                        PermissionAuditScope::CurrentCall => "Current call".into(),
+                        PermissionAuditScope::ChildRunSameTool { run_id, tool_name } =>
+                            format!("{} in {}", preview(tool_name), run_id.0),
+                        PermissionAuditScope::ChildRunSamePathRule {
+                            run_id,
+                            tool_name,
+                            workspace_relative_path,
+                        } => format!(
+                            "{} · {} in {}",
+                            preview(tool_name),
+                            preview(workspace_relative_path),
+                            run_id.0
+                        ),
+                    }
+                ));
+            }
+            if let Some(boundary) = audit.execution_boundary {
+                lines.push(format!(
+                    "Execution  {}",
+                    match boundary {
+                        ExecutionBoundary::Sandboxed => "Sandboxed",
+                        ExecutionBoundary::Direct => "Direct",
+                    }
+                ));
+            }
+            if let Some(reason) = &audit.reason {
+                lines.push(preview(reason));
+            }
+            lines.join("\n")
+        }),
+        model: node
+            .llm_stats
+            .as_ref()
+            .or_else(|| wrapper.and_then(|node| node.llm_stats.as_ref()))
+            .map(|stats| preview(&stats.model)),
+    }
+}
+
 fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest) -> Reply {
     let completed = request
         .expanded_groups
@@ -82,33 +195,6 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
                 allowed: ID_BYTES,
             };
         }
-        let wrapper = row
-            .wrapper
-            .or_else(|| workflow_outline::wrapper_for(graph, &node.id));
-        let arguments = match &node.kind {
-            WorkflowNodeKind::ToolCall { args_preview, .. } => Some(args_preview),
-            WorkflowNodeKind::Stmt {
-                node_kind: NodeKind::When { condition_preview },
-            } => Some(condition_preview),
-            _ => None,
-        };
-        let audit = graph.permission_request_for_node(&node.id);
-        let permission = audit
-            .map(|request| match request.state {
-                WorkflowPermissionState::Pending => "Pending",
-                WorkflowPermissionState::Approved => "Approved",
-                WorkflowPermissionState::Denied => "Denied",
-                WorkflowPermissionState::Cancelled => "Cancelled",
-                WorkflowPermissionState::Interrupted => "Interrupted",
-                WorkflowPermissionState::Unrestricted => "Unrestricted",
-            })
-            .or_else(|| {
-                node.approval.as_ref().map(|approval| match approval {
-                    ApprovalState::Pending { .. } => "Pending",
-                    ApprovalState::Approved => "Approved",
-                    ApprovalState::Denied { .. } => "Denied",
-                })
-            });
         let mut connector = String::new();
         for &last in row.ancestors.iter().skip(1) {
             connector.push_str(if last { "  " } else { "│ " });
@@ -116,84 +202,14 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
         if row.depth > 0 {
             connector.push_str(if row.last { "└─" } else { "├─" });
         }
-        rows.push(ConversationWorkflowNode {
-            id: node.id.clone(),
-            label: preview(&workflow_outline::label(node)),
-            kind: workflow_outline::kind_name(node).into(),
-            status: match node.status {
-                NodeStatus::Ok => Status::Ok,
-                NodeStatus::Pending => Status::Pending,
-                NodeStatus::Running => Status::Running,
-                NodeStatus::Err => Status::Error,
-                NodeStatus::Cancelled => Status::Cancelled,
-            },
-            depth: row.depth,
+        rows.push(project_node(
+            graph,
+            node,
+            row.wrapper,
+            row.depth,
             connector,
-            has_children: !node.children.is_empty(),
-            completed_group: row.completed.len(),
-            parallel: node.parallelism == Parallelism::Parallel,
-            elapsed_ms: node
-                .started_at
-                .zip(node.ended_at)
-                .map(|(a, b)| (b - a).num_milliseconds().max(0) as u64),
-            arguments: arguments
-                .filter(|value| !value.is_empty())
-                .map(|value| preview(value)),
-            result: workflow_outline::result_preview(node, wrapper).map(preview),
-            permission: permission.map(str::to_owned),
-            permission_detail: audit.map(|request| {
-                use atman_runtime::{
-                    permission::ExecutionBoundary,
-                    permission_audit::{PermissionAuditScope, PermissionAuditTarget},
-                };
-                let audit = &request.payload;
-                let mut lines = vec![format!(
-                    "Target  {}",
-                    match &audit.target {
-                        PermissionAuditTarget::User => "User".into(),
-                        PermissionAuditTarget::Flow { run_id } => format!("Flow {}", run_id.0),
-                    }
-                )];
-                if let Some(scope) = &audit.scope {
-                    lines.push(format!(
-                        "Scope   {}",
-                        match scope {
-                            PermissionAuditScope::CurrentCall => "Current call".into(),
-                            PermissionAuditScope::ChildRunSameTool { run_id, tool_name } =>
-                                format!("{} in {}", preview(tool_name), run_id.0),
-                            PermissionAuditScope::ChildRunSamePathRule {
-                                run_id,
-                                tool_name,
-                                workspace_relative_path,
-                            } => format!(
-                                "{} · {} in {}",
-                                preview(tool_name),
-                                preview(workspace_relative_path),
-                                run_id.0
-                            ),
-                        }
-                    ));
-                }
-                if let Some(boundary) = audit.execution_boundary {
-                    lines.push(format!(
-                        "Execution  {}",
-                        match boundary {
-                            ExecutionBoundary::Sandboxed => "Sandboxed",
-                            ExecutionBoundary::Direct => "Direct",
-                        }
-                    ));
-                }
-                if let Some(reason) = &audit.reason {
-                    lines.push(preview(reason));
-                }
-                lines.join("\n")
-            }),
-            model: node
-                .llm_stats
-                .as_ref()
-                .or_else(|| wrapper.and_then(|node| node.llm_stats.as_ref()))
-                .map(|stats| preview(&stats.model)),
-        });
+            row.completed.len(),
+        ));
     }
     let summary = graph.summary();
     let edits = graph.applied_edits();
@@ -213,6 +229,17 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
             WorkflowAggregateStatus::Ok => Status::Ok,
         },
         elapsed_secs: summary.elapsed_secs(chrono::Utc::now()).max(0) as u64,
+        heading_usage: atman_runtime::projection::workflow::workflow_llm_display(
+            summary.llm_routes(),
+        )
+        .map(|display| atman_proto::conversation::WorkflowHeadingUsage {
+            routes: format!("{:016x}", display.identity),
+            single: display.routes == 1,
+            input: display.stats.total_in,
+            output: display.stats.total_out,
+            cache: display.stats.cache_read,
+        }),
+        files: Some(edits.files),
         nodes: summary.counts().nodes,
         tools: summary.counts().tools,
         calls: 0,
@@ -234,6 +261,19 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
         rows,
         total,
         summary: metrics,
+        last_tool: graph
+            .last_tool()
+            .filter(|(node, _)| node.id.len() <= ID_BYTES)
+            .map(|(node, path)| {
+                Box::new(project_node(
+                    graph,
+                    node,
+                    None,
+                    path.len().saturating_sub(1),
+                    String::new(),
+                    0,
+                ))
+            }),
     }
 }
 

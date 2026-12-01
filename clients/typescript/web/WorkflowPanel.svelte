@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, onMount, untrack, tick } from "svelte";
   import type { Dtos } from "../src/index.ts";
   import { workflowBlocks, type WorkflowObservation } from "./workflow.ts";
   import WorkMark from "./WorkMark.svelte";
@@ -11,6 +11,7 @@
   type Node = Dtos["ConversationWorkflowNode"];
   type Report = Extract<Dtos["ReadConversationWorkflowResponse"], { state: "ready" }>;
   type Section = "Source" | "Arguments" | "Result" | "Permission";
+  const compactCount = new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1});
   const sections = { Arguments: "{ }", Result: "↳", Permission: "!", Source: "#" } as const;
   const sectionNames = Object.keys(sections) as Section[];
   const statusGlyph = { pending: "○", running: "⠋", ok: "✓", error: "×", cancelled: "⊘", empty: "·" };
@@ -48,21 +49,82 @@
   const desired = $derived(JSON.stringify([mode, version, offset, retry]));
   const watching = $derived(active && (fullscreen || onScreen) && shown);
   const blocks = $derived(workflowBlocks(report?.rows ?? [], collapsed, lanes && wide && report?.rows.length === report?.total));
-  const inspected = $derived(report?.rows.find(row => !row.completed_group && row.id === selected));
+  let shortcut = $state.raw<{node: Node; digest: string}>();
+  const inspected = $derived(report?.rows.find(row => !row.completed_group && row.id === selected) ??
+    (report?.last_tool?.id === selected ? report?.last_tool : undefined) ??
+    (shortcut?.digest === version && shortcut.node.id === selected ? shortcut.node : undefined));
   const stats = $derived(report?.summary);
 
+  let animateHere = $state(false);
+  let pageVisible = $state(document.visibilityState === "visible");
+  onMount(() => {
+    const preference = matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => {
+      pageVisible = document.visibilityState === "visible";
+      animateHere = !preference.matches && pageVisible;
+    };
+    update();
+    preference.addEventListener("change", update);
+    document.addEventListener("visibilitychange", update);
+    return () => { preference.removeEventListener("change", update); document.removeEventListener("visibilitychange", update); };
+  });
+  let displayed = $state.raw<readonly number[]>([]);
+  let previous: readonly number[] = [];
+  let sourceKey = "";
+  let motionFrame = 0;
+  let moving = false;
+  onDestroy(() => cancelAnimationFrame(motionFrame));
+  $effect(() => {
+    const current = stats;
+    const enabled = watching && animateHere && observation.animateMetrics && current?.status === "running";
+    if (!current) return;
+    const usage = current.heading_usage;
+    const key = observation.key + "/" + (usage?.routes ?? "");
+    const next = [usage?.input ?? current.input, usage?.output ?? current.output, usage?.cache ?? current.cache_read,
+      current.insertions, current.deletions, current.files ?? 0];
+    if (key === sourceKey && moving === enabled && next.every((n, i) => n === previous[i])) return;
+    cancelAnimationFrame(motionFrame);
+    const start = untrack(() => displayed);
+    const animate = enabled && moving && key === sourceKey && next.every((n, i) => n >= previous[i]!);
+    moving = !!enabled;
+    sourceKey = key;
+    previous = next;
+    if (!animate) { displayed = next; return; }
+    const began = performance.now();
+    function draw(now: number) {
+      const t = Math.min(1, (now - began) / 320);
+      displayed = next.map((value, i) => Math.round(value - (value - start[i]!) * (1 - t) ** 3));
+      if (t < 1) motionFrame = requestAnimationFrame(draw);
+    }
+    motionFrame = requestAnimationFrame(draw);
+  });
+
+  const heading = $derived(stats ? {
+    input: stats.heading_usage?.input ?? stats.input, output: stats.heading_usage?.output ?? stats.output,
+    cache: stats.heading_usage?.cache ?? stats.cache_read, files: stats.files ?? 0,
+  } : undefined);
   const measurements = $derived(stats ? [["Nodes",stats.nodes],["Tools",stats.tools],["Calls",stats.calls],["Input",stats.input],["Output",stats.output],["Cache read",stats.cache_read],["Added",stats.insertions],["Removed",stats.deletions]] as const : []);
 
   $effect(() => {
-    if (!watching || stats?.status !== "running") return;
+    if (!pageVisible || !watching || stats?.status !== "running") return;
     const timer = setInterval(() => now = Date.now(), 1000);
     return () => clearInterval(timer);
   });
 
   function observe(element: HTMLElement) {
     const observer = new IntersectionObserver(([entry]) => { onScreen = entry?.isIntersecting ?? false; }, { rootMargin: "160px" });
+    const receive = (event: Event) => {
+      const detail = (event as CustomEvent<{node: Node; digest: string}>).detail;
+      if (!active || detail.digest !== version) return;
+      shown = true;
+      if (selected === detail.node.id) { selected = undefined; shortcut = undefined; return; }
+      shortcut = detail;
+      element.scrollIntoView({block:"nearest"});
+      void inspect(detail.node);
+    };
+    element.addEventListener("atman-workflow-tool", receive);
     observer.observe(element);
-    return { destroy: () => observer.disconnect() };
+    return { destroy: () => { observer.disconnect(); element.removeEventListener("atman-workflow-tool", receive); } };
   }
   function measure(element: HTMLElement) {
     const observer = new ResizeObserver(() => {
@@ -179,19 +241,27 @@
   </div>
 {/snippet}
 
+{#snippet counters(footer: boolean)}
+      {#if stats && heading && (heading.input || heading.output || heading.cache || heading.files || stats.insertions || stats.deletions)}
+        <button class="totals" class:footer title="Workflow metrics" onclick={() => { shown = true; metrics = !metrics; }}>
+          {#each [[0, "↑", heading.input, 6], [1, "↓", heading.output, 5], [2, "↻", heading.cache, 4], [3, "+", stats.insertions, 4], [4, "−", stats.deletions, 4], [5, "▧", heading.files, 3]] as [i, symbol, value, width]}
+            {#if value}
+              {@const n = displayed[Number(i)] ?? Number(value)}
+              <span class="counter" style:min-width={Number(width) + 1 + "ch"}>{symbol}{i === 2 && stats.heading_usage?.single && heading.input ? Math.round(100 * n / Math.max(1, displayed[0] ?? heading.input)) + "%" : compactCount.format(n)}</span>
+            {/if}
+          {/each}
+        </button>
+      {/if}
+{/snippet}
+
 {#snippet panel()}
   <section class="workflow-panel" aria-label="Workflow" use:measure>
     <header>
-      <button class="heading" aria-expanded={shown} title="Show / hide workflow" onclick={e => { anchor(e.currentTarget); shown = !shown; }}>
+      <button class="heading" aria-expanded={shown} title="Show / hide workflow" onclick={e => { if (e.shiftKey && !fullscreen) expand(); else { anchor(e.currentTarget); shown = !shown; } }}>
         <span class="dot" data-status={stats?.status}><WorkMark running={!!stats && stats.status === "running" && active && (onScreen || fullscreen)} /></span>
         <strong>workflow</strong>{#if stats}<span class="clock">{stats.elapsed_secs + (stats.status === "running" ? Math.max(0, Math.floor((now - sampledAt) / 1000)) : 0)}s</span>{/if}
       </button>
-      {#if stats && (stats.input || stats.output || stats.insertions || stats.deletions)}
-        <button class="totals" title="Workflow metrics" onclick={() => { shown = true; metrics = !metrics; }}>
-          {#if stats.input || stats.output}↑{stats.input} ↓{stats.output}{/if}
-          {#if stats.insertions || stats.deletions}+{stats.insertions} −{stats.deletions}{/if}
-        </button>
-      {/if}
+      {@render counters(false)}
       <nav aria-label="Workflow controls">
         <button title="Metrics" aria-label="Workflow metrics" aria-pressed={metrics} onclick={() => { shown = true; metrics = !metrics; }}>∑</button>
         <button title="Overview / complete structure" aria-label="Complete structure" aria-pressed={structure} onclick={e => toggleStructure(e.currentTarget)}>{structure ? "┆" : "≡"}</button>
@@ -250,12 +320,13 @@
             </aside>
           {/if}
         </div>
+        {@render counters(true)}
       {/if}
     {/if}
   </section>
 {/snippet}
 
-<div class="workflow-slot" bind:this={slot} use:observe>
+<div class="workflow-slot" data-workflow-slot bind:this={slot} use:observe>
   {#if !fullscreen}{@render panel()}{/if}
 </div>
 <dialog bind:this={modal} aria-label="Workflow window" onclose={closeModal}>
@@ -263,6 +334,9 @@
 </dialog>
 
 <style>
+  .totals { display: flex; flex-wrap: wrap; column-gap: 1ch; }
+  .totals.footer { margin-top: .4lh; }
+  .counter { display: inline-block; font-variant-numeric: tabular-nums; text-align: end; }
   .workflow-slot { min-width: 0; }
   .workflow-panel { container-type: inline-size; padding: .55lh 0; font: inherit; color: var(--fg); }
   header, nav, .heading, .detail-head, .node, .pick { display: flex; align-items: baseline; }
@@ -302,7 +376,7 @@
   .more { margin-top: .35lh; }
   dialog { color: var(--fg); background: var(--bg); border: 1px solid var(--work-rail); padding: 1ch; width: min(110ch, 96vw); max-height: 90dvh; overflow: auto; font: 1rem/1.45 var(--atman-mono); }
   dialog::backdrop { background: #0009; }
-  @container (max-width: 44ch) { .totals { display: none; } }
+  @container (max-width: 72ch) { header .totals { display: none; } }
   @container (min-width: 100ch) { .body.inspecting { grid-template-columns: minmax(0, 1fr) clamp(30ch, 33%, 42ch); } aside { position: sticky; top: 0; } }
   @media (pointer: coarse) { button { min-height: 2rem; } .pick, .branch { align-items: center; } }
 </style>

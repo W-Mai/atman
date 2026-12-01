@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { nativeCommands } from "./command-menu.ts";
   import { flushSync } from "svelte";
   import type { ApprovalView } from "./approval-activity.ts";
   import type { Dtos } from "../src/index.ts";
@@ -9,10 +10,11 @@
   import { projectReasoning, reasoningLabel, type ConsoleSettings } from "./composer-settings.ts";
   import type { ConsoleSnapshot } from "./conversation.ts";
 
-  let { openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
+  let { history, openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
     editPreference, checkPreference, retryPreference }: {
     openApprovals: (view: ApprovalView, trigger: HTMLButtonElement) => void;
     inbox: (identity: number, action: InboxAction) => void;
+    history: () => string[];
     edit: (value: string) => void;
     send: () => void;
     checkDelivery: () => void;
@@ -52,6 +54,8 @@
   const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
   let composing = false;
+  let recalled: { entries: string[]; index: number; draft: string } | undefined;
+  let quoteExpanded = $state(false);
   let previewLevel = $state<number>();
   let directEdit = $state<string | null>();
   let returnToEditor = false;
@@ -86,6 +90,8 @@
   export function update(next: ConsoleSnapshot, identity: number): void {
     if (binding !== identity) {
       composing = false;
+      recalled = undefined;
+      quoteExpanded = false;
       readingImages = false;
       imageFeedback = "";
       directEdit = undefined;
@@ -106,6 +112,67 @@
 
   function onKeydown(event: KeyboardEvent): void {
     if (!current(event) || event.isComposing || composing || event.keyCode === 229) return;
+    if (!editor || !view.editable || event.metaKey) return;
+    const key = event.key.toLowerCase();
+    if (!event.shiftKey && ((event.ctrlKey && !event.altKey && ["a","e","h","w"].includes(key)) ||
+        (event.altKey && !event.ctrlKey && key === "backspace"))) {
+      event.preventDefault();
+      if (key === "a" || key === "e") {
+        const pos = key === "a" ? 0 : editor.value.length;
+        editor.setSelectionRange(pos, pos);
+      } else {
+        const end = editor.selectionEnd;
+        let start = editor.selectionStart;
+        if (start === end && start > 0) {
+          const prefix = editor.value.slice(0, end);
+          const suffix = key === "h" ? /[\s\S]$/u : /[^ \t\n\r\f\v]*[ \t\n\r\f\v]*$/;
+          start -= prefix.match(suffix)?.[0].length ?? 0;
+        }
+        editor.setRangeText("", start, end, "start"); recalled = undefined; edit(editor.value);
+      }
+      return;
+    }
+    if (event.altKey) return;
+    if (!event.ctrlKey && !event.shiftKey && key === "f4" && view.attachments?.quote) {
+      event.preventDefault();
+      if (!event.repeat) quoteExpanded = !quoteExpanded;
+      return;
+    }
+    if (event.ctrlKey && !event.shiftKey && key === "u" && !view.hasPending) {
+      const attachment = view.attachments?.quote !== undefined ? "quote" : view.attachments?.images?.at(-1);
+      if (attachment) { event.preventDefault(); if (!event.repeat) removeAttachment(attachment); return; }
+    }
+    if (event.ctrlKey && !event.shiftKey && key === "t" && model?.status === "ready") {
+      const revision = view.settings?.edit_revisions?.reasoning;
+      const { choices, requested } = model.reasoning;
+      if (revision && model.reasoning.available && choices.length && view.preference) {
+        event.preventDefault();
+        if (!event.repeat && !view.preference.busy && !view.preference.unsettled) {
+          const index = Math.max(0, choices.findIndex(choice => requested ? reasoningLabel(choice) === reasoningLabel(requested) : choice.type === "provider_default"));
+          const next = choices[(index + 1) % choices.length];
+          directEdit = editPreference(binding, revision, { field: "reasoning", value: next && next.type !== "provider_default"
+            ? {kind: "selection", selection: next} : {kind: "model_default"} }) ?? null;
+        }
+      }
+      return;
+    }
+    if (!event.ctrlKey && !event.shiftKey && (key === "arrowup" || key === "arrowdown") &&
+        editor.selectionStart === editor.selectionEnd && (recalled || (key === "arrowup" && editor.selectionStart === 0))) {
+      if (!recalled) { const entries = history(); if (!entries.length) return; recalled = {entries, index: entries.length, draft: editor.value}; }
+      event.preventDefault();
+      const next = Math.max(0, Math.min(recalled.entries.length, recalled.index + (key === "arrowup" ? -1 : 1)));
+      recalled.index = next;
+      const value = recalled.entries[next] ?? recalled.draft;
+      if (next === recalled.entries.length) recalled = undefined;
+      edit(value);
+      editor.value = value;
+      editor.setSelectionRange(value.length, value.length);
+      return;
+    }
+    if (key === "tab" && !event.ctrlKey && !event.shiftKey && /^:[^\n]*$/.test(editor.value)) {
+      if (!editor.dispatchEvent(new CustomEvent("atman-command", {bubbles:true,cancelable:true,detail:{query:editor.value.slice(1)}}))) event.preventDefault();
+      return;
+    }
     if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "j") {
       event.preventDefault();
       insertText("\n");
@@ -113,12 +180,27 @@
     }
     if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
-    if (!event.repeat && view.canSend && !readingImages) send();
+    if (!event.repeat) submitDraft();
+  }
+
+  function submitDraft(): void {
+    if (!editor || readingImages) return;
+    const text = editor.value;
+    const id = text.trim().slice(1);
+    if (text.startsWith(":") && nativeCommands.has(id)) {
+      const identity = binding;
+      const handled = !editor.dispatchEvent(new CustomEvent("atman-command", {bubbles:true,cancelable:true,detail:{id}}));
+      if (handled && identity === binding && view.text === text) edit("");
+      if (identity === binding) imageFeedback = handled ? "" : "Command unavailable in this view.";
+      return;
+    }
+    if (view.canSend) { recalled = undefined; send(); }
   }
 
   function insertText(text: string): void {
     if (!editor || !view.editable) return;
     editor.setRangeText(text, editor.selectionStart, editor.selectionEnd, "end");
+    recalled = undefined;
     edit(editor.value);
     editor.focus();
   }
@@ -179,9 +261,17 @@
 
   function openQuote(event: Event): void {
     const original = view.attachments?.quote;
-    if (!current(event) || (original === undefined && !view.deviceInput) || !quoteDialog || quoteDialog.open) return;
+    if (!current(event) || !quoteDialog || quoteDialog.open) return;
     flushSync(() => { quoteEdit = { binding, original, text: original ?? "", error: "" }; });
     quoteDialog.showModal();
+  }
+
+  export function quoteSelection(value: string) {
+    if (!view.editable || view.hasPending || !quoteDialog || quoteDialog.open || !value.trim()) return;
+    const original = view.attachments?.quote;
+    flushSync(() => { quoteEdit = {binding, original, text: original ? original + "\n\n" + value : value, error: ""}; });
+    quoteDialog.showModal();
+    quoteDialog.querySelector("textarea")?.focus();
   }
 
   function saveQuote(event: SubmitEvent): void {
@@ -212,11 +302,12 @@
   <div class="attachment-strip" role="group" aria-label="Attachments">
     {#if view.attachments?.quote !== undefined}
       <span class="quote-attachment">
-        <button type="button" class="console-button attachment" aria-label="Edit quote" title="Edit quote" aria-haspopup="dialog"
+        <button type="button" class="console-button attachment" data-command="quote" aria-label="Edit quote" title="Edit quote" aria-haspopup="dialog"
           disabled={!view.editable || view.hasPending} data-binding={binding} onclick={openQuote}>Quote</button>
         <button type="button" class="console-button attachment" aria-label="Remove quote" title="Remove quote"
           disabled={!view.editable || view.hasPending} data-binding={binding} onclick={(event) => remove(event, "quote")}>×</button>
       </span>
+      {#if quoteExpanded}<blockquote class="quote-preview">{view.attachments.quote}</blockquote>{/if}
     {/if}
     {#each view.attachments?.images ?? [] as image (image)}
       <button type="button" class="console-button attachment" aria-label={"Remove " + (image.name ?? "image")}
@@ -232,7 +323,7 @@
   event.preventDefault();
   if (current(event) && view.canSend && !readingImages) {
     editor?.focus({ preventScroll: true });
-    send();
+    submitDraft();
   }
 }}>
   <div class="console-top">
@@ -250,7 +341,7 @@
         <div class="trust" role="group" aria-label="Permissions">
           {#if view.settings?.edit_revisions}
             <button type="button" class="console-button trust-mode" data-color={trust.color} title={trust.description}
-              data-binding={binding} aria-label="Permissions" aria-haspopup="dialog" onclick={(event) => openSettings(event, "trust_mode")}>{trust.icon} {trust.name}</button>
+              data-binding={binding} data-command="mode" aria-label="Permissions" aria-haspopup="dialog" onclick={(event) => openSettings(event, "trust_mode")}>{trust.icon} {trust.name}</button>
           {:else}
             <span class="trust-mode" data-color={trust.color} title={trust.description}>{trust.icon} {trust.name}</span>
           {/if}
@@ -259,7 +350,7 @@
             {#if view.settings?.edit_revisions}
               <button type="button" class="console-button trust-mode" data-color={escalation.color}
                 title={"Eager escalation · " + escalation.name} data-binding={binding}
-                aria-label="Escalation" aria-haspopup="dialog" onclick={(event) => openSettings(event, "escalation")}>{escalation.icon} {escalation.name}</button>
+                data-command="escalation" aria-label="Escalation" aria-haspopup="dialog" onclick={(event) => openSettings(event, "escalation")}>{escalation.icon} {escalation.name}</button>
             {:else}
               <span class="trust-mode" data-color={escalation.color}
                 title={"Eager escalation · " + escalation.name}>{escalation.icon} {escalation.name}</span>
@@ -268,18 +359,16 @@
         </div>
       {/if}
       {#if view.canShowHistory}
-        <button type="button" class="console-button" aria-label="Conversation branches" title="Conversation branches"
+        <button type="button" class="console-button" data-command="branches" aria-label="Conversation branches" title="Conversation branches"
           data-binding={binding} onclick={(event) => { if (current(event)) showHistory(event.currentTarget); }}>⑂</button>
       {/if}
       {#if view.canAskQuestion}
-        <button type="button" class="console-button" aria-label="Quick Ask" title="Quick Ask"
+        <button type="button" class="console-button" data-command="quickask" aria-label="Quick Ask" title="Quick Ask"
           data-binding={binding} onclick={(event) => { if (current(event)) askQuestion(event.currentTarget); }}>?</button>
       {/if}
-      {#if view.deviceInput}
-        {#if view.attachments?.quote === undefined}
-          <button type="button" class="console-button" aria-label="Add quote" title="Add quote" aria-haspopup="dialog"
+      {#if view.attachments?.quote === undefined}
+          <button type="button" class="console-button" data-command="quote" aria-label="Add quote" title="Add quote" aria-haspopup="dialog"
             disabled={!view.editable || view.hasPending} data-binding={binding} onclick={openQuote}>❝</button>
-        {/if}
       {/if}
       {#if canAttachImages}
         <button type="button" class="console-button" aria-label="Attach images" title="Attach images"
@@ -296,7 +385,7 @@
   {/if}
   <textarea bind:this={editor} data-binding={binding} rows="3" aria-label="Message" placeholder="Message…" value={view.text}
     readonly={!view.editable} enterkeyhint={view.deviceInput ? "send" : undefined}
-    oninput={(event) => { if (current(event)) edit(event.currentTarget.value); }}
+    oninput={(event) => { if (current(event)) { recalled = undefined; edit(event.currentTarget.value); } }}
     oncompositionstart={(event) => { if (current(event)) composing = true; }}
     oncompositionend={(event) => { if (current(event)) composing = false; }}
     onkeydown={onKeydown} onpaste={paste}></textarea>
@@ -311,7 +400,7 @@
         <div class="reasoning" role="group" aria-label="Reasoning" data-peak={filled === 8 && (preview !== undefined || !meter.error)}
           title={preview === undefined ? meter.title : reasoningLabel(meter.stops[preview]!)}>
           {#if revision}
-            <button type="button" class="console-button meter-menu" aria-label="Reasoning level" aria-haspopup="dialog"
+            <button type="button" class="console-button meter-menu" data-command="reasoning" aria-label="Reasoning level" aria-haspopup="dialog"
               data-binding={binding} onclick={(event) => openSettings(event, "reasoning")}>⋯</button>
           {:else}<span class="meter-menu" aria-label={meter.title}>⋯</span>{/if}
           <div class="meter" style:--fill={filled / 8} data-preview={preview !== undefined}>
@@ -335,7 +424,7 @@
         </div>
       {/if}
       {#if view.settings}
-        <button type="button" class="model" title="Browse Models" aria-label="Browse Models" aria-haspopup="dialog"
+        <button type="button" class="model" data-command="model" title="Browse Models" aria-label="Browse Models" aria-haspopup="dialog"
           data-binding={binding} onclick={(event) => openSettings(event)}>
           {model?.status === "ready" ? model.model : model?.status === "pending" ? "Models" : "Model unavailable"}
         </button>
@@ -394,6 +483,7 @@
 {/key}
 
 <style>
+  .quote-preview { flex-basis: 100%; margin: 0; padding-inline: 2ch; max-height: 7lh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-inline-start: 2px solid var(--accent); }
   .quote-attachment { display: inline-flex; gap: 1px; }
   dialog textarea { inline-size: 100%; resize: vertical; }
   .approval-strip { margin-block-end: .45rem; }

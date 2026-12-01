@@ -44,9 +44,22 @@ pub struct ConversationWorkflowNode {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct WorkflowHeadingUsage {
+    pub routes: String,
+    pub single: bool,
+    pub input: u64,
+    pub output: u64,
+    pub cache: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct ConversationWorkflowSummary {
     pub status: ConversationWorkflowStatus,
     pub elapsed_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_usage: Option<WorkflowHeadingUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<usize>,
     pub nodes: usize,
     pub tools: usize,
     pub calls: usize,
@@ -63,6 +76,8 @@ pub enum ReadConversationWorkflowResponse {
     Ready {
         locator: Box<ConversationUsageLocator>,
         summary: ConversationWorkflowSummary,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_tool: Option<Box<ConversationWorkflowNode>>,
         offset: usize,
         total: usize,
         #[schema(max_items = 96)]

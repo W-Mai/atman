@@ -497,6 +497,7 @@ export class QuestionWindow {
       },
     } });
     const discard = document.createElement("button");
+    discard.dataset.command = "question discard";
     discard.type = "button";
     discard.textContent = "Discard";
     discard.title = "Discard this temporary question";
@@ -508,6 +509,7 @@ export class QuestionWindow {
     const status = document.createElement("span");
     status.setAttribute("role", "status");
     const stop = document.createElement("button");
+    stop.dataset.command = "question stop";
     stop.type = "button";
     stop.addEventListener("click", () => {
       if (this.#stop) {
@@ -518,6 +520,7 @@ export class QuestionWindow {
       }
     }, { signal });
     const refreshReference = document.createElement("button");
+    refreshReference.dataset.command = "question refresh";
     refreshReference.type = "button";
     refreshReference.textContent = "↻";
     refreshReference.addEventListener("click", () => {
@@ -525,6 +528,7 @@ export class QuestionWindow {
       else void this.#checkRefresh();
     }, { signal });
     const keep = document.createElement("button");
+    keep.dataset.command = "question keep";
     keep.type = "button";
     keep.textContent = "◇";
     const reading = () => ({ scrollTop: pane.scrollTop, followingTail: followTail });
@@ -609,6 +613,7 @@ export class QuestionWindow {
 
     const actions: ConversationConsole = {
       pane, draftIdentity: this, releaseReadingAnchor, toggleLatestWork: () => transcript.toggleLatestWork(),
+      toggleLatestTool: () => transcript.toggleLatestTool(), inputHistory: () => transcript.inputHistory(),
       inbox: () => {},
       browseModels: async (query, cancelled) => {
         if (!this.controls.models) return;
@@ -656,10 +661,10 @@ export class QuestionWindow {
         this.#change(true);
       },
       editQuote: (original, text) => {
-        if (original === undefined || signal.aborted || this.#retired || this.#disposal || this.#keep || this.#pending ||
+        if (signal.aborted || this.#retired || this.#disposal || this.#keep || this.#pending ||
             this.#busy || this.#attachments?.quote !== original)
           return "The quote changed. Reopen it to edit.";
-        const images = this.#attachments.images;
+        const images = this.#attachments?.images;
         const attachments = { ...(images?.length ? { images } : {}), ...(text.trim() ? { quote: text } : {}) };
         if (!fitsImageSubmission(this.#text, attachments, this.controls.device !== undefined)) return imageSizeMessage;
         this.#attachments = attachments.quote !== undefined || images?.length ? attachments : undefined;

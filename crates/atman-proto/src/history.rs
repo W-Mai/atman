@@ -298,3 +298,39 @@ pub struct HistoryHoldReleaseResponse {
     pub flow: FlowAddress,
     pub released: Option<HistoryOperationRecord>,
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchHistoryScope {
+    Session,
+    Project,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchHistoryRequest {
+    pub flow: crate::flows::FlowAddress,
+    pub scope: SearchHistoryScope,
+    #[schema(max_length = 512)]
+    pub query: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct SearchHistoryHit {
+    pub session: String,
+    pub sequence: u64,
+    pub kind: String,
+    pub time: String,
+    pub snippet: String,
+    pub preview: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct SearchHistoryResponse {
+    pub flow: crate::flows::FlowAddress,
+    pub scope: SearchHistoryScope,
+    pub query: String,
+    #[schema(max_items = 50)]
+    pub hits: Vec<SearchHistoryHit>,
+    pub warnings: Vec<String>,
+}

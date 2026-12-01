@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import logo from "../../../static/ATMAN-LOGO.png";
+  import CommandMenu from "./CommandMenu.svelte";
+  import type { CommandId } from "./command-menu.ts";
   import FlowMap from "./FlowMap.svelte";
   import type { FlowMapView } from "./flow-map.ts";
   import OverviewPanel from "./OverviewPanel.svelte";
@@ -20,8 +22,9 @@
   import type { WorkbenchElements } from "./shell-elements.ts";
 
   let { onReady }: { onReady: (elements: WorkbenchElements) => void | (() => void) } = $props();
-  const searchShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
-  let shell!: HTMLElement;
+  const searchShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl L";
+  let menu: CommandMenu;
+  let shell: HTMLElement = $state()!;
   let sidebarToggle!: HTMLButtonElement;
   let connectionState!: HTMLElement;
   let sidebar!: HTMLElement;
@@ -91,6 +94,8 @@
 
 
   onMount(() => {
+    window.addEventListener("keydown", commandKeys, true);
+    shell.addEventListener("atman-command", localCommand as EventListener);
     const cleanup = onReady({
       shell, sidebarToggle, connectionState, sidebar, sessions, search,
       showSessionTitle: (title, project) => { sessionTitle = title; projectRoot = project || ""; },
@@ -151,6 +156,8 @@
       observer.disconnect();
       projectsMedia.removeEventListener("change", syncLayout);
       focusMedia.removeEventListener("change", syncLayout);
+      window.removeEventListener("keydown", commandKeys, true);
+      shell.removeEventListener("atman-command", localCommand as EventListener);
       cleanup?.();
     };
   });
@@ -158,6 +165,25 @@
   function revealDesktopProjects() {
     sidebarToggle.click();
     (search.hidden ? sidebar : search).focus({ preventScroll: true });
+  }
+
+  function commandKeys(event: KeyboardEvent) {
+    if (!shell || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey ||
+        document.querySelector("dialog[open]")) return;
+    const key = event.key.toLowerCase();
+    if (key === "f1" || (event.ctrlKey && !event.shiftKey && key === "p")) {
+      event.preventDefault(); if (!event.repeat) void menu.open(key === "f1"); return;
+    }
+    if (!event.ctrlKey) return;
+    const id = key === "]" || (key === "a" && event.shiftKey) ? "activity" : event.shiftKey ? undefined
+      : key === "k" ? "history" : key === "y" ? "goal" : key === "l" ? "projects" : undefined;
+    if (id && !event.repeat && menu.activate(id)) event.preventDefault();
+  }
+
+  function localCommand(event: CustomEvent<{ id?: CommandId; query?: string }>) {
+    if (document.querySelector("dialog[open]")) return;
+    if (event.detail.query !== undefined) { void menu.open(false, event.detail.query); event.preventDefault(); }
+    else if (event.detail.id && menu.activate(event.detail.id)) event.preventDefault();
   }
 
   function projectsOpen() {
@@ -200,7 +226,7 @@
 <div class="shell" class:overview-open={overviewOpen} bind:this={shell}>
   <header class="topbar">
     <div class="brand">
-      <button bind:this={sidebarToggle} type="button" class="icon sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" aria-label="Projects" title="Projects">
+      <button bind:this={sidebarToggle} data-command="project-sidebar" type="button" class="icon sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" aria-label="Projects" title="Projects">
         <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2.5" y="3" width="13" height="12" rx="1"/><path d="M7 3v12"/></svg>
       </button>
       <img class="brand-logo" src={logo} alt="" width="24" height="24" />
@@ -211,8 +237,10 @@
       <h1 class="target-title" title={sessionTitle}>{sessionTitle}</h1>
     </div>
     <div class="connection" inert={projectsDrawer}>
+      <button type="button" class="icon" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
+      <button type="button" class="command-action" data-command="keybindings" onclick={() => menu.open(true)}>Keybindings</button>
       {#if map}
-        <button bind:this={mapToggle} type="button" class="icon map-toggle" aria-pressed={mapOpen}
+        <button bind:this={mapToggle} data-command="flows" type="button" class="icon map-toggle" aria-pressed={mapOpen}
           aria-controls="flow-map-workspace" aria-label={mapOpen ? "Show Transcript" : "Show Flow Map"}
           title={mapOpen ? "Show Transcript" : "Show Flow Map"}
           inert={projectsDrawer || (overviewOpen && compactFocus)} onclick={toggleFlowMap}>
@@ -225,7 +253,7 @@
       <span bind:this={connectionState} class="connection-state">Disconnected</span>
       <button bind:this={forkStatusButton} type="button" class="icon workspace-pending" aria-label="Resume Session Fork"
         title="Resume Session Fork" aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>⑂</button>
-      <button bind:this={settingsButton} type="button" class="icon settings-toggle" aria-label="Settings" title="Settings"
+      <button bind:this={settingsButton} data-command="settings" type="button" class="icon settings-toggle" aria-label="Settings" title="Settings"
         aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>
         <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12M6 3.5v3M12 7.5v3M8 11.5v3"/></svg>
       </button>
@@ -238,7 +266,7 @@
   <nav bind:this={sidebar} class="sidebar" id="session-sidebar" aria-label="Projects" tabindex="-1">
     <div class="sidebar-tools">
       <h2 class="sidebar-title">Projects</h2>
-      <button bind:this={newProjectButton} type="button" class="icon" aria-label="New Project" title="New Project" aria-haspopup="dialog" hidden>
+      <button bind:this={newProjectButton} data-command="new-project" type="button" class="icon" aria-label="New Project" title="New Project" aria-haspopup="dialog" hidden>
         <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 4v10M4 9h10"/></svg>
       </button>
       <button bind:this={refreshButton} type="button" class="icon" aria-label="Refresh Projects and Sessions" title="Refresh Projects and Sessions">
@@ -252,7 +280,7 @@
     </div>
     <div bind:this={sessions} class="session-list"></div>
     <div class="sidebar-footer">
-      <button bind:this={devicesButton} type="button" aria-haspopup="dialog" hidden>Devices</button>
+      <button bind:this={devicesButton} data-command="devices" type="button" aria-haspopup="dialog" hidden>Devices</button>
     </div>
   </nav>
 
@@ -269,7 +297,7 @@
       {#if map && mapOpen}<FlowMap {...map} pending={mapBlocked} />{/if}
     </div>
     <div bind:this={status} class="status-line" role="status"></div>
-    <div bind:this={composer} class="composer-slot"></div>
+    <div bind:this={composer} class="composer-slot" class:map-hidden={mapOpen} inert={mapOpen}></div>
   </main>
 
   <button type="button" class="drawer-scrim projects-scrim" aria-label="Close Projects" tabindex="-1" onclick={closeProjects}></button>
@@ -308,6 +336,7 @@
       {/each}
     {/if}
   {/snippet}
+  <CommandMenu bind:this={menu} {shell} />
   <FocusRail bind:this={focusRail} open={overviewOpen} compact={compactFocus} blocked={projectsDrawer} availableTarget={!!(map || overview || activity)}
     primaryLabel={mapOpen ? "Flow Map" : "Transcript"} setOpen={setFocusPanelOpen} {overviewContent} {showOverview}
     activity={activity || approvals || interactions || usage || logs ? {

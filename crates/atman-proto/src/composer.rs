@@ -140,6 +140,8 @@ pub struct ComposerEscalation {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct FlowComposerResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_animation: Option<bool>,
     pub flow: FlowAddress,
     pub revision: String,
     pub model: ComposerModelState,

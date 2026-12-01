@@ -333,6 +333,7 @@ async fn snapshot_worker(
         "composer target detached during observation"
     );
     Ok(serde_json::to_value(FlowComposerResponse {
+        metrics_animation: settings.metrics_animation,
         flow: request.flow,
         revision: settings.revision,
         model: model(settings.model),

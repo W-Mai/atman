@@ -63,6 +63,8 @@ export type ConversationConsole = Readonly<{
   draftIdentity: object;
   releaseReadingAnchor: () => void;
   toggleLatestWork: () => void;
+  toggleLatestTool: () => void;
+  inputHistory: () => string[];
   edit: (text: string) => void;
   inbox: (action: InboxAction) => void;
   send: () => void;
@@ -123,6 +125,7 @@ type ConversationOptions = {
   workLogs?: boolean;
   workUsage?: boolean;
   workWorkflow?: boolean;
+  operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "mcp" | "goalReceipts" | "refreshed">;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
     after?: Dtos["ForkSourceReviewRequest"]) => void;
@@ -242,8 +245,10 @@ export function showConversation(
     try {
       const { result } = await (preferences ? flow.prepareComposer({ signal: closed }) : flow.composer({}, { signal: closed }));
       if (!closed.aborted && edition === settingsEdition) {
+        const motionChanged = settings?.metrics_animation !== result.metrics_animation;
         settings = result;
         syncComposer();
+        if (motionChanged && page) syncTranscript();
       }
     } catch {
       // Keep the last confirmed settings during a temporary read failure.
@@ -522,6 +527,7 @@ export function showConversation(
       pane: content, draftIdentity: owner,
       releaseReadingAnchor: () => { readingAnchor = undefined; },
       toggleLatestWork: () => transcript.toggleLatestWork(),
+      toggleLatestTool: () => transcript.toggleLatestTool(), inputHistory: () => transcript.inputHistory(),
       inbox: (action) => { if (isCurrent()) inbox?.act(action); },
       browseModels: async (query, signal) => {
         if (!isCurrent() || !options.active() || signal.aborted) return;
@@ -566,8 +572,7 @@ export function showConversation(
         syncComposer();
       },
       editQuote: (original, text) => {
-        if (!isCurrent() || !options.active() || owner.attachments?.quote !== original ||
-            (original === undefined && !options.deviceInput))
+        if (!isCurrent() || !options.active() || owner.attachments?.quote !== original)
           return "The quote changed. Reopen it to edit.";
         return setQuote(text);
       },
@@ -683,6 +688,8 @@ export function showConversation(
     projection = next?.state;
     transcript.update({
       rows: next?.rows ?? [],
+      ...(verified && page && options.operator && (options.operator.history || options.operator.goals || options.operator.memory || options.operator.mcp)
+        ? { operator: { ...options.operator, flow, current: () => verified && !closed.aborted && options.active() } } : {}),
       placeholder,
       hasEarlier: before != null,
       loading,
@@ -701,7 +708,7 @@ export function showConversation(
       } } : {}),
       ...(options.workWorkflow && verified ? { workflow: (lease: Lease) => {
         const target = workObservation(workWitnesses.get(leaseKey(lease)));
-        return target && { ...target, read: readWorkflow };
+        return target && { ...target, animateMetrics: settings?.metrics_animation === true, read: readWorkflow };
       } } : {}),
       ...(options.workUsage && verified ? { usage: (lease: Lease) => usageObservation(workWitnesses.get(leaseKey(lease))) } : {}),
       ...(verified && options.history && !options.console ? { branches: (trigger: HTMLButtonElement) => {
