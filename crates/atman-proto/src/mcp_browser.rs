@@ -55,3 +55,104 @@ pub struct McpBrowsePage {
 pub struct McpReloadReceipt {
     pub flow: FlowAddress,
 }
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfigQuery {
+    pub flow: FlowAddress,
+    pub query: String,
+    pub offset: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct McpConfigRow {
+    pub name: String,
+    pub revision: String,
+    pub transport: crate::overview::OverviewMcpTransport,
+    /// Executable name or URL origin. Arguments, credentials and full URLs stay on the host.
+    pub destination: String,
+    pub arg_count: usize,
+    pub env_count: usize,
+    pub header_count: usize,
+    pub has_token: bool,
+    pub tier: u8,
+    pub timeout_ms: u64,
+    pub disabled: bool,
+    pub json: bool,
+    pub toml: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct McpConfigPage {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub query: String,
+    pub offset: usize,
+    pub total: usize,
+    #[schema(max_items = 48)]
+    pub rows: Vec<McpConfigRow>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum McpDestination {
+    Stdio { command: String, args: Vec<String> },
+    Http { url: String },
+    Sse { url: String },
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum McpConfigChange {
+    Save {
+        name: String,
+        tier: u8,
+        timeout_ms: u64,
+        disabled: bool,
+        destination: Option<McpDestination>,
+        keep_credentials: bool,
+        env: Option<std::collections::BTreeMap<String, String>>,
+        headers: Option<std::collections::BTreeMap<String, String>>,
+        token: Option<String>,
+    },
+    SetEnabled {
+        enabled: bool,
+    },
+    Remove,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfigEdit {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub original: String,
+    pub expected_revision: Option<String>,
+    pub change: McpConfigChange,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct McpConfigReceipt {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub original: String,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfigTest {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub name: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct McpTestReceipt {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub name: String,
+    pub revision: String,
+    pub tools: usize,
+}

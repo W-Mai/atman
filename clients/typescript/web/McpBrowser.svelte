@@ -2,7 +2,9 @@
   import { onMount, onDestroy } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
 
-  let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
+  import McpSettings from "./McpSettings.svelte";
+  let configuring = $state(false);
+  let { flow, current, management }: { flow: FlowClient; current: () => boolean; management: boolean } = $props();
   let server = $state<string>();
   let listing = $state<Dtos["McpListing"]>("tools");
   let query = $state("");
@@ -52,6 +54,15 @@
   }
   function move(by: number) { offset = Math.max(0, offset + by); void load(); }
 </script>
+{#if management}
+  <nav aria-label="MCP views">
+    <button aria-pressed={!configuring} onclick={() => { if (configuring) { configuring = false; select(); } }}>Live catalog</button>
+    <button aria-pressed={configuring} onclick={() => { cancel(); configuring = true; }}>Configuration</button>
+  </nav>
+{/if}
+{#if configuring}
+  <McpSettings {flow} {current}/>
+{:else}
 {#if server !== undefined}
   <nav aria-label="MCP server catalog">
     <button type="button" onclick={() => select()}>‹ Servers</button><strong>{server}</strong>
@@ -91,6 +102,7 @@
     <small>{Math.min(page.total, page.offset + 1)}–{Math.min(page.total, page.offset + 48)} / {page.total}</small>
     <button disabled={busy || page.offset + 48 >= page.total} onclick={() => move(48)}>Next</button>
   </nav>
+{/if}
 {/if}
 <style>
   nav, form { display: flex; align-items: center; flex-wrap: wrap; gap: .5ch; margin-block: .4lh; }

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::model_registry::ModelConfigUpdate;
 use crate::user_input::preferences::{ComposerReasoning, PreferenceEdit};
 
+mod mcp;
+pub use mcp::McpConfigEntry;
 mod model_scope;
 
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -1986,65 +1988,8 @@ impl ConfigHub {
 
     pub fn save_mcp(&self, configs: &[crate::mcp::McpServerConfig]) -> Result<(), ConfigError> {
         let _guard = CONFIG_WRITE_LOCK.lock().unwrap();
+        let _file_lock = self.lock_config_file()?;
         self.write_mcp(configs)
-    }
-
-    pub fn upsert_mcp(&self, config: crate::mcp::McpServerConfig) -> Result<(), ConfigError> {
-        let _guard = CONFIG_WRITE_LOCK.lock().unwrap();
-        let mut configs = self.load_local_mcp();
-        configs.retain(|current| current.name != config.name);
-        configs.push(config);
-        self.write_mcp(&configs)
-    }
-
-    pub fn replace_mcp(
-        &self,
-        original_name: &str,
-        config: crate::mcp::McpServerConfig,
-    ) -> Result<(), ConfigError> {
-        let _guard = CONFIG_WRITE_LOCK.lock().unwrap();
-        let mut configs = self.load_local_mcp();
-        let index = configs
-            .iter()
-            .position(|current| current.name == original_name)
-            .ok_or_else(|| {
-                ConfigError::Invalid(format!("MCP server {original_name:?} not found"))
-            })?;
-        if config.name != original_name && configs.iter().any(|current| current.name == config.name)
-        {
-            return Err(ConfigError::NameConflict {
-                domain: "MCP servers",
-                name: config.name,
-            });
-        }
-        configs[index] = config;
-        self.write_mcp(&configs)
-    }
-
-    pub fn toggle_mcp(&self, name: &str) -> Result<bool, ConfigError> {
-        let _guard = CONFIG_WRITE_LOCK.lock().unwrap();
-        let mut configs = self.load_local_mcp();
-        let config = configs
-            .iter_mut()
-            .find(|config| config.name == name)
-            .ok_or_else(|| ConfigError::Invalid(format!("MCP server {name:?} not found")))?;
-        config.disabled = !config.disabled;
-        let disabled = config.disabled;
-        self.write_mcp(&configs)?;
-        Ok(disabled)
-    }
-
-    pub fn remove_mcp(&self, name: &str) -> Result<(), ConfigError> {
-        let _guard = CONFIG_WRITE_LOCK.lock().unwrap();
-        let mut configs = self.load_local_mcp();
-        let before = configs.len();
-        configs.retain(|config| config.name != name);
-        if configs.len() == before {
-            return Err(ConfigError::Invalid(format!(
-                "MCP server {name:?} not found"
-            )));
-        }
-        self.write_mcp(&configs)
     }
 
     pub fn migrate_and_reload_models(

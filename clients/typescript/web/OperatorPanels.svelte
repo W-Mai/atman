@@ -8,6 +8,7 @@
     knowledgeEdit: boolean;
     mcp: boolean;
     mcpBrowser: boolean;
+    mcpConfig: boolean;
     goalReceipts: {
       get(key: string): Dtos["FlowGoalEdit"] | undefined;
       set(key: string, edit: Dtos["FlowGoalEdit"]): void;
@@ -160,7 +161,7 @@
   {:else if mode === "memory"}
     {#if visible}<KnowledgeBrowser flow={target.flow} current={target.current} management={target.knowledgeEdit}/>{/if}
   {:else if mode === "mcp" && target.mcpBrowser}
-    {#if visible}<McpBrowser flow={target.flow} current={target.current}/>{/if}
+    {#if visible}<McpBrowser flow={target.flow} current={target.current} management={target.mcpConfig}/>{/if}
   {:else if mode === "mcp"}
     <form onsubmit={e => { e.preventDefault(); void load(); }}>
       <input aria-label="Filter MCP servers" placeholder="Filter servers…" bind:value={query} />

@@ -186,6 +186,9 @@ async fn dispatch_with_routing(
         | Method::FlowGoalEdit
         | Method::FlowGoalPanel
         | Method::FlowMcpBrowse
+        | Method::FlowMcpConfig
+        | Method::FlowMcpTest
+        | Method::FlowMcpConfigEdit
         | Method::FlowMcpReload
         | Method::FlowKnowledgeEdit
         | Method::FlowKnowledge

@@ -92,6 +92,10 @@ fn dedup_keep_last(configs: Vec<McpServerConfig>) -> Vec<McpServerConfig> {
 
 /// Parse standard `mcpServers` JSON format.
 pub fn parse_mcp_json(text: &str) -> Vec<McpServerConfig> {
+    decode_json(text).unwrap_or_default()
+}
+
+pub(crate) fn decode_json(text: &str) -> Result<Vec<McpServerConfig>, serde_json::Error> {
     #[derive(serde::Deserialize)]
     struct JsonConfigFile {
         #[serde(default, rename = "mcpServers")]
@@ -122,11 +126,9 @@ pub fn parse_mcp_json(text: &str) -> Vec<McpServerConfig> {
         timeout_ms: Option<u64>,
     }
 
-    let file: JsonConfigFile = match serde_json::from_str(text) {
-        Ok(f) => f,
-        Err(_) => return Vec::new(),
-    };
-    file.mcp_servers
+    let file: JsonConfigFile = serde_json::from_str(text)?;
+    Ok(file
+        .mcp_servers
         .into_iter()
         .map(|(name, raw)| {
             let (transport, command, url) = match raw.r#type.as_deref() {
@@ -148,11 +150,15 @@ pub fn parse_mcp_json(text: &str) -> Vec<McpServerConfig> {
                 disabled: raw.disabled,
             }
         })
-        .collect()
+        .collect())
 }
 
 /// Parse `config.toml` `[[mcp]]` blocks.
 pub fn parse_mcp_toml(text: &str) -> Vec<McpServerConfig> {
+    decode_toml(text).unwrap_or_default()
+}
+
+pub(crate) fn decode_toml(text: &str) -> Result<Vec<McpServerConfig>, toml::de::Error> {
     #[derive(Debug, serde::Deserialize)]
     struct RawMcpConfigFile {
         #[serde(default)]
@@ -184,11 +190,9 @@ pub fn parse_mcp_toml(text: &str) -> Vec<McpServerConfig> {
         disabled: bool,
     }
 
-    let file: RawMcpConfigFile = match toml::from_str(text) {
-        Ok(f) => f,
-        Err(_) => return Vec::new(),
-    };
-    file.mcp
+    let file: RawMcpConfigFile = toml::from_str(text)?;
+    Ok(file
+        .mcp
         .into_iter()
         .map(|raw| {
             let transport = match raw.transport.as_deref() {
@@ -210,7 +214,7 @@ pub fn parse_mcp_toml(text: &str) -> Vec<McpServerConfig> {
                 disabled: raw.disabled,
             }
         })
-        .collect()
+        .collect())
 }
 
 fn parse_tier_str(s: Option<&str>) -> Tier {
@@ -270,7 +274,7 @@ fn configs_to_json(configs: &[McpServerConfig]) -> serde_json::Value {
     serde_json::json!({ "mcpServers": serde_json::Value::Object(servers) })
 }
 
-fn config_to_json_value(cfg: &McpServerConfig) -> serde_json::Value {
+pub(crate) fn config_to_json_value(cfg: &McpServerConfig) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     match cfg.transport {
         TransportKind::Sse => {

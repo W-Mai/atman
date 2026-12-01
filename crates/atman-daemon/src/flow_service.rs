@@ -49,6 +49,7 @@ mod knowledge;
 mod live;
 mod management;
 mod mcp_browser;
+mod mcp_config;
 pub(crate) mod overview;
 mod preview;
 pub(crate) mod questions;
@@ -435,6 +436,9 @@ enum Request {
     OverviewResources(FlowRequest),
     GoalPanel(atman_proto::overview::FlowGoalPanelRequest),
     GoalEdit(atman_proto::overview::FlowGoalEdit),
+    McpConfig(atman_proto::mcp_browser::McpConfigQuery),
+    McpTest(atman_proto::mcp_browser::McpConfigTest),
+    McpConfigEdit(atman_proto::mcp_browser::McpConfigEdit),
     McpReload(FlowRequest),
     McpBrowse(atman_proto::mcp_browser::BrowseMcpRequest),
     KnowledgeEdit(atman_proto::knowledge::EditKnowledgeRequest),
@@ -572,6 +576,9 @@ impl Request {
             Method::FlowGoalPanel => Self::GoalPanel(decode(params)?),
             Method::FlowGoalEdit => Self::GoalEdit(decode(params)?),
             Method::FlowMcpBrowse => Self::McpBrowse(decode(params)?),
+            Method::FlowMcpConfig => Self::McpConfig(decode(params)?),
+            Method::FlowMcpTest => Self::McpTest(decode(params)?),
+            Method::FlowMcpConfigEdit => Self::McpConfigEdit(decode(params)?),
             Method::FlowMcpReload => Self::McpReload(decode(params)?),
             Method::FlowKnowledgeEdit => Self::KnowledgeEdit(decode(params)?),
             Method::FlowKnowledge => Self::Knowledge(decode(params)?),
@@ -730,6 +737,24 @@ impl Request {
                 {
                     return Err(JsonRpcError::invalid_params(
                         "invalid goal edit or observed version",
+                    ));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::McpConfig(request) => {
+                if request.query.len() > 1024 {
+                    return Err(JsonRpcError::invalid_params("Invalid MCP search"));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::McpTest(request) => (request.flow.session_id.0, Some(request.flow.instance_id)),
+            Self::McpConfigEdit(request) => {
+                if request.original.trim().is_empty()
+                    || request.original.len() > 1024
+                    || request.scope.len() != 64
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid MCP configuration identity",
                     ));
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
@@ -1321,6 +1346,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             describe_session(&service.attach(descriptor.id, Some(descriptor)).await?).await
         }
         Request::KnowledgeEdit(request) => knowledge::edit(state, service, request).await,
+        Request::McpConfig(request) => mcp_config::page(service, request).await,
+        Request::McpTest(request) => mcp_config::test(service, request).await,
+        Request::McpConfigEdit(request) => mcp_config::edit(service, request).await,
         Request::McpBrowse(request) => mcp_browser::browse(state, service, request).await,
         Request::McpReload(request) => mcp_browser::reload(state, service, request.flow).await,
         Request::Edit(request) => catalog::edit(service, request).await,

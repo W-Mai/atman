@@ -2156,6 +2156,31 @@ export class FlowClient {
     return result;
   }
 
+  async mcpConfig(query = "", offset = 0, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.mcp_config"], {flow:this.#address, query, offset}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.query === query && result.offset === offset && result.rows.length === Math.min(48, Math.max(0, result.total - offset)),
+      "MCP settings belong to another page");
+    return result;
+  }
+
+  async testMcp(scope: string, name: string, revision: string, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.mcp_test"], {flow:this.#address, scope, name, revision}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.scope === scope && result.name === name && result.revision === revision, "MCP test belongs to another registration");
+    return result;
+  }
+
+  async editMcpConfig(scope: string, original: string, revision: string | null, change: Dtos["McpConfigChange"], options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.mcp_config_edit"], {
+      flow:this.#address, scope, original, expected_revision:revision, change,
+    }, options);
+    sameFlow(this.#address, result.flow);
+    source(result.scope === scope && result.original === original && (result.name ?? null) ===
+      (change.kind === "remove" ? null : change.kind === "save" ? change.name : original), "MCP settings receipt belongs to another change");
+    return result;
+  }
+
   async reloadMcp(options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.mcp_reload"], { flow: this.#address }, options);
     sameFlow(this.#address, result.flow);
