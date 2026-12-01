@@ -2404,7 +2404,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (settings.node.open) return;
     settingsLinks.replaceChildren();
     for (const command of collectCommands(shell)) {
-      if (!["storage", "providers", "models", "aliases", "mcp", "mode-theme"].includes(command.id)) continue;
+      if (!["storage", "formula", "providers", "models", "aliases", "mcp", "mode-theme"].includes(command.id)) continue;
       settingsLinks.append(button(command.label, command.label, () => {
         settings.node.close();
         if (usable(shell, command.control)) command.control.click();

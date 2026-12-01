@@ -1,3 +1,4 @@
+import { tex } from "@mdit/plugin-tex";
 import MarkdownIt from "markdown-it";
 
 // Conversation images have their own authorized loader. Markdown stays passive.
@@ -26,6 +27,30 @@ const codeBlock: NonNullable<typeof markdown.renderer.rules.fence> = (tokens, in
 markdown.renderer.rules.fence = codeBlock;
 markdown.renderer.rules.code_block = codeBlock;
 
-export function renderAnswer(text: string): string {
-  return markdown.render(text);
+export type FormulaRenderer = typeof import("temml").default.renderToString;
+type MathContext = { renderFormula: FormulaRenderer | undefined; source: string; lines?: string[]; count: number };
+
+markdown.use(tex, { render(content, display, context) {
+  const env = context as MathContext;
+  if (env.renderFormula && content.length <= 2048 && env.count++ < 64) {
+    try {
+      const math = env.renderFormula(content.trim(), { displayMode:display, trust:false, throwOnError:true, maxExpand:200, maxSize:[16,16] });
+      return display ? '<div class="answer-math">' + math + '</div>\n' : math;
+    } catch { /* Keep incomplete and unsupported expressions readable. */ }
+  }
+  return display ? "" : markdown.utils.escapeHtml("$" + content + "$");
+} });
+const mathBlock = markdown.renderer.rules.math_block!;
+markdown.renderer.rules.math_block = (tokens, index, options, context, renderer) => {
+  const env = context as MathContext;
+  const rendered = mathBlock(tokens, index, options, env, renderer);
+  if (rendered) return rendered;
+  const block = tokens[index]!;
+  env.lines ??= env.source.split("\n");
+  const source = block.map && block.level === 0 ? env.lines.slice(...block.map).join("\n") : "$$\n" + block.content.trimEnd() + "\n$$";
+  return '<div class="answer-math math-source">' + markdown.utils.escapeHtml(source) + '</div>\n';
+};
+
+export function renderAnswer(text: string, renderFormula?: FormulaRenderer): string {
+  return markdown.render(text, {renderFormula, source:text, count:0} satisfies MathContext);
 }

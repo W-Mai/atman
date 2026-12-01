@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { flushSync, onDestroy, tick } from "svelte";
+  import AnswerText from "./AnswerText.svelte";
+  import { renderFormulas } from "./formula-display.ts";
   import { ReaderSelection } from "./reader-selection.ts";
   import type { Part, Row } from "./live-projection.ts";
 
@@ -12,9 +14,10 @@
   let reading = $state(false);
   let key = $state("");
   let notice = $state("");
-  let source: HTMLElement;
+  let source: HTMLElement = $state()!;
   let selection = $state.raw<ReaderSelection>();
-  function endSelection() { selection?.close(); selection = undefined; }
+  let raw = $state(false);
+  function endSelection() { selection?.close(); selection = undefined; raw = false; }
   onDestroy(endSelection);
   let copying = $state.raw<{controller: AbortController; part: Part; target: string}>();
   function stopCopy() { copying?.controller.abort(); copying = undefined; }
@@ -44,6 +47,7 @@
   const list = $derived(reading ? entries() : []);
   const index = $derived(list.findIndex(entry => entry.key === key));
   const item = $derived(list[index]);
+  const formatted = $derived(!raw && item?.kind === "assistant" && item.text.includes("$") && $renderFormulas);
   $effect(() => { if (selection && item?.text !== selection.text) endSelection(); });
   $effect(() => { if (reading && !active) dialog.close(); });
 
@@ -110,12 +114,14 @@
       if (copying?.controller === controller) stopCopy();
     }
   }
+  function focusSource() { void tick().then(() => { if (dialog.open) source.focus({preventScroll:true}); }); }
   function step(next: number) {
     const entry = list[Math.min(list.length - 1, Math.max(0, next))];
-    if (entry) { endSelection(); stopCopy(); key = entry.key; notice = ""; source.scrollTop = 0; }
+    if (entry) { endSelection(); stopCopy(); key = entry.key; notice = ""; void tick().then(() => { if (dialog.open) { source.scrollTop = 0; source.focus({preventScroll:true}); } }); }
   }
   function select(key: string) {
     if (!item?.text) return;
+    if (formatted) { flushSync(() => { raw = true; }); source.focus({preventScroll:true}); }
     selection ??= ReaderSelection.start(source);
     if (selection) selection.move(key);
     else notice = "Select text with the pointer or your browser’s caret controls.";
@@ -135,7 +141,7 @@
       case "k": case "ArrowUp": step(index - 1); break;
       case "Home": step(0); break;
       case "End": step(list.length - 1); break;
-      case "Escape": if (!selection) return; endSelection(); notice = ""; break;
+      case "Escape": if (!selection) return; endSelection(); focusSource(); notice = ""; break;
       case "Enter": {
         const text = selectedText() || (selection ? "" : item?.text);
         if (text) void copy(text);
@@ -166,8 +172,13 @@
       {#if copying}{@render cancelCopy()}{/if}
     </nav>
   {/if}
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex (The reading area receives navigation and copy keys.) -->
-  <div class="source" role="region" aria-label="Message text" tabindex="0" bind:this={source} onpointerdown={endSelection}>{item?.text ?? "This message has left the loaded history."}</div>
+  {#if formatted && item}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (The reading area receives navigation and copy keys.) -->
+    <div class="source" role="region" aria-label="Message text" tabindex="0" bind:this={source}><AnswerText text={item.text}/></div>
+  {:else}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (The reading area receives navigation and copy keys.) -->
+    <div class="source" role="region" aria-label="Message text" tabindex="0" bind:this={source} onpointerdown={() => { selection?.close(); selection = undefined; }}>{item?.text ?? "This message has left the loaded history."}</div>
+  {/if}
   {#if selection}<small>H J K L or arrows move · G / Shift+G go to start / end · V anchors · Enter copies · Esc cancels</small>{/if}
   <small role="status">{notice}</small>
 </dialog>

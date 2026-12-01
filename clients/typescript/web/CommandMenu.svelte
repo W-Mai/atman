@@ -9,7 +9,7 @@
   let query = $state("");
   let selected = $state(0);
   let entries = $state.raw<Command[]>([]);
-  const matches = $derived(entries.filter(row => (row.id + " " + row.label + " " + row.group)
+  const matches = $derived(entries.filter(row => (":" + row.id + " " + row.label + " " + row.group + " " + row.shortcut)
     .toLowerCase().includes(query.trim().toLowerCase())));
   const keyboard = [
     ["Enter", "Send draft"], ["Shift Enter / Ctrl J", "Insert newline"], ["↑ / ↓", "Recall earlier input at the draft boundary"],

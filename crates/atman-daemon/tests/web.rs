@@ -21,6 +21,8 @@ async fn public_static_assets_keep_credentials_outside_the_same_origin_applicati
         ("/", "text/html; charset=utf-8"),
         ("/assets/atman.js", "text/javascript; charset=utf-8"),
         ("/assets/atman.css", "text/css; charset=utf-8"),
+        ("/assets/temml.js", "text/javascript; charset=utf-8"),
+        ("/assets/Temml.woff2", "font/woff2"),
         ("/assets/ATMAN-LOGO.png", "image/png"),
     ] {
         let response = app
@@ -49,7 +51,9 @@ async fn public_static_assets_keep_credentials_outside_the_same_origin_applicati
         assert!(!headers.contains_key("set-cookie"));
         assert!(!headers.contains_key("access-control-allow-origin"));
         let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
-        if content_type == "image/png" {
+        if content_type == "font/woff2" {
+            assert!(body.starts_with(b"wOF2"));
+        } else if content_type == "image/png" {
             assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"));
         } else {
             assert!(

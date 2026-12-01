@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { loadFormulaRenderer } from "../web/formula-display.ts";
 import { renderAnswer } from "../web/conversation-markdown.ts";
 
 test("formats an assistant answer without turning embedded content into active markup", () => {
@@ -23,4 +24,20 @@ test("Mermaid inside a list keeps its original escaped source and a scoped expan
   expect(html).toContain('data-open-diagram');
   expect(html).toContain('graph LR\nA--&gt;B\n%% &lt;img&gt;\n</code>');
   expect(html).not.toMatch(/<(?:iframe|img|svg)\b/);
+});
+
+test("formula preference renders passive MathML and preserves source in raw mode and code", async () => {
+  const render = await loadFormulaRenderer();
+  const block = "$$\n\\frac{a}{b}\n$$";
+  const text = ["Inline $x^2$", "", block, "", "`$literal$`"].join("\n");
+  const html = renderAnswer(text, render);
+  expect(html).toContain("<msup>");
+  expect(html).toContain("<mfrac>");
+  expect(html).toContain("<code>$literal$</code>");
+  const raw = renderAnswer(text);
+  expect(raw).not.toContain("<math");
+  expect(raw).toContain("$x^2$");
+  expect(raw).toContain(block);
+  expect(renderAnswer("$\\href{https://example.com}{link}$", render)).not.toMatch(/<a\b|href=/);
+  expect(renderAnswer("Unclosed $x", render)).toContain("Unclosed $x");
 });

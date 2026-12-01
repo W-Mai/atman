@@ -10,6 +10,8 @@ const files = new Map([
   ["index.html", "index.html"],
   ["assets/atman.js", "atman.js"],
   ["assets/atman.css", "atman.css"],
+  ["assets/temml.js", "temml.js"],
+  ["assets/Temml.woff2", "Temml.woff2"],
   ["assets/ATMAN-LOGO.png", "ATMAN-LOGO.png"],
   ["manifest.webmanifest", "manifest.webmanifest"],
   ["notification-worker.js", "notification-worker.js"],
@@ -32,10 +34,13 @@ try {
     throw new Error(`Unexpected Web assets: ${paths.sort().join(", ")}`);
 
   const generated = await Promise.all(
-    Array.from(files, async ([path, name]) => ({
-      name,
-      expected: await readFile(resolve(staging, path)),
-    })),
+    Array.from(files, async ([path, name]) => {
+      const contents = await readFile(resolve(staging, path));
+      const pkg = name === "temml.js" ? "temml" : name === "atman.js" ? "@mdit/plugin-tex" : undefined;
+      if (!pkg) return {name, expected:contents};
+      const license = await readFile(resolve(root, "node_modules", pkg, "LICENSE"), "utf8");
+      return {name, expected:Buffer.concat([Buffer.from("/*!\n" + license + "\n*/\n"), contents])};
+    }),
   );
   if (!check) await mkdir(destination, { recursive: true });
   for (const { name, expected } of generated) {

@@ -5,7 +5,7 @@ use axum::{Router, http::header, response::IntoResponse, routing::get};
 macro_rules! web_policy {
     ($extra:literal) => {
         concat!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
             $extra
         )
     };
@@ -112,6 +112,12 @@ fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
         }))
         .route("/assets/diagram.js", get(|| async {
             asset("text/javascript; charset=utf-8", include_str!("web_diagram.js"))
+        }))
+        .route("/assets/temml.js", get(|| async {
+            asset("text/javascript; charset=utf-8", include_str!("../assets/web/temml.js"))
+        }))
+        .route("/assets/Temml.woff2", get(|| async {
+            asset("font/woff2", include_bytes!("../assets/web/Temml.woff2").as_slice())
         }))
         .route(
             "/assets/ATMAN-LOGO.png",

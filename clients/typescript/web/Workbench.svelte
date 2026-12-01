@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import logo from "../../../static/ATMAN-LOGO.png";
+  import FormulaSettings from "./FormulaSettings.svelte";
   import CommandMenu from "./CommandMenu.svelte";
   import type { CommandId } from "./command-menu.ts";
   import FlowMap from "./FlowMap.svelte";
@@ -242,6 +243,7 @@
     </div>
     <div class="connection" inert={projectsDrawer}>
       <button type="button" class="icon" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
+      <FormulaSettings/>
       <button type="button" class="command-action" data-command="keybindings" onclick={() => menu.open(true)}>Keybindings</button>
       {#if interactions?.manual && !mapOpen}
         <button type="button" class="command-action" data-command="compact" disabled={!interactions.manual.available}

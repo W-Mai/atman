@@ -48,7 +48,8 @@ export default defineConfig({
     modulePreload: false,
     rolldownOptions: {
       output: {
-        codeSplitting: false,
+        codeSplitting: true,
+        chunkFileNames: "assets/[name].js",
         entryFileNames: "assets/atman.js",
         assetFileNames: ({ names }) =>
           names.some((name) => name.endsWith(".css"))

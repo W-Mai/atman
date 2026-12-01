@@ -1,10 +1,14 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
+  import { renderFormulas, formulaRenderer, loadFormulaRenderer } from "./formula-display.ts";
+  import "temml/dist/Temml-Local.css";
   import DiagramReader from "./DiagramReader.svelte";
   import { DiagramPreviews } from "./diagram-previews.ts";
   import { renderAnswer } from "./conversation-markdown.ts";
   let { text, streaming = false }: { text: string; streaming?: boolean } = $props();
-  const html = $derived(renderAnswer(text));
+  const formulas = $derived(text.includes("$") && $renderFormulas);
+  $effect(() => { if (formulas) void loadFormulaRenderer(); });
+  const html = $derived(renderAnswer(text, formulas ? $formulaRenderer : undefined));
 
   let root: HTMLDivElement;
   let dark = $state(false);
@@ -14,7 +18,7 @@
   $effect(() => {
     if (!streaming) return;
     // Reattach to the last rendered line after each Markdown replacement.
-    const last = html && root.lastElementChild;
+    const last = html ? root.lastElementChild : null;
     const cursor = document.createElement("span");
     cursor.className = "stream-cursor";
     cursor.setAttribute("aria-hidden", "true");
@@ -26,11 +30,14 @@
           ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
       tailText = walker.lastChild() as Text | null;
     }
-    if (tailText) {
+    const math = tailText?.parentElement?.closest("math");
+    if (math) (math.closest(".answer-math") ?? math).after(cursor);
+    else if (tailText) {
       const offset = tailText.data.replace(/\n+$/, "").length;
       if (offset < tailText.length) remainder = tailText.splitText(offset);
       tailText.after(cursor);
-    } else root.append(cursor);
+    } else if (last?.lastElementChild?.localName === "math" || last?.matches(".answer-math")) last.after(cursor);
+    else root.append(cursor);
     return () => {
       cursor.remove();
       if (tailText && remainder && tailText.nextSibling === remainder) { tailText.appendData(remainder.data); remainder.remove(); }
@@ -120,6 +127,8 @@
   .answer-text :global(.diagram-ready pre) { display: none; }
   .answer-text :global(.diagram-preview img) { display: block; max-width: 100%; height: auto; }
   .answer-text :global(blockquote) { border-inline-start: 2px solid var(--line); padding-inline-start: 1.5ch; color: var(--muted); }
+  .answer-text :global(.answer-math) { overflow-x:auto; margin:.65lh 0; text-align:center; }
+  .answer-text :global(.math-source) { text-align:start; white-space:pre-wrap; }
   .answer-text :global(hr) { border: 0; border-block-start: 1px solid var(--line); }
   .answer-text :global(table) { display: block; overflow: auto; border-collapse: collapse; }
   .answer-text :global(:is(th, td)) { text-align: start; border-bottom: 1px solid var(--line); padding: .3lh 1.5ch; }
