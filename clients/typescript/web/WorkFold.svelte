@@ -54,7 +54,7 @@
   <div class="work-fold work-clip" class:open data-expanded={open} inert={!open} use:fold={open}>
     <div class="work-body">
       {#if workflow && (open || visitedWorkflow)}{#key workflow.key}
-        <WorkflowPanel observation={workflow} {workflowReview} active={open && active} {anchor} />
+        <WorkflowPanel observation={workflow} {workflowReview} {active} visible={open} {anchor} />
       {/key}{/if}
       {@render children(visible)}
       {#if usage}{#key usage.key}

@@ -1,16 +1,25 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack, tick } from "svelte";
+  import { flushSync, onDestroy, onMount, untrack, tick } from "svelte";
   import type { Dtos } from "../src/index.ts";
   import { fitMetrics, metricNumber, workflowMetrics, workflowBlocks, type WorkflowObservation, type WorkflowReview } from "./workflow.ts";
+  import WorkflowPanel from "./WorkflowPanel.svelte";
   import WorkMark from "./WorkMark.svelte";
 
-  let { observation, active, anchor, workflowReview }: {
-    workflowReview: WorkflowReview; observation: WorkflowObservation; active: boolean; anchor: (node: HTMLElement) => void;
+  let { observation, active, visible = true, anchor, workflowReview, reader }: {
+    visible?: boolean;
+    reader?: {initial: ReadingState; close: () => void};
+    workflowReview: WorkflowReview; observation: WorkflowObservation; active: boolean; anchor?: (node: HTMLElement) => void;
   } = $props();
 
   type Node = Dtos["ConversationWorkflowNode"];
   type Report = Extract<Dtos["ReadConversationWorkflowResponse"], { state: "ready" }>;
   type Section = "Source" | "Arguments" | "Result" | "Permission";
+  type ReadingState = {
+    structure: boolean; lanes: boolean; metrics: boolean; collapsed: Set<string>;
+    groups: string[]; closedGroups: string[]; selected: string | undefined; section: Section; sourceDetails: boolean;
+    report: Report | undefined; sampledAt: number;
+  };
+  const seed = untrack(() => reader?.initial);
   const sections = { Arguments: "{ }", Result: "↳", Permission: "!", Source: "#" } as const;
   const sectionNames = Object.keys(sections) as Section[];
   const statusGlyph = { pending: "○", running: "⠋", ok: "✓", error: "×", cancelled: "⊘", empty: "·" };
@@ -18,21 +27,24 @@
   const statusName = { pending: "Pending", running: "Running", ok: "Completed", error: "Failed", cancelled: "Cancelled", empty: "Empty" };
   let shown = $state(true);
   let onScreen = $state(false);
-  let structure = $state(false);
-  let lanes = $state(false);
-  let metrics = $state(false);
+  let structure = $state(seed?.structure ?? false);
+  let lanes = $state(seed?.lanes ?? false);
+  let metrics = $state(seed?.metrics ?? false);
   let wide = $state(false);
-  let fullscreen = $state(false);
-  let modal: HTMLDialogElement;
+  let opened = $state.raw<ReadingState>();
+  let opener: HTMLButtonElement | undefined;
+  const fullscreen = $derived(!!reader);
+  const presented = $derived(active && !opened && (fullscreen || (visible && onScreen)));
+  let modal = $state<HTMLDialogElement>();
   let inspector = $state<HTMLElement>();
-  let slot: HTMLDivElement;
-  let collapsed = $state.raw(new Set<string>());
-  let groups = $state.raw<string[]>([]);
-  let closedGroups = $state.raw<string[]>([]);
-  let selected = $state<string>();
-  let section = $state<Section>("Source");
-  let sourceDetails = $state(false);
-  let report = $state.raw<Report>();
+  let slot = $state<HTMLDivElement>();
+  let collapsed = $state.raw(seed?.collapsed ?? new Set<string>());
+  let groups = $state.raw<string[]>(seed?.groups ?? []);
+  let closedGroups = $state.raw<string[]>(seed?.closedGroups ?? []);
+  let selected = $state<string | undefined>(seed?.selected);
+  let section = $state<Section>(seed?.section ?? "Source");
+  let sourceDetails = $state(seed?.sourceDetails ?? false);
+  let report = $state.raw<Report | undefined>(seed?.report);
   let notice = $state("");
   let busy = $state(false);
   let retry = $state(0);
@@ -42,15 +54,15 @@
   let issued: AbortController | undefined;
   let busyTimer: ReturnType<typeof setTimeout> | undefined;
   let attempts = 0;
-  let sampledAt = $state(0);
-  let now = $state(0);
+  let sampledAt = $state(seed?.sampledAt ?? 0);
+  let now = $state(seed ? Date.now() : 0);
   onDestroy(() => clearTimeout(busyTimer));
   const requestedNode = $derived(report?.supports_inspection ? selected : undefined);
   const compact = $derived(!structure && !fullscreen && !groups.length && !collapsed.size && !lanes);
   const mode = $derived(JSON.stringify([structure, compact, groups, closedGroups, structure ? null : requestedNode]));
   const version = $derived(observation.locator.source.cursor.digest);
   const desired = $derived(JSON.stringify([mode, version, offset, retry, requestedNode]));
-  const watching = $derived(active && (fullscreen || onScreen) && shown);
+  const watching = $derived(presented && shown);
   const blocks = $derived(workflowBlocks(report?.rows ?? [], collapsed, lanes && wide && report?.rows.length === report?.total));
   let shortcut = $state.raw<{node: Node; digest: string}>();
   const detail = $derived(report?.inspector?.node.id === selected ? report?.inspector : undefined);
@@ -137,7 +149,7 @@
     const observer = new IntersectionObserver(([entry]) => { onScreen = entry?.isIntersecting ?? false; }, { rootMargin: "160px" });
     const receive = (event: Event) => {
       const detail = (event as CustomEvent<{node: Node; digest: string}>).detail;
-      if (!active || detail.digest !== version) return;
+      if (!active || opened || detail.digest !== version) return;
       shown = true;
       if (selected === detail.node.id) { selected = undefined; shortcut = undefined; return; }
       element.scrollIntoView({block:"nearest"});
@@ -208,14 +220,14 @@
   }
 
   function toggleStructure(element: HTMLElement) {
-    anchor(element); structure = !shown || !structure; shown = true; offset = 0;
+    anchor?.(element); structure = !shown || !structure; shown = true; offset = 0;
   }
   function groupOpen(node: Node) {
     if (closedGroups.includes(node.id)) return false;
     return groups.includes(node.id) || node.group_open === true;
   }
   function toggleNode(node: Node, element: HTMLElement) {
-    anchor(element);
+    anchor?.(element);
     if (node.completed_group) {
       if (groupOpen(node)) {
         groups = groups.filter(id => id !== node.id);
@@ -239,31 +251,42 @@
     await tick();
     if (!wide) inspector?.scrollIntoView({ block: "nearest" });
   }
-  function expand() {
-    shown = true; fullscreen = true; modal.showModal();
+  function expand(trigger: HTMLButtonElement) {
+    if (reader || !modal || modal.open) return;
+    opener = trigger;
+    flushSync(() => { opened = {structure, lanes, metrics, collapsed, groups, closedGroups, selected, section, sourceDetails, sampledAt,
+      report: report?.locator.source.cursor.digest === version ? report : undefined}; });
+    modal.showModal();
   }
+
+  function returnTarget() {
+    return opener?.isConnected && !opener.closest("[inert], [hidden]") ? opener :
+      slot?.closest("article.work")?.querySelector<HTMLButtonElement>(".work-toggle");
+  }
+
+  const readerReview: WorkflowReview = id => workflowReview(id) && (() => {
+    const review = workflowReview(id);
+    const trigger = returnTarget();
+    if (!review || !trigger || !active) return;
+    modal?.close();
+    review(trigger);
+  });
   function badgeClick(node: Node, trigger: HTMLButtonElement) {
     const id = node.approval_badge?.pending_user_request;
     const live = active && report?.locator.source.cursor.digest === version && id ? workflowReview(id) : undefined;
     if (live) void reviewPermission(trigger, live);
     else void inspect(node, undefined, "Permission");
   }
-  async function reviewPermission(trigger: HTMLButtonElement, open = review) {
-    if (!open) return;
-    if (fullscreen) {
-      fullscreen = false;
-      modal.close();
-      await tick();
-      trigger = slot.querySelector<HTMLButtonElement>(".expand") ?? trigger;
-    }
-    open(trigger);
+  function reviewPermission(trigger: HTMLButtonElement, open = review) {
+    open?.(trigger);
   }
-  async function closeModal() {
-    if (!fullscreen) return;
-    fullscreen = false;
-    await tick();
-    slot.querySelector<HTMLButtonElement>(".expand")?.focus({ preventScroll: true });
+  function closeModal() {
+    if (modal?.open) return;
+    opened = undefined;
+    if (active && !document.querySelector("dialog:modal")) returnTarget()?.focus({preventScroll: true});
+    opener = undefined;
   }
+  $effect(() => { if (!active && opened && modal?.open) modal.close(); });
   function identity(value: string) {
     const chars = Array.from(value);
     return sourceDetails || chars.length <= 19 ? value : chars.slice(0,8).join("") + "…" + chars.slice(-8).join("");
@@ -294,7 +317,7 @@
     <button class="pick" tabindex={group ? -1 : 0} title={group ? "Completed operations" : node.kind + " · " + statusName[node.status] + " · " + node.label}
       onclick={e => group ? toggleNode(node, e.currentTarget) : inspect(node)}>
       <span class="glyph" data-status={node.status} aria-label={statusName[node.status]}>
-        {#if node.status === "running"}<WorkMark running={active && (onScreen || fullscreen)} />{:else}{statusGlyph[node.status]}{/if}
+        {#if node.status === "running"}<WorkMark running={presented} />{:else}{statusGlyph[node.status]}{/if}
       </span>
       <span class="label">{#if group}{node.completed_group}<span class="visually-hidden"> completed</span>{:else}{node.label}{/if}</span>
     </button>
@@ -325,8 +348,8 @@
 {#snippet panel()}
   <section class="workflow-panel" aria-label="Workflow">
     <header use:measureHeader>
-      <button class="heading" aria-label={shown ? "Hide workflow" : "Show workflow"} aria-expanded={shown} title="Show / hide workflow" onclick={e => { if (e.shiftKey && !fullscreen) expand(); else { anchor(e.currentTarget); shown = !shown; } }}>
-        <span class="dot" data-status={stats?.status}><WorkMark running={!!stats && stats.status === "running" && active && (onScreen || fullscreen)} /></span>
+      <button class="heading" aria-label={shown ? "Hide workflow" : "Show workflow"} aria-expanded={shown} title="Show / hide workflow" onclick={e => { if (e.shiftKey && !fullscreen) expand(e.currentTarget); else { anchor?.(e.currentTarget); shown = !shown; } }}>
+        <span class="dot" data-status={stats?.status}><WorkMark running={!!stats && stats.status === "running" && presented} /></span>
         <strong>workflow</strong>{#if stats}<span class="clock">{seconds(stats.elapsed_secs + (stats.status === "running" ? Math.max(0, Math.floor((now - sampledAt) / 1000)) : 0))}</span>{/if}
       </button>
       {@render counters(false)}
@@ -334,8 +357,8 @@
         <button title="Metrics" aria-label="Workflow metrics" aria-pressed={metrics} onclick={toggleMetrics}>∑</button>
         <button title="Overview / complete structure" aria-label="Complete structure" aria-pressed={structure} onclick={e => toggleStructure(e.currentTarget)}>{structure ? "┆" : "≡"}</button>
         <button title="Outline / parallel lanes" aria-label="Parallel lanes" aria-pressed={lanes} onclick={() => { lanes = !shown || !lanes; shown = true; }}>{lanes ? "╂" : "⇄"}</button>
-        {#if fullscreen}<button aria-label="Close workflow window" title="Close" onclick={() => modal.close()}>×</button>
-        {:else}<button class="expand" aria-label="Open workflow window" title="Open workflow window" onclick={expand}>↗</button>{/if}
+        {#if reader}<button aria-label="Close workflow window" title="Close" onclick={reader.close}>×</button>
+        {:else}<button class="expand" aria-label="Open workflow window" title="Open workflow window" onclick={e => expand(e.currentTarget)}>↗</button>{/if}
       </nav>
     </header>
     {#if shown}
@@ -414,12 +437,17 @@
   </section>
 {/snippet}
 
-<div class="workflow-slot" data-workflow-slot bind:this={slot} use:observe>
-  {#if !fullscreen}{@render panel()}{/if}
-</div>
-<dialog bind:this={modal} aria-label="Workflow window" onclose={closeModal}>
-  {#if fullscreen}{@render panel()}{/if}
-</dialog>
+{#if reader}
+  {@render panel()}
+{:else}
+  <div class="workflow-slot" data-workflow-slot bind:this={slot} use:observe>{@render panel()}</div>
+  <dialog bind:this={modal} aria-label="Workflow window" onclose={closeModal}>
+    {#if opened}
+      <WorkflowPanel {observation} {active} reader={{initial: opened, close: () => modal?.close()}}
+        workflowReview={readerReview} />
+    {/if}
+  </dialog>
+{/if}
 
 <style>
   .totals { display: flex; flex: none; column-gap: 2ch; }
