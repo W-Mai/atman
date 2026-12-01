@@ -90,15 +90,15 @@
     </button>
     <button bind:this={overviewTrigger} data-command="overview" type="button" class="focus-trigger" aria-expanded={open && selected === "overview"}
       aria-controls={`${id}-overview`} aria-label="Overview" title="Overview" onclick={() => activate("overview")}>
-      <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M6 4.5h8M6 9h8m-8 4.5h8M3.5 4.5h.1M3.5 9h.1m-.1 4.5h.1"/></svg>
+      <span class="focus-initial" aria-hidden="true">O</span>
       <span class="focus-label">Overview</span>
     </button>
     {#if available}
       <button bind:this={activityTrigger} data-command="activity" type="button" class="focus-trigger" aria-expanded={open && selected === "activity"}
         aria-controls={`${id}-activity`} aria-label={activityLabel} title={activityLabel} onclick={() => activate("activity")}>
-        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 9h3l2-4.5 2.5 9 2-4.5h3.5"/></svg>
+        <span class="focus-initial" aria-hidden="true">A</span>
         <span class="focus-label">Activity</span>
-        {#if attention}<span class="attention" aria-hidden="true"></span>{/if}
+        {#if attention}<span class="attention loading-mark" aria-hidden="true"></span>{/if}
       </button>
     {/if}
   </div>
@@ -118,7 +118,5 @@
 
 <style>
   .focus-content { min-height: 0; height: 100%; overflow: auto; overscroll-behavior: contain; }
-  .attention { position: absolute; inset-inline: 0.3rem; inset-block-end: 0.17rem; block-size: 2px; overflow: hidden; }
-  .attention::before { content: ""; display: block; inline-size: 40%; block-size: 100%; background: var(--accent); animation: focus-activity 1.3s ease-in-out infinite alternate; }
-  @keyframes focus-activity { from { transform: translateX(0); } to { transform: translateX(150%); } }
+  .attention { position: absolute; inset-inline: 0; bottom: .08rem; margin: auto; line-height: 1; font-size: .72em; }
 </style>

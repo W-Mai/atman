@@ -9,7 +9,7 @@
   .spinning { display: inline-grid; color: transparent !important; position: relative; }
   .spinning::after {
     position: absolute; inset: 0; color: var(--accent); content: "⠋";
-    animation: work-dots 800ms steps(1, end) infinite;
+    animation: work-dots 1s steps(1, end) infinite;
   }
   @keyframes work-dots {
     0% { content: "⠋"; } 10% { content: "⠙"; } 20% { content: "⠹"; } 30% { content: "⠸"; }

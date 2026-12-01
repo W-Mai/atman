@@ -537,22 +537,14 @@ h2 {
   background: var(--hover);
   color: var(--accent);
 }
-.focus-trigger svg {
-  width: 1.15rem;
-  height: 1.15rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.35;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
+.focus-initial { font-weight: 600; }
 .overview-open .focus-controls {
   grid-auto-flow: column;
 }
 .overview-open .focus-label {
   display: inline;
 }
-.overview-open .focus-trigger svg {
+.overview-open .focus-initial {
   display: none;
 }
 .overview {
@@ -668,24 +660,34 @@ h2 {
   color: var(--danger);
 }
 .loading-mark {
+  --travel: 6;
   display: inline-block;
-  width: 1.5rem;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  animation: sweep 1s ease-in-out infinite;
-  margin-right: 0.7rem;
+  position: relative;
+  inline-size: calc((var(--travel) + 2) * 1ch);
+  flex: none;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--accent);
+  font-family: var(--atman-mono);
+  font-variant-ligatures: none;
+  line-height: 1;
   vertical-align: middle;
+  margin-inline-end: .8ch;
 }
-@keyframes sweep {
-  0%,
-  100% {
-    transform: translateX(-3px);
-    opacity: 0.4;
-  }
-  50% {
-    transform: translateX(3px);
-    opacity: 1;
-  }
+.loading-mark::before { content: "········" / ""; }
+.loading-mark::after {
+  content: "━━" / "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  animation: loading-sweep calc(var(--travel) * 200ms) steps(var(--travel), end) infinite;
+}
+@keyframes loading-sweep {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(calc(var(--travel) * 1ch)); }
+}
+@media (min-width: 64rem) {
+  .shell:not(.overview-open) .focus-rail .loading-mark { --travel: 1; }
 }
 dialog {
   background: var(--rail);
@@ -834,7 +836,7 @@ dialog::backdrop {
   .focus-controls button { border-inline: 0; border-block-end: 2px solid transparent; min-block-size: 2.65rem; }
   .focus-controls button:is([aria-expanded="true"], [aria-pressed="true"]) { border-block-end-color: var(--accent); background: transparent; }
   .focus-label { display: inline; }
-  .focus-trigger svg { display: none; }
+  .focus-initial { display: none; }
   .overview {
     grid-area: 3 / 2;
     z-index: 1;
@@ -916,7 +918,7 @@ dialog::backdrop {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *, *::before, *::after {
     animation: none !important;
     transition: none !important;
   }

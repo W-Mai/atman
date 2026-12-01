@@ -8,6 +8,7 @@
   import ToolOutput from "./ToolOutput.svelte";
   import AnswerText from "./AnswerText.svelte";
   import ConversationImage from "./ConversationImage.svelte";
+  import ViewLoading from "./ViewLoading.svelte";
   import WorkMark from "./WorkMark.svelte";
   import OperatorPanels, { type OperatorPanelsTarget } from "./OperatorPanels.svelte";
   import WorkFold from "./WorkFold.svelte";
@@ -334,11 +335,10 @@
         <div role="alert"><strong>Could not open conversation</strong><p>{view.readProblem}</p></div>
         <button type="button" onclick={refresh}>Retry</button>
       </div>
+    {:else if view.loading}
+      <ViewLoading title="Conversation" phase="Reading history" />
     {:else}
-      <p class="transcript-placeholder" role="status">
-        {#if view.loading}<span class="loading-mark" aria-hidden="true"></span>{/if}
-        {view.placeholder}
-      </p>
+      <p class="transcript-placeholder" role="status">{view.placeholder}</p>
     {/if}
   {:else}
     {#if view.readProblem}<p class="entry-muted earlier-problem" role="alert">{view.readProblem}</p>{/if}
