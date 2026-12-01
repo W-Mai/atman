@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
+  import { ReaderSelection } from "./reader-selection.ts";
   import type { Part, Row } from "./live-projection.ts";
 
   import { readArtifactBlob, type ArtifactTargets, type ReadArtifact } from "./tool-output.ts";
@@ -12,6 +13,9 @@
   let key = $state("");
   let notice = $state("");
   let source: HTMLElement;
+  let selection = $state.raw<ReaderSelection>();
+  function endSelection() { selection?.close(); selection = undefined; }
+  onDestroy(endSelection);
   let copying = $state.raw<{controller: AbortController; part: Part; target: string}>();
   function stopCopy() { copying?.controller.abort(); copying = undefined; }
   onDestroy(stopCopy);
@@ -40,6 +44,7 @@
   const list = $derived(reading ? entries() : []);
   const index = $derived(list.findIndex(entry => entry.key === key));
   const item = $derived(list[index]);
+  $effect(() => { if (selection && item?.text !== selection.text) endSelection(); });
   $effect(() => { if (reading && !active) dialog.close(); });
 
   export async function open(unit?: string, part?: number) {
@@ -107,16 +112,36 @@
   }
   function step(next: number) {
     const entry = list[Math.min(list.length - 1, Math.max(0, next))];
-    if (entry) { stopCopy(); key = entry.key; notice = ""; source.scrollTop = 0; }
+    if (entry) { endSelection(); stopCopy(); key = entry.key; notice = ""; source.scrollTop = 0; }
+  }
+  function select(key: string) {
+    if (!item?.text) return;
+    selection ??= ReaderSelection.start(source);
+    if (selection) selection.move(key);
+    else notice = "Select text with the pointer or your browser’s caret controls.";
+  }
+  function selectedText() {
+    const range = window.getSelection();
+    return range && source.contains(range.anchorNode) && source.contains(range.focusNode) ? range.toString() : "";
   }
   function keys(event: KeyboardEvent) {
-    if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.target !== source) return;
+    if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || (event.shiftKey && !["G","V"].includes(event.key)) || event.target !== source) return;
+    if (["h","l","g","G","v","V","ArrowLeft","ArrowRight"].includes(event.key) ||
+        (selection && ["j","k","ArrowDown","ArrowUp","Home","End"].includes(event.key))) {
+      event.preventDefault(); select(event.key); return;
+    }
     switch (event.key) {
       case "j": case "ArrowDown": step(index + 1); break;
       case "k": case "ArrowUp": step(index - 1); break;
       case "Home": step(0); break;
       case "End": step(list.length - 1); break;
-      case "Enter": if (item) void copy(window.getSelection()?.toString() || item.text); break;
+      case "Escape": if (!selection) return; endSelection(); notice = ""; break;
+      case "Enter": {
+        const text = selectedText() || (selection ? "" : item?.text);
+        if (text) void copy(text);
+        else notice = "Press V to set an anchor, then move to select text.";
+        break;
+      }
       default: return;
     }
     event.preventDefault();
@@ -128,26 +153,29 @@
 {#snippet cancelCopy()}<button type="button" aria-label="Cancel copying output" onclick={() => {stopCopy(); notice = "";}}>×</button>{/snippet}
 {#if copying && !reading}{@render cancelCopy()}{/if}
 {#if notice && !reading}<small role="status">{notice}</small>{/if}
-<dialog bind:this={dialog} aria-label="Message reader" onkeydown={keys} onclose={() => { if (dialog.open) return; reading = false; stopCopy(); notice = ""; }}>
+<dialog bind:this={dialog} aria-label="Message reader" onkeydown={keys} onclose={() => { if (dialog.open) return; reading = false; endSelection(); stopCopy(); notice = ""; }}>
   <header><strong>Message reader</strong><button aria-label="Close" onclick={() => dialog.close()}>×</button></header>
   {#if item}
     <nav aria-label="Message navigation">
       <button aria-label="Previous message" disabled={index <= 0} onclick={() => step(index - 1)}>↑</button>
       <button aria-label="Next message" disabled={index >= list.length - 1} onclick={() => step(index + 1)}>↓</button>
       <span>{index + 1} / {list.length} · {item.label}</span>
+      <button disabled={!item.text} aria-pressed={!!selection} title="Select text with H/J/K/L or arrows. V sets the anchor." onclick={() => { source.focus(); if (selection) endSelection(); else select("v"); }}>Select text</button>
       <button onclick={() => copy(item.text)}>{item.part.kind === "tool_result" && (item.part.preview_truncated || item.part.artifact) ? "Copy preview" : "Copy"}</button>
       {#if artifacts?.targets.has(item.part)}<button disabled={!!copying} onclick={() => copyOutput(item)}>Copy full output</button>{/if}
       {#if copying}{@render cancelCopy()}{/if}
     </nav>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (The reading area receives navigation and copy keys.) -->
-  <div class="source" role="region" aria-label="Message text" tabindex="0" bind:this={source}>{item?.text ?? "This message has left the loaded history."}</div>
+  <div class="source" role="region" aria-label="Message text" tabindex="0" bind:this={source} onpointerdown={endSelection}>{item?.text ?? "This message has left the loaded history."}</div>
+  {#if selection}<small>H J K L or arrows move · G / Shift+G go to start / end · V anchors · Enter copies · Esc cancels</small>{/if}
   <small role="status">{notice}</small>
 </dialog>
 <style>
   dialog { width: min(86ch,95vw); max-height: 85dvh; color: var(--fg); background: var(--bg); border: 1px solid var(--console-border); padding: 1lh 2ch; font: 1rem/1.5 var(--atman-mono); }
   header, nav { display: flex; align-items: center; gap: 1ch; } header { justify-content: space-between; }
-  nav { padding-block: .5lh; color: var(--work-meta); } nav span { flex: 1; }
-  .source { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 58dvh; padding: .5lh 1ch; }
+  nav { flex-wrap: wrap; padding-block: .5lh; color: var(--work-meta); } nav span { flex: 1; }
+  .source { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 58dvh; padding: .5lh 1ch; }
+  .source:global(.selecting)::after { content: ""; position: absolute; pointer-events: none; left: var(--cursor-x); top: var(--cursor-y); height: var(--cursor-height, 0); width: 2px; background: var(--accent); }
   small { color: var(--work-meta); }
 </style>
