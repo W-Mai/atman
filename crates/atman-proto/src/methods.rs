@@ -113,6 +113,9 @@ methods! {
     FlowModelTest, FLOW_MODEL_TEST, "flow.model_test", Command, Some("ModelProbeRequest"), Some("ModelProbeReceipt");
     FlowProviders, FLOW_PROVIDERS, "flow.providers", Query, Some("ProviderQuery"), Some("ProviderPage");
     FlowProviderTest, FLOW_PROVIDER_TEST, "flow.provider_test", Command, Some("ProviderProbe"), Some("ModelProbeReceipt");
+    FlowTerminals, FLOW_TERMINALS, "flow.terminals", Query, Some("TerminalQuery"), Some("TerminalDirectory");
+    FlowTerminalScreen, FLOW_TERMINAL_SCREEN, "flow.terminal_screen", Query, Some("TerminalScreenQuery"), Some("TerminalFrame");
+    FlowTerminalResize, FLOW_TERMINAL_RESIZE, "flow.terminal_resize", Command, Some("TerminalSize"), Some("TerminalSize");
     FlowProviderLogin, FLOW_PROVIDER_LOGIN, "flow.provider_login", Command, Some("StartProviderLogin"), Some("ProviderLoginReceipt");
     FlowProviderLoginStatus, FLOW_PROVIDER_LOGIN_STATUS, "flow.provider_login_status", Query, Some("ProviderLoginSource"), Some("ProviderLoginReceipt");
     FlowProviderAccount, FLOW_PROVIDER_ACCOUNT, "flow.provider_account", Command, Some("ProviderAccountRequest"), Some("ProviderAccountReceipt");

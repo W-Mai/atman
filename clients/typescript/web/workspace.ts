@@ -103,7 +103,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     presentFlowMap,
     bindOverviewActions,
     showConversationTarget: revealConversation,
-    presentActivity,
+    presentActivity, presentTerminals,
     presentUsage,
     presentLogs,
     bindActivityActions,
@@ -187,6 +187,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let overviewDirectoryRead: AbortController | undefined;
   let overviewDirectoryGeneration = 0;
   let activitySupported = false;
+  let terminalsSupported = false;
   let approvalsSupported = false;
   let draftsSupported = false;
   let artifactsSupported = false;
@@ -283,6 +284,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         target?.flow.address.instance_id);
     }
     syncOrigin(!question ? target?.view?.session_id : undefined);
+    presentTerminals(terminalsSupported && !question ? target?.flow : undefined);
     activity.select(activitySupported ? target : undefined);
     approvals.select(approvalsSupported ? target : undefined);
     interactions.select(target, target?.draft.head());
@@ -2212,6 +2214,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       if (approvalsSupported) approvals.connect(negotiated.methods.resolve_permission_requests?.revision === 1);
       draftsSupported = negotiated.methods["flow.drafts"]?.revision === 1;
       const available = (method: string) => negotiated.methods[method]?.revision === 1;
+      terminalsSupported = ["flow.terminals", "flow.terminal_screen", "flow.terminal_resize"].every(available);
       originalEditSupported = ["history.original_review","history.original_edit"].every(available);
       originSupported = originalEditSupported && available("history.continuation_origin");
       historicalSessionsSupported=["history.session_review","history.session_continue"].every(available);
@@ -2402,6 +2405,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     defaultFlowRequests.clear();
     overview.select(undefined);
     activitySupported = false;
+    terminalsSupported = false;
+    presentTerminals(undefined);
     draftsSupported = false;
     artifactsSupported = false;
     imagesSupported = false;
@@ -2572,6 +2577,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     overviewSupported = false;
     overview.select(undefined);
     activitySupported = false;
+    terminalsSupported = false;
+    presentTerminals(undefined);
     activity.disconnect();
     approvalsSupported = false;
     approvals.disconnect();

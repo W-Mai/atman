@@ -2304,6 +2304,35 @@ export class FlowClient {
     return result;
   }
 
+  async terminals(offset = 0, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.terminals"], { flow: this.#address, offset }, options);
+    sameFlow(this.#address, result.flow);
+    source(result.offset === offset && result.tasks.length === Math.min(32, Math.max(0, result.total - offset)) &&
+      new Set(result.tasks.map(t => canonicalUuid(t.id))).size === result.tasks.length, "Unexpected terminal directory");
+    return result;
+  }
+
+  async terminalScreen(id: string, top = 0, left = 0, known?: string, options: RequestOptions = {}) {
+    const task = canonicalUuid(id);
+    const frame = await this.#transport.request(methods["flow.terminal_screen"],
+      { flow: this.#address, task, top, left, known: known ?? null }, options);
+    sameFlow(this.#address, frame.flow);
+    const width = Math.min(160, frame.cols - frame.left);
+    source(canonicalUuid(frame.task.id) === task && frame.top === Math.min(top, Math.max(0, frame.rows - 1)) &&
+      frame.left === Math.min(left, Math.max(0, frame.cols - 1)) &&
+      (frame.lines == null ? frame.revision === known : frame.lines.length === Math.min(64, frame.rows - frame.top) &&
+        frame.lines.every(line => line.reduce((n, run) => n + run.columns, 0) <= width)),
+      "Terminal screen belongs to another source or viewport");
+    return frame;
+  }
+
+  async resizeTerminal(id: string, rows: number, cols: number, options: RequestOptions = {}) {
+    const task = canonicalUuid(id);
+    const receipt = await this.#transport.request(methods["flow.terminal_resize"], { flow: this.#address, task, rows, cols }, options);
+    sameFlow(this.#address, receipt.flow);
+    source(canonicalUuid(receipt.task) === task && receipt.rows === rows && receipt.cols === cols, "Unexpected terminal resize receipt");
+  }
+
   async providers(query = "", offset = 0, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.providers"], {flow:this.#address, query, offset}, options);
     sameFlow(this.#address, result.flow);

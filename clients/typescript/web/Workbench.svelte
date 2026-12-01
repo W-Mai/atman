@@ -13,6 +13,8 @@
   import FocusRail from "./FocusRail.svelte";
   import ExecutionPanel from "./ExecutionPanel.svelte";
   import ApprovalActivity from "./ApprovalActivity.svelte";
+  import TerminalPanel from "./TerminalPanel.svelte";
+  import type { FlowClient } from "../src/index.ts";
   import WorkUsage from "./WorkUsage.svelte";
   import WorkLog from "./WorkLog.svelte";
   import type { UsageObservation } from "./work-usage.ts";
@@ -52,6 +54,8 @@
   function refreshOverview() { overviewActions?.refresh(); }
   let activity = $state.raw<ActivityView | undefined>();
   let usage = $state.raw<UsageObservation | undefined>();
+  let terminalFlow = $state.raw<FlowClient>();
+  let terminalPanel = $state<TerminalPanel>();
   let logs = $state.raw<LogObservation | undefined>();
   let approvals = $state.raw<ApprovalView | undefined>();
   let approvalAttention = $derived(Boolean(approvals?.attention || (approvals?.pending && !approvals.sending && !approvals.checking)));
@@ -111,6 +115,7 @@
       presentFlowMap,
       presentOverview: (view) => { overview = view; },
       bindOverviewActions: (actions) => { overviewActions = actions; },
+      presentTerminals: (flow) => { terminalFlow = flow; },
       presentActivity: (view) => { activity = view; },
       presentUsage: (observation) => { usage = observation; },
       presentLogs: (observation) => { logs = observation; },
@@ -237,6 +242,12 @@
 <svelte:window onkeydown={handleEscape} />
 
 <div class="shell" class:overview-open={overviewOpen} bind:this={shell}>
+  {#if terminalFlow}
+    {#key terminalFlow}
+      <button type="button" class="command-action" data-command="terminals" onclick={() => terminalPanel?.open()}>Terminals</button>
+      <TerminalPanel bind:this={terminalPanel} flow={terminalFlow} />
+    {/key}
+  {/if}
   {#if activity?.canControl}
     {#key activity.key + "/" + activity.observed?.revision}
     {#each activity.observed?.allowed_actions ?? [] as action (action)}
@@ -344,6 +355,9 @@
         <ExecutionPanel view={activity} refresh={refreshActivity} {issue} {retry} />
       {/key}
     {/if}
+    {#if terminalFlow}
+      <button type="button" class="terminal-launch" onclick={() => terminalPanel?.open()}>Terminals…</button>
+    {/if}
     {#if approvals}
       {#key approvals.key}
         <ApprovalActivity view={approvals} refresh={refreshApprovals} review={reviewApproval}
@@ -367,9 +381,9 @@
     {/if}
   {/snippet}
   <CommandMenu bind:this={menu} {shell} />
-  <FocusRail bind:this={focusRail} open={overviewOpen} compact={compactFocus} blocked={projectsDrawer} availableTarget={!!(map || overview || activity)}
+  <FocusRail bind:this={focusRail} open={overviewOpen} compact={compactFocus} blocked={projectsDrawer} availableTarget={!!(map || overview || activity || terminalFlow)}
     primaryLabel={mapOpen ? "Flow Map" : "Transcript"} setOpen={setFocusPanelOpen} {overviewContent} {showOverview}
-    activity={activity || approvals || interactions || usage || logs ? {
+    activity={activity || approvals || interactions || usage || logs || terminalFlow ? {
       capability: "activity.read",
       state: activity?.attention || approvalAttention || interactions?.attention ? "busy"
         : activity?.error || approvals?.failed || interactions?.error ? "unavailable" : "idle",

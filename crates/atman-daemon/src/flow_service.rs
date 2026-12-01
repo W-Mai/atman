@@ -59,6 +59,7 @@ mod provider_login;
 mod providers;
 pub(crate) mod questions;
 mod suggestions;
+mod terminals;
 mod wire;
 
 pub(crate) use human::submit_device_input;
@@ -506,6 +507,9 @@ enum Request {
     ModelTest(atman_proto::model_definitions::ModelProbeRequest),
     Providers(atman_proto::providers::ProviderQuery),
     ProviderTest(atman_proto::providers::ProviderProbe),
+    Terminals(atman_proto::terminals::TerminalQuery),
+    TerminalScreen(atman_proto::terminals::TerminalScreenQuery),
+    TerminalResize(atman_proto::terminals::TerminalSize),
     ProviderLogin(atman_proto::providers::StartProviderLogin),
     ProviderLoginStatus(atman_proto::providers::ProviderLoginSource),
     ProviderAccount(atman_proto::providers::ProviderAccountRequest),
@@ -664,6 +668,9 @@ impl Request {
             Method::FlowModelTest => Self::ModelTest(decode(params)?),
             Method::FlowProviders => Self::Providers(decode(params)?),
             Method::FlowProviderTest => Self::ProviderTest(decode(params)?),
+            Method::FlowTerminals => Self::Terminals(decode(params)?),
+            Method::FlowTerminalScreen => Self::TerminalScreen(decode(params)?),
+            Method::FlowTerminalResize => Self::TerminalResize(decode(params)?),
             Method::FlowProviderLogin => Self::ProviderLogin(decode(params)?),
             Method::FlowProviderLoginStatus => Self::ProviderLoginStatus(decode(params)?),
             Method::FlowProviderAccount => Self::ProviderAccount(decode(params)?),
@@ -893,6 +900,21 @@ impl Request {
                     return Err(JsonRpcError::invalid_params("Invalid provider query"));
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::Terminals(r) => (r.flow.session_id.0, Some(r.flow.instance_id)),
+            Self::TerminalScreen(r) => {
+                if r.task.is_nil() || r.known.as_ref().is_some_and(|k| k.len() > 128) {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid terminal screen source",
+                    ));
+                }
+                (r.flow.session_id.0, Some(r.flow.instance_id))
+            }
+            Self::TerminalResize(r) => {
+                if r.task.is_nil() || !(1..=64).contains(&r.rows) || !(1..=160).contains(&r.cols) {
+                    return Err(JsonRpcError::invalid_params("Invalid terminal dimensions"));
+                }
+                (r.flow.session_id.0, Some(r.flow.instance_id))
             }
             Self::ProviderLogin(request) => {
                 if request.request_id.is_nil()
@@ -1580,6 +1602,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::ModelTest(request) => model_definitions::test(state, service, request).await,
         Request::Providers(request) => providers::page(service, request).await,
         Request::ProviderTest(request) => providers::test(state, service, request).await,
+        Request::Terminals(request) => terminals::list(service, request).await,
+        Request::TerminalScreen(request) => terminals::screen(service, request).await,
+        Request::TerminalResize(request) => terminals::resize(service, request).await,
         Request::ProviderLogin(request) => provider_login::start(state, service, request).await,
         Request::ProviderLoginStatus(request) => provider_login::status(service, request).await,
         Request::ProviderAccount(request) => providers::account(state, service, request).await,

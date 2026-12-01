@@ -116,6 +116,23 @@ pub struct TerminalCell {
     pub wide_continuation: bool,
 }
 
+impl From<&vt100::Cell> for TerminalCell {
+    fn from(c: &vt100::Cell) -> Self {
+        Self {
+            chars: c.contents().to_string(),
+            fg: c.fgcolor().into(),
+            bg: c.bgcolor().into(),
+            bold: c.bold(),
+            italic: c.italic(),
+            underline: c.underline(),
+            inverse: c.inverse(),
+            dim: c.dim(),
+            wide: c.is_wide(),
+            wide_continuation: c.is_wide_continuation(),
+        }
+    }
+}
+
 impl Default for TerminalCell {
     fn default() -> Self {
         Self {
@@ -157,18 +174,7 @@ pub fn snapshot_screen<C: vt100::Callbacks>(parser: &vt100::Parser<C>) -> Termin
     for row in 0..rows {
         for col in 0..cols {
             if let Some(c) = screen.cell(row, col) {
-                cells.push(TerminalCell {
-                    chars: c.contents().to_string(),
-                    fg: c.fgcolor().into(),
-                    bg: c.bgcolor().into(),
-                    bold: c.bold(),
-                    italic: c.italic(),
-                    underline: c.underline(),
-                    inverse: c.inverse(),
-                    dim: c.dim(),
-                    wide: c.is_wide(),
-                    wide_continuation: c.is_wide_continuation(),
-                });
+                cells.push(c.into());
             } else {
                 cells.push(TerminalCell::default());
             }
@@ -289,6 +295,7 @@ pub struct TermEntry {
     pub state: Arc<Mutex<TermState>>,
     pub stream_tx: broadcast::Sender<TermStreamEvent>,
     output_revision: Arc<AtomicU64>,
+    geometry_revision: AtomicU64,
     action_gate: tokio::sync::Mutex<()>,
     pub log_path: PathBuf,
     pub reader_task: Mutex<Option<JoinHandle<()>>>,
@@ -315,6 +322,35 @@ impl TermEntry {
         snapshot_screen(&parser)
     }
 
+    /// Observe the screen and both revisions under the same parser lock.
+    pub fn inspect_screen<T>(&self, inspect: impl FnOnce(&vt100::Screen, u64, u64) -> T) -> T {
+        let parser = self.parser.lock().expect("parser poisoned");
+        inspect(
+            parser.screen(),
+            self.output_revision.load(Ordering::Acquire),
+            self.geometry_revision.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The operator and the tool both resize the original entry under its action gate.
+    pub async fn resize_and_settle(
+        &self,
+        rows: u16,
+        cols: u16,
+        wait: Duration,
+        require_running: bool,
+    ) -> Result<(), RuntimeError> {
+        let _action = self.action_gate.lock().await;
+        if require_running && !self.current_state().is_running() {
+            return Err(RuntimeError::ToolFailed("Terminal has finished".into()));
+        }
+        let mut output = self.stream_tx.subscribe();
+        let baseline = self.output_revision.load(Ordering::Acquire);
+        self.resize(rows, cols)?;
+        settle_terminal_output(self, &mut output, baseline, wait).await;
+        Ok(())
+    }
+
     pub fn current_state(&self) -> TermState {
         self.state.lock().expect("state poisoned").clone()
     }
@@ -323,6 +359,7 @@ impl TermEntry {
         {
             let mut parser = self.parser.lock().expect("parser poisoned");
             parser.screen_mut().set_size(rows, cols);
+            self.geometry_revision.fetch_add(1, Ordering::Relaxed);
         }
         let master = self.master.lock().expect("master poisoned");
         if let Some(master) = master.as_ref() {
@@ -597,6 +634,7 @@ impl TermRegistry {
             state: state.clone(),
             stream_tx: stream_tx.clone(),
             output_revision: output_revision.clone(),
+            geometry_revision: AtomicU64::new(0),
             action_gate: tokio::sync::Mutex::new(()),
             log_path: log_path.clone(),
             reader_task: Mutex::new(None),
@@ -2252,11 +2290,9 @@ impl Tool for TermResize {
             })?;
             let session_id = ctx.session_id.clone().unwrap_or_else(|| "anon".into());
             let entry = registry.lookup(&handle, &session_id)?;
-            let _action = entry.action_gate.lock().await;
-            let mut output_rx = entry.stream_tx.subscribe();
-            let baseline = entry.output_revision.load(Ordering::Acquire);
-            entry.resize(rows, cols)?;
-            settle_terminal_output(&entry, &mut output_rx, baseline, output_wait).await;
+            entry
+                .resize_and_settle(rows, cols, output_wait, false)
+                .await?;
             Ok(Value::Struct(vec![
                 ("ok".into(), Value::Bool(true)),
                 ("rows".into(), Value::Int(rows as i64)),
@@ -3501,6 +3537,7 @@ mod tests {
             })),
             stream_tx: broadcast::channel(STREAM_CHANNEL_CAPACITY).0,
             output_revision: Arc::new(AtomicU64::new(0)),
+            geometry_revision: AtomicU64::new(0),
             action_gate: tokio::sync::Mutex::new(()),
             log_path: std::env::temp_dir().join("term_capture_budget.log"),
             reader_task: Mutex::new(None),
@@ -3684,6 +3721,7 @@ mod tests {
             })),
             stream_tx: broadcast::channel(STREAM_CHANNEL_CAPACITY).0,
             output_revision: Arc::new(AtomicU64::new(0)),
+            geometry_revision: AtomicU64::new(0),
             action_gate: tokio::sync::Mutex::new(()),
             log_path: std::env::temp_dir().join("term_test_dummy.log"),
             reader_task: Mutex::new(None),
@@ -3777,6 +3815,7 @@ mod tests {
             })),
             stream_tx: broadcast::channel(STREAM_CHANNEL_CAPACITY).0,
             output_revision: Arc::new(AtomicU64::new(0)),
+            geometry_revision: AtomicU64::new(0),
             action_gate: tokio::sync::Mutex::new(()),
             log_path: std::env::temp_dir().join("term_test_dummy.log"),
             reader_task: Mutex::new(None),

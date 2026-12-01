@@ -1,0 +1,229 @@
+<script lang="ts">
+  import { onDestroy, onMount, tick } from "svelte";
+  import type { Dtos, FlowClient } from "../src/index.ts";
+
+  let { flow }: { flow: FlowClient } = $props();
+  let dialog!: HTMLDialogElement;
+  let viewport = $state<HTMLDivElement>();
+  let cell = $state<HTMLSpanElement>();
+  let shown = $state(false);
+  let foreground = $state(true);
+  let directory = $state.raw<Dtos["TerminalDirectory"]>();
+  let offset = $state(0);
+  let selected = $state.raw<Dtos["TerminalTask"]>();
+  let frame = $state.raw<Dtos["TerminalFrame"]>();
+  let lines = $state.raw<NonNullable<Dtos["TerminalFrame"]["lines"]>>([]);
+  let top = $state(0);
+  let left = $state(0);
+  let busy = $state(false);
+  let error = $state("");
+  let read: AbortController | undefined;
+  let returnTo: string | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let fitted = "";
+
+  const ansi = ["#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",
+    "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff"];
+  function color(value: number | null | undefined): string | undefined {
+    if (value == null) return;
+    if (value >= 0x1000000) return "#" + (value - 0x1000000).toString(16).padStart(6, "0");
+    if (value < 16) return ansi[value];
+    if (value >= 232) { const v = 8 + (value - 232) * 10; return `rgb(${v} ${v} ${v})`; }
+    const levels = [0, 95, 135, 175, 215, 255];
+    const n = value - 16;
+    return `rgb(${levels[Math.floor(n / 36)]} ${levels[Math.floor(n / 6) % 6]} ${levels[n % 6]})`;
+  }
+
+  function retire() {
+    clearTimeout(timer);
+    read?.abort();
+    read = undefined;
+    busy = false;
+  }
+  onDestroy(retire);
+
+  export function open() {
+    if (dialog.open) return;
+    dialog.showModal();
+    shown = true;
+    directory = undefined;
+    list(0);
+  }
+
+  function close() {
+    retire();
+    shown = false;
+    selected = undefined;
+    frame = undefined;
+    lines = [];
+  }
+
+  async function list(start: number) {
+    retire();
+    selected = undefined;
+    frame = undefined;
+    lines = [];
+    if (directory?.offset !== start) directory = undefined;
+    offset = start;
+    error = "";
+    if (!foreground || !shown) return;
+    const controller = read = new AbortController();
+    busy = true;
+    try {
+      const result = await flow.terminals(start, { signal: controller.signal });
+      if (read !== controller) return;
+      if (start > 0 && start >= result.total) return void list(Math.floor(Math.max(0, result.total - 1) / 32) * 32);
+      directory = result;
+    } catch (e) { if (!controller.signal.aborted) error = e instanceof Error ? e.message : "Could not read terminals."; }
+    finally { if (read === controller) busy = false; }
+  }
+
+  async function select(task: Dtos["TerminalTask"]) {
+    retire();
+    returnTo = task.id;
+    top = left = 0;
+    fitted = "";
+    error = "";
+    selected = task;
+    await tick();
+    dialog.querySelector<HTMLButtonElement>(".back")?.focus();
+    void refresh();
+  }
+
+  async function back() {
+    void list(offset);
+    await tick();
+    (dialog.querySelector<HTMLButtonElement>(`[data-task="${returnTo}"]`) ?? dialog.querySelector<HTMLButtonElement>(".task-row"))?.focus();
+  }
+
+  async function refresh() {
+    if (!selected || !shown || !foreground) return;
+    retire();
+    const controller = read = new AbortController();
+    const signal = controller.signal;
+    const id = selected.id;
+    busy = true;
+    error = "";
+    try {
+      let next = await flow.terminalScreen(id, top, left, frame?.revision, { signal });
+      if (read !== controller) return;
+      if (!next.task.finished && viewport && cell) {
+        const unit = cell.getBoundingClientRect();
+        const rows = Math.min(64, Math.max(1, Math.floor(viewport.clientHeight / unit.height)));
+        const cols = Math.min(160, Math.max(1, Math.floor(viewport.clientWidth / unit.width)));
+        const size = `${rows}x${cols}`;
+        if (unit.width > 0 && unit.height > 0 && size !== fitted) {
+          if (rows !== next.rows || cols !== next.cols) {
+            try { await flow.resizeTerminal(id, rows, cols, { signal }); }
+            catch (e) {
+              // The original child can finish between observation and resize.
+              next = await flow.terminalScreen(id, top, left, undefined, { signal });
+              if (!next.task.finished) throw e;
+            }
+            if (read !== controller) return;
+            if (!next.task.finished) next = await flow.terminalScreen(id, 0, 0, undefined, { signal });
+          }
+          fitted = size;
+        }
+      }
+      if (read !== controller) return;
+      top = next.top;
+      left = next.left;
+      if (next.lines) lines = next.lines;
+      frame = next;
+      if (!next.task.finished) timer = setTimeout(refresh, 350);
+    } catch (e) {
+      if (!signal.aborted) error = e instanceof Error ? e.message : "Could not read terminal screen.";
+    } finally { if (read === controller) busy = false; }
+  }
+
+  function page(row: number, column: number) {
+    top = row;
+    left = column;
+    frame = undefined;
+    lines = [];
+    void refresh();
+  }
+
+  onMount(() => {
+    const visibility = () => {
+      foreground = !document.hidden;
+      if (!foreground) retire();
+      else if (shown) { if (selected) void refresh(); else void list(offset); }
+    };
+    visibility();
+    document.addEventListener("visibilitychange", visibility);
+    return () => document.removeEventListener("visibilitychange", visibility);
+  });
+</script>
+
+<dialog bind:this={dialog} class:watching={!!selected} aria-label="Terminals" onclose={close}>
+  <header>
+    {#if selected}<button type="button" class="back" onclick={back}>‹ Terminals</button>{:else}<h2>Terminals</h2>{/if}
+    {#if selected}<strong>{selected.label}</strong>{/if}
+    <button class="dismiss" type="button" aria-label="Close terminals" onclick={() => dialog.close()}>×</button>
+  </header>
+  {#if selected}
+    {#if selected.command}<code class="command" title={selected.command}>{selected.command}</code>{/if}
+    <div class="screen" bind:this={viewport} role="region" aria-label="Terminal screen">
+      <span class="unit" aria-hidden="true" bind:this={cell}>0</span>
+      {#each lines as row}
+        <div class="line">{#each row as run}<span style:width={run.columns + "ch"}
+          style:color={color(run.inverse ? run.bg : run.fg) ?? (run.inverse ? "var(--rail)" : undefined)}
+          style:background-color={color(run.inverse ? run.fg : run.bg) ?? (run.inverse ? "var(--fg)" : undefined)}
+          class:bold={run.bold} class:italic={run.italic} class:underline={run.underline} class:dim={run.dim}>{run.text}</span>{/each}</div>
+      {/each}
+      {#if !frame && busy}<span class="loading-mark" aria-label="Reading terminal"></span>{/if}
+    </div>
+    <footer>
+      {#if frame}
+        <span>{frame.exit_code == null ? frame.task.status : `Exited (${frame.exit_code})`}</span>
+        <span>{frame.cols} × {frame.rows}</span>
+        {#if frame.rows > 64 || frame.cols > 160}
+          <button aria-label="Previous rows" disabled={top === 0} onclick={() => page(Math.max(0, top - 64), left)}>↑</button>
+          <button aria-label="Next rows" disabled={top + 64 >= frame.rows} onclick={() => page(top + 64, left)}>↓</button>
+          <button aria-label="Previous columns" disabled={left === 0} onclick={() => page(top, Math.max(0, left - 160))}>←</button>
+          <button aria-label="Next columns" disabled={left + 160 >= frame.cols} onclick={() => page(top, left + 160)}>→</button>
+        {/if}
+      {/if}
+      {#if error}<button onclick={refresh}>Retry</button>{/if}
+    </footer>
+  {:else}
+    <div class="tasks" aria-busy={busy}>
+      {#each directory?.tasks ?? [] as task (task.id)}
+        <button class="task-row" data-task={task.id} onclick={() => select(task)}><strong>{task.label}</strong><span>{task.status}</span></button>
+      {:else}
+        {#if busy}<span class="loading-mark" aria-label="Reading terminals"></span>
+        {:else if !error}<p>No terminals on this Flow.</p>{/if}
+      {/each}
+    </div>
+    <footer>
+      {#if directory && directory.total > 32}
+        <button disabled={busy || offset === 0} onclick={() => list(Math.max(0, offset - 32))}>Previous</button>
+        <span>{offset + 1}–{offset + directory.tasks.length} / {directory.total}</span>
+        <button disabled={busy || offset + 32 >= directory.total} onclick={() => list(offset + 32)}>Next</button>
+      {/if}
+      <button disabled={busy} onclick={() => list(offset)}>Refresh</button>
+    </footer>
+  {/if}
+  {#if error}<p class="dialog-error" role="status">{error}</p>{/if}
+</dialog>
+
+<style>
+  dialog { padding: .85rem; }
+  dialog[open] { display: flex; flex-direction: column; gap: .6rem; }
+  dialog.watching { width: min(82ch, calc(100vw - 2rem)); height: min(33rem, 82dvh); max-width: calc(100vw - 1rem); max-height: 92dvh; min-width: min(20rem, 88vw); min-height: 12rem; resize: both; overflow: auto; }
+  header, footer, .task-row { display: flex; align-items: center; gap: .65rem; }
+  h2, p { margin: 0; }
+  header strong, .command, .task-row strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .dismiss { margin-inline-start: auto; }
+  .command, footer, .task-row span { font-size: .8rem; color: var(--muted); }
+  .tasks { max-height: 56dvh; overflow: auto; }
+  .tasks p { color: var(--muted); margin: .65rem 0; }
+  .task-row { width: 100%; text-align: start; justify-content: space-between; }
+  .screen { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--rail); color: var(--fg); font: .85rem/1.35 ui-monospace, monospace; font-variant-ligatures: none; }
+  .line { display: flex; width: max-content; min-height: 1lh; }
+  .line span { flex: none; white-space: pre; }
+  .unit { position: absolute; visibility: hidden; width: 1ch; height: 1lh; }
+  .italic { font-style: italic; } .bold { font-weight: bold; } .underline { text-decoration: underline; } .dim { opacity: .64; }
+</style>

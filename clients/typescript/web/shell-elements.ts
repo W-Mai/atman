@@ -6,6 +6,8 @@ import type { UsageObservation } from "./work-usage.ts";
 import type { LogObservation } from "./work-log.ts";
 import type { InteractionActivity, InteractionView } from "./interaction-activity.ts";
 
+import type { FlowClient } from "../src/index.ts";
+
 export type WorkbenchElements = {
   shell: HTMLElement;
   sidebarToggle: HTMLButtonElement;
@@ -29,6 +31,7 @@ export type WorkbenchElements = {
   showConversationTarget: (target: HTMLElement) => Promise<void>;
   presentOverview: (view: OverviewView | undefined) => void;
   bindOverviewActions: (actions: Pick<FlowOverview, "refresh" | "visible">) => void;
+  presentTerminals: (flow: FlowClient | undefined) => void;
   presentActivity: (view: ActivityView | undefined) => void;
   presentUsage: (observation: UsageObservation | undefined) => void;
   presentLogs: (observation: LogObservation | undefined) => void;

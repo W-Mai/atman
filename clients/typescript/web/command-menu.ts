@@ -21,6 +21,7 @@ export const commands = {
   "project-sidebar": ["Toggle Project Sidebar", "Navigation"],
   flows: ["Flow Map", "Navigation"],
   overview: ["Overview", "Navigation"],
+  terminals: ["Terminals", "Session"],
   activity: ["Activity", "Navigation", "Ctrl ]"],
   cancel: ["Stop Current Turn", "Session", "Ctrl X"],
   recover: ["Recover Interrupted Turn", "Session"],

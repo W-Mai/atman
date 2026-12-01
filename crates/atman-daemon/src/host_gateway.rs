@@ -247,6 +247,17 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowProviderTest => {
             parsed::<atman_proto::providers::ProviderProbe>(params, |v| Some(v.flow.session_id.0))
         }
+        Method::FlowTerminals => {
+            parsed::<atman_proto::terminals::TerminalQuery>(params, |v| Some(v.flow.session_id.0))
+        }
+        Method::FlowTerminalScreen => {
+            parsed::<atman_proto::terminals::TerminalScreenQuery>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
+        }
+        Method::FlowTerminalResize => {
+            parsed::<atman_proto::terminals::TerminalSize>(params, |v| Some(v.flow.session_id.0))
+        }
         Method::FlowProviderLogin => {
             parsed::<atman_proto::providers::StartProviderLogin>(params, |v| {
                 Some(v.source.flow.session_id.0)

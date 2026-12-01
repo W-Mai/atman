@@ -194,6 +194,9 @@ async fn dispatch_with_routing(
         | Method::FlowModelTest
         | Method::FlowProviders
         | Method::FlowProviderTest
+        | Method::FlowTerminals
+        | Method::FlowTerminalScreen
+        | Method::FlowTerminalResize
         | Method::FlowProviderLogin
         | Method::FlowProviderLoginStatus
         | Method::FlowProviderAccount
