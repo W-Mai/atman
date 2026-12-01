@@ -3,10 +3,12 @@
   import type { Dtos } from "../src/index.ts";
   import type { UsageObservation } from "./work-usage.ts";
 
-  let { observation, visible, latest = false, anchor }: {
+  let { observation, visible, latest = false, prefetch = false, anchor, onEdits }: {
     observation: UsageObservation;
     visible: boolean;
+    onEdits?: (key: string, edits: Dtos["ConversationUsageEdits"]) => void;
     latest?: boolean;
+    prefetch?: boolean;
     anchor?: (node: HTMLElement) => void;
   } = $props();
 
@@ -21,10 +23,12 @@
   let report = $state.raw<Report>();
   let notice = $state("");
   const key = $derived(observation.key);
+  const observing = $derived(visible && (open || prefetch));
+  let reportKey: string | undefined;
 
   $effect(() => {
-    if (!open || !visible || !key) return;
-    untrack(() => { void refresh(); });
+    if (!observing || !key) return;
+    untrack(() => { if (reportKey !== key) void refresh(); });
     return () => {
       pending?.abort();
       pending = undefined;
@@ -33,17 +37,21 @@
   });
 
   async function refresh(): Promise<void> {
-    if (!open || !visible || pending) return;
+    if (!observing || pending) return;
     const selected = observation;
     const controller = new AbortController();
-    const current = () => pending === controller && !controller.signal.aborted && open && visible && key === selected.key;
+    const current = () => pending === controller && !controller.signal.aborted && observing && key === selected.key;
     pending = controller;
     notice = "";
     try {
       const result = await selected.read(selected.locator, controller.signal);
       if (!current()) return;
       switch (result.state) {
-        case "ready": report = result; break;
+        case "ready":
+          reportKey = selected.key;
+          report = result;
+          onEdits?.(selected.key, result.edits);
+          break;
         case "source_changed": notice = "Conversation changed. Refresh usage."; break;
         case "capacity": notice = result.kind === "readers_busy" ? "Usage readers are busy." : "Usage read limit reached."; break;
         case "unavailable": notice = "Usage unavailable."; break;

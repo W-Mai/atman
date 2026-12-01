@@ -182,6 +182,10 @@ pub struct ForkRecordSource {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct ConversationWorkMember {
+    /// User-visible summary attached to the final publication for this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 120)]
+    pub summary: Option<String>,
     pub lease: InputTurn,
     pub role: ConversationWorkRole,
     pub publication: Option<Uuid>,
@@ -232,6 +236,9 @@ pub enum ConversationPart {
     },
     ToolCall {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(max_length = 120)]
+        intent: Option<String>,
         /// Opaque correlation with the loaded Flow's User approval queue.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approval_key: Option<String>,

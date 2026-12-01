@@ -1694,7 +1694,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     views.delete(key);
     read.signal.addEventListener("abort", () => { activityTargets.delete(read); }, { once: true });
     showConversation(flow, pane, notify, read.signal, {
-      targetLabel: label,
+      targetLabel: label, projectRoot: view?.project_root,
       ...(seed === undefined ? (cached === undefined ? {} : { cached }) : { seed }),
       ...(draftScope ? { reading: { archive: reading, scope: draftScope } } : {}),
       verified: (draftView) => {

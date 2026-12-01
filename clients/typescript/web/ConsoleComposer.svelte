@@ -194,12 +194,6 @@
 </script>
 
 {#key binding}
-{#if view.hasEarlierView}
-  <div class="jump-row">
-    <button type="button" class="console-button latest" data-binding={binding} onclick={(event) => { if (current(event)) jumpLatest(); }}
-      title="Scroll to latest">↓ Latest</button>
-  </div>
-{/if}
 {#if view.inbox}
   {@const identity = binding}
   <InboxQueue view={view.inbox} dispatch={(action) => inbox(identity, action)} />
@@ -245,6 +239,11 @@
     <div class="input-heading">
       <span class="prompt" aria-hidden="true">&gt;</span>
       {#if view.targetLabel}<span class="console-target" title={view.targetLabel}>{view.targetLabel}</span>{/if}
+      {#if view.hasEarlierView}
+        <button type="button" class="console-button latest" aria-label="Scroll to latest" aria-keyshortcuts="Control+End"
+          title="Scroll to latest · Ctrl+End" data-binding={binding}
+          onclick={(event) => { if (current(event)) jumpLatest(); }}>↓</button>
+      {/if}
     </div>
     <div class="top-controls">
       {#if trust}
@@ -456,8 +455,7 @@
     text-overflow: ellipsis;
     font-size: .88rem;
   }
-  .jump-row { position: relative; max-inline-size: 80ch; margin-inline: auto; z-index: 1; }
-  .jump-row .latest { position: absolute; inset: auto 0 calc(var(--console-control-overhang) + .25rem) auto; border: 1px solid var(--line); }
+  .latest { flex: none; color: var(--accent); }
   .console-top,
   .console-bottom {
     position: absolute;

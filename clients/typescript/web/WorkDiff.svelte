@@ -80,7 +80,7 @@
 <details class="work-diff" bind:open>
   <summary bind:this={header} onclick={(event) => anchor(event.currentTarget)}>
     <span class="diff-marker" aria-hidden="true">±</span>
-    <span class="diff-title" title={target.title}>{target.title || "Diff"}</span>
+    <span class="diff-title" title={target.title}>{target.label || "Diff"}</span>
   </summary>
   {#if open && visible}
     <div class="diff-bar">

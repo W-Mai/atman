@@ -4,6 +4,10 @@
   --surface: #e8e8ec;
   --rail: #f6f7f8;
   --work-bg: #f1f3f5;
+  --work-hover: #d9e2e7;
+  --work-title: #4e545e;
+  --work-meta: #707680;
+  --work-rail: #aeb4be;
   --code-bg: #f0f0f0;
   --heading: #00648c;
   --success: #267149;
@@ -753,6 +757,10 @@ dialog::backdrop {
     --rail: #14171d;
     --surface: #1c1e24;
     --work-bg: #101318;
+    --work-hover: #222730;
+    --work-title: #8a909a;
+    --work-meta: #6a707a;
+    --work-rail: #3a404a;
     --code-bg: #191c22;
     --heading: #83dadd;
     --success: #83c89b;

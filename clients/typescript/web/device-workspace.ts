@@ -590,6 +590,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     showConversation(flow, content, (message, loading, failed) => {
       if (read === view && binding === source) feedback(message, loading, failed);
     }, view.signal, {
+      projectRoot: source.info.project,
       targetLabel: page?.instances.find(row => row.flow.instance_id === id)?.entry || id.slice(0, 8),
       pauseWhenHidden: true,
       ...(seed ? { seed } : cached ? { cached } : {}),

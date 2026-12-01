@@ -416,6 +416,7 @@ pub(super) fn project_item(
     approval_flow: Option<&atman_proto::flows::FlowAddress>,
 ) -> ConversationItem {
     let mut source_parts = None;
+    let mut summary = None;
     let body = match item.body {
         ConversationItemBody::Deferred {
             required_at_least,
@@ -431,6 +432,16 @@ pub(super) fn project_item(
                 MessageRole::System => ConversationRole::System,
                 MessageRole::Tool => ConversationRole::Tool,
             };
+            if include_source_parts
+                && item
+                    .work
+                    .as_ref()
+                    .is_some_and(|work| matches!(work.role, CoreWorkRole::FinalAnswer))
+            {
+                summary = atman_runtime::tools::final_answer::summary(&message)
+                    .and_then(atman_runtime::message::ToolCallIntent::new)
+                    .map(|intent| intent.as_str().to_owned());
+            }
             let authored = message.input_presentation().cloned();
             let mut parts = Vec::new();
             source_parts = include_source_parts.then(Vec::new);
@@ -465,8 +476,15 @@ pub(super) fn project_item(
                     MessagePart::Thinking { thinking, .. } => {
                         ConversationPart::Thinking { text: thinking }
                     }
-                    MessagePart::ToolUse { name, id, .. } => ConversationPart::ToolCall {
+                    MessagePart::ToolUse {
+                        name, id, intent, ..
+                    } => ConversationPart::ToolCall {
                         name,
+                        intent: if include_source_parts {
+                            intent.map(|value| value.as_str().to_owned())
+                        } else {
+                            None
+                        },
                         approval_key: item
                             .work
                             .as_ref()
@@ -528,6 +546,7 @@ pub(super) fn project_item(
             .work
             .filter(|_| include_source_parts)
             .map(|work| ConversationWorkMember {
+                summary,
                 lease: super::live::turn(work.lease),
                 role: match work.role {
                     CoreWorkRole::Invocation => ConversationWorkRole::Invocation,

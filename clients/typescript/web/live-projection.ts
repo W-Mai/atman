@@ -41,12 +41,13 @@ export type Unit = {
 };
 export type Row =
   | { kind: "item"; key: string; item: Item; units: Unit[] }
-  | { kind: "work"; key: string; lease: Lease; units: Unit[]; folded: boolean }
+  | { kind: "work"; key: string; lease: Lease; units: Unit[]; folded: boolean; summary?: string; running?: true; completeStart?: true; arriving?: true }
   | { kind: "final"; key: string; lease: Lease; publication: string; units: Unit[] };
 type DraftUnit = Unit & { live: DraftId; lease: string; run: string; publication: string | undefined };
 type DurableUnit = Unit & { ordinals: (number | null)[] };
 export type State = {
   source: string;
+  sequence: number;
   lane: string | undefined;
   revision: number | undefined;
   displayed: Map<string, DraftUnit>;
@@ -168,6 +169,7 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
   const previousDrafts = old && (!snapshot || old.lane === lane) ? old.displayed : new Map<string, DraftUnit>();
   const state: State = {
     source,
+    sequence: boundary.sequence,
     lane,
     revision: installed?.edition.revision ?? old?.revision,
     displayed: new Map(),
@@ -208,6 +210,8 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
     entries.push(witness);
     handoffs.set(id, entries);
   }
+  const admissions = new Set<string>();
+  const incomplete = new Set<string>();
   const replaced = new Set<string>();
   const published = new Set<string>();
   for (const item of items) {
@@ -215,6 +219,8 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
     const stableId = key(source, id);
     const units = durableUnits(item, stableId);
     const owner = item.work;
+    if (owner?.role === "invocation") admissions.add(leaseKey(owner.lease));
+    if (owner && item.body.kind === "deferred") incomplete.add(leaseKey(owner.lease));
     const first = units[0];
     if (owner?.role === "work" && first && item.body.kind === "message" && item.body.role === "user")
       first.authoredItem = item;
@@ -251,6 +257,8 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
       const row = getWork(owner.lease);
       row.units.push(...units.filter(unit => !unit.final));
       row.folded = true;
+      if (owner.summary) row.summary = owner.summary;
+      if (old && item.id.commit > old.sequence) row.arriving = true;
       getFinal(owner.lease, owner.publication).units.push(...units.filter(unit => unit.final));
     } else {
       rows.push({ kind: "item", key: stableId, item, units });
@@ -285,6 +293,13 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
         displayed(visibleFinal, getFinal(activeWork.lease, final.id).units);
       }
     }
+  }
+  if (activeWork && snapshot?.active && leaseKey(activeWork.lease) === leaseKey(snapshot.active)) {
+    const running = workRows.get(leaseKey(activeWork.lease));
+    if (running && !running.folded) running.running = true;
+  }
+  for (const [lease, row] of workRows) {
+    if (admissions.has(lease) && !incomplete.has(lease)) row.completeStart = true;
   }
   // A missing observation is not a replacement witness. Retain only the last displayed edition for the next trusted observation.
   if (received === undefined && old) state.displayed = old.displayed;

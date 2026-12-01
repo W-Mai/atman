@@ -128,11 +128,14 @@ test("committed diff-only Work keeps its lease and folds with the final", () => 
   expect(running.rows.map(row => row.kind)).toEqual(["item", "work"]);
   const final: Item = {
     id: itemId(3), body: { kind: "message", role: "assistant", turn: lease.turn, parts: [{ kind: "text", text: "Done" }] },
-    work: { role: "final_answer", lease, publication: "final" },
+    work: { role: "final_answer", lease, publication: "final", summary: "Checked the patch." },
   };
   const finished = project({ ...input(3, undefined, [authored, final]), workDetails }, running.state);
   expect(finished.rows.map(row => row.kind)).toEqual(["item", "work", "final"]);
-  expect(finished.rows[1]).toMatchObject({ key: running.rows[1]!.key, units: [], folded: true });
+  expect(finished.rows[1]).toMatchObject({ key: running.rows[1]!.key, units: [], folded: true, summary: "Checked the patch.", arriving: true, completeStart: true });
+  const restored = project({ ...input(3, undefined, [final]), workDetails }).rows[0];
+  expect(restored?.kind === "work" && restored.arriving).toBeUndefined();
+  expect(restored?.kind === "work" && restored.completeStart).toBeUndefined();
   const foreign = new Set([leaseKey({ ...lease, epoch: lease.epoch + 1 })]);
   expect(project({ ...input(3, undefined, [authored, final]), workDetails: foreign }).rows.map(row => row.kind))
     .toEqual(["item", "final"]);

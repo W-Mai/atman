@@ -6,9 +6,8 @@
   import ToolOutput from "./ToolOutput.svelte";
   import AnswerText from "./AnswerText.svelte";
   import ConversationImage from "./ConversationImage.svelte";
-  import WorkDiff from "./WorkDiff.svelte";
+  import WorkFold from "./WorkFold.svelte";
   import WorkLog from "./WorkLog.svelte";
-  import WorkUsage from "./WorkUsage.svelte";
   import type { ArtifactTargets, ReadArtifact } from "./tool-output.ts";
   import type { ImageObservation } from "./conversation-image.ts";
   import type { DiffTargets, ReadDiff } from "./work-diff.ts";
@@ -122,28 +121,20 @@
     return row.units.flatMap(({ parts }) => parts.flatMap(part => part.kind === "text" ? [part.text] : [])).join("\n\n");
   }
 
-  function workSummary(units: readonly Unit[]): string {
-    const tools = new Map<string, number>();
-    let lastText = "";
-    let thought = false;
-    for (const unit of units) for (const part of unit.parts) {
-      if (part.kind === "tool_call") tools.set(part.name, (tools.get(part.name) ?? 0) + 1);
-      else if (part.kind === "text" && unit.assistantText) lastText = part.text;
-      else if (part.kind === "thinking") thought = true;
-    }
-    if (tools.size) return Array.from(tools, ([name, count]) => count > 1 ? name + " ×" + count : name).join("  ·  ");
-    return lastText.trimStart().split("\n", 1)[0] || (thought ? "Thinking" : "");
-  }
 </script>
 
-{#snippet present(part: Part, visible: boolean, markdown = false)}
+{#snippet mark(running: boolean)}
+  <span aria-hidden="true" class="braille" class:spinning={running}>⣿</span>
+{/snippet}
+
+{#snippet present(part: Part, visible: boolean, markdown = false, running = false)}
   {#if part.kind === "text"}
     {#if markdown}<AnswerText text={part.text} />{:else}<p>{part.text}</p>{/if}
   {:else if part.kind === "quote"}
     <blockquote>{part.text}</blockquote>
   {:else if part.kind === "thinking"}
     <details class="thinking">
-      <summary onclick={(event) => anchor(event.currentTarget)}><span aria-hidden="true">⣿</span> Thinking</summary>
+      <summary onclick={(event) => anchor(event.currentTarget)}>{@render mark(running)} {running ? "thinking…" : "thinking"}</summary>
       <p>{part.text}</p>
     </details>
   {:else if part.kind === "tool_call"}
@@ -157,15 +148,16 @@
   {/if}
 {/snippet}
 
-{#snippet units(parts: readonly Unit[], visible: boolean, author?: Dtos["ConversationItem"])}
+{#snippet units(parts: readonly Unit[], visible: boolean, author?: Dtos["ConversationItem"], running = false)}
   {#each parts as unit, index (unit.key)}
+    {@const live = running && visible && artifactActive && unit.origin === "live"}
     {@const first = unit.parts[0]}
     {@const authored = unit.authoredItem ?? (index === 0 ? author : undefined)}
     <div class="conversation-unit" data-unit={unit.key} data-origin={unit.origin}>
       {#if first?.kind === "tool_call"}
         <details class="tool-group">
           <summary onclick={(event) => anchor(event.currentTarget)}>
-            <span aria-hidden="true">⣿</span>
+            {@render mark(live)}
             {unit.parts.every((part) => part.kind === "tool_call" && part.name === first.name) ? first.name : "Tools"}
             {#if unit.parts.length > 1}<span class="tool-count">×{unit.parts.length}</span>{/if}
           </summary>
@@ -193,7 +185,7 @@
                 title={revert ? "Review revert" : "Fork this turn"} onclick={(event) => view.history?.review(authored, event.currentTarget)}>{revert ? "↶" : "⑂"}</button>
               {@render present(part, visible)}
             </div>
-          {:else}{@render present(part, visible, unit.assistantText)}{/if}
+          {:else}{@render present(part, visible, unit.assistantText, live)}{/if}
         {/each}
       {/if}
       {#if unit.truncated}<small class="entry-muted">Preview clipped</small>{/if}
@@ -265,39 +257,13 @@
           </aside>
         {/if}
         {#if row.kind === "work"}
-          {@const open = isOpen(row)}
-          {@const diffs = view.diffs?.targets.get(leaseKey(row.lease)) ?? []}
-          {@const logs = view.logs?.targets.get(leaseKey(row.lease)) ?? []}
-          {@const usage = view.usage?.(row.lease)}
-          {@const count = row.units.length + diffs.length + logs.length}
-          {@const summary = workSummary(row.units) || diffs[0]?.title || (logs.length ? "Logs" : "")}
-          <article data-conversation-item data-reading-key={row.key} class="entry work" style:--work-duration={`${Math.min(700, 400 + count * 40)}ms`}>
-            <button type="button" class="work-toggle" aria-expanded={open} aria-keyshortcuts="Alt+O" onclick={(event) => toggle(row, event.currentTarget.closest("[data-conversation-item]"))}>
-              <span class="work-mark" aria-hidden="true">∴</span><span>Work <span class="work-count">· {count}</span></span>
-              <span class="disclosure" aria-hidden="true">{open ? "▾" : "▸"}</span>
-              {#if summary}<span class="work-summary">{summary}</span>{/if}
-            </button>
-            <div class="work-fold" class:open>
-              <div class="work-clip" inert={!open}>
-                <div class="work-body">
-                  {@render units(row.units, open)}
-                  {#if usage}
-                    {#key usage.key}<WorkUsage observation={usage} visible={open && artifactActive} {anchor} />{/key}
-                  {/if}
-                  {#if view.diffs}
-                    {#each diffs as target (target.key)}
-                      <WorkDiff {target} read={view.diffs.read} active={artifactActive} visible={open} {anchor} />
-                    {/each}
-                  {/if}
-                  {#if view.logs}
-                    {#each logs as target (target.key)}
-                      <WorkLog {target} read={view.logs.read} visible={open && artifactActive} {anchor} />
-                    {/each}
-                  {/if}
-                </div>
-              </div>
-            </div>
-          </article>
+          {@const lease = leaseKey(row.lease)}
+          <WorkFold {row} open={isOpen(row)} active={artifactActive}
+            patches={view.diffs?.targets.get(lease) ?? []} readDiff={view.diffs?.read}
+            logs={view.logs?.targets.get(lease) ?? []} readLog={view.logs?.read} usage={view.usage?.(row.lease)}
+            {anchor} toggle={(node) => toggle(row, node)}>
+            {#snippet children(visible)}{@render units(row.units, visible, undefined, row.running)}{/snippet}
+          </WorkFold>
         {:else if row.kind === "final"}
           {@const answer = view.bring ? completeAnswer(row) : ""}
           <article data-conversation-item data-reading-key={row.key} class="entry final">
@@ -458,38 +424,18 @@
     font-size: 0.83rem;
   }
 
-  .work {
-    padding-inline: 1.5ch;
-    border-inline: 1px dotted var(--line);
+  .braille { color: var(--work-title); }
+  .spinning { display: inline-grid; color: transparent !important; position: relative; }
+  .spinning::after {
+    position: absolute; inset: 0; color: var(--accent); content: "⠋";
+    animation: work-dots 800ms steps(1, end) infinite;
   }
-
-  .work-toggle {
-    display: grid;
-    grid-template-columns: 2ch minmax(0, 1fr) auto;
-    align-items: center;
-    gap: .25lh 1ch;
-    width: 100%;
-    padding: .72lh 1.5ch;
-    border: 0;
-    border-radius: 0;
-    color: var(--muted);
-    background: var(--work-bg);
-    text-align: start;
-    font: .92rem/1.45 var(--atman-mono);
+  @keyframes work-dots {
+    0% { content: "⠋"; } 10% { content: "⠙"; } 20% { content: "⠹"; } 30% { content: "⠸"; }
+    40% { content: "⠼"; } 50% { content: "⠴"; } 60% { content: "⠦"; } 70% { content: "⠧"; }
+    80% { content: "⠇"; } 90% { content: "⠏"; }
   }
-
-  .work-toggle:hover, .work-toggle:focus-visible { background: var(--hover); color: var(--fg); }
-  .work-mark { color: var(--accent); }
-  .disclosure, .work-count { color: var(--muted); }
-  .work-summary { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: .85rem; }
-  .work-fold {
-    display: grid;
-    grid-template-rows: 0fr;
-    transition: grid-template-rows var(--work-duration, 400ms) cubic-bezier(.22, 1, .36, 1);
-  }
-  .work-fold.open { grid-template-rows: 1fr; }
-  .work-clip { min-block-size: 0; overflow: hidden; }
-  .work-body { padding: .25lh 1.5ch .75lh; background: var(--work-bg); }
+  @media (prefers-reduced-motion: reduce) { .spinning::after { animation: none; } }
 
   blockquote {
     margin: 0.35rem 0;

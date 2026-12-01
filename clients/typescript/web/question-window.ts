@@ -466,6 +466,7 @@ export class QuestionWindow {
     let projection: Projection | undefined;
     let observing = false;
     let followTail = true;
+    let contentBelow = false;
     let readingAnchor: { node: HTMLElement; top: number } | undefined;
     const releaseReadingAnchor = () => { readingAnchor = undefined; };
     let resumeKeep = !!this.#keep;
@@ -666,10 +667,19 @@ export class QuestionWindow {
         this.#change(true);
       },
     };
+    const updatePosition = () => {
+      const below = !atTranscriptEnd(pane);
+      const next = !readingAnchor?.node.isConnected && !below;
+      if (next === followTail && below === contentBelow) return;
+      contentBelow = below;
+      followTail = next;
+      update();
+    };
     const resize = new ResizeObserver(() => {
       if (!pane.clientHeight) return;
       if (readingAnchor?.node.isConnected) pane.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
       else if (followTail) pane.scrollTop = pane.scrollHeight;
+      updatePosition();
     });
     resize.observe(pane);
     resize.observe(pane.querySelector(".transcript")!);
@@ -678,12 +688,7 @@ export class QuestionWindow {
     pane.addEventListener("keydown", (event) => {
       if (["ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"].includes(event.key)) releaseReadingAnchor();
     }, { signal });
-    pane.addEventListener("scroll", () => {
-      const next = !readingAnchor?.node.isConnected && atTranscriptEnd(pane);
-      if (next === followTail) return;
-      followTail = next;
-      update();
-    }, { signal });
+    pane.addEventListener("scroll", updatePosition, { signal });
 
     const bringAnswer = async (answer: string) => {
       const available = () => !signal.aborted && !this.#retired && !this.#disposal;
@@ -763,7 +768,7 @@ export class QuestionWindow {
         editable: !this.#retired && !this.#disposal && !this.#keep,
         canSend: !selectingModel && this.#canSend(), canCheck: !!this.#pending && !this.#busy && !this.#disposal,
         canRetry: !selectingModel && this.#retry && !this.#busy && !this.#disposal,
-        hasPending: !!this.#pending, hasEarlierView: !followTail,
+        hasPending: !!this.#pending, hasEarlierView: !followTail && contentBelow,
         ...(this.controls.models ? { settings: projectModels(), preference: { ...(appliedModelEdit ? { applied: appliedModelEdit } : {}), busy: selectingModel || this.#busy || this.#retired || !!this.#keep || !!this.#disposal,
           unsettled: false, retryable: false, message: modelNotice } } : {}),
         ...(this.#attachments ? { attachments: this.#attachments } : {}) }, actions);

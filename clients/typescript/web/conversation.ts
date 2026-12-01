@@ -107,6 +107,7 @@ export type ConversationDraftView = Readonly<{
 export type ConversationSeed = Pick<ConversationMemory, "page" | "followingTail">;
 
 type ConversationOptions = {
+  projectRoot?: string | null | undefined;
   targetLabel?: string;
   cached?: ConversationMemory;
   seed?: ConversationSeed;
@@ -252,6 +253,7 @@ export function showConversation(
     if (!preferences?.view().busy) void refreshSettings();
     preferences?.check();
   }
+  let contentBelow = false;
   let followingTail = options.seed?.followingTail ?? cached?.followingTail ?? true;
   let projection: ProjectionState | undefined;
   let shown: Dtos["FlowDraftSnapshot"] | null = null;
@@ -593,7 +595,7 @@ export function showConversation(
       canCheck: verified && draft.pending !== undefined && !draft.busy,
       canRetry: verified && !draft.busy && draft.retryReady === true && draft.pending?.text !== undefined,
       hasPending: draft.pending !== undefined,
-      hasEarlierView: page !== undefined && !followingTail,
+      hasEarlierView: page !== undefined && !followingTail && contentBelow,
       ...(options.deviceInput ? { deviceInput: true } : {}),
       ...(options.deviceImageInput ? { deviceImageInput: true } : {}),
       canShowHistory: verified && options.history !== undefined,
@@ -739,8 +741,10 @@ export function showConversation(
   }
 
   function updateReadingPosition(): void {
-    const next = !readingAnchor?.manual && atTranscriptEnd(content);
-    if (next !== followingTail) {
+    const below = content.clientHeight > 0 && !atTranscriptEnd(content);
+    const next = !readingAnchor?.manual && !below;
+    if (next !== followingTail || below !== contentBelow) {
+      contentBelow = below;
       followingTail = next;
       syncComposer();
     }
@@ -925,7 +929,7 @@ export function showConversation(
     if (options.artifacts) recordArtifacts(artifactTargets, next);
     if (options.images) recordImages(imageTargets, next);
     if (options.workDiffs) {
-      recordWorkDiffs(diffTargets, next);
+      recordWorkDiffs(diffTargets, next, options.projectRoot);
       diffIndexClipped ||= next.work_diffs?.truncated === true;
     }
     if (options.workLogs) {
