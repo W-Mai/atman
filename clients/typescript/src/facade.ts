@@ -2312,6 +2312,18 @@ export class FlowClient {
     return result;
   }
 
+  async manageProviderAccount(scope: string, row: Dtos["ProviderRow"], action: Dtos["AccountAction"], options: RequestOptions = {}) {
+    const account = row.account;
+    if (row.source !== "sign_in" || !account) throw new Error("Select a signed-in account first");
+    const request = {flow:this.#address, scope, id:account.id, revision:account.revision, action};
+    const result = await this.#transport.request(methods["flow.provider_account"], request, {timeoutMs:75_000,...options});
+    const reply = result.request;
+    sameFlow(this.#address, reply.flow);
+    source(reply.scope === scope && reply.id === request.id && reply.revision === request.revision && reply.action === action &&
+      (result.refreshed_models != null) === (action === "refresh"), "Account receipt belongs to another operation");
+    return result;
+  }
+
   async testProvider(scope: string, revision: string, name: string, draft: Dtos["ProviderDraft"], options: RequestOptions = {}) {
     const request_id = crypto.randomUUID();
     const result = await this.#transport.request(methods["flow.provider_test"], {flow:this.#address, scope, revision, name, request_id, draft},

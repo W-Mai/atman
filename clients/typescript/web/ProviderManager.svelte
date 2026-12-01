@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
   type Row = Dtos["ProviderRow"];
-  let { flow, current, refreshed, testAvailable }: { testAvailable:boolean; flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
+  let { flow, current, refreshed, testAvailable, accountAvailable }: { accountAvailable:boolean; testAvailable:boolean; flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
   let page = $state.raw<Dtos["ProviderPage"]>();
   let selected = $state.raw<Row>();
   let view = $state<"list" | "details" | "edit">("list");
@@ -30,13 +30,20 @@
   onDestroy(cancel);
   onMount(() => { void load(); filter?.focus(); });
 
-  async function load(offset = 0) {
+  async function load(offset = 0, accountId?:string) {
     if (!current()) return;
     cancel();
     const call = new AbortController(); active = call; busy = true; problem = "";
     try {
       const result = await flow.providers(query.trim(),offset,{signal:call.signal});
-      if (active === call && current()) page = result;
+      if (active === call && current()) {
+        page = result;
+        if (accountId) {
+          const index = result.rows.findIndex(r => r.account?.id === accountId);
+          if (index >= 0) showDetails(result.rows[index]!,index);
+          else showList();
+        }
+      }
     } catch (e) {
       if (active === call && current()) problem = e instanceof Error ? e.message : "Cannot read providers";
     } finally { if (active === call) { active = undefined; busy = false; } }
@@ -114,6 +121,23 @@
       if (active === call && current()) problem = e instanceof Error ? e.message : "Cannot update provider";
     } finally { if (active === call) { active = undefined; busy = false; } }
   }
+  async function manageAccount(action: Dtos["AccountAction"]) {
+    const row = selected, original = page;
+    if (!row?.account || !original || busy || !current() || !accountAvailable) return;
+    const call = new AbortController(); active = call; busy = true; problem = notice = "";
+    try {
+      const receipt = await flow.manageProviderAccount(original.scope,row,action,{signal:call.signal});
+      if (active !== call || !current()) return;
+      refreshed(); showList();
+      await load(action === "remove" && original.rows.length === 1 ? Math.max(0,original.offset-48) : original.offset,
+        action === "remove" ? undefined : row.account.id);
+      if (!current()) return;
+      notice = action === "refresh" ? `Refreshed ${receipt.refreshed_models} models for ${row.name}.`
+        : `${row.name} ${action === "enable" ? "enabled" : action === "disable" ? "disabled" : "removed"}.`;
+    } catch (e) {
+      if (active === call && current()) problem = e instanceof Error ? e.message : "Cannot update this sign-in";
+    } finally { if (active === call) { active = undefined; busy = false; } }
+  }
   function navigate(event: KeyboardEvent) {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || !list) return;
     if (!["ArrowDown","ArrowUp","Home","End"].includes(event.key)) return;
@@ -137,7 +161,7 @@
   {#if page}
     <div class="rows" bind:this={list} role="group" aria-label="Providers">
       {#each page.rows as row, i}
-        <button disabled={busy} onkeydown={navigate} onclick={() => showDetails(row,i)}><strong>{row.name}</strong><span>{source[row.source]} · {row.status}</span></button>
+        <button disabled={busy} onkeydown={navigate} onclick={() => showDetails(row,i)}><strong>{row.name}</strong><span>{row.account?.label ? row.account.label + " · " : ""}{source[row.source]} · {row.status}</span></button>
       {:else}<p>No matching providers.</p>{/each}
     </div>
     {#if page.total > 48 || page.offset}
@@ -150,12 +174,28 @@
   <nav><button disabled={busy} onclick={back}>‹ Providers</button><strong tabindex="-1" bind:this={detail}>{selected.name}</strong></nav>
   <dl><dt>Source</dt><dd>{source[selected.source]}</dd><dt>Type</dt><dd>{selected.kind}</dd><dt>Status</dt><dd>{selected.status}</dd>
     {#if selected.models != null}<dt>Models</dt><dd>{selected.models}</dd>{/if}
+    {#if selected.account}
+      {#if selected.account.label}<dt>Account</dt><dd>{selected.account.label}</dd>{/if}
+      <dt>Registration</dt><dd>{selected.account.id}</dd>
+    {/if}
     {#if selected.options}
       <dt>Endpoint</dt><dd>{selected.options.endpoint_hidden ? "Saved custom endpoint" : selected.options.base_url || "Provider default"}</dd>
       <dt>Credential</dt><dd>{[selected.options.api_key_env, selected.options.has_key ? "Saved API key" : null].filter(Boolean).join(" · ") || "Provider default"}</dd>
     {/if}
   </dl>
-  {#if selected.options}
+  {#if selected.account && accountAvailable}
+    {#if review === "remove"}
+      {#if selected.account.configured_models}
+        <p>{selected.account.configured_models} saved model definitions use this account. Reassign or remove them first.</p>
+      {:else}<p>Remove the saved sign-in for {selected.name} and its discovered models?</p>{/if}
+      <nav><button disabled={busy} onclick={() => review = undefined}>Cancel</button>
+        <button disabled={busy || selected.account.configured_models > 0} onclick={() => manageAccount("remove")}>Confirm removal</button></nav>
+    {:else}
+      <nav><button disabled={busy || (!selected.account.enabled && selected.kind !== "codex")} onclick={() => manageAccount(selected!.account!.enabled ? "disable" : "enable")}>{selected.account.enabled ? "Disable account" : "Enable account"}</button>
+        <button disabled={busy || !selected.account.enabled} onclick={() => manageAccount("refresh")}>Refresh models</button>
+        <button disabled={busy} onclick={() => review = "remove"}>Remove sign-in…</button></nav>
+    {/if}
+  {:else if selected.options}
     {#if review === "remove"}
       <p>Remove {selected.name} from this configuration?</p>
       <nav><button disabled={busy} onclick={() => review = undefined}>Cancel</button><button disabled={busy} onclick={() => change({kind:"remove"})}>Confirm removal</button></nav>

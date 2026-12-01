@@ -194,6 +194,7 @@ async fn dispatch_with_routing(
         | Method::FlowModelTest
         | Method::FlowProviders
         | Method::FlowProviderTest
+        | Method::FlowProviderAccount
         | Method::FlowProviderEdit
         | Method::FlowModelDefinitions
         | Method::FlowModelDefinitionEdit

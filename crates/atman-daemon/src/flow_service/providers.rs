@@ -22,6 +22,10 @@ pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Re
     tokio::task::spawn_blocking(move || {
         let (revision, config) = hub.provider_definitions()?;
         let mut rows = Vec::new();
+        let mut counts = std::collections::HashMap::<&str, usize>::new();
+        for name in config.models.values().filter_map(|m| m.provider.as_deref()) {
+            *counts.entry(name).or_default() += 1;
+        }
         for (name, variable) in [
             ("Anthropic", "ANTHROPIC_API_KEY"),
             ("OpenAI", "OPENAI_API_KEY"),
@@ -33,6 +37,7 @@ pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Re
                     kind: variable.into(),
                     status: "Environment key".into(),
                     models: None,
+                    account: None,
                     options: None,
                 });
             }
@@ -43,6 +48,13 @@ pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Re
             .providers
         {
             let kind = serde_json::to_value(&p.kind)?;
+            let account = ProviderAccount {
+                revision: p.registration_revision(),
+                configured_models: counts.get(p.id.as_str()).copied().unwrap_or(0),
+                id: p.id,
+                label: p.account,
+                enabled: p.enabled,
+            };
             rows.push(ProviderRow {
                 name: p.name,
                 source: ProviderSource::SignIn,
@@ -56,12 +68,9 @@ pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Re
                 }
                 .into(),
                 models: p.model_cache.map(|c| c.models.len()),
+                account: Some(account),
                 options: None,
             });
-        }
-        let mut counts = std::collections::HashMap::<&str, usize>::new();
-        for name in config.models.values().filter_map(|m| m.provider.as_deref()) {
-            *counts.entry(name).or_default() += 1;
         }
         for (name, p) in config.providers {
             let status = match config_provider_availability(&p) {
@@ -80,6 +89,7 @@ pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Re
                 kind: p.kind,
                 status: status.into(),
                 source: ProviderSource::Config,
+                account: None,
                 options: Some(ProviderOptions {
                     has_key: p.api_key.is_some_and(|k| !k.is_empty()),
                     api_key_env: p.api_key_env,
@@ -283,6 +293,95 @@ pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Res
         })?)
     })
     .await?
+}
+
+pub(super) async fn account(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: ProviderAccountRequest,
+) -> Result<Value> {
+    use atman_runtime::oauth::create_supported_managed_oauth_provider;
+    let (descriptor, worker) = config_target(service, &request.flow).await?;
+    let hub = execution::config(&descriptor)?;
+    anyhow::ensure!(
+        config_binding(&hub)? == request.scope,
+        "Configuration source changed"
+    );
+    let project = worker.project().await?;
+    let executor = service
+        .executor(
+            state,
+            &descriptor,
+            project.as_ref(),
+            execution::launcher_home(state),
+        )
+        .await?;
+    let lifecycle = executor
+        .provider_lifecycle()
+        .context("No provider management on this Flow")?;
+    anyhow::ensure!(
+        lifecycle.config_hub().source() == hub.source(),
+        "Provider configuration changed"
+    );
+    let (provider, request) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let provider = hub
+            .load_auth()
+            .map_err(|_| anyhow::anyhow!("Cannot read the sign-in catalog"))?
+            .providers
+            .into_iter()
+            .find(|p| p.id == request.id && p.registration_revision() == request.revision)
+            .context("Sign-in changed. Reload the provider list.")?;
+        Ok((provider, request))
+    })
+    .await??;
+    let refreshed_models = match request.action {
+        AccountAction::Enable => {
+            anyhow::ensure!(!provider.enabled, "This account is already enabled");
+            let live =
+                create_supported_managed_oauth_provider(&provider, lifecycle.config_hub().clone())?;
+            lifecycle
+                .enable_observed_provider(
+                    &provider.id,
+                    provider.kind,
+                    live,
+                    Some(&request.revision),
+                )
+                .await?;
+            None
+        }
+        AccountAction::Refresh => {
+            anyhow::ensure!(
+                provider.enabled,
+                "Enable the account before refreshing models"
+            );
+            let delta = lifecycle
+                .refresh_observed_models(&provider.id, Some(&request.revision))
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "Could not refresh this account’s models. Check the sign-in and try again."
+                    )
+                })?;
+            Some(delta.total)
+        }
+        AccountAction::Remove | AccountAction::Disable => {
+            let remove = request.action == AccountAction::Remove;
+            anyhow::ensure!(
+                remove || provider.enabled,
+                "This account is already disabled"
+            );
+            let revision = request.revision.clone();
+            tokio::task::spawn_blocking(move || {
+                lifecycle.retire_observed_account(&provider.id, &revision, remove)
+            })
+            .await??;
+            None
+        }
+    };
+    Ok(serde_json::to_value(ProviderAccountReceipt {
+        request,
+        refreshed_models,
+    })?)
 }
 
 pub(super) async fn test(

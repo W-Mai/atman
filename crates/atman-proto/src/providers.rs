@@ -47,6 +47,41 @@ pub struct ProviderRow {
     pub status: String,
     pub models: Option<usize>,
     pub options: Option<ProviderOptions>,
+    pub account: Option<ProviderAccount>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderAccount {
+    pub id: String,
+    pub revision: String,
+    pub label: Option<String>,
+    pub enabled: bool,
+    pub configured_models: usize,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountAction {
+    Enable,
+    Disable,
+    Refresh,
+    Remove,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAccountRequest {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub id: String,
+    pub revision: String,
+    pub action: AccountAction,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderAccountReceipt {
+    pub request: ProviderAccountRequest,
+    pub refreshed_models: Option<usize>,
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]

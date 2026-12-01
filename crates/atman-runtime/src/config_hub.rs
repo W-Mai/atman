@@ -770,6 +770,41 @@ impl ConfigHub {
         )
     }
 
+    pub(crate) fn retire_observed_account(
+        &self,
+        id: &str,
+        revision: &str,
+        remove: bool,
+    ) -> Result<(), ConfigError> {
+        // Hold the same file lock as saved-model edits until the removal commits.
+        let _config_lock = if remove {
+            let lock = self.lock_config_file()?;
+            let doc = self
+                .read_config_toml()?
+                .parse()
+                .map_err(|_| ConfigError::Invalid("Invalid config.toml".into()))?;
+            check_provider_dependencies(&doc, id)?;
+            Some(lock)
+        } else {
+            None
+        };
+        self.update_auth(|store| {
+            let p = store
+                .providers
+                .iter_mut()
+                .find(|p| p.id == id && p.registration_revision() == revision)
+                .ok_or_else(|| {
+                    ConfigError::Invalid("Sign-in changed. Reload the provider list.".into())
+                })?;
+            if remove {
+                store.remove(id);
+            } else {
+                p.enabled = false;
+            }
+            Ok(())
+        })
+    }
+
     pub fn remove_auth_provider(&self, id: &str) -> Result<bool, ConfigError> {
         self.update_auth(|store| Ok(store.remove(id)))
     }
@@ -1916,21 +1951,7 @@ impl ConfigHub {
         self.update_config_toml_and_then(
             |doc| {
                 model_definitions::check_provider_revision(doc, expected)?;
-                let models = table_entries(doc, "models")?;
-                let mut dependents = models
-                    .into_iter()
-                    .filter_map(|(model, entry)| {
-                        (entry.get("provider").and_then(toml_edit::Item::as_str) == Some(name))
-                            .then_some(model)
-                    })
-                    .collect::<Vec<_>>();
-                dependents.sort();
-                if !dependents.is_empty() {
-                    return Err(ConfigError::Invalid(format!(
-                        "provider `{name}` is referenced by models: {}",
-                        dependents.join(", ")
-                    )));
-                }
+                check_provider_dependencies(doc, name)?;
                 let Some(providers) = doc.get_mut("providers") else {
                     return Err(ConfigError::Invalid(format!(
                         "config provider `{name}` does not exist"
@@ -2450,6 +2471,27 @@ fn table_contains(
             .map(|items| items.contains_key(name))
             .ok_or_else(|| ConfigError::Invalid(format!("{table} is not a table"))),
     }
+}
+
+fn check_provider_dependencies(
+    doc: &toml_edit::DocumentMut,
+    name: &str,
+) -> Result<(), ConfigError> {
+    let models = table_entries(doc, "models")?;
+    let mut dependents = models
+        .into_iter()
+        .filter_map(|(model, entry)| {
+            (entry.get("provider").and_then(toml_edit::Item::as_str) == Some(name)).then_some(model)
+        })
+        .collect::<Vec<_>>();
+    dependents.sort();
+    if !dependents.is_empty() {
+        return Err(ConfigError::Invalid(format!(
+            "provider `{name}` is referenced by models: {}",
+            dependents.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 fn table_entries<'a>(

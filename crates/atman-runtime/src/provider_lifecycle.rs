@@ -472,9 +472,20 @@ impl ProviderLifecycle {
         &self,
         provider_id: &str,
     ) -> Result<CatalogDelta, ProviderLifecycleError> {
+        self.refresh_observed_models(provider_id, None).await
+    }
+
+    pub async fn refresh_observed_models(
+        &self,
+        provider_id: &str,
+        revision: Option<&str>,
+    ) -> Result<CatalogDelta, ProviderLifecycleError> {
         let refresh_lock = self.refresh_lock(provider_id);
         let _refresh = refresh_lock.lock_owned().await;
-        match self.run_catalog_refresh(provider_id, false).await? {
+        match self
+            .run_catalog_refresh(provider_id, false, revision)
+            .await?
+        {
             ProviderCatalogRefreshOutcome::CatalogUpdated(delta) => Ok(delta),
             ProviderCatalogRefreshOutcome::NotNeeded
             | ProviderCatalogRefreshOutcome::AlreadyInFlight => {
@@ -492,13 +503,14 @@ impl ProviderLifecycle {
         let Ok(_refresh) = refresh_lock.try_lock_owned() else {
             return Ok(ProviderCatalogRefreshOutcome::AlreadyInFlight);
         };
-        self.run_catalog_refresh(provider_id, true).await
+        self.run_catalog_refresh(provider_id, true, None).await
     }
 
     async fn run_catalog_refresh(
         &self,
         provider_id: &str,
         only_if_stale: bool,
+        revision: Option<&str>,
     ) -> Result<ProviderCatalogRefreshOutcome, ProviderLifecycleError> {
         let operation_lock = self.operation_lock(provider_id);
         let mut fence = ProviderOperationFence::new(operation_lock.lock_owned().await);
@@ -522,6 +534,11 @@ impl ProviderLifecycle {
             ProviderRefreshPreparation::Discover(attempt) => attempt,
         };
         drop(fence);
+        if revision.is_some_and(|r| r != attempt.runtime.provider.registration_revision()) {
+            return Err(ProviderLifecycleError::Stale {
+                id: provider_id.into(),
+            });
+        }
 
         let discovery = attempt.live_provider.try_discover_models().await;
         let operation_lock = self.operation_lock(provider_id);
@@ -1038,8 +1055,13 @@ impl ProviderLifecycle {
         let operation_lock = self.operation_lock(provider_id);
         let mut fence = ProviderOperationFence::new(operation_lock.lock_owned().await);
         fence.protect(live_provider.clone());
-        let (result, deferred) =
-            self.commit_existing_provider_runtime(provider_id, expected_kind, live_provider, false);
+        let (result, deferred) = self.commit_existing_provider_runtime(
+            provider_id,
+            expected_kind,
+            live_provider,
+            false,
+            None,
+        );
         fence.extend(deferred);
         drop(fence);
         result
@@ -1051,12 +1073,28 @@ impl ProviderLifecycle {
         expected_kind: ProviderKind,
         live_provider: Arc<dyn Provider>,
     ) -> Result<ProviderLifecycleOutcome, ProviderLifecycleError> {
+        self.enable_observed_provider(provider_id, expected_kind, live_provider, None)
+            .await
+    }
+
+    pub async fn enable_observed_provider(
+        &self,
+        provider_id: &str,
+        expected_kind: ProviderKind,
+        live_provider: Arc<dyn Provider>,
+        revision: Option<&str>,
+    ) -> Result<ProviderLifecycleOutcome, ProviderLifecycleError> {
         self.validate_live_name(provider_id, &live_provider)?;
         let operation_lock = self.operation_lock(provider_id);
         let mut fence = ProviderOperationFence::new(operation_lock.lock_owned().await);
         fence.protect(live_provider.clone());
-        let (result, deferred) =
-            self.commit_existing_provider_runtime(provider_id, expected_kind, live_provider, true);
+        let (result, deferred) = self.commit_existing_provider_runtime(
+            provider_id,
+            expected_kind,
+            live_provider,
+            true,
+            revision,
+        );
         fence.extend(deferred);
         drop(fence);
         result
@@ -1138,6 +1176,21 @@ impl ProviderLifecycle {
         Ok(ProviderReconcileOutcome { providers })
     }
 
+    pub fn retire_observed_account(
+        &self,
+        id: &str,
+        revision: &str,
+        remove: bool,
+    ) -> Result<(), ProviderLifecycleError> {
+        let mut state = self.lock_state();
+        self.hub.retire_observed_account(id, revision, remove)?;
+        Self::bump_generation(&mut state, id);
+        let (_, removed) = self.remove_runtime_provider(&mut state, id, true);
+        drop(state);
+        drop(removed);
+        Ok(())
+    }
+
     pub fn disable_provider(
         &self,
         provider_id: &str,
@@ -1200,6 +1253,7 @@ impl ProviderLifecycle {
         expected_kind: ProviderKind,
         live_provider: Arc<dyn Provider>,
         enable_if_disabled: bool,
+        revision: Option<&str>,
     ) -> (
         Result<ProviderLifecycleOutcome, ProviderLifecycleError>,
         Vec<Arc<dyn Provider>>,
@@ -1229,6 +1283,14 @@ impl ProviderLifecycle {
             }
         };
         let provider = runtime.provider;
+        if revision.is_some_and(|r| r != provider.registration_revision()) {
+            return (
+                Err(ProviderLifecycleError::Stale {
+                    id: provider_id.to_owned(),
+                }),
+                Vec::new(),
+            );
+        }
         if provider.kind != expected_kind {
             Self::bump_generation(&mut state, provider_id);
             let (_, removed) = self.remove_runtime_provider(&mut state, provider_id, false);
@@ -2478,6 +2540,31 @@ mod tests {
                     .is_some()
             );
             lifecycle.remove_provider("lifecycle-install").unwrap();
+        });
+    }
+
+    #[test]
+    fn account_refresh_binds_the_review_before_discovery() {
+        test_runtime().block_on(async {
+            let id = "observed-account";
+            let (_dir, lifecycle, provider) = fixture(id);
+            let record = provider_record(id);
+            let revision = record.registration_revision();
+            lifecycle
+                .install_pre_discovered_provider(record, provider.clone(), vec![model("previous")])
+                .await
+                .unwrap();
+            assert!(matches!(
+                lifecycle.refresh_observed_models(id, Some("older")).await,
+                Err(ProviderLifecycleError::Stale { .. })
+            ));
+            assert_eq!(provider.discovery_calls(), 0);
+            let delta = lifecycle
+                .refresh_observed_models(id, Some(&revision))
+                .await
+                .unwrap();
+            assert_eq!(delta.total, 1);
+            assert_eq!(provider.discovery_calls(), 1);
         });
     }
 

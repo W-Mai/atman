@@ -502,6 +502,7 @@ enum Request {
     ModelTest(atman_proto::model_definitions::ModelProbeRequest),
     Providers(atman_proto::providers::ProviderQuery),
     ProviderTest(atman_proto::providers::ProviderProbe),
+    ProviderAccount(atman_proto::providers::ProviderAccountRequest),
     ProviderEdit(atman_proto::providers::ProviderEdit),
     ModelDefinitions(atman_proto::model_definitions::ModelDefinitionsQuery),
     ModelDefinitionEdit(atman_proto::model_definitions::ModelDefinitionEdit),
@@ -657,6 +658,7 @@ impl Request {
             Method::FlowModelTest => Self::ModelTest(decode(params)?),
             Method::FlowProviders => Self::Providers(decode(params)?),
             Method::FlowProviderTest => Self::ProviderTest(decode(params)?),
+            Method::FlowProviderAccount => Self::ProviderAccount(decode(params)?),
             Method::FlowProviderEdit => Self::ProviderEdit(decode(params)?),
             Method::FlowModelDefinitions => Self::ModelDefinitions(decode(params)?),
             Method::FlowModelDefinitionEdit => Self::ModelDefinitionEdit(decode(params)?),
@@ -882,6 +884,10 @@ impl Request {
                 if request.query.len() > 1024 {
                     return Err(JsonRpcError::invalid_params("Invalid provider query"));
                 }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::ProviderAccount(request) => {
+                providers::validate_identity(&request.scope, &request.revision, &request.id)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::ProviderEdit(request) => {
@@ -1552,6 +1558,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::ModelTest(request) => model_definitions::test(state, service, request).await,
         Request::Providers(request) => providers::page(service, request).await,
         Request::ProviderTest(request) => providers::test(state, service, request).await,
+        Request::ProviderAccount(request) => providers::account(state, service, request).await,
         Request::ProviderEdit(request) => providers::edit(service, request).await,
         Request::ModelDefinitions(request) => model_definitions::page(service, request).await,
         Request::ModelDefinitionEdit(request) => model_definitions::edit(service, request).await,

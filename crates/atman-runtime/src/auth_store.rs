@@ -57,6 +57,22 @@ pub struct StoredProvider {
     pub model_cache: Option<ModelCache>,
 }
 
+impl StoredProvider {
+    /// Identifies the account and enabled state shown to an operator. Token rotation and model discovery do not change this selection.
+    pub fn registration_revision(&self) -> String {
+        let selection = (
+            &self.id,
+            &self.name,
+            &self.kind,
+            &self.account,
+            self.enabled,
+        );
+        blake3::hash(&serde_json::to_vec(&selection).expect("serializable provider selection"))
+            .to_hex()
+            .to_string()
+    }
+}
+
 impl std::fmt::Debug for StoredProvider {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter

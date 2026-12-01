@@ -134,7 +134,7 @@ type ConversationOptions = {
   workLogs?: boolean;
   workUsage?: boolean;
   workWorkflow?: boolean;
-  operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "providers" | "providerTest" | "definitions" | "modelTest" | "storage" | "suggest" | "goalReceipts" | "refreshed">;
+  operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "providers" | "providerAccount" | "providerTest" | "definitions" | "modelTest" | "storage" | "suggest" | "goalReceipts" | "refreshed">;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
     after?: Dtos["ForkSourceReviewRequest"]) => void;
