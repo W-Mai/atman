@@ -137,6 +137,30 @@ pub fn resolve_installed_command(
         .find(|source| source.path.file_name().and_then(|name| name.to_str()) == Some(&file_name))
 }
 
+/// Complete only the command token, using the same project-first catalog as submission.
+pub async fn complete_commands(
+    config: PathBuf,
+    project: Option<PathBuf>,
+    prefix: String,
+) -> Result<Vec<(String, FlowSourceScope)>, String> {
+    crate::read_work::capture(move || {
+        let prefix = prefix.to_ascii_lowercase();
+        installed_sources(Some(&config), project.as_deref())
+            .into_iter()
+            .filter_map(|source| {
+                let name = source.path.file_stem()?.to_str()?;
+                (!name.is_empty()
+                    && name.len() <= 255
+                    && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+                    && name.to_ascii_lowercase().starts_with(&prefix))
+                .then(|| (name.to_owned(), source.scope))
+            })
+            .take(32)
+            .collect()
+    })
+    .await
+}
+
 pub fn candidates(flow_ref: &str, ctx: &ToolCtx) -> Vec<PathBuf> {
     let roots = source_roots_for_ctx(ctx);
     let cwd = ctx.resolve_cwd(None).ok();
@@ -183,6 +207,28 @@ pub fn candidates_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn command_prefix_preserves_spelling_and_winning_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        for dir in [config.join("commands"), project.join(".atman/commands")] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Review.at"), "").unwrap();
+        }
+        std::fs::write(config.join("commands/review_all.at"), "").unwrap();
+        std::fs::write(config.join("commands/review two.at"), "").unwrap();
+        assert_eq!(
+            complete_commands(config, Some(project), "REv".into())
+                .await
+                .unwrap(),
+            [
+                ("Review".into(), FlowSourceScope::Project),
+                ("review_all".into(), FlowSourceScope::User)
+            ]
+        );
+    }
 
     #[test]
     fn explicit_service_contexts_do_not_borrow_process_source_roots() {

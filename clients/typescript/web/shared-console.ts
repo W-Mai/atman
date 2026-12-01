@@ -21,6 +21,7 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
       openApprovals,
       inbox: (identity, action) => { if (identity === bindingIdentity) current?.actions.inbox(action); },
       history: () => current?.actions.inputHistory() ?? [],
+      completeFlows: async (prefix, signal) => current?.actions.completeCommands?.(prefix, signal) ?? [],
       edit: (value) => current?.actions.edit(value),
       send: () => current?.actions.send(),
       checkDelivery: () => current?.actions.checkDelivery(),

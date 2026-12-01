@@ -45,7 +45,6 @@ mod history_wire;
 mod human;
 pub(crate) mod inbox;
 pub(crate) mod interactions;
-mod suggestions;
 mod knowledge;
 mod live;
 mod management;
@@ -56,6 +55,7 @@ pub(crate) mod overview;
 mod preview;
 mod project_storage;
 pub(crate) mod questions;
+mod suggestions;
 mod wire;
 
 pub(crate) use human::submit_device_input;
@@ -206,6 +206,11 @@ pub(crate) async fn dispatch(
     }
     if let Request::Composer(request) = request {
         return composer::snapshot(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::CommandCompletions(request) = request {
+        return composer::command_completions(&state, request)
             .await
             .map_err(wire::application_error);
     }
@@ -474,6 +479,7 @@ enum Request {
     Get(FlowRequest),
     ExecutionControl(atman_proto::execution::FlowExecutionRequest),
     Composer(FlowComposerRequest),
+    CommandCompletions(atman_proto::composer::CommandCompletionQuery),
     PrepareComposer(FlowRequest),
     SetComposerPreference(SetComposerPreferenceRequest),
     ComposerPreferenceStatus(ComposerPreferenceStatusRequest),
@@ -626,6 +632,7 @@ impl Request {
             Method::SessionFlows => Self::List(decode(params)?),
             Method::SessionSelectFlow => Self::Select(decode(params)?),
             Method::FlowGet => Self::Get(decode(params)?),
+            Method::FlowCommandCompletions => Self::CommandCompletions(decode(params)?),
             Method::FlowExecution => Self::ExecutionControl(decode(params)?),
             Method::FlowGoalPanel => Self::GoalPanel(decode(params)?),
             Method::FlowGoalEdit => Self::GoalEdit(decode(params)?),
@@ -817,6 +824,17 @@ impl Request {
             Self::McpConfig(request) => {
                 if request.query.len() > 1024 {
                     return Err(JsonRpcError::invalid_params("Invalid MCP search"));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::CommandCompletions(request) => {
+                if request.prefix.len() > 255
+                    || request
+                        .prefix
+                        .chars()
+                        .any(|c| c.is_whitespace() || c.is_control() || c == '/')
+                {
+                    return Err(JsonRpcError::invalid_params("Invalid command prefix"));
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
@@ -1370,7 +1388,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         | Request::QuestionKeep(_)
         | Request::QuestionKeepInstalled(_) => unreachable!("Quick Ask has its own dispatch"),
         Request::Bootstrap(request) => service.bootstrap(state, request).await,
-        Request::Composer(_) => {
+        Request::Composer(_) | Request::CommandCompletions(_) => {
             unreachable!("read-only composer settings are dispatched without ownership")
         }
         Request::SetComposerPreference(request) => {

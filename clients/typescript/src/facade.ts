@@ -2250,6 +2250,19 @@ export class FlowClient {
     return result;
   }
 
+  async commandCompletions(prefix: string, options: RequestOptions = {}) {
+    source(!/[\s/\p{Cc}]/u.test(prefix) && new TextEncoder().encode(prefix).length <= 255, "Invalid command prefix");
+    const result = await this.#transport.request(methods["flow.command_completions"], {flow: this.#address, prefix}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.prefix === prefix && result.commands.length <= 32, "Command completions belong to another query");
+    const names = new Set<string>();
+    for (const {name} of result.commands) {
+      source(!!name && !/[\s/\p{Cc}]/u.test(name) && name.toLowerCase().startsWith(prefix.toLowerCase()) && !names.has(name), "Invalid command completion");
+      names.add(name);
+    }
+    return result.commands;
+  }
+
   async setProjectStorage(observed: Dtos["ProjectStorageSetting"], scope: Dtos["ProjectStorageScope"], options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.project_storage.set"], {
       flow: this.#address, binding: observed.binding, expected: observed.new_session_scope, scope,

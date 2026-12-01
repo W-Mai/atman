@@ -6,6 +6,29 @@ use uuid::Uuid;
 
 use crate::flows::FlowAddress;
 
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommandCompletionQuery {
+    pub flow: FlowAddress,
+    #[schema(max_length = 255)]
+    pub prefix: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct CommandCompletions {
+    pub flow: FlowAddress,
+    pub prefix: String,
+    #[schema(max_items = 32)]
+    pub commands: Vec<InstalledCommand>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct InstalledCommand {
+    pub name: String,
+    /// Project commands take precedence over user commands of the same name.
+    pub project: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FlowComposerRequest {

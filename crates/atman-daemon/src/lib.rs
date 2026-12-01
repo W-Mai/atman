@@ -202,6 +202,7 @@ async fn dispatch_with_routing(
         | Method::FlowOverviewResources
         | Method::FlowComposer
         | Method::FlowComposerPrepare
+        | Method::FlowCommandCompletions
         | Method::FlowComposerPreferenceSet
         | Method::FlowComposerPreferenceStatus
         | Method::FlowControl

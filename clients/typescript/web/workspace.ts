@@ -202,6 +202,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let modelTest = false;
   let storageSupported = false;
   let suggestSupported = false;
+  let commandCompletions = false;
   let coAuthorSupported = false;
   let searchHistorySupported = false;
   let goalPanelSupported = false;
@@ -1827,7 +1828,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         overview.invalidate(flow);
         syncWorkDetails();
       },
-      live: draftsSupported,
+      live: draftsSupported, commandCompletions,
       artifacts: artifactsSupported,
       images: imagesSupported, messagePages: messagePagesSupported,
       workDiffs: workDiffsSupported,
@@ -2109,6 +2110,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       knowledgeSupported = available("flow.knowledge");
       knowledgeEdit = available("flow.knowledge_edit");
       suggestSupported = available("flow.suggest");
+      commandCompletions = available("flow.command_completions");
       storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       modelTest = available("flow.model_test");
       definitions = available("flow.model_definitions") && available("flow.model_definition_edit");
@@ -2278,7 +2280,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
-    coAuthorSupported = suggestSupported = storageSupported = modelTest = definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = commandCompletions = suggestSupported = storageSupported = modelTest = definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;

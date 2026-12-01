@@ -50,6 +50,7 @@ export type ConsoleSnapshot = Readonly<{
   deviceInput?: true;
   deviceImageInput?: true;
   canShowHistory?: boolean;
+  canCompleteCommands?: boolean;
   canAskQuestion?: boolean;
   inbox?: InboxView;
   attachments?: DraftAttachments;
@@ -65,6 +66,7 @@ export type ConversationConsole = Readonly<{
   toggleLatestWork: () => void;
   toggleLatestTool: () => void;
   inputHistory: () => string[];
+  completeCommands?: (prefix: string, signal: AbortSignal) => Promise<readonly Dtos["InstalledCommand"][]>;
   edit: (text: string) => void;
   inbox: (action: InboxAction) => void;
   send: () => void;
@@ -120,6 +122,7 @@ type ConversationOptions = {
   executionChanged?: () => void;
   pauseWhenHidden?: boolean;
   live?: boolean;
+  commandCompletions?: boolean;
   artifacts?: boolean;
   images?: boolean;
   messagePages?: boolean;
@@ -535,6 +538,11 @@ export function showConversation(
     const isCurrent = () => !closed.aborted && verified && owner === draft;
     return {
       pane: content, draftIdentity: owner,
+      completeCommands: async (prefix, signal) => {
+        if (!options.commandCompletions || !isCurrent() || !options.active()) return [];
+        const rows = await flow.commandCompletions(prefix, {signal: AbortSignal.any([signal, closed])});
+        return isCurrent() && options.active() ? rows : [];
+      },
       releaseReadingAnchor: () => { readingAnchor = undefined; },
       toggleLatestWork: () => transcript.toggleLatestWork(),
       toggleLatestTool: () => transcript.toggleLatestTool(), inputHistory: () => transcript.inputHistory(),
@@ -632,6 +640,7 @@ export function showConversation(
       ...(options.deviceInput ? { deviceInput: true } : {}),
       ...(options.deviceImageInput ? { deviceImageInput: true } : {}),
       canShowHistory: verified && options.history !== undefined,
+      canCompleteCommands: verified && !!options.commandCompletions,
       canAskQuestion: verified && options.askQuestion !== undefined,
       ...(queue === undefined ? {} : { inbox: queue }),
       ...(draft.attachments === undefined ? {} : { attachments: draft.attachments }),

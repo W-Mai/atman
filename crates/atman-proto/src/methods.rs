@@ -113,6 +113,7 @@ methods! {
     FlowOverviewResources, FLOW_OVERVIEW_RESOURCES, "flow.overview_resources", Query, Some("FlowRequest"), Some("FlowOverviewResourcesResponse");
     FlowComposer, FLOW_COMPOSER, "flow.composer", Query, Some("FlowComposerRequest"), Some("FlowComposerResponse");
     FlowComposerPrepare, FLOW_COMPOSER_PREPARE, "flow.composer.prepare", Command, Some("FlowRequest"), Some("FlowComposerResponse");
+    FlowCommandCompletions, FLOW_COMMAND_COMPLETIONS, "flow.command_completions", Query, Some("CommandCompletionQuery"), Some("CommandCompletions");
     FlowComposerPreferenceSet, FLOW_COMPOSER_PREFERENCE_SET, "flow.composer.preference.set", Command, Some("SetComposerPreferenceRequest"), Some("ComposerPreferenceResponse");
     FlowComposerPreferenceStatus, FLOW_COMPOSER_PREFERENCE_STATUS, "flow.composer.preference.status", Query, Some("ComposerPreferenceStatusRequest"), Some("ComposerPreferenceResponse");
     FlowControl, FLOW_CONTROL, "flow.control", Command, Some("ControlFlowRequest"), Some("ControlFlowResponse");

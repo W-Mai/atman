@@ -2,8 +2,8 @@
   import { selectTrustTheme, trustAppearance, withTrustTheme } from "./trust-appearance.ts";
   import ReasoningMeter from "./ReasoningMeter.svelte";
   import { PastedDraft } from "./pasted-draft.ts";
-  import { collectCommands, nativeCommands, usable, type Command } from "./command-menu.ts";
-  import { flushSync, tick } from "svelte";
+  import { collectCommands, nativeCommands, usable } from "./command-menu.ts";
+  import { flushSync, onDestroy, tick } from "svelte";
   import type { ApprovalView } from "./approval-activity.ts";
   import type { Dtos } from "../src/index.ts";
   import InboxQueue from "./InboxQueue.svelte";
@@ -13,11 +13,12 @@
   import { projectReasoning, reasoningLabel, type ConsoleSettings } from "./composer-settings.ts";
   import type { ConsoleSnapshot } from "./conversation.ts";
 
-  let { history, openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
+  let { history, completeFlows, openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
     editPreference, checkPreference, retryPreference }: {
     openApprovals: (view: ApprovalView, trigger: HTMLButtonElement) => void;
     inbox: (identity: number, action: InboxAction) => void;
     history: () => string[];
+    completeFlows: (prefix: string, signal: AbortSignal) => Promise<readonly Dtos["InstalledCommand"][]>;
     edit: (value: string) => void;
     send: () => void;
     checkDelivery: () => void;
@@ -57,26 +58,58 @@
   const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
   let composing = false;
-  let completions = $state.raw<Command[]>([]);
+  type Completion = { token: string; label: string; control?: HTMLButtonElement };
+  let completions = $state.raw<Completion[]>([]);
   let completionIndex = $state(0);
   const completionId = $props.id();
+  let lookup: AbortController | undefined;
+  let completedPrefix: string | undefined;
+  let lookupTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function closeCompletions() {
+    clearTimeout(lookupTimer);
+    lookup?.abort();
+    lookup = undefined;
+    completedPrefix = undefined;
+    completions = [];
+    completionIndex = 0;
+  }
+  onDestroy(closeCompletions);
 
   function completeCommand() {
     const shell = editor?.closest<HTMLElement>(".shell");
     const prefix = draft.text;
-    completions = !shell || composing || !view.editable || !prefix.startsWith(":") || prefix.includes("\n") || prefix !== draft.shown
-      ? [] : collectCommands(shell).filter(row => (":" + row.id).startsWith(prefix.toLowerCase()))
-        .sort((a, b) => Number(":" + b.id === prefix.toLowerCase()) - Number(":" + a.id === prefix.toLowerCase()));
-    completionIndex = 0;
+    closeCompletions();
+    if (!shell || composing || !view.editable || prefix !== draft.shown || prefix.includes("\n")) return;
+    if (prefix.startsWith(":")) {
+      completions = collectCommands(shell)
+        .map(row => ({token: ":" + row.id, label: row.label, control: row.control}))
+        .filter(row => row.token.startsWith(prefix.toLowerCase()))
+        .sort((a, b) => Number(b.token === prefix.toLowerCase()) - Number(a.token === prefix.toLowerCase()));
+    } else if (view.canCompleteCommands && /^\/[^\s/\p{Cc}]*$/u.test(prefix) && new TextEncoder().encode(prefix).length <= 256) {
+      const request = lookup = new AbortController();
+      lookupTimer = setTimeout(async () => {
+        try {
+          const rows = await completeFlows(prefix.slice(1), request.signal);
+          if (!request.signal.aborted && prefix === draft.text && editor === document.activeElement)
+            completions = rows.map(row => ({token: "/" + row.name, label: row.project ? "Project Flow" : "User Flow"}));
+        } catch {
+          // Completion is optional. The original draft can still be submitted.
+        } finally {
+          if (lookup === request) { lookup = undefined; completedPrefix = prefix; }
+        }
+      }, 75);
+    }
   }
 
-  function acceptCommand(row: Command) {
+  function acceptCommand(row: Completion) {
     const shell = editor?.closest<HTMLElement>(".shell");
-    if (!shell || !usable(shell, row.control) || !(":" + row.id).startsWith(draft.text.toLowerCase())) {
+    if (!shell || (row.control && !usable(shell, row.control)) || !completions.includes(row) ||
+        !row.token.toLowerCase().startsWith(draft.text.toLowerCase())) {
       completeCommand();
       return;
     }
-    replaceText(":" + row.id + " ", 0, draft.shown.length);
+    replaceText(row.token + " ", 0, draft.shown.length);
     editor?.focus({preventScroll: true});
   }
   let recalled: { entries: string[]; index: number; original: PastedDraft } | undefined;
@@ -123,7 +156,7 @@
   export function update(next: ConsoleSnapshot, identity: number, owner?: object): void {
     if (binding !== identity) {
       beforeEdit = undefined;
-      completions = [];
+      closeCompletions();
       identityKey = owner;
       draft = (owner && pastes.get(owner)) ?? new PastedDraft();
       if (owner) pastes.set(owner, draft);
@@ -140,7 +173,7 @@
       quoteEdit = undefined;
     }
     binding = identity;
-    if (!next.editable || next.text !== draft.text) completions = [];
+    if (!next.editable || next.text !== draft.text || (view.canCompleteCommands && !next.canCompleteCommands)) closeCompletions();
     draft.sync(next.text);
     displayed = draft.shown;
     lastFold = draft.lastFold;
@@ -158,7 +191,7 @@
     if (completions.length && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       if (["arrowup", "arrowdown", "escape", "tab", "enter"].includes(key)) {
         event.preventDefault();
-        if (key === "escape") completions = [];
+        if (key === "escape") closeCompletions();
         else if (key === "tab" || key === "enter") {
           if (!event.repeat) acceptCommand(completions[completionIndex]!);
         } else {
@@ -228,9 +261,13 @@
       event.preventDefault();
       return;
     }
-    if (key === "tab" && !event.ctrlKey && !event.shiftKey && /^:[^\n]*$/.test(editor.value)) {
+    if (key === "escape" && lookup) { event.preventDefault(); closeCompletions(); return; }
+    if (key === "tab" && !event.ctrlKey && !event.shiftKey && (/^:[^\n]*$/.test(editor.value) ||
+        (view.canCompleteCommands && /^\/[^\s/\p{Cc}]*$/u.test(editor.value)))) {
+      if (lookup) { event.preventDefault(); return; }
+      if (completedPrefix === editor.value) return;
       completeCommand();
-      if (completions.length) event.preventDefault();
+      if (completions.length || lookup) event.preventDefault();
       return;
     }
     if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "j") {
@@ -489,23 +526,23 @@
     readonly={!view.editable} enterkeyhint={view.deviceInput ? "send" : undefined}
     aria-autocomplete="list" aria-haspopup="listbox" aria-controls={completions.length ? completionId : undefined}
     aria-activedescendant={completions.length ? completionId + "-" + completionIndex : undefined}
-    onblur={() => completions = []} onfocus={completeCommand}
+    onblur={closeCompletions} onfocus={completeCommand}
     onbeforeinput={(event) => { if (current(event)) beforeEdit = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }}
     oninput={(event) => {
       if (current(event)) { recalled = undefined; publishDraft(draft.input(event.currentTarget.value, beforeEdit)); beforeEdit = undefined; }
     }}
     oncopy={(event) => copySelection(event, false)} oncut={(event) => copySelection(event, true)}
-    oncompositionstart={(event) => { if (current(event)) { composing = true; completions = []; } }}
+    oncompositionstart={(event) => { if (current(event)) { composing = true; closeCompletions(); } }}
     oncompositionend={(event) => { if (current(event)) { composing = false; completeCommand(); } }}
     onkeydown={onKeydown} onpaste={paste}></textarea>
 
   {#if completions.length}
     <div class="completion-list" id={completionId} role="listbox" aria-label="Command completions">
-      {#each completions as row, index (row.id)}
+      {#each completions as row, index (row.token)}
         <button type="button" role="option" id={completionId + "-" + index} tabindex="-1"
           aria-selected={index === completionIndex} onpointermove={() => completionIndex = index}
           onmousedown={event => event.preventDefault()} onclick={() => acceptCommand(row)}>
-          <span>:{row.id}</span><small>{row.label}</small>
+          <span>{row.token}</span><small>{row.label}</small>
         </button>
       {/each}
     </div>

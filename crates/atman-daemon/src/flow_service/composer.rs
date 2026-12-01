@@ -19,6 +19,39 @@ use uuid::Uuid;
 
 use crate::DaemonState;
 
+pub(super) async fn command_completions(
+    state: &DaemonState,
+    request: CommandCompletionQuery,
+) -> anyhow::Result<Value> {
+    use atman_runtime::tools::flow_source::{FlowSourceScope, complete_commands};
+    let service = state
+        .session_service
+        .get()
+        .context("Session is not attached")?;
+    let (session, worker) = super::interactions::loaded_flow(service, &request.flow)
+        .context("Command source is unavailable")?;
+    let config = super::execution::config(&session.snapshot().await?.catalog.descriptor)?;
+    let project = worker.project().await?.map(|p| p.root().to_owned());
+    let commands = complete_commands(
+        config.config_dir().to_owned(),
+        project,
+        request.prefix.clone(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?
+    .into_iter()
+    .map(|(name, scope)| InstalledCommand {
+        name,
+        project: scope == FlowSourceScope::Project,
+    })
+    .collect();
+    Ok(serde_json::to_value(CommandCompletions {
+        flow: request.flow,
+        prefix: request.prefix,
+        commands,
+    })?)
+}
+
 pub(crate) fn validate_edit(request: &SetComposerPreferenceRequest) -> Result<(), JsonRpcError> {
     if request.expected_revision.len() != 64
         || !request
