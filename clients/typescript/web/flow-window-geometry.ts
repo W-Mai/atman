@@ -60,23 +60,28 @@ const zero: PanelRect = { x: 0, y: 0, width: 0, height: 0 };
 // Advance the exact critically damped solution, independent of frame spacing.
 export class PanelSpring {
   #velocity = zero;
-  constructor(public rect: PanelRect, private readonly frequency = 26) {}
+  #target: PanelRect;
+  constructor(public rect: PanelRect) { this.#target = rect; }
 
   snap(goal: PanelRect): PanelRect {
     this.#velocity = zero;
+    this.#target = goal;
     return this.rect = goal;
   }
 
   advance(goal: PanelRect, seconds: number): PanelRect {
-    if (seconds <= 0) return this.rect;
-    const speed = this.frequency;
+    // The elapsed interval belongs to the last drawn destination, even after a long idle.
+    const previous = this.#target;
+    this.#target = goal;
+    const speed = 28;
+    seconds = Math.max(0, seconds);
     const decay = Math.exp(-seconds * speed);
     const rect = { ...zero };
     const velocity = { ...zero };
     for (const axis of axes) {
-      const offset = this.rect[axis] - goal[axis];
+      const offset = this.rect[axis] - previous[axis];
       const slope = this.#velocity[axis] + speed * offset;
-      rect[axis] = goal[axis] + (offset + slope * seconds) * decay;
+      rect[axis] = previous[axis] + (offset + slope * seconds) * decay;
       velocity[axis] = (this.#velocity[axis] - slope * seconds * speed) * decay;
     }
     if (axes.every((axis) => Math.abs(rect[axis] - goal[axis]) < 0.25 && Math.abs(velocity[axis]) < 1)) {

@@ -45,8 +45,11 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
   let frame = 0;
   let last = 0;
   let motion: PanelSpring | undefined;
-  let dragging: Panel | undefined;
-  let geometry: { panel: Panel; resize: boolean; original: PanelRect; wasMaximized: boolean; from: HTMLElement } | undefined;
+  let adjusted: Panel | undefined;
+  let geometry: { panel: Panel; resize: boolean; original: PanelRect; wasMaximized: boolean; from: HTMLElement;
+    pointer?: {id: number; handle: HTMLElement; events: AbortController};
+    step?: {width:number; height:number};
+  } | undefined;
 
   function dimensions() {
     return { width: layer.clientWidth, height: layer.clientHeight };
@@ -65,6 +68,8 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
 
   function apply(now: number): void {
     frame = 0;
+    const immediate = geometry !== undefined || (active !== undefined && active === adjusted);
+    adjusted = undefined;
     for (const command of cycleCommands) command.disabled = !panels.size;
     const desktop = !narrow.matches;
     const mapped = layer.hasAttribute("hidden");
@@ -101,7 +106,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
     const target = active
       ? consoleUnderPanel(active.displayed, workspace, { width: workspace.width, height })
       : { x: 0, y: workspace.height - height, width: workspace.width, height };
-    const displayed = reduce.matches || dragging ? motion.snap(target) : motion.advance(target, (now - last) / 1000);
+    const displayed = reduce.matches || immediate ? motion.snap(target) : motion.advance(target, (now - last) / 1000);
     last = now;
     position(composer, displayed);
     composer.style.setProperty("--panel-scale-y", String(height ? displayed.height / height : 1));
@@ -125,7 +130,6 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
     active = panel;
     if (panel) panel.node.style.zIndex = String(++z);
     for (const candidate of panels.values()) candidate.node.classList.toggle("active", candidate === panel);
-    last = performance.now();
     select(panel?.key);
     if (narrow.matches) {
       for (const candidate of panels.values()) candidate.node.inert = candidate !== panel;
@@ -135,6 +139,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
   }
 
   function move(panel: Panel, resize: boolean, dx: number, dy: number, origin: PanelRect): void {
+    adjusted = panel;
     const canvas = bounds();
     panel.maximized = false;
     paintControls(panel);
@@ -148,20 +153,31 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
 
   function pointer(panel: Panel, handle: HTMLElement, resizing: boolean): void {
     handle.addEventListener("pointerdown", (event) => {
-      if (narrow.matches || event.button !== 0 || (event.target as Element).closest("button") !== (resizing ? handle : null)) return;
+      if (geometry || narrow.matches || !event.isPrimary || event.button !== 0 || (event.target as Element).closest("button") !== (resizing ? handle : null)) return;
       focus(panel);
       const start = panel.displayed;
       const { clientX: x, clientY: y, pointerId: id } = event;
+      const original = panel.preferred, wasMaximized = panel.maximized;
+      const events = new AbortController();
+      geometry = {panel, resize:resizing, original, wasMaximized, from:handle, pointer:{id,handle,events}};
       handle.setPointerCapture(id);
-      dragging = panel;
       function update(next: PointerEvent) {
-        if (next.pointerId === id && (next.clientX !== x || next.clientY !== y)) move(panel, resizing, next.clientX - x, next.clientY - y, start);
+        if (next.pointerId !== id) return;
+        if (next.clientX === x && next.clientY === y) {
+          panel.preferred = original; panel.maximized = wasMaximized;
+          adjusted = panel;
+          paintControls(panel); queue();
+        } else move(panel, resizing, next.clientX - x, next.clientY - y, start);
       }
-      handle.addEventListener("pointermove", update);
-      handle.addEventListener("lostpointercapture", () => {
-        handle.removeEventListener("pointermove", update);
-        if (dragging === panel) dragging = undefined;
-      }, { once: true });
+      const options = {signal:events.signal};
+      handle.addEventListener("pointermove", update, options);
+      handle.addEventListener("pointerup", next => {
+        if (next.pointerId === id) { update(next); finishGeometry(false); }
+      }, options);
+      const cancel = (next: PointerEvent) => { if (next.pointerId === id) finishGeometry(true); };
+      handle.addEventListener("pointercancel", cancel, options);
+      handle.addEventListener("lostpointercapture", cancel, options);
+      queue();
     });
   }
 
@@ -184,8 +200,12 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
 
   function finishGeometry(cancel: boolean): void {
     if (!geometry) return;
-    const { panel, original, wasMaximized } = geometry;
+    const { panel, original, wasMaximized, pointer } = geometry;
     geometry = undefined;
+    if (pointer) {
+      pointer.events.abort();
+      if (pointer.handle.hasPointerCapture(pointer.id)) pointer.handle.releasePointerCapture(pointer.id);
+    }
     panel.hint.hidden = true;
     if (cancel) { panel.preferred = original; panel.maximized = wasMaximized; }
     paintControls(panel);
@@ -205,6 +225,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
   }
 
   function close(panel: Panel): void {
+    if (geometry?.panel === panel) finishGeometry(true);
     panels.delete(panel.key);
     remembered.delete(panel.key);
     remembered.set(panel.key, panel.preferred);
@@ -243,8 +264,8 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
         !(event.target instanceof HTMLElement) || event.target.closest("dialog") || document.querySelector("dialog[open]")) return;
     if (!main.contains(event.target) && !sidebar.contains(event.target)) return;
     if (geometry) {
-      const {panel, resize: resizing, from} = geometry;
-      const delta = arrowDelta(event.key);
+      const {panel, resize: resizing, from, step} = geometry;
+      const delta = step && arrowDelta(event.key,step);
       if (delta) {
         move(panel, resizing, delta[0], delta[1], panel.preferred);
       } else if (event.key === "Escape" || event.key === "Enter") {
@@ -268,21 +289,31 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
       if (event.repeat) return;
       if (event.key === "F10") { maximize(active); return; }
       const resizing = event.key === "F7";
-      geometry = {panel:active, resize:resizing, original:active.preferred, wasMaximized:active.maximized, from:event.target};
+      const step = keyboardStep(active);
+      geometry = {panel:active, resize:resizing, original:active.preferred, wasMaximized:active.maximized, from:event.target, step};
       active.preferred = active.displayed; active.maximized = false;
       paintControls(active);
       active.hint.textContent = (resizing ? "Resize" : "Move") + " · Arrows · Enter / Esc";
       active.hint.hidden = false;
       active.header.focus({preventScroll:true});
+      queue();
       return;
     }
   }, { capture: true, signal: lifetime.signal });
-  function arrowDelta(key: string): [number, number] | undefined {
+  function keyboardStep(panel: Panel) {
+    const probe = document.createElement("span");
+    probe.style.cssText = "position:absolute;visibility:hidden;width:2ch;height:1lh;pointer-events:none";
+    panel.content.append(probe);
+    const step = probe.getBoundingClientRect();
+    probe.remove();
+    return step;
+  }
+  function arrowDelta(key: string, step: {width:number; height:number}): [number, number] | undefined {
     switch (key) {
-      case "ArrowLeft": return [-16,0];
-      case "ArrowRight": return [16,0];
-      case "ArrowUp": return [0,-16];
-      case "ArrowDown": return [0,16];
+      case "ArrowLeft": return [-step.width,0];
+      case "ArrowRight": return [step.width,0];
+      case "ArrowUp": return [0,-step.height];
+      case "ArrowDown": return [0,step.height];
     }
   }
   main.addEventListener("keydown", (event) => {
@@ -348,12 +379,12 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
       pointer(panel, header, false);
       pointer(panel, grip, true);
       for (const handle of [header, grip]) handle.addEventListener("keydown", (event) => {
-        if (narrow.matches || event.target !== handle) return;
-        const delta = arrowDelta(event.key);
+        if (narrow.matches || event.target !== handle || !event.key.startsWith("Arrow")) return;
+        const delta = arrowDelta(event.key,keyboardStep(panel));
         if (!delta) return;
         const [dx,dy] = delta;
         event.preventDefault();
-        move(panel, handle === grip, dx, dy, panel.displayed);
+        move(panel, handle === grip, dx, dy, panel.maximized ? panel.displayed : panel.preferred);
       });
       focus(panel);
       pane.focus({ preventScroll: true });
@@ -362,6 +393,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
     replace(key: string, next: string, label: string, launch: (pane: HTMLElement, status: HTMLElement) => () => void): HTMLElement | undefined {
       const panel = panels.get(key);
       if (!panel || panels.has(next)) return;
+      if (geometry?.panel === panel) finishGeometry(true);
       const { pane, feedback } = panelBody(label);
       const retire = launch(pane, feedback);
       const hadFocus = panel.node.contains(document.activeElement);
@@ -392,6 +424,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
     },
     activeContent(): HTMLElement | undefined { return active?.content; },
     reset(): void {
+      finishGeometry(true);
       for (const panel of panels.values()) {
         panel.retire();
         panel.node.remove();

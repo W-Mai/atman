@@ -29,8 +29,11 @@ test("Console spring projects position and size at the same frame rate and settl
   const target = { x: 65, y: 250, width: 420, height: 136 };
   const direct = new PanelSpring(initial);
   const stepped = new PanelSpring(initial);
+  expect(direct.advance(target, 2)).toEqual(initial);
+  stepped.advance(target, 0);
   const middle = direct.advance(target, 0.06);
   const first = stepped.advance(target, 0.02);
+  expect(first.x).toBeCloseTo(target.x + (initial.x-target.x) * (1 + .02*28) * Math.exp(-.02*28), 10);
   expect(first.x).toBeGreaterThan(initial.x);
   expect(first.y).toBeLessThan(initial.y);
   expect(first.width).toBeLessThan(initial.width);
