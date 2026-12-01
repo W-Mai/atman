@@ -118,6 +118,9 @@ pub enum FlowDraftPartBody {
         call_id: DraftText,
         name: DraftText,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(max_length = 120)]
+        action_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         approval_key: Option<String>,
     },
 }

@@ -240,6 +240,9 @@ pub enum ConversationPart {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schema(max_length = 120)]
+        action_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(max_length = 120)]
         intent: Option<String>,
         /// Opaque correlation with the loaded Flow's User approval queue.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,6 +250,9 @@ pub enum ConversationPart {
     },
     ToolResult {
         failed: bool,
+        /// Matches the originating tool call within its producing run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_key: Option<String>,
         /// Bounded text from the committed message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schema(max_length = 2048)]

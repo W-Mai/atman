@@ -347,6 +347,7 @@ fn item_id(value: CoreItemId) -> ConversationItemId {
 fn tool_result(
     mut content: String,
     failed: bool,
+    call_key: Option<String>,
     artifact: Option<ConversationArtifact>,
 ) -> ConversationPart {
     let mut end = content.len().min(MAX_TOOL_PREVIEW_BYTES);
@@ -357,6 +358,7 @@ fn tool_result(
     content.truncate(end);
     ConversationPart::ToolResult {
         failed,
+        call_key,
         preview: (!content.is_empty()).then_some(content),
         preview_truncated,
         artifact,
@@ -471,6 +473,15 @@ pub(super) fn project_item(
                     None,
                 );
             }
+            let call_key = |id: &str| {
+                item.work
+                    .as_ref()
+                    .filter(|work| {
+                        approval_flow.is_some_and(|flow| address(&work.lease.flow) == *flow)
+                    })
+                    .and_then(|work| work.publication_run.as_ref())
+                    .and_then(|run| super::approvals::tool_call_key(approval_flow?, run.0.0, id))
+            };
             for (ordinal, part) in message.parts.into_iter().enumerate() {
                 let part = match part {
                     MessagePart::Text { text } if authored.is_none() => {
@@ -483,25 +494,20 @@ pub(super) fn project_item(
                     MessagePart::ToolUse {
                         name, id, intent, ..
                     } => ConversationPart::ToolCall {
+                        action_label: include_source_parts
+                            .then(|| super::live::tool_action_label(&name)),
                         name,
                         intent: if include_source_parts {
                             intent.map(|value| value.as_str().to_owned())
                         } else {
                             None
                         },
-                        approval_key: item
-                            .work
-                            .as_ref()
-                            .filter(|work| {
-                                approval_flow.is_some_and(|flow| address(&work.lease.flow) == *flow)
-                            })
-                            .and_then(|work| work.publication_run.as_ref())
-                            .and_then(|run| {
-                                super::approvals::tool_call_key(approval_flow?, run.0.0, &id)
-                            }),
+                        approval_key: call_key(&id),
                     },
                     MessagePart::ToolResult {
-                        content, is_error, ..
+                        tool_use_id,
+                        content,
+                        is_error,
                     } => {
                         let artifact = include_source_parts
                             .then(|| {
@@ -514,7 +520,7 @@ pub(super) fn project_item(
                                 id: artifact.output.id.clone(),
                                 bytes: artifact.output.bytes,
                             });
-                        tool_result(content, is_error, artifact)
+                        tool_result(content, is_error, call_key(&tool_use_id), artifact)
                     }
                     MessagePart::Image { .. } => ConversationPart::Image,
                     _ => continue,
@@ -571,18 +577,18 @@ mod tests {
         let prefix = "a".repeat(MAX_TOOL_PREVIEW_BYTES - 1);
         let content = format!("{prefix}🦀suffix");
         assert_eq!(
-            serde_json::to_value(tool_result(content, true, None)).unwrap(),
+            serde_json::to_value(tool_result(content, true, None, None)).unwrap(),
             serde_json::json!({
                 "kind": "tool_result", "failed": true, "preview": prefix, "preview_truncated": true,
             })
         );
         assert_eq!(
-            serde_json::to_value(tool_result(String::new(), false, None)).unwrap(),
+            serde_json::to_value(tool_result(String::new(), false, None, None)).unwrap(),
             serde_json::json!({"kind": "tool_result", "failed": false})
         );
         let literal = "<script>text</script> out_fixture";
         assert_eq!(
-            serde_json::to_value(tool_result(literal.into(), false, None)).unwrap()["preview"],
+            serde_json::to_value(tool_result(literal.into(), false, None, None)).unwrap()["preview"],
             literal
         );
     }

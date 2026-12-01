@@ -36,6 +36,27 @@ impl<'de> Deserialize<'de> for ToolCallIntent {
     }
 }
 
+/// Compact action shown for a tool call that has no authored intent.
+pub fn tool_action_label(name: &str) -> String {
+    match name {
+        "fs.read" => "read file".into(),
+        "fs.write" => "write file".into(),
+        "fs.edit" => "edit file".into(),
+        "fs.list" => "list directory".into(),
+        "fs.grep" => "search files".into(),
+        tool if tool.starts_with("bash.") => "run command".into(),
+        tool if tool.starts_with("term.") || tool == "terminal" => "run terminal".into(),
+        "flow.spawn" => "start flow".into(),
+        "flow.status" => "inspect flow".into(),
+        "flow.interject" => "guide flow".into(),
+        "flow.kill" => "stop flow".into(),
+        tool => tool
+            .rsplit_once('.')
+            .map_or(tool, |(_, action)| action)
+            .replace('_', " "),
+    }
+}
+
 pub fn decode_tool_call_input(
     wire_input: serde_json::Value,
     tool_name: &str,

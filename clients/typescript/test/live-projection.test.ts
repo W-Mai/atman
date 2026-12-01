@@ -189,3 +189,22 @@ test("oversize Work and final messages retain separate source-bound readers", ()
   expect(rows[2]!.units[0]!.deferred).toBe(final);
   expect(rows[2]!.units[0]!.truncated).toBe(true);
 });
+
+test("tool output links require an unambiguous preceding call in the same Work", () => {
+  const tool = (key: string) => ({kind: "tool_call" as const, name: "read", approval_key: key});
+  const result = (key: string) => ({kind: "tool_result" as const, failed: false, call_key: key, preview: key});
+  const message = (commit: number, parts: Dtos["ConversationPart"][], owner: Lease = lease): Item => ({
+    id: itemId(commit), body: {kind: "message", role: "assistant", turn: owner.turn, parts},
+    work: {role: "work", lease: owner, publication: "publication-" + commit},
+  });
+  const {rows} = project(input(4, undefined, [
+    message(1, [tool("second"), tool("first"), tool("duplicate"), tool("duplicate"), tool("other")]),
+    message(2, [result("first"), result("second"), result("duplicate")]),
+    message(3, [result("other")], {...lease, epoch: 11}),
+    message(4, [result("late"), tool("late")]),
+  ]));
+  const work = rows.find(row => row.kind === "work")!;
+  expect(work.results?.get("second")?.part.preview).toBe("second");
+  expect(work.results?.get("first")?.unit).toBe(work.units[1]!.key);
+  for (const key of ["duplicate", "other", "late"]) expect(work.results?.get(key)).toBeUndefined();
+});

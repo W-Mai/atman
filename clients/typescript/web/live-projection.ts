@@ -41,9 +41,10 @@ export type Unit = {
   authoredItem?: Item;
   deferred?: Item;
 };
+export type ToolResultLink = { unit: string; part: Extract<Part, {kind: "tool_result"}> };
 export type Row =
   | { kind: "item"; key: string; item: Item; units: Unit[] }
-  | { kind: "work"; key: string; lease: Lease; units: Unit[]; folded: boolean; summary?: string; running?: true; completeStart?: true; arriving?: true }
+  | { kind: "work"; key: string; lease: Lease; units: Unit[]; results?: Map<string, ToolResultLink | undefined>; folded: boolean; summary?: string; running?: true; completeStart?: true; arriving?: true }
   | { kind: "final"; key: string; lease: Lease; publication: string; units: Unit[] };
 type DraftUnit = Unit & { live: DraftId; lease: string; run: string; publication: string | undefined };
 type DurableUnit = Unit & { ordinals: (number | null)[] };
@@ -95,7 +96,7 @@ function draftUnits(call: DraftCall, lane: string, publication?: string): DraftU
         ? value.name.truncated || value.call_id.truncated
         : value.value.truncated),
       parts: group.map(({ body: value }) => value.kind === "tool"
-        ? { kind: "tool_call", name: value.name.text,
+        ? { kind: "tool_call", name: value.name.text, ...(value.action_label ? {action_label: value.action_label} : {}),
           ...(!value.call_id.truncated && !value.name.truncated && value.approval_key
             ? { approval_key: value.approval_key } : {}) }
         : { kind: value.kind === "final_answer" ? "text" : value.kind, text: value.value.text }),
@@ -128,6 +129,21 @@ function durableUnits(item: Item, id: string): DurableUnit[] {
     start = end;
   }
   return units;
+}
+
+// Match only a single preceding call and a single committed result in this Work.
+function toolResults(units: readonly Unit[]) {
+  const calls = new Set<string>();
+  const results = new Map<string, ToolResultLink | undefined>();
+  for (const unit of units) for (const part of unit.parts) {
+    if (part.kind === "tool_call" && part.approval_key) {
+      if (calls.has(part.approval_key)) results.set(part.approval_key, undefined);
+      calls.add(part.approval_key);
+    } else if (part.kind === "tool_result" && part.call_key && calls.has(part.call_key)) {
+      results.set(part.call_key, results.has(part.call_key) ? undefined : {unit: unit.key, part});
+    }
+  }
+  return results;
 }
 
 function exactPreview(live: DraftUnit, durable: DurableUnit, ordinals: readonly number[]): boolean {
@@ -305,6 +321,8 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
     if (running && !running.folded) running.running = true;
   }
   for (const [lease, row] of workRows) {
+    const results = toolResults(row.units);
+    if (results.size) row.results = results;
     if (admissions.has(lease) && !incomplete.has(lease)) row.completeStart = true;
   }
   // A missing observation is not a replacement witness. Retain only the last displayed edition for the next trusted observation.

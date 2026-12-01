@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { leaseKey, type Lease, type Part, type Row, type Unit } from "./live-projection.ts";
+  import { leaseKey, type Lease, type Part, type Row, type Unit, type ToolResultLink } from "./live-projection.ts";
   import type { Dtos } from "../src/index.ts";
   import type { PendingApproval } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
@@ -243,6 +243,32 @@
     overrides = next;
   }
 
+  type ToolCall = Extract<Part, {kind: "tool_call"}>;
+  const intent = (call: ToolCall) => call.intent && call.intent !== call.name ? call.intent : call.action_label || call.name;
+  function toolHeader(parts: readonly Part[], results?: ReadonlyMap<string, ToolResultLink | undefined>) {
+    const intents: string[] = [];
+    let completed = 0, waiting = 0, failed = false;
+    let correlated = true;
+    for (const part of parts) {
+      if (part.kind !== "tool_call") continue;
+      correlated &&= !!part.approval_key && part.action_label != null;
+      const label = intent(part);
+      if (label && label !== intents.at(-1)) intents.push(label);
+      const result = part.approval_key && results?.get(part.approval_key);
+      if (result) { completed++; failed ||= result.part.failed; }
+      else if (part.approval_key && toolApprovals.has(part.approval_key)) waiting++;
+    }
+    return {intents, completed, failed, correlated, waiting: waiting > 0 && completed + waiting === parts.length};
+  }
+  function openToolOutput(result: ToolResultLink) {
+    const node = root?.querySelector<HTMLElement>(`[data-unit="${CSS.escape(result.unit)}"] .tool-preview`);
+    if (!(node instanceof HTMLDetailsElement)) return;
+    node.open = true;
+    node.querySelector("summary")?.focus({preventScroll: true});
+    node.scrollIntoView({block: "nearest"});
+    anchor(node);
+  }
+
   function completeAnswer(row: Extract<Row, { kind: "final" }>): string {
     if (row.units.some(({ origin, truncated }) => origin !== "durable" || truncated)) return "";
     return row.units.flatMap(({ parts }) => parts.flatMap(part => part.kind === "text" ? [part.text] : [])).join("\n\n");
@@ -275,7 +301,7 @@
   {/if}
 {/snippet}
 
-{#snippet units(parts: readonly Unit[], visible: boolean, author?: Dtos["ConversationItem"], running = false)}
+{#snippet units(parts: readonly Unit[], visible: boolean, author?: Dtos["ConversationItem"], running = false, results?: ReadonlyMap<string, ToolResultLink | undefined>)}
   {#each parts as unit, index (unit.key)}
     {@const live = running && visible && artifactActive && unit.origin === "live"}
     {@const first = unit.parts[0]}
@@ -287,17 +313,30 @@
           <MessagePages {locator} read={view.messages?.read} active={visible && artifactActive} />
         {/key}
       {:else if first?.kind === "tool_call"}
+        {@const summary = toolHeader(unit.parts, results)}
         <details class="tool-group">
-          <summary onclick={(event) => anchor(event.currentTarget)}>
-            {@render mark(live)}
-            {unit.parts.every((part) => part.kind === "tool_call" && part.name === first.name) ? first.name : "Tools"}
-            {#if unit.parts.length > 1}<span class="tool-count">×{unit.parts.length}</span>{/if}
+          <summary class="dispatch-heading" class:failed={summary.failed} class:done={summary.completed === unit.parts.length}
+            onclick={(event) => anchor(event.currentTarget)}>
+            {#if summary.waiting}<span aria-hidden="true">Ⅱ</span>{:else}{@render mark(live)}{/if}
+            <strong>{summary.waiting ? "waiting" : "working"}</strong>
+            <span class="intents" title={summary.intents.join(" → ")}>
+              <span class="trail">{#each summary.intents as label, i}<span class:latest={i === summary.intents.length - 1}>{i ? " → " : " · "}{label}</span>{/each}</span>
+            </span>
+            {#if summary.correlated}<span class="tool-count" title="Recorded results / tool calls">{summary.completed}/{unit.parts.length}</span>
+            {:else if unit.parts.length > 1}<span class="tool-count" title="Tool calls">×{unit.parts.length}</span>{/if}
           </summary>
           {#each unit.parts as part, partIndex}
             {@const request = part.kind === "tool_call" && part.approval_key ? toolApprovals.get(part.approval_key) : undefined}
             {#if part.kind === "tool_call"}
+              {@const result = part.approval_key ? results?.get(part.approval_key) : undefined}
               <div class="tool-member" data-read-part={partIndex}>
-                {@render present(part, visible)}
+                <span class="tool-state" class:failed={result?.part.failed} class:done={result && !result.part.failed}
+                  aria-label={result ? result.part.failed ? "Failed" : "Completed" : request ? "Awaiting approval" : "Tool call"}>{result ? result.part.failed ? "×" : "✓" : request ? "Ⅱ" : "·"}</span>
+                <span class="tool-info"><strong>{part.name}</strong>{#if intent(part) !== part.name}<span>{intent(part)}</span>{/if}</span>
+                {#if result && (result.part.preview || view.artifacts?.targets.has(result.part))}
+                  <button class="tool-output-link" type="button" title="Go to recorded output" aria-label={"Go to output for " + part.name}
+                    onclick={() => openToolOutput(result)}>↳</button>
+                {/if}
                 {#if request && approvals}
                   {@const displayed = approvals}
                   <button type="button" class="tool-approval" aria-label={`Review approval for ${part.name}`}
@@ -398,7 +437,7 @@
             patches={view.diffs?.targets.get(lease) ?? []} readDiff={view.diffs?.read}
             logs={view.logs?.targets.get(lease) ?? []} readLog={view.logs?.read} usage={view.usage?.(row.lease)} workflow={view.workflow?.(row.lease)}
             {anchor} {workflowReview} toggle={(node) => toggle(row, node)}>
-            {#snippet children(visible)}{@render units(row.units, visible, undefined, row.running)}{/snippet}
+            {#snippet children(visible)}{@render units(row.units, visible, undefined, row.running, row.results)}{/snippet}
           </WorkFold>
         {:else if row.kind === "final"}
           {@const answer = view.bring ? completeAnswer(row) : ""}
@@ -609,8 +648,7 @@
     background: var(--hover);
   }
 
-  .thinking summary span,
-  .tool-group summary span:first-child {
+  .thinking summary :global(.braille) {
     margin-inline-end: 0.25rem;
     color: var(--success, var(--accent));
   }
@@ -619,7 +657,24 @@
     margin-block: 0.35rem 0.55rem;
   }
 
-  .tool-member { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
+  .tool-group { padding: 0; border: 0; background: var(--work-bg); }
+  .tool-group .dispatch-heading {
+    display: flex; align-items: baseline; gap: 1ch; min-width: 0; padding: 1lh 2ch; font: inherit;
+    background: var(--work-bg); color: var(--work-title);
+  }
+  .tool-group .dispatch-heading:is(:hover,:focus-visible) { background: var(--work-hover); }
+  .dispatch-heading > strong { flex: none; }
+  .dispatch-heading .intents { flex: 1; min-width: 0; overflow: hidden; white-space: pre; display: flex; }
+  .intents { justify-content: flex-end; }
+  .intents .trail { flex: none; min-width: 100%; text-align: start; }
+  .intents .latest { color: var(--fg); font-weight: bold; }
+  .dispatch-heading.done :global(.braille), .tool-state.done { color: var(--success); }
+  .dispatch-heading.failed :global(.braille), .tool-state.failed { color: var(--danger); }
+  .tool-count { flex: none; font-variant-numeric: tabular-nums; }
+  .tool-member { display: flex; align-items: baseline; gap: 1ch; padding: .3lh 2ch; }
+  .tool-info { display: flex; align-items: baseline; flex: 1; flex-wrap: wrap; gap: 0 2ch; min-width: 0; overflow-wrap: anywhere; }
+  .tool-output-link { background: transparent; border: 0; padding: 0 1ch; color: var(--accent); cursor: pointer; }
+  .tool-output-link:is(:hover,:focus-visible) { background: var(--work-hover); }
   .tool-approval {
     flex: none;
     padding: 0.1rem 0.5rem;
@@ -631,6 +686,6 @@
   .tool-approval:hover, .tool-approval:focus-visible { background: var(--hover); }
   .tool-approval:disabled { opacity: 0.5; cursor: default; }
 
-  .tool-count { margin-inline-start: 0.35rem; color: var(--faint); }
+
 
 </style>

@@ -3965,23 +3965,7 @@ fn compact_tool_call_intent(call: &ToolCallView) -> String {
             .and_then(atman_runtime::message::ToolCallIntent::new)
             .map(|intent| intent.as_str().to_owned())
         });
-    let intent = authored.unwrap_or_else(|| match call.tool.as_str() {
-        "fs.read" => "read file".into(),
-        "fs.write" => "write file".into(),
-        "fs.edit" => "edit file".into(),
-        "fs.list" => "list directory".into(),
-        "fs.grep" => "search files".into(),
-        tool if tool.starts_with("bash.") => "run command".into(),
-        tool if tool.starts_with("term.") || tool == "terminal" => "run terminal".into(),
-        "flow.spawn" => "start flow".into(),
-        "flow.status" => "inspect flow".into(),
-        "flow.interject" => "guide flow".into(),
-        "flow.kill" => "stop flow".into(),
-        tool => tool
-            .rsplit_once('.')
-            .map_or(tool, |(_, action)| action)
-            .replace('_', " "),
-    });
+    let intent = authored.unwrap_or_else(|| atman_runtime::message::tool_action_label(&call.tool));
     intent.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

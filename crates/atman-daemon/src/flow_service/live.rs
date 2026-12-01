@@ -251,6 +251,13 @@ fn text(value: BoundedDraftText) -> DraftText {
     }
 }
 
+pub(super) fn tool_action_label(name: &str) -> String {
+    atman_runtime::message::tool_action_label(name)
+        .chars()
+        .take(atman_runtime::message::TOOL_CALL_INTENT_MAX_CHARS)
+        .collect()
+}
+
 fn part(
     value: ObservedDraftPart,
     flow: &atman_proto::flows::FlowAddress,
@@ -270,6 +277,7 @@ fn part(
             name,
         } => FlowDraftPartBody::Tool {
             index,
+            action_label: (!name.truncated).then(|| tool_action_label(&name.text)),
             approval_key: (!call_id.truncated && !name.truncated)
                 .then(|| super::approvals::tool_call_key(flow, run, &call_id.text))
                 .flatten(),
