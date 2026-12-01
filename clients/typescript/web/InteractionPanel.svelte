@@ -4,9 +4,10 @@
   import type { InteractionKind, InteractionView } from "./interaction-activity.ts";
   import FlowFormReply from "./FlowFormReply.svelte";
 
-  let { view, refresh, check, dismissUnknown, issue }: {
+  let { view, refresh, startCompact, check, dismissUnknown, issue }: {
     view: InteractionView;
     refresh: () => void;
+    startCompact: (view: InteractionView, trigger: HTMLButtonElement) => void;
     check: (view: InteractionView) => void;
     dismissUnknown: (view: InteractionView) => void;
     issue: (view: InteractionView, id: string, kind: InteractionKind, reply: Dtos["FlowInteractionReply"]) => void;
@@ -48,12 +49,26 @@
   }
 </script>
 
-{#if view.attention || feedback || view.error || view.compactResult}
+{#if view.attention || feedback || view.error || view.compactResult || view.manual}
   <section class="interactions" aria-label="Flow requests" bind:this={region}>
     <header>
       <h3 title={view.label} tabindex="-1" bind:this={heading}>Requests</h3>
       {#if view.error}<button type="button" aria-label="Refresh requests" title="Refresh requests" onclick={refresh}>↻</button>{/if}
     </header>
+    {#if view.manual}
+      {@const receipt = view.manual.receipt}
+      <div class="actions">
+        <button disabled={!view.manual.available} onclick={e => startCompact(view, e.currentTarget)}>Compact context</button>
+        {#if view.manual.sending || receipt.outcome.state === "running"}<span role="status"><span class="loading-mark"></span> Compacting context…</span>{/if}
+      </div>
+      {#if view.manual.error}<p role="status">{view.manual.error} <button onclick={refresh}>Check status</button></p>{/if}
+      {#if ready && receipt.head?.branch === ready.head.branch && receipt.head.version === ready.head.version}
+        {#if receipt.outcome.state === "applied"}<p role="status">Compacted context · {receipt.outcome.before_tokens.toLocaleString()} → {receipt.outcome.after_tokens.toLocaleString()} tokens</p>
+        {:else if receipt.outcome.state === "unchanged"}<p role="status">Context unchanged.</p>
+        {:else if receipt.outcome.state === "rejected"}<p role="status">Original context kept.</p>
+        {:else if receipt.outcome.state === "failed"}<p role="status">Compaction failed. Check the model configuration and current Flow.</p>{/if}
+      {/if}
+    {/if}
     {#if view.error}<p role="status">Couldn’t read requests.</p>{/if}
     {#if feedback}<p role="status">{feedback}</p>{/if}
     {#if view.compactResult}

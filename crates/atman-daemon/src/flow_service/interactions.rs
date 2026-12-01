@@ -31,13 +31,18 @@ static BUILTIN_REDACTOR: OnceLock<Redactor> = OnceLock::new();
 pub(crate) fn snapshot(
     state: &DaemonState,
     request: ReadFlowInteractionsRequest,
+    operator: bool,
 ) -> Result<serde_json::Value, JsonRpcError> {
-    let reply = read(state, request);
+    let reply = read(state, request, operator);
     serde_json::to_value(reply)
         .map_err(|_| JsonRpcError::internal("Pending interactions could not be encoded"))
 }
 
-fn read(state: &DaemonState, request: ReadFlowInteractionsRequest) -> ReadFlowInteractionsResponse {
+fn read(
+    state: &DaemonState,
+    request: ReadFlowInteractionsRequest,
+    operator: bool,
+) -> ReadFlowInteractionsResponse {
     use ReadFlowInteractionsResponse::*;
 
     let ReadFlowInteractionsRequest { flow, head } = request;
@@ -89,6 +94,7 @@ fn read(state: &DaemonState, request: ReadFlowInteractionsRequest) -> ReadFlowIn
         host_generation: state.daemon_generation().to_owned(),
         forms,
         compact: compact.flatten(),
+        manual_compact: operator.then(|| manual_receipt(context.compaction.manual.snapshot())),
         omitted,
     }
 }
@@ -214,4 +220,81 @@ fn bounded(redactor: &Redactor, value: &str, max: usize) -> Option<String> {
     }
     let redacted = redactor.redact(value).0;
     (redacted.len() <= max).then_some(redacted)
+}
+
+fn manual_receipt(
+    receipt: atman_runtime::compaction::manual::ManualReceipt,
+) -> ManualCompactReceipt {
+    use ManualCompactOutcome as Wire;
+    use atman_runtime::compaction::{CompactOutcome, manual::ManualState};
+    ManualCompactReceipt {
+        revision: receipt.revision,
+        request_id: receipt.request_id,
+        head: receipt.head.as_ref().map(wire::head),
+        outcome: match receipt.state {
+            ManualState::Idle => Wire::Idle,
+            ManualState::Running => Wire::Running,
+            ManualState::Finished(CompactOutcome::Applied(result)) => Wire::Applied {
+                before_tokens: result.before_tokens,
+                after_tokens: result.after_tokens,
+            },
+            ManualState::Finished(CompactOutcome::Rejected) => Wire::Rejected,
+            ManualState::Finished(CompactOutcome::Unchanged) => Wire::Unchanged,
+            ManualState::Failed => Wire::Failed,
+        },
+    }
+}
+
+pub(super) async fn start_compact(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: StartManualCompactRequest,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::Context;
+    let (session, worker) =
+        loaded_flow(service, &request.flow).context("The original Flow is unavailable")?;
+    let host = service.host.retain_host_operation()?;
+    let owner = session.retain_operation().await?;
+    let context = worker.context();
+    let head = wire::core_head(request.head);
+    anyhow::ensure!(
+        context.deferred_form_inbox().history_head().as_ref() == Some(&head),
+        "The compaction history head changed"
+    );
+    let (receipt, work) = context.compaction.manual.begin(
+        request.expected_revision,
+        request.request_id,
+        Some(head),
+    )?;
+    if let Some(work) = work {
+        let state = state.clone();
+        // The owner keeps accepted work, including a pending review, when the observing browser disconnects.
+        tokio::spawn(atman_runtime::operator_work::background(async move {
+            let (_host, _owner) = (host, owner);
+            // Embedded TUI hosts retain a review only while an operator is observing it.
+            let _review = context.compact_reviews().subscribe();
+            let project = worker.project().await?;
+            let catalog = session.snapshot().await?;
+            let executor = super::service(&state)
+                .executor(
+                    &state,
+                    &catalog.catalog.descriptor,
+                    project.as_ref(),
+                    super::execution::launcher_home(&state),
+                )
+                .await?;
+            let model = context.last_model();
+            work.run(
+                &context,
+                if model.is_empty() { "smart" } else { &model },
+                &executor.providers,
+            )
+            .await?;
+            anyhow::Ok(())
+        }));
+    }
+    Ok(serde_json::to_value(StartManualCompactResponse {
+        flow: request.flow,
+        receipt: manual_receipt(receipt),
+    })?)
 }

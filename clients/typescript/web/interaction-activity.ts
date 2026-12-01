@@ -1,7 +1,7 @@
 import { ClientError, decodeDto, type Dtos, type FlowClient } from "../src/index.ts";
 import { sameHistoryHead } from "./history-controller.ts";
 
-type Flow = Pick<FlowClient, "address" | "interactions" | "replyInteraction" | "interactionStatus" | "compactResult">;
+type Flow = Pick<FlowClient, "address" | "interactions" | "replyInteraction" | "interactionStatus" | "compactResult"> & Partial<Pick<FlowClient, "startManualCompact">>;
 type Operation = Dtos["FlowInteractionOperation"];
 type Reply = Dtos["FlowInteractionReply"];
 type Outcome = Dtos["FlowInteractionOutcome"]["state"] | "not_sent";
@@ -20,6 +20,7 @@ export type InteractionView = Readonly<{
   attempt: Readonly<{ state: Outcome; busy: boolean }> | undefined;
   notice: Outcome | undefined;
   compactResult: CompactResult | undefined;
+  manual?: {receipt: Dtos["ManualCompactReceipt"]; available: boolean; sending: boolean; error: string | undefined};
 }>;
 
 type Attempt = { operation: Operation; state: Outcome; busy: boolean };
@@ -33,6 +34,8 @@ export class InteractionActivity {
   #scope: string | undefined;
   #command = false;
   #canReadCompact = false;
+  #canStartCompact = false;
+  #manual = new WeakMap<InteractionTarget, { id: string; revision: string; head: Dtos["HistoryHead"]; busy: boolean; error?: string }>();
   #target: InteractionTarget | undefined;
   #head: Dtos["HistoryHead"] | undefined;
   #snapshot: Snapshot | undefined;
@@ -49,12 +52,13 @@ export class InteractionActivity {
   constructor(private readonly present: (view: InteractionView | undefined) => void,
     private readonly storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">) {}
 
-  connect(scope: string, signal: AbortSignal, command: boolean, compactResult: boolean): void {
+  connect(scope: string, signal: AbortSignal, command: boolean, compactResult: boolean, manual = false): void {
     this.disconnect();
     this.#connection = signal;
     this.#scope = scope;
     this.#command = command;
     this.#canReadCompact = compactResult;
+    this.#canStartCompact = manual;
     try {
       const raw = this.storage?.getItem(archiveKey);
       if (!raw || raw.length > 32768) return;
@@ -83,6 +87,7 @@ export class InteractionActivity {
     this.#attempts.clear();
     this.#compact.clear();
     this.#notices = new WeakMap();
+    this.#manual = new WeakMap();
     this.select(undefined, undefined);
     if (forget) try { this.storage?.removeItem(archiveKey); } catch { /* Storage is optional. */ }
   }
@@ -130,6 +135,32 @@ export class InteractionActivity {
     if (this.#read) return;
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => this.refresh(), 160);
+  }
+
+  async startCompact(view: InteractionView): Promise<void> {
+    const target = this.#target;
+    const snapshot = view.snapshot;
+    const signal = this.#connection;
+    if (view !== this.#view || !target?.flow.startManualCompact || !view.manual?.available || snapshot?.state !== "ready" || !signal || signal.aborted) return;
+    const revision = view.manual.receipt.revision;
+    const previous = this.#manual.get(target);
+    const id = previous?.revision === revision && sameHistoryHead(previous.head, snapshot.head) ? previous.id : crypto.randomUUID();
+    const attempt = { id, revision, head: snapshot.head, busy: true };
+    this.#manual.set(target, attempt);
+    this.#show();
+    try {
+      const {result} = await target.flow.startManualCompact(snapshot.head, revision, id, {signal});
+      if (signal.aborted || this.#manual.get(target) !== attempt) return;
+      if (target === this.#target && this.#snapshot?.state === "ready" && sameHistoryHead(this.#head, snapshot.head)) {
+        this.#read?.abort(); this.#read = undefined;
+        this.#snapshot = {...this.#snapshot, manual_compact:result.receipt};
+      }
+      this.#manual.delete(target);
+    } catch (error) {
+      if (signal.aborted || this.#manual.get(target) !== attempt) return;
+      this.#manual.set(target, {...attempt, busy:false, error: error instanceof Error ? error.message : "Compaction could not be confirmed."});
+    }
+    if (target === this.#target) { this.#show(); this.refresh(); }
   }
 
   issue(view: InteractionView, id: string, kind: InteractionKind, reply: Reply): void {
@@ -190,6 +221,9 @@ export class InteractionActivity {
       const { result } = await target.flow.interactions(head, { signal });
       if (signal.aborted) return;
       this.#snapshot = result;
+      const attempt = this.#manual.get(target);
+      if (result.state === "ready" && attempt && !attempt.busy && result.manual_compact?.request_id === attempt.id)
+        this.#manual.delete(target);
       this.#error = false;
     } catch {
       if (signal.aborted) return;
@@ -197,7 +231,8 @@ export class InteractionActivity {
     } finally {
       if (this.#read === read) {
         this.#read = undefined;
-        const delay = this.#dirty ? 160 : 4000;
+        const running = this.#snapshot?.state === "ready" && this.#snapshot.manual_compact?.outcome.state === "running";
+        const delay = this.#dirty ? 160 : running ? 600 : 4000;
         this.#dirty = false;
         this.#timer = setTimeout(() => {
           this.refresh();
@@ -303,11 +338,16 @@ export class InteractionActivity {
       const feedback = this.#notices.get(target);
       const notice = feedback && sameHistoryHead(head, feedback.head) ? feedback.outcome : undefined;
       const compactResult = this.#currentCompact()?.result;
+      const receipt = this.#canStartCompact && snapshot?.state === "ready" ? snapshot.manual_compact : undefined;
+      const pending = this.#manual.get(target);
+      const manual = pending && sameHistoryHead(head, pending.head) ? pending : undefined;
       this.#view = {
         key: `${key}/${head.branch}/${head.version}`, label: target.label, snapshot, error: this.#error,
-        attention: Boolean(attempt || compactResult?.state === "applying" ||
+        attention: Boolean(attempt || receipt?.outcome.state === "running" || compactResult?.state === "applying" ||
           (snapshot?.state === "ready" && (snapshot.forms.length || snapshot.compact || snapshot.omitted))),
         writable: this.#command && attempt === undefined && !this.#error && snapshot?.state === "ready",
+        ...(receipt ? {manual: {receipt, available: this.#command && !this.#error && !manual?.busy && !(snapshot?.state === "ready" && snapshot.compact) && receipt.outcome.state !== "running",
+          sending: !!manual?.busy, error:manual?.error}} : {}),
         attempt: attempt && { state: attempt.state, busy: attempt.busy }, notice, compactResult,
       };
     }

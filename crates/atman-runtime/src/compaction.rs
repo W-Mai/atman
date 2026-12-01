@@ -1,3 +1,5 @@
+pub mod manual;
+
 use crate::message::{Message, MessagePart, MessageRole};
 
 pub const KEEP_RECENT_MESSAGES: usize = 10;
@@ -20,15 +22,16 @@ pub async fn compact_now(
     model: &str,
     providers: &crate::provider::ProviderRegistry,
 ) -> Result<CompactOutcome, crate::RuntimeError> {
-    let _guard = session.acquire_compact_lock().await;
-    compact_locked(
-        session,
-        model,
-        providers,
-        CompactionBudgetContext::default(),
-        true,
-    )
-    .await
+    let operations = &session.compaction.manual;
+    let (_, request) = operations.begin(
+        operations.snapshot().revision,
+        uuid::Uuid::now_v7(),
+        session.history_head(),
+    )?;
+    request
+        .expect("fresh native compaction request")
+        .run(session, model, providers)
+        .await
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -334,7 +337,7 @@ pub async fn maybe_auto_compact_with_budget(
         return;
     };
     let _compact_guard = session.acquire_compact_lock().await;
-    let _ = compact_locked(session, model, providers, budget_context, false).await;
+    let _ = compact_locked(session, model, providers, budget_context, false, None).await;
 }
 
 pub fn spawn_auto_compact(
@@ -391,7 +394,7 @@ pub async fn start_auto_compact_with_budget(
             return;
         };
         rt.block_on(async move {
-            let _ = compact_locked(&session, &model, &providers, budget_context, false).await;
+            let _ = compact_locked(&session, &model, &providers, budget_context, false, None).await;
             drop(compact_guard);
         });
     });
@@ -403,12 +406,12 @@ async fn compact_locked(
     providers: &crate::provider::ProviderRegistry,
     budget_context: CompactionBudgetContext,
     force: bool,
+    expected_head: Option<&crate::flow_store::branches::HistoryHead>,
 ) -> Result<CompactOutcome, crate::RuntimeError> {
     if let Err(error) = session.bind_provider_registry(providers) {
         session.emit_compact_warning(model, 0, 0, 0, &error.to_string());
         return Err(error);
     }
-    let forced = session.take_manual_compact_request() || force;
     let preferences = session.input_preferences();
     let input_model = preferences
         .as_ref()
@@ -424,6 +427,12 @@ async fn compact_locked(
         .map(|budget| budget.min(info.compaction_target_after()))
         .unwrap_or_else(|| info.compaction_target_after());
     let msgs = session.messages();
+    if expected_head.is_some() && msgs.history_head() != expected_head {
+        return Err(crate::RuntimeError::ToolFailed(
+            "The compaction history head changed".into(),
+        ));
+    }
+    let forced = session.take_manual_compact_request() || force;
     let window_tokens = estimate_tokens_for_messages(&msgs);
     let estimate = budget_context.estimated_input_tokens(window_tokens);
     let current = providers

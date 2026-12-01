@@ -145,6 +145,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   });
   const interactions = new InteractionActivity(presentInteractions, tabStorage());
   bindInteractionActions({
+    startCompact: view => interactions.startCompact(view),
     refresh: () => interactions.refresh(),
     check: (view) => interactions.check(view),
     dismissUnknown: (view) => interactions.dismissUnknown(view),
@@ -2096,7 +2097,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       autoNameSupported = available("session.auto_name");
       sessionEditSupported = available("session.edit") && available("session.open");
       if (conversationSupported && available("flow.interactions")) interactions.connect(draftScope, connection.signal,
-        available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"));
+        available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"), available("flow.compact_start"));
       artifactsSupported = conversationSupported && available("flow.conversation_artifact");
       imagesSupported = conversationSupported && available("flow.conversation_image");
       workDiffsSupported = conversationSupported && available("flow.conversation_diff");

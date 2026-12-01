@@ -546,7 +546,7 @@ async fn route(
             .map_err(|_| JsonRpcError::application("device queue edit outcome is unknown"))?
         }
         DeviceRequest::Interactions(request) => {
-            let result = interactions::snapshot(&state, request);
+            let result = interactions::snapshot(&state, request, false);
             check(authority, data, session, required).await?;
             result
         }

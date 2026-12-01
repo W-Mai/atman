@@ -55,6 +55,11 @@
   let approvalAttention = $derived(Boolean(approvals?.attention || (approvals?.pending && !approvals.sending && !approvals.checking)));
   let interactions = $state.raw<InteractionView | undefined>();
   let interactionActions: Parameters<WorkbenchElements["bindInteractionActions"]>[0] | undefined;
+  function startCompact(view: InteractionView, trigger: HTMLButtonElement) {
+    if (!view.manual?.available || interactions !== view) return;
+    void interactionActions?.startCompact?.(view);
+    void focusRail?.openActivity(trigger);
+  }
   let approvalActions: Parameters<WorkbenchElements["bindApprovalActions"]>[0] | undefined;
   function reviewApproval(view: ApprovalView, selection: ApprovalSelection) {
     return approvalActions?.review(view, selection) ?? false;
@@ -238,6 +243,10 @@
     <div class="connection" inert={projectsDrawer}>
       <button type="button" class="icon" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
       <button type="button" class="command-action" data-command="keybindings" onclick={() => menu.open(true)}>Keybindings</button>
+      {#if interactions?.manual && !mapOpen}
+        <button type="button" class="command-action" data-command="compact" disabled={!interactions.manual.available}
+          onclick={e => interactions && startCompact(interactions, e.currentTarget)}>Compact context</button>
+      {/if}
       {#if map}
         <button bind:this={mapToggle} data-command="flows" type="button" class="icon map-toggle" aria-pressed={mapOpen}
           aria-controls="flow-map-workspace" aria-label={mapOpen ? "Show Transcript" : "Show Flow Map"}
@@ -322,7 +331,7 @@
     {/if}
     {#if interactions}
       {#key interactions.key}
-        <InteractionPanel view={interactions} refresh={() => interactionActions?.refresh()}
+        <InteractionPanel view={interactions} {startCompact} refresh={() => interactionActions?.refresh()}
           check={(view) => interactionActions?.check(view)} dismissUnknown={(view) => interactionActions?.dismissUnknown(view)}
           issue={(view, id, kind, reply) => interactionActions?.issue(view, id, kind, reply)} />
       {/key}

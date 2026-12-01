@@ -27,6 +27,9 @@ pub enum ReadFlowInteractionsResponse {
         forms: Vec<FlowForm>,
         #[serde(skip_serializing_if = "Option::is_none")]
         compact: Option<FlowCompactReview>,
+        /// Latest manual operation on this context, available to the local operator.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manual_compact: Option<ManualCompactReceipt>,
         omitted: bool,
     },
     Unavailable {
@@ -192,4 +195,41 @@ pub enum FlowCompactResult {
     Applied { checkpoint: FlowCursor },
     Retained,
     Unconfirmed,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartManualCompactRequest {
+    pub flow: FlowAddress,
+    pub head: HistoryHead,
+    pub expected_revision: Uuid,
+    pub request_id: Uuid,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct ManualCompactReceipt {
+    pub revision: Uuid,
+    pub request_id: Option<Uuid>,
+    pub head: Option<HistoryHead>,
+    pub outcome: ManualCompactOutcome,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ManualCompactOutcome {
+    Idle,
+    Running,
+    Applied {
+        before_tokens: u64,
+        after_tokens: u64,
+    },
+    Unchanged,
+    Rejected,
+    Failed,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct StartManualCompactResponse {
+    pub flow: FlowAddress,
+    pub receipt: ManualCompactReceipt,
 }

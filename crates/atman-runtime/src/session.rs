@@ -85,6 +85,7 @@ pub struct WatchHub {
 }
 
 pub struct CompactionState {
+    pub manual: std::sync::Arc<crate::compaction::manual::ManualCompactions>,
     pub manual_pending: std::sync::atomic::AtomicBool,
     model_window: Mutex<ModelWindowMeasurement>,
     pub review_mode: Mutex<CompactReviewMode>,
@@ -105,6 +106,7 @@ struct ModelWindowMeasurement {
 impl CompactionState {
     fn new() -> Self {
         Self {
+            manual: Default::default(),
             manual_pending: std::sync::atomic::AtomicBool::new(false),
             model_window: Mutex::new(ModelWindowMeasurement::default()),
             review_mode: Mutex::new(CompactReviewMode::default()),

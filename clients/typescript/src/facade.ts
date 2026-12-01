@@ -1566,6 +1566,30 @@ const composerPreferenceStatus = checked(methods["flow.composer.preference.statu
   canonicalUuid(request.request_id);
 }, composerPreferenceResult);
 
+function manualCompactReceipt(receipt: Dtos["ManualCompactReceipt"]) {
+  canonicalUuid(receipt.revision);
+  source((receipt.outcome.state === "idle") === (receipt.request_id == null), "Compaction receipt has no request identity");
+  if (receipt.request_id != null) canonicalUuid(receipt.request_id);
+  if (receipt.head != null) historyHead(receipt.head);
+  if (receipt.outcome.state === "applied") {
+    ordinal(receipt.outcome.before_tokens);
+    ordinal(receipt.outcome.after_tokens);
+    source(receipt.outcome.after_tokens < receipt.outcome.before_tokens, "Invalid committed compaction size");
+  }
+}
+
+const compactStart = checked(methods["flow.compact_start"], request => {
+  flowSource(request.flow);
+  historyHead(request.head);
+  canonicalUuid(request.expected_revision);
+  canonicalUuid(request.request_id);
+}, (request, response) => {
+  sameFlow(request.flow, response.flow);
+  manualCompactReceipt(response.receipt);
+  source(response.receipt.head != null && response.receipt.request_id != null && sameId(request.request_id, response.receipt.request_id), "Compaction receipt belongs to another request");
+  sameHead(request.head, response.receipt.head!);
+});
+
 const interactions = checked(methods["flow.interactions"], (request) => {
   flowSource(request.flow);
   historyHead(request.head);
@@ -1574,6 +1598,7 @@ const interactions = checked(methods["flow.interactions"], (request) => {
   sameHead(request.head, response.head);
   if (response.state !== "ready") return;
   source(response.host_generation.length > 0, "Pending interactions have no owner generation");
+  if (response.manual_compact) manualCompactReceipt(response.manual_compact);
   const ids = new Set<string>();
   for (const form of response.forms) {
     const id = canonicalUuid(form.id);
@@ -2114,6 +2139,11 @@ export class FlowClient {
 
   async inbox(offset = 0, options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadFlowInboxResponse"]>> {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(inboxPage, { flow: this.#address, offset }, options) });
+  }
+
+  async startManualCompact(head: Dtos["HistoryHead"], revision: string, requestId: string, options: RequestOptions = {}): Promise<FlowResult<Dtos["StartManualCompactResponse"]>> {
+    const result = await this.#transport.request(compactStart, { flow:this.#address, head, expected_revision:revision, request_id:requestId }, options);
+    return Object.freeze({ flow:this.address, result });
   }
 
   async interactions(head: Dtos["HistoryHead"], options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadFlowInteractionsResponse"]>> {

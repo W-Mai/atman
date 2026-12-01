@@ -36,6 +36,6 @@ export type WorkbenchElements = {
   presentApprovals: (view: ApprovalView | undefined) => void;
   bindApprovalActions: (actions: Pick<ApprovalActivity, "refresh" | "review" | "dismiss" | "issue" | "check" | "dismissPending">) => void;
   presentInteractions: (view: InteractionView | undefined) => void;
-  bindInteractionActions: (actions: Pick<InteractionActivity, "refresh" | "check" | "dismissUnknown" | "issue">) => void;
+  bindInteractionActions: (actions: Pick<InteractionActivity, "refresh" | "check" | "dismissUnknown" | "issue"> & Partial<Pick<InteractionActivity, "startCompact">>) => void;
   bindActivityActions: (actions: Pick<ExecutionActivity, "refresh" | "issue" | "retry">) => void;
 };

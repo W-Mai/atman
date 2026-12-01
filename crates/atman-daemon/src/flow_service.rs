@@ -299,7 +299,7 @@ pub(crate) async fn dispatch(
         return approvals::status(&state, request, state.operator_id()).await;
     }
     if let Request::Interactions(request) = request {
-        return interactions::snapshot(&state, request);
+        return interactions::snapshot(&state, request, true);
     }
     if let Request::InteractionStatus(operation) = request {
         return interactions::status(&state, operation, None).await;
@@ -521,6 +521,7 @@ enum Request {
     Interactions(atman_proto::interactions::ReadFlowInteractionsRequest),
     InteractionReply(atman_proto::interactions::ReplyFlowInteractionRequest),
     InteractionStatus(atman_proto::interactions::FlowInteractionOperation),
+    CompactStart(atman_proto::interactions::StartManualCompactRequest),
     CompactResult(atman_proto::interactions::FlowInteractionOperation),
     Conversation(atman_proto::conversation::ReadConversationRequest),
     ConversationArtifact(atman_proto::conversation::ReadConversationArtifactRequest),
@@ -673,6 +674,7 @@ impl Request {
             Method::FlowInteractions => Self::Interactions(decode(params)?),
             Method::FlowInteractionReply => Self::InteractionReply(decode(params)?),
             Method::FlowInteractionStatus => Self::InteractionStatus(decode(params)?),
+            Method::FlowCompactStart => Self::CompactStart(decode(params)?),
             Method::FlowCompactResult => Self::CompactResult(decode(params)?),
             Method::FlowInputStatus => Self::InputStatus(decode(params)?),
             Method::FlowConversation => Self::Conversation(decode(params)?),
@@ -1037,6 +1039,17 @@ impl Request {
                 interactions::validate_reply(request)?;
                 let flow = &request.operation.flow;
                 (flow.session_id.0, Some(flow.instance_id))
+            }
+            Self::CompactStart(request) => {
+                if request.expected_revision.is_nil()
+                    || request.request_id.is_nil()
+                    || request.head.branch.is_nil()
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid compaction request or observed version",
+                    ));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::InteractionStatus(operation) | Self::CompactResult(operation) => {
                 interactions::validate_operation(operation)?;
@@ -1441,6 +1454,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::KnowledgeEdit(request) => knowledge::edit(state, service, request).await,
         Request::McpConfig(request) => mcp_config::page(service, request).await,
         Request::McpTest(request) => mcp_config::test(service, request).await,
+        Request::CompactStart(request) => {
+            interactions::start_compact(state, service, request).await
+        }
         Request::ProjectStorage(request) => {
             project_storage::setting(service, request.flow, None).await
         }
