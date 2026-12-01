@@ -146,6 +146,8 @@
   let identityKey: object | undefined;
   let beforeEdit: readonly [number, number] | undefined;
   let quoteExpanded = $state(false);
+  let quotePreview = $state<HTMLQuoteElement>();
+  let queue = $state<InboxQueue>();
   let directEdit = $state<string | null>();
   let returnToEditor = false;
   let model = $derived(view.settings?.model);
@@ -180,6 +182,7 @@
   }
 
   export function update(next: ConsoleSnapshot, identity: number, owner?: object): void {
+    if (binding === identity && view.inbox && !next.inbox && queue?.ownsFocus()) editor?.focus({preventScroll: true});
     if (binding !== identity) {
       beforeEdit = undefined;
       closeCompletions();
@@ -199,6 +202,7 @@
       quoteEdit = undefined;
     }
     binding = identity;
+    if (next.attachments?.quote !== view.attachments?.quote) quoteExpanded = false;
     if (!next.editable || next.text !== draft.text || (view.canCompleteCommands && !next.canCompleteCommands) || (view.canCompletePaths && !next.canCompletePaths)) closeCompletions();
     draft.sync(next.text);
     displayed = draft.shown;
@@ -214,6 +218,17 @@
     if (!current(event) || event.isComposing || composing || event.keyCode === 229) return;
     if (!editor || !view.editable || event.metaKey) return;
     const key = event.key.toLowerCase();
+    if (key === "tab" && event.shiftKey && !event.ctrlKey && !event.altKey && queue?.focusRows()) {
+      event.preventDefault();
+      closeCompletions();
+      return;
+    }
+    if (quotePreview && !event.ctrlKey && !event.altKey && !event.shiftKey && (key === "pageup" || key === "pagedown")) {
+      event.preventDefault();
+      const line = parseFloat(getComputedStyle(quotePreview).lineHeight) || 16;
+      quotePreview.scrollBy({ top: (key === "pageup" ? -4 : 4) * line, behavior: "instant" });
+      return;
+    }
     if (completions.length && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       if (["arrowup", "arrowdown", "escape", "tab", "enter"].includes(key)) {
         event.preventDefault();
@@ -445,7 +460,7 @@
 {#key binding}
 {#if view.inbox}
   {@const identity = binding}
-  <InboxQueue view={view.inbox} dispatch={(action) => inbox(identity, action)} />
+  <InboxQueue bind:this={queue} returnToDraft={() => editor?.focus({preventScroll: true})} view={view.inbox} dispatch={(action) => inbox(identity, action)} />
 {/if}
 {#if pendingApprovals && approvals}
   {@const observed = approvals}
@@ -466,7 +481,7 @@
         <button type="button" class="console-button attachment" aria-label="Remove quote" title="Remove quote"
           disabled={!view.editable || view.hasPending} data-binding={binding} onclick={(event) => remove(event, "quote")}>×</button>
       </span>
-      {#if quoteExpanded}<blockquote class="quote-preview">{view.attachments.quote}</blockquote>{/if}
+      {#if quoteExpanded}<blockquote class="quote-preview" bind:this={quotePreview}>{view.attachments.quote}</blockquote>{/if}
     {/if}
     {#each view.attachments?.images ?? [] as image (image)}
       <button type="button" class="console-button attachment" aria-label={"Remove " + (image.name ?? "image")}

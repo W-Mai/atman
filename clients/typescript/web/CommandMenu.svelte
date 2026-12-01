@@ -13,10 +13,11 @@
     .toLowerCase().includes(query.trim().toLowerCase())));
   const keyboard = [
     ["Enter", "Send draft"], ["Shift Enter / Ctrl J", "Insert newline"], ["↑ / ↓", "Recall earlier input at the draft boundary"],
-    ["Ctrl O", "Expand the latest tool"], ["Alt O", "Fold the latest Work"], ["Page Up / Down", "Scroll conversation"],
+    ["Ctrl O", "Expand the latest tool"], ["Alt O", "Fold the latest Work"], ["Page Up / Down", "Scroll the expanded quote or conversation"],
     ["F6 / F7", "Move / resize the active window with arrows; Enter saves, Esc restores"], ["F10", "Maximize or restore window"],
     ["Ctrl Enter", "Move the active saved Flow into the main view"], ["Tab at paste", "Expand pasted text"], ["↑ / ↓ · Tab / Enter", "Select and insert a command from the composer suggestions"],
     ["Ctrl End", "Follow latest"], ["F4", "Expand attached quote"], ["Ctrl U", "Remove quote or last image"],
+    ["Shift Tab", "Focus the input queue"], ["↑ / ↓ · Ctrl ↑ / ↓", "Select or move a queued input"], ["E / I / Delete", "Edit, change delivery or cancel the selected input"],
     ["Ctrl T", "Cycle reasoning"], ["Ctrl A / E", "Start / end of draft"], ["Ctrl W / Alt Backspace", "Delete previous word"], ["Ctrl H", "Backspace"], ["Esc", "Close the front panel"],
   ];
   export async function open(asHelp = false) {
