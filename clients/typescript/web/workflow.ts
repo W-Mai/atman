@@ -42,3 +42,41 @@ export function workflowBlocks(rows: readonly Node[], collapsed: ReadonlySet<str
   }
   return blocks;
 }
+
+// The native workflow renderer reserves a numeric field beside each glyph and drops trailing
+// fields when its column budget runs out. The exact values remain in Metrics.
+const metricFields = [
+  ["↑", 6], ["↓", 5], ["↻", 4], ["+", 4], ["−", 4], ["▧", 3],
+] as const;
+
+export function workflowMetrics(summary: Dtos["ConversationWorkflowSummary"]) {
+  const usage = summary.heading_usage;
+  const values = [usage?.input ?? summary.input, usage?.output ?? summary.output, usage?.cache ?? summary.cache_read,
+    summary.insertions, summary.deletions, summary.files ?? 0];
+  const measured = values[0]! > 0 || values[1]! > 0 || values[2]! > 0;
+  const edits = values[3]! > 0 || values[4]! > 0 || values[5]! > 0;
+  const rate = !!usage?.single && values[0]! > 0 && values[2]! > 0;
+  const visible = [measured, measured, values[2]! > 0, edits, edits, edits && summary.files != null];
+  const fields = metricFields.flatMap(([glyph, width], index) => visible[index] ? [{glyph, width, index}] : []);
+  return {values, fields, rate, policy: [usage?.routes, measured, edits, rate, values[2]! > 0].join("/")};
+}
+
+export function fitMetrics(fields: ReturnType<typeof workflowMetrics>["fields"], columns: number) {
+  let used = 0;
+  for (const [index, field] of fields.entries()) {
+    used += (index ? 2 : 0) + 1 + field.width;
+    if (used > columns) return fields.slice(0, index);
+  }
+  return fields;
+}
+
+export function metricNumber(value: number, width: number, percent: boolean, input: number): string {
+  let text = String(value);
+  if (percent) text = Math.round(100 * value / Math.max(1, input)) + "%";
+  else if (value >= 10_000) {
+    const [base, unit] = value >= 1e9 ? [1e9, "G"] as const : value >= 1e6 ? [1e6, "M"] as const : [1e3, "K"] as const;
+    const scaled = value / base;
+    text = scaled.toFixed(scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2) + unit;
+  }
+  return text.length <= width ? text : value.toExponential(0).replace("e+", "e");
+}

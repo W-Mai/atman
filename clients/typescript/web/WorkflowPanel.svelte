@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack, tick } from "svelte";
   import type { Dtos } from "../src/index.ts";
-  import { workflowBlocks, type WorkflowObservation, type WorkflowReview } from "./workflow.ts";
+  import { fitMetrics, metricNumber, workflowMetrics, workflowBlocks, type WorkflowObservation, type WorkflowReview } from "./workflow.ts";
   import WorkMark from "./WorkMark.svelte";
 
   let { observation, active, anchor, workflowReview }: {
@@ -11,7 +11,6 @@
   type Node = Dtos["ConversationWorkflowNode"];
   type Report = Extract<Dtos["ReadConversationWorkflowResponse"], { state: "ready" }>;
   type Section = "Source" | "Arguments" | "Result" | "Permission";
-  const compactCount = new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1});
   const sections = { Arguments: "{ }", Result: "↳", Permission: "!", Source: "#" } as const;
   const sectionNames = Object.keys(sections) as Section[];
   const statusGlyph = { pending: "○", running: "⠋", ok: "✓", error: "×", cancelled: "⊘", empty: "·" };
@@ -64,6 +63,25 @@
     ? block.row.id === selected && !block.row.completed_group
     : block.lanes.some(lane => lane.some(node => node.id === selected && !node.completed_group))));
   const stats = $derived(report?.summary);
+  let columns = $state(0);
+  let headerBudget = $state(0);
+  const metricsView = $derived(stats && workflowMetrics(stats));
+  const headerFields = $derived(metricsView ? fitMetrics(metricsView.fields, headerBudget) : []);
+  const footerFields = $derived(metricsView ? fitMetrics(metricsView.fields, columns - 2) : []);
+  function measureHeader(node: HTMLElement) {
+    const title = node.querySelector(".heading")!;
+    const controls = node.querySelector("nav")!;
+    const observer = new ResizeObserver(() => {
+      const cell = parseFloat(getComputedStyle(node).columnGap);
+      if (!(cell > 0)) return;
+      const width = node.getBoundingClientRect().width;
+      columns = Math.floor(width / cell);
+      // Two flex gaps and the metrics button’s two columns of internal padding.
+      headerBudget = Math.floor((width - title.getBoundingClientRect().width - controls.getBoundingClientRect().width) / cell) - 4;
+    });
+    for (const element of [node, title, controls]) observer.observe(element);
+    return { destroy: () => observer.disconnect() };
+  }
 
   let animateHere = $state(false);
   let pageVisible = $state(document.visibilityState === "visible");
@@ -87,11 +105,9 @@
   $effect(() => {
     const current = stats;
     const enabled = watching && animateHere && observation.animateMetrics && current?.status === "running";
-    if (!current) return;
-    const usage = current.heading_usage;
-    const key = observation.key + "/" + (usage?.routes ?? "");
-    const next = [usage?.input ?? current.input, usage?.output ?? current.output, usage?.cache ?? current.cache_read,
-      current.insertions, current.deletions, current.files ?? 0];
+    if (!metricsView) return;
+    const key = observation.key + "/" + metricsView.policy;
+    const next = metricsView.values;
     if (key === sourceKey && moving === enabled && next.every((n, i) => n === previous[i])) return;
     cancelAnimationFrame(motionFrame);
     const start = untrack(() => displayed);
@@ -109,10 +125,6 @@
     motionFrame = requestAnimationFrame(draw);
   });
 
-  const heading = $derived(stats ? {
-    input: stats.heading_usage?.input ?? stats.input, output: stats.heading_usage?.output ?? stats.output,
-    cache: stats.heading_usage?.cache ?? stats.cache_read, files: stats.files ?? 0,
-  } : undefined);
   const measurements = $derived(stats ? [["Nodes",stats.nodes],["Tools",stats.tools],["Calls",stats.calls],["Input",stats.input],["Output",stats.output],["Cache read",stats.cache_read],["Added",stats.insertions],["Removed",stats.deletions]] as const : []);
 
   $effect(() => {
@@ -299,22 +311,21 @@
 {/snippet}
 
 {#snippet counters(footer: boolean)}
-      {#if stats && heading && (heading.input || heading.output || heading.cache || heading.files || stats.insertions || stats.deletions)}
-        <button class="totals" class:footer tabindex="-1" title="Workflow metrics" onclick={toggleMetrics}>
-          {#each [[0, "↑", heading.input, 6], [1, "↓", heading.output, 5], [2, "↻", heading.cache, 4], [3, "+", stats.insertions, 4], [4, "−", stats.deletions, 4], [5, "▧", heading.files, 3]] as [i, symbol, value, width]}
-            {#if value}
-              {@const n = displayed[Number(i)] ?? Number(value)}
-              <span class="counter" style:min-width={Number(width) + 1 + "ch"}>{symbol}{i === 2 && stats.heading_usage?.single && heading.input ? Math.round(100 * n / Math.max(1, displayed[0] ?? heading.input)) + "%" : compactCount.format(n)}</span>
-            {/if}
-          {/each}
-        </button>
-      {/if}
+  {@const fields = footer ? footerFields : headerFields}
+  {#if metricsView && fields.length}
+    <button class="totals" class:footer tabindex="-1" title="Workflow metrics" onclick={toggleMetrics}>
+      {#each fields as field (field.index)}
+        {@const n = displayed[field.index] ?? metricsView.values[field.index]!}
+        <span class="counter" data-metric={field.index}>{field.glyph}<span style:inline-size={field.width + "ch"}>{metricNumber(n, field.width, field.index === 2 && metricsView.rate, displayed[0] ?? metricsView.values[0]!)}</span></span>
+      {/each}
+    </button>
+  {/if}
 {/snippet}
 
 {#snippet panel()}
   <section class="workflow-panel" aria-label="Workflow">
-    <header>
-      <button class="heading" aria-expanded={shown} title="Show / hide workflow" onclick={e => { if (e.shiftKey && !fullscreen) expand(); else { anchor(e.currentTarget); shown = !shown; } }}>
+    <header use:measureHeader>
+      <button class="heading" aria-label={shown ? "Hide workflow" : "Show workflow"} aria-expanded={shown} title="Show / hide workflow" onclick={e => { if (e.shiftKey && !fullscreen) expand(); else { anchor(e.currentTarget); shown = !shown; } }}>
         <span class="dot" data-status={stats?.status}><WorkMark running={!!stats && stats.status === "running" && active && (onScreen || fullscreen)} /></span>
         <strong>workflow</strong>{#if stats}<span class="clock">{seconds(stats.elapsed_secs + (stats.status === "running" ? Math.max(0, Math.floor((now - sampledAt) / 1000)) : 0))}</span>{/if}
       </button>
@@ -411,18 +422,27 @@
 </dialog>
 
 <style>
-  .totals { display: flex; flex-wrap: wrap; column-gap: 1ch; }
+  .totals { display: flex; flex: none; column-gap: 2ch; }
   .totals.footer { margin-top: .4lh; }
-  .counter { display: inline-block; font-variant-numeric: tabular-nums; text-align: end; }
+  .counter { display: inline-flex; font-variant-numeric: tabular-nums; }
+  .counter > span { text-align: end; }
+  .counter[data-metric="3"] { color: var(--success); }
+  .counter[data-metric="4"] { color: var(--danger); }
   .workflow-slot { min-width: 0; }
   .workflow-panel { container-type: inline-size; padding: .55lh 0; font: inherit; color: var(--fg); }
   header, nav, .heading, .detail-head, .node, .pick { display: flex; align-items: baseline; }
-  header { align-items: center; gap: 1ch; margin-bottom: .4lh; }
+  header { position: relative; isolation: isolate; align-items: center; gap: 1ch; margin-bottom: .4lh; }
   nav { flex: none; }
   button { font: inherit; color: var(--work-meta); background: transparent; border: 0; padding: 0 1ch; }
   button:is(:hover,:focus-visible), button[aria-pressed="true"], .selected { background: var(--work-hover); color: var(--fg); }
-  .heading { flex: 1; min-width: 0; gap: 1.5ch; text-align: start; align-self: stretch; }
-  .heading strong { color: var(--work-title); }
+  header nav { margin-inline-start: auto; }
+  header .totals { flex: 0 1 auto; min-width: 0; overflow: clip; }
+  .counter { flex: none; }
+  header nav, header .totals { position: relative; z-index: 1; }
+  .heading::after { content: ""; position: absolute; inset: 0; }
+  .heading { flex: none; min-width: 0; gap: 1.5ch; text-align: start; align-self: stretch; }
+  .heading strong { color: var(--fg); }
+  .clock { inline-size: 7ch; text-align: end; }
   .clock, .time { font-variant-numeric: tabular-nums; color: var(--work-meta); }
   .dot { color: var(--work-meta); }
   [data-status="running"] { color: var(--accent); }
@@ -463,7 +483,8 @@
   .more { margin-top: .35lh; }
   dialog { color: var(--fg); background: var(--bg); border: 1px solid var(--work-rail); padding: 1ch; width: min(110ch, 96vw); max-height: 90dvh; overflow: auto; font: 1rem/1.45 var(--atman-mono); }
   dialog::backdrop { background: #0009; }
-  @container (max-width: 72ch) { header .totals { display: none; } }
+  @container (width < 56ch) { .heading strong { display: none; } }
+  @container (width < 24ch) { .clock { display: none; } }
   @container (min-width: 100ch) { .body { --workflow-wide: 1; } .body.inspecting { grid-template-columns: minmax(0, 1fr) clamp(30ch, 33%, 42ch); } aside { position: sticky; top: 0; } }
   @media (pointer: coarse) { button { min-height: 2rem; } .pick, .branch { align-items: center; } }
 </style>
