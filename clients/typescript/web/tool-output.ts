@@ -29,3 +29,37 @@ export function recordArtifacts(targets: ArtifactTargets, page: Dtos["Conversati
     }
   }
 }
+
+export function describeArtifact(result: Exclude<Dtos["ReadConversationArtifactResponse"], {state: "ready" | "verifying"}>) {
+  switch (result.state) {
+    case "verification_budget":
+      return { text: `Output exceeds the ${(result.allowed / (1024 * 1024)).toLocaleString()} MiB verification limit.`, retry: false };
+    case "capacity":
+      return result.kind === "readers_busy"
+        ? { text: "Output readers are busy.", retry: true }
+        : { text: "Conversation read limit reached.", retry: false };
+    case "source_changed": return { text: "Conversation changed. Refresh to read this output again.", retry: false };
+    case "content_changed": return { text: "Stored output changed.", retry: true };
+    case "invalid_range": return { text: "This output position is unavailable.", retry: false };
+    case "unavailable": return { text: "Output is unavailable.", retry: true };
+    case "verification_cancelled": return { text: "Reading paused.", retry: true };
+  }
+}
+
+export async function readArtifactBlob(read: ReadArtifact, target: ArtifactTarget, signal: AbortSignal, status: (message: string) => void): Promise<Blob> {
+  const chunks: string[] = [];
+  let offset = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    const page = await read(target, offset, signal, progress => {
+      status("Verifying output… " + Math.floor(100 * progress.verified_bytes / progress.total_bytes) + "%");
+    });
+    signal.throwIfAborted();
+    if (page.state !== "ready") throw new Error(describeArtifact(page).text);
+    if (page.total_bytes !== target.bytes) throw new Error("Output size differs from its registration.");
+    chunks.push(page.content);
+    if (!page.has_more) return new Blob(chunks, {type:"text/plain"});
+    offset = page.next_offset;
+    status("Reading output… " + Math.floor(100 * offset / page.total_bytes) + "%");
+  }
+}

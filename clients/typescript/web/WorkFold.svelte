@@ -95,7 +95,7 @@
   .work-body :global(:is(.usage, .work-diff, .work-log, .thinking, .tool-group, .tool-preview)) {
     border: 0; padding-inline: 0; background: transparent;
   }
-  .work-body :global(.conversation-unit > p) { white-space: pre-wrap; }
+  .work-body :global(:is(.conversation-unit, .read-part) > p) { white-space: pre-wrap; }
   .work-body :global(summary) { padding-inline: 1ch; }
   .work-body :global(:is(.work-diff, .usage) > summary) { list-style: none; }
   .work-body :global(:is(.work-diff, .usage) > summary::-webkit-details-marker) { display: none; }

@@ -214,9 +214,16 @@
   }
   let toolNotice = $state("");
   function readUnit(event: MouseEvent) {
-    if (event.shiftKey && event.target instanceof Element && !window.getSelection()?.toString()) {
-      const unit = event.target.closest<HTMLElement>("[data-unit]");
-      if (unit?.dataset.unit) { event.preventDefault(); event.stopPropagation(); void reader?.open(unit.dataset.unit); }
+    if (!artifactActive || !event.shiftKey || event.button !== 0 || !(event.target instanceof Element)) return;
+    if (event.target.closest("button, a, input, textarea")) return;
+    const unit = event.target.closest<HTMLElement>("[data-unit]");
+    if (!unit?.dataset.unit) return;
+    // Shift+mousedown would extend the document selection before the click opens the reader.
+    event.preventDefault();
+    if (event.type === "click") {
+      event.stopPropagation();
+      const part = event.target.closest<HTMLElement>("[data-read-part]")?.dataset.readPart;
+      void reader?.open(unit.dataset.unit, part === undefined ? undefined : Number(part));
     }
   }
   function reviewTurn(event: MouseEvent) {
@@ -279,10 +286,10 @@
             {unit.parts.every((part) => part.kind === "tool_call" && part.name === first.name) ? first.name : "Tools"}
             {#if unit.parts.length > 1}<span class="tool-count">×{unit.parts.length}</span>{/if}
           </summary>
-          {#each unit.parts as part}
+          {#each unit.parts as part, partIndex}
             {@const request = part.kind === "tool_call" && part.approval_key ? toolApprovals.get(part.approval_key) : undefined}
             {#if part.kind === "tool_call"}
-              <div class="tool-member">
+              <div class="tool-member" data-read-part={partIndex}>
                 {@render present(part, visible)}
                 {#if request && approvals}
                   {@const displayed = approvals}
@@ -298,12 +305,12 @@
         {#each unit.parts as part, partIndex}
           {@const revert = authored && partIndex === 0 && view.history?.canRevert(authored)}
           {#if authored && partIndex === 0 && (revert || view.history?.canForkBefore(authored))}
-            <div class="authored-first">
+            <div class="authored-first" data-read-part={partIndex}>
               <button type="button" class="history-turn" aria-label={revert ? "Review revert to before this turn" : "Fork this turn"}
                 title={revert ? "Review revert" : "Fork this turn"} onclick={(event) => view.history?.review(authored, event.currentTarget)}>{revert ? "↶" : "⑂"}</button>
               {@render present(part, visible)}
             </div>
-          {:else}{@render present(part, visible, unit.assistantText, live)}{/if}
+          {:else}<div class="read-part" data-read-part={partIndex}>{@render present(part, visible, unit.assistantText, live)}</div>{/if}
         {/each}
       {/if}
       {#if unit.truncated}<small class="entry-muted">Preview clipped</small>{/if}
@@ -311,11 +318,11 @@
   {/each}
 {/snippet}
 
-<section bind:this={root} class="transcript" onclickcapture={readUnit} oncontextmenu={reviewTurn} aria-label="Conversation" aria-busy={view.loading}>
+<section bind:this={root} class="transcript" onmousedowncapture={readUnit} onclickcapture={readUnit} oncontextmenu={reviewTurn} aria-label="Conversation" aria-busy={view.loading}>
   {#if selection}<div class="selection-tools"><button type="button" onmousedown={e => e.preventDefault()} onclick={quoteSelection}>Quote selection</button></div>{/if}
   <div class="transcript-nav">
     {#if toolNotice}<small role="status">{toolNotice}</small>{/if}
-    {#if view.rows.length}<TranscriptReader bind:this={reader} rows={view.rows} active={artifactActive} />{/if}
+    {#if view.rows.length}<TranscriptReader bind:this={reader} rows={view.rows} active={artifactActive} artifacts={view.artifacts} />{/if}
     {#if view.history}<button type="button" class="command-action" data-command="revert" onclick={openTurns}>Revert to a user turn</button>{/if}
     {#if view.operator}<OperatorPanels target={view.operator} />{/if}
     {#if view.hasEarlier}
@@ -421,6 +428,7 @@
 </dialog>
 
 <style>
+  .read-part { display: contents; }
   .turn-picker { background: var(--bg); color: var(--fg); border: 1px solid var(--console-border); width: min(68ch,95vw); max-height: 75dvh; overflow: auto; }
   .turn-picker header { display: flex; justify-content: space-between; align-items: center; }
   .turn { display: block; width: 100%; text-align: start; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; border: 0; }

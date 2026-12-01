@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { ClientError, type Dtos } from "../src/index.ts";
-  import type { ArtifactTarget, ReadArtifact } from "./tool-output.ts";
+  import { describeArtifact, type ArtifactTarget, type ReadArtifact } from "./tool-output.ts";
 
   type Page = Extract<Dtos["ReadConversationArtifactResponse"], { state: "ready" }>;
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
@@ -63,22 +63,6 @@
   });
   onDestroy(stop);
 
-  function describe(result: Exclude<Dtos["ReadConversationArtifactResponse"], Page | Progress>): Notice {
-    switch (result.state) {
-      case "verification_budget":
-        return { text: `Output exceeds the ${number.format(result.allowed / (1024 * 1024))} MiB verification limit.`, retry: false };
-      case "capacity":
-        return result.kind === "readers_busy"
-          ? { text: "Output readers are busy.", retry: true }
-          : { text: "Conversation read limit reached.", retry: false };
-      case "source_changed": return { text: "Conversation changed. Refresh to read this output again.", retry: false };
-      case "content_changed": return { text: "Stored output changed.", retry: true };
-      case "invalid_range": return { text: "This output position is unavailable.", retry: false };
-      case "unavailable": return { text: "Output is unavailable.", retry: true };
-      case "verification_cancelled": return { text: "Reading paused.", retry: true };
-    }
-  }
-
   async function load(index: number, offset: number): Promise<void> {
     if (!open || !visible || !active || pending || !target || !read || !heading) return;
     const captured = source ?? target;
@@ -97,7 +81,7 @@
       });
       if (!current()) return;
       if (result.state !== "ready") {
-        notice = describe(result);
+        notice = describeArtifact(result);
         return;
       }
       if (result.total_bytes !== captured.bytes) {

@@ -35,7 +35,7 @@ export const commands = {
   quote: ["Edit Quote", "Composer"],
   yank: ["Select and Copy a Message", "Copy"],
   "copy last-message": ["Copy Last Assistant Message", "Copy"],
-  "copy last-tool": ["Copy Last Tool Preview", "Copy"],
+  "copy last-tool": ["Copy Last Tool Output", "Copy"],
   "new-project": ["New Project", "Project"],
   settings: ["Settings", "Workbench"],
   devices: ["Devices", "Workbench"],
