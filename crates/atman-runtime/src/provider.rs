@@ -15,6 +15,8 @@ use crate::message::{Message, MessageOrigin, MessagePart, MessageRole};
 use crate::tool::BoxFut;
 use crate::value::Value;
 
+pub mod model_probe;
+
 /// API protocol used by an OpenAI-compatible connection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

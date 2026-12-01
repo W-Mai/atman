@@ -5,11 +5,17 @@
   type Section = Dtos["DefinitionSection"];
   type Row = Dtos["ModelDefinitionRow"];
   type Reasoning = Dtos["ComposerReasoning"];
-  let { initial, flow, current, refreshed }: { initial:Section; flow:FlowClient; current:()=>boolean; refreshed:()=>void } = $props();
+  let { initial, flow, current, refreshed, testAvailable }: { testAvailable:boolean; initial:Section; flow:FlowClient; current:()=>boolean; refreshed:()=>void } = $props();
   let section = $state<Section>(untrack(() => initial));
   let query = $state("");
   let page = $state.raw<Dtos["ModelDefinitionsPage"]>();
   let selected = $state.raw<Row>();
+  let testing = $state(false);
+  let tested = $state.raw<{draft: string; status: Dtos["ModelProbeStatus"]}>();
+  const probeLabels = {
+    accepted: "Connection accepted", failed: "Provider request failed", unavailable: "Provider unavailable",
+    unsupported_reasoning: "Unsupported reasoning settings", timed_out: "Timed out after 60 seconds", cancelled: "Test cancelled",
+  } satisfies Record<Dtos["ModelProbeStatus"], string>;
   let editing = $state(false);
   let review = $state<"remove" | "default">();
   let name = $state("");
@@ -68,7 +74,7 @@
   }
   function edit(row?:Row) {
     if (!page || busy) return;
-    editing = true; review = undefined; selected = row; problem = notice = "";
+    editing = true; tested = undefined; review = undefined; selected = row; problem = notice = "";
     name = row?.name ?? ""; model = row?.model ?? ""; provider = row?.options?.provider ?? "";
     api = row?.options?.api ?? ""; budget = row?.options?.context_budget ?? undefined; maxTokens = row?.options?.max_tokens ?? undefined;
     enabled = row?.options?.enabled ?? true;
@@ -84,6 +90,25 @@
       case "effort": return {type:"effort",effort:effort.trim(),execution_mode:execution.trim() || null};
       case "budget_tokens": return {type:"budget_tokens",tokens:tokens ?? 0};
       default: return {type:reasoning};
+    }
+  }
+  const probeDraft = $derived({
+    original: selected?.name ?? null, provider: provider.trim(), model: model.trim() || name.trim(),
+    api: api || null, max_tokens: maxTokens ?? null, reasoning: selection(),
+  });
+  const probeKey = $derived(JSON.stringify(probeDraft));
+  async function testConnection() {
+    if (!current() || busy || !testAvailable || !page || !probeDraft.provider || !probeDraft.model) return;
+    cancel();
+    const call = new AbortController(), draft = probeKey;
+    active = call; busy = testing = true; tested = undefined; problem = notice = "";
+    try {
+      const result = await flow.testModelDraft({...probeDraft, scope: page.scope, revision: page.revision}, {signal: call.signal});
+      if (call === active && current()) tested = {draft, status: result.status};
+    } catch (e) {
+      if (call === active && current()) problem = error(e);
+    } finally {
+      if (call === active) { active = undefined; busy = testing = false; }
     }
   }
   function save() {
@@ -135,6 +160,9 @@
           <label class="switch"><input type="checkbox" bind:checked={enabled}/>Enabled</label>
         {/if}
         <nav><button>Save {singular}</button>
+          {#if section === "models" && testAvailable}
+            <button type="button" disabled={!probeDraft.provider || !probeDraft.model} title="Send one test prompt using this draft" onclick={testConnection}>Test connection</button>
+          {/if}
           {#if selected}
             {#if section === "models" && selected.options?.enabled}<button type="button" onclick={() => review = "default"}>Use saved model as default…</button>{/if}
             <button type="button" onclick={() => review = "remove"}>Remove…</button>
@@ -158,7 +186,10 @@
       <button disabled={busy || page.offset+48 >= page.total} onclick={() => load(page!.offset+48)}>Next</button></nav>{/if}
   {/if}
 {/if}
-{#if busy}<p role="status"><span class="loading-mark" aria-hidden="true"></span>{editing ? "Saving…" : "Loading definitions…"}</p>{/if}
+{#if editing && !review && tested?.draft === probeKey}
+  <p role="status">{probeLabels[tested.status]} · {probeDraft.provider} / {probeDraft.model}</p>
+{/if}
+{#if busy}<p role="status"><span class="loading-mark" aria-hidden="true"></span>{testing ? "Testing connection…" : editing ? "Saving…" : "Loading definitions…"}</p>{/if}
 {#if problem}<p role="alert">{problem}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
 <style>
   nav, .bar, .pair, .switch { display:flex; flex-wrap:wrap; align-items:center; gap:1ch; margin-block:.35lh; }

@@ -5500,63 +5500,21 @@ async fn test_model_endpoint(
     registry: &atman_runtime::provider::ProviderRegistry,
     draft: &atman_tui::ModelTestRequest,
 ) -> Result<String, String> {
-    use atman_runtime::provider::LlmRequest;
-    if draft.cancel.is_cancelled() {
-        return Err("Model test cancelled".into());
-    }
-    let snapshot = registry.models().draft_model_call_config(
-        draft.identity.as_deref(),
-        &draft.provider,
-        &draft.model,
-        draft.api,
-        draft.max_tokens,
-    );
-    let reasoning = snapshot.resolve_reasoning(&draft.reasoning)?;
-    let provider = registry
-        .resolve_call(&snapshot)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("Provider {} is unavailable", draft.provider))?;
-    let endpoint = registry
-        .models()
-        .all_provider_entries()
-        .into_iter()
-        .find(|(name, _)| name == &draft.provider)
-        .and_then(|(_, entry)| entry.api_endpoint(draft.api))
-        .unwrap_or_else(|| "provider-managed endpoint".into());
-    let request = LlmRequest {
-        model: draft.model.clone(),
-        messages: vec![atman_runtime::provider::user_text_message(
-            "Reply with OK. Do not call any tools.",
-        )],
-        system: None,
-        input: atman_rt::Value::Unit,
-        schema: None,
-        cache_prompt: false,
-        prompt_cache_key: None,
-        tools: vec![atman_runtime::tool::ToolSpec {
-            name: "connection_probe".into(),
-            description: Some("A test-only function with no external effects.".into()),
-            input_schema: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
-        }],
-        reasoning: reasoning.clone(),
-        stall_timeout_secs: 0,
-    };
-    let observable = provider.call_streaming(request);
-    let _cancel_on_drop = observable.cancel.drop_guard();
-    let result = tokio::select! {
-        biased;
-        _ = draft.cancel.cancelled() => return Err("Model test cancelled".into()),
-        result = tokio::time::timeout(std::time::Duration::from_secs(60), observable.output) => result,
-    };
-    let label = format!(
-        "{} / {} · {endpoint} · reasoning {}",
-        draft.provider, draft.model, reasoning
-    );
-    match result {
-        Ok(Ok(_)) => Ok(format!("{label}: request accepted; no tools executed")),
-        Ok(Err(error)) => Err(format!("{label}: {error}")),
-        Err(_) => Err(format!("{label}: timed out after 60s")),
-    }
+    use atman_runtime::provider::model_probe::{self, DraftModelProbe};
+    model_probe::test_model_endpoint(
+        registry,
+        DraftModelProbe {
+            identity: draft.identity.as_deref(),
+            provider: &draft.provider,
+            model: &draft.model,
+            api: draft.api,
+            max_tokens: draft.max_tokens,
+            reasoning: &draft.reasoning,
+        },
+        &draft.cancel,
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 async fn test_provider_endpoint(

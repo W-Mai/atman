@@ -146,10 +146,14 @@ async fn config_scope(
 ) -> Result<(atman_runtime::config_hub::ConfigHub, String, FlowWorker)> {
     let (descriptor, worker) = config_target(service, flow).await?;
     let hub = execution::config(&descriptor)?;
-    let scope = blake3::hash(&serde_json::to_vec(&hub.source())?)
-        .to_hex()
-        .to_string();
+    let scope = config_binding(&hub)?;
     Ok((hub, scope, worker))
+}
+
+fn config_binding(hub: &atman_runtime::config_hub::ConfigHub) -> Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(&hub.source())?)
+        .to_hex()
+        .to_string())
 }
 
 pub(crate) async fn dispatch(
@@ -313,6 +317,12 @@ pub(crate) async fn dispatch(
     if let Request::Drafts(request) = request {
         return live::read(&state, request).await;
     }
+    // An unsaved probe follows its RPC waiter. Dropping the stream cancels the provider call.
+    if matches!(request, Request::ModelTest(_)) {
+        return dispatch_owned(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
     // Accepted management work survives a disconnected RPC waiter.
     tokio::spawn(async move { dispatch_owned(&state, request).await })
         .await
@@ -467,6 +477,7 @@ enum Request {
     McpTest(atman_proto::mcp_browser::McpConfigTest),
     ProjectStorage(FlowRequest),
     ProjectStorageSet(atman_proto::settings::SetProjectStorageRequest),
+    ModelTest(atman_proto::model_definitions::ModelProbeRequest),
     ModelDefinitions(atman_proto::model_definitions::ModelDefinitionsQuery),
     ModelDefinitionEdit(atman_proto::model_definitions::ModelDefinitionEdit),
     McpConfigEdit(atman_proto::mcp_browser::McpConfigEdit),
@@ -611,6 +622,7 @@ impl Request {
             Method::FlowMcpTest => Self::McpTest(decode(params)?),
             Method::FlowProjectStorage => Self::ProjectStorage(decode(params)?),
             Method::FlowProjectStorageSet => Self::ProjectStorageSet(decode(params)?),
+            Method::FlowModelTest => Self::ModelTest(decode(params)?),
             Method::FlowModelDefinitions => Self::ModelDefinitions(decode(params)?),
             Method::FlowModelDefinitionEdit => Self::ModelDefinitionEdit(decode(params)?),
             Method::FlowMcpConfigEdit => Self::McpConfigEdit(decode(params)?),
@@ -787,6 +799,16 @@ impl Request {
             Self::ProjectStorageSet(request) => {
                 if request.binding.len() != 64 {
                     return Err(JsonRpcError::invalid_params("Invalid project binding"));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::ModelTest(request) => {
+                if request.scope.len() != 64
+                    || request.revision.len() != 64
+                    || request.request_id.is_nil()
+                    || request.max_tokens == Some(0)
+                {
+                    return Err(JsonRpcError::invalid_params("Invalid model test request"));
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
@@ -1410,6 +1432,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::ProjectStorageSet(request) => {
             project_storage::setting(service, request.flow.clone(), Some(request)).await
         }
+        Request::ModelTest(request) => model_definitions::test(state, service, request).await,
         Request::ModelDefinitions(request) => model_definitions::page(service, request).await,
         Request::ModelDefinitionEdit(request) => model_definitions::edit(service, request).await,
         Request::McpConfigEdit(request) => mcp_config::edit(service, request).await,

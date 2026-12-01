@@ -45,6 +45,7 @@ export interface CapabilityCatalog extends ContractRevision {
 }
 
 export interface RequestOptions {
+  readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }
 
@@ -62,11 +63,9 @@ export type HttpClientOptions = HttpTransportOptions & {
 } & ({ readonly token: string; readonly cookie?: never } | { readonly cookie: "same-origin"; readonly token?: never });
 
 export function transportSettings(options: HttpTransportOptions, cookie?: "same-origin") {
-  const timeout = options.requestTimeoutMs ?? 30_000;
+  const timeout = boundedTimeout(options.requestTimeoutMs ?? 30_000);
   const maxBytes = options.maxResponseBytes ?? 16 * 1024 * 1024;
-  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 0x7fff_ffff) {
-    throw new ClientError("request", "Request timeout must be a positive bounded integer", "not_sent");
-  }
+
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16 * 1024 * 1024) {
     throw new ClientError("request", "Response byte budget must be between one byte and 16 MiB", "not_sent");
   }
@@ -167,6 +166,13 @@ function waitWithAbort<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T>
   });
 }
 
+function boundedTimeout(timeout: number): number {
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 0x7fff_ffff) {
+    throw new ClientError("request", "Request timeout must be a positive bounded integer", "not_sent");
+  }
+  return timeout;
+}
+
 function requestLease(signal: AbortSignal | undefined, timeoutMs: number) {
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -230,7 +236,7 @@ export async function requestJson(
   outcome: CommandOutcome,
 ): Promise<unknown> {
   checkAborted(options.signal);
-  const lease = requestLease(options.signal, transport.timeout);
+  const lease = requestLease(options.signal, options.timeoutMs === undefined ? transport.timeout : boundedTimeout(options.timeoutMs));
   try {
     const response = await transport.fetch(url, {
       ...init, signal: lease.signal, credentials: "omit", redirect: "error",
@@ -434,7 +440,7 @@ export class HttpClient {
   }
 
   async #connectEvents(url: URL, options: RequestOptions): Promise<EventConnection> {
-    const lease = requestLease(options.signal, this.#transport.timeout);
+    const lease = requestLease(options.signal, options.timeoutMs === undefined ? this.#transport.timeout : boundedTimeout(options.timeoutMs));
     try {
       const response = await this.#transport.fetch(url, {
         method: "GET", headers: this.#headers("text/event-stream"), signal: lease.signal,

@@ -161,3 +161,74 @@ pub(super) async fn edit(service: &SessionService, request: ModelDefinitionEdit)
         observed_revision: request.revision,
     })?)
 }
+
+pub(super) async fn test(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: ModelProbeRequest,
+) -> Result<Value> {
+    use atman_runtime::provider::model_probe::{DraftModelProbe, ProbeError, test_model_endpoint};
+
+    let provider = identity(&request.provider)?;
+    let model = identity(&request.model)?;
+    let original = request.original.as_deref().map(identity).transpose()?;
+    let api = request
+        .api
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("Invalid model API"))?;
+    let reasoning = composer::core_reasoning(request.reasoning)
+        .map_err(|_| anyhow::anyhow!("Invalid reasoning selection"))?;
+    let (descriptor, worker) = config_target(service, &request.flow).await?;
+    let hub = execution::config(&descriptor)?;
+    let scope = config_binding(&hub)?;
+    anyhow::ensure!(scope == request.scope, "Configuration source changed");
+    let (revision, config) = tokio::task::spawn_blocking(move || hub.model_definitions())
+        .await?
+        .map_err(|_| anyhow::anyhow!("Could not read model definitions"))?;
+    anyhow::ensure!(
+        revision == request.revision
+            && original.is_none_or(|name| config.models.contains_key(name)),
+        "Model definitions changed. Reload the list."
+    );
+    let project = worker.project().await?;
+    let executor = service
+        .executor(
+            state,
+            &descriptor,
+            project.as_ref(),
+            execution::launcher_home(state),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("The Flow's provider registry is unavailable"))?;
+    let result = test_model_endpoint(
+        &executor.providers,
+        DraftModelProbe {
+            identity: original,
+            provider,
+            model,
+            api,
+            max_tokens: request.max_tokens,
+            reasoning: &reasoning,
+        },
+        &state.shutdown_signal(),
+    )
+    .await;
+    // Native diagnostics can contain endpoints and provider response bodies. Only return the outcome to the browser.
+    let status = match result {
+        Ok(_) => ModelProbeStatus::Accepted,
+        Err(ProbeError::Reasoning(_)) => ModelProbeStatus::UnsupportedReasoning,
+        Err(ProbeError::Unavailable(_)) => ModelProbeStatus::Unavailable,
+        Err(ProbeError::Failed(_)) => ModelProbeStatus::Failed,
+        Err(ProbeError::TimedOut(_)) => ModelProbeStatus::TimedOut,
+        Err(ProbeError::Cancelled) => ModelProbeStatus::Cancelled,
+    };
+    Ok(serde_json::to_value(ModelProbeReceipt {
+        flow: request.flow,
+        scope,
+        revision,
+        request_id: request.request_id,
+        status,
+    })?)
+}

@@ -100,6 +100,7 @@ methods! {
     FlowMcpTest, FLOW_MCP_TEST, "flow.mcp_test", Command, Some("McpConfigTest"), Some("McpTestReceipt");
     FlowProjectStorage, FLOW_PROJECT_STORAGE, "flow.project_storage", Query, Some("FlowRequest"), Some("FlowProjectStorage");
     FlowProjectStorageSet, FLOW_PROJECT_STORAGE_SET, "flow.project_storage.set", Command, Some("SetProjectStorageRequest"), Some("FlowProjectStorage");
+    FlowModelTest, FLOW_MODEL_TEST, "flow.model_test", Command, Some("ModelProbeRequest"), Some("ModelProbeReceipt");
     FlowModelDefinitions, FLOW_MODEL_DEFINITIONS, "flow.model_definitions", Query, Some("ModelDefinitionsQuery"), Some("ModelDefinitionsPage");
     FlowModelDefinitionEdit, FLOW_MODEL_DEFINITION_EDIT, "flow.model_definition_edit", Command, Some("ModelDefinitionEdit"), Some("ModelDefinitionReceipt");
     FlowMcpConfigEdit, FLOW_MCP_CONFIG_EDIT, "flow.mcp_config_edit", Command, Some("McpConfigEdit"), Some("McpConfigReceipt");

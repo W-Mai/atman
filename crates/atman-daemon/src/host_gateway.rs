@@ -223,6 +223,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
                 Some(v.flow.session_id.0)
             })
         }
+        Method::FlowModelTest => {
+            parsed::<atman_proto::model_definitions::ModelProbeRequest>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
+        }
         Method::FlowModelDefinitions => parsed::<
             atman_proto::model_definitions::ModelDefinitionsQuery,
         >(params, |v| Some(v.flow.session_id.0)),
@@ -744,12 +749,11 @@ async fn forward_rpc_to(
     request: &JsonRpcRequest,
     path: &str,
 ) -> Result<JsonRpcResponse, JsonRpcError> {
-    match routing
-        .request(record, &routing.rpc, path)
-        .json(request)
-        .send()
-        .await
-    {
+    let mut outgoing = routing.request(record, &routing.rpc, path).json(request);
+    if request.method == atman_proto::methods::FLOW_MODEL_TEST {
+        outgoing = outgoing.timeout(Duration::from_secs(70));
+    }
+    match outgoing.send().await {
         Ok(response) => decode(response, record, request).await,
         Err(_) => Err(unavailable(
             "forwarded request outcome is unknown; query or retry its original identity",

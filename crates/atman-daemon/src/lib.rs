@@ -190,6 +190,7 @@ async fn dispatch_with_routing(
         | Method::FlowMcpTest
         | Method::FlowProjectStorage
         | Method::FlowProjectStorageSet
+        | Method::FlowModelTest
         | Method::FlowModelDefinitions
         | Method::FlowModelDefinitionEdit
         | Method::FlowMcpConfigEdit

@@ -2173,6 +2173,16 @@ export class FlowClient {
     return result;
   }
 
+  async testModelDraft(draft: Omit<Dtos["ModelProbeRequest"], "flow" | "request_id">, options: RequestOptions = {}) {
+    const request_id = crypto.randomUUID();
+    const result = await this.#transport.request(methods["flow.model_test"], { ...draft, flow: this.#address, request_id },
+      { timeoutMs: 75_000, ...options });
+    sameFlow(this.#address, result.flow);
+    source(result.request_id === request_id && result.scope === draft.scope && result.revision === draft.revision,
+      "Model test belongs to another draft");
+    return result;
+  }
+
   async modelDefinitions(section: Dtos["DefinitionSection"], query = "", offset = 0, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.model_definitions"], {flow:this.#address, section, query, offset}, options);
     sameFlow(this.#address, result.flow);

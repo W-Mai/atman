@@ -10,6 +10,7 @@
     mcpBrowser: boolean;
     mcpConfig: boolean;
     definitions: boolean;
+    modelTest: boolean;
     storage: boolean;
     catalogChanged: () => void;
     goalReceipts: {
@@ -171,7 +172,7 @@
   {:else if mode === "storage"}
     {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "models" || mode === "aliases"}
-    {#if visible}<ModelDefinitions initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
+    {#if visible}<ModelDefinitions testAvailable={target.modelTest} initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "memory"}
     {#if visible}<KnowledgeBrowser flow={target.flow} current={target.current} management={target.knowledgeEdit}/>{/if}
   {:else if mode === "mcp" && target.mcpBrowser}

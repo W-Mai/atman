@@ -91,3 +91,38 @@ pub struct ModelDefinitionReceipt {
     pub observed_revision: String,
     pub name: String,
 }
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelProbeRequest {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub revision: String,
+    pub request_id: uuid::Uuid,
+    pub original: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub api: Option<String>,
+    pub max_tokens: Option<u32>,
+    pub reasoning: ComposerReasoning,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProbeStatus {
+    Accepted,
+    UnsupportedReasoning,
+    Unavailable,
+    Failed,
+    TimedOut,
+    Cancelled,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct ModelProbeReceipt {
+    pub flow: FlowAddress,
+    pub request_id: uuid::Uuid,
+    pub scope: String,
+    pub revision: String,
+    pub status: ModelProbeStatus,
+}
