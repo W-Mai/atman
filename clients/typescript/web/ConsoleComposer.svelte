@@ -63,6 +63,8 @@
   type Completion = { token: string; label: string; insert?: string; control?: HTMLButtonElement };
   let completions = $state.raw<Completion[]>([]);
   let completionIndex = $state(0);
+  const interjections = ["!nudge", "!course-correct", "!redirect", "!stop"] as const;
+  const prefillKeys: Readonly<Record<string, string>> = {g: interjections[0], b: interjections[1], r: interjections[2]};
   const completionId = $props.id();
   let lookup: AbortController | undefined;
   let completedPrefix: string | undefined;
@@ -96,6 +98,12 @@
         .map(row => ({token: ":" + row.id, label: row.label, control: row.control}))
         .filter(row => row.token.startsWith(prefix.toLowerCase()))
         .sort((a, b) => Number(b.token === prefix.toLowerCase()) - Number(a.token === prefix.toLowerCase()));
+      return;
+    }
+    if (view.canPrefillInterjections && prefix.startsWith("!")) {
+      completedPrefix = prefix;
+      completions = interjections.filter(token => token.startsWith(prefix.toLowerCase()))
+        .map(token => ({token, label:"Send as message text"}));
       return;
     }
     const kind = remoteCompletion(prefix);
@@ -203,7 +211,7 @@
     }
     binding = identity;
     if (next.attachments?.quote !== view.attachments?.quote) quoteExpanded = false;
-    if (!next.editable || next.text !== draft.text || (view.canCompleteCommands && !next.canCompleteCommands) || (view.canCompletePaths && !next.canCompletePaths)) closeCompletions();
+    if (!next.editable || next.text !== draft.text || (view.canPrefillInterjections && !next.canPrefillInterjections) || (view.canCompleteCommands && !next.canCompleteCommands) || (view.canCompletePaths && !next.canCompletePaths)) closeCompletions();
     draft.sync(next.text);
     displayed = draft.shown;
     lastFold = draft.lastFold;
@@ -218,6 +226,15 @@
     if (!current(event) || event.isComposing || composing || event.keyCode === 229) return;
     if (!editor || !view.editable || event.metaKey) return;
     const key = event.key.toLowerCase();
+    if (view.canPrefillInterjections && event.ctrlKey && !event.altKey && !event.shiftKey && prefillKeys[key]) {
+      event.preventDefault();
+      const prefix = prefillKeys[key] + " ";
+      if (event.repeat || draft.text.startsWith(prefix)) return;
+      const {selectionStart, selectionEnd, selectionDirection} = editor;
+      replaceText(prefix, 0, 0);
+      editor.setSelectionRange(selectionStart + prefix.length, selectionEnd + prefix.length, selectionDirection);
+      return;
+    }
     if (key === "tab" && event.shiftKey && !event.ctrlKey && !event.altKey && queue?.focusRows()) {
       event.preventDefault();
       closeCompletions();
@@ -304,7 +321,7 @@
     }
     if (key === "escape" && (lookup || lookupNotice)) { event.preventDefault(); closeCompletions(); return; }
     if (key === "tab" && !event.ctrlKey && !event.shiftKey && (/^:[^\n]*$/.test(editor.value) ||
-        remoteCompletion(editor.value))) {
+        (view.canPrefillInterjections && /^![^\s]*$/.test(editor.value)) || remoteCompletion(editor.value))) {
       if (lookup) { event.preventDefault(); return; }
       if (completedPrefix === editor.value) return;
       completeCommand();
@@ -578,7 +595,7 @@
     onkeydown={onKeydown} onpaste={paste}></textarea>
 
   {#if completions.length}
-    <div class="completion-list" id={completionId} role="listbox" aria-label={displayed.startsWith("@") ? "Image path completions" : "Command completions"}>
+    <div class="completion-list" id={completionId} role="listbox" aria-label={displayed.startsWith("@") ? "Image path completions" : displayed.startsWith("!") ? "Interjection completions" : "Command completions"}>
       {#each completions as row, index (row.token)}
         <button type="button" role="option" id={completionId + "-" + index} tabindex="-1"
           aria-selected={index === completionIndex} onpointermove={() => completionIndex = index}

@@ -18,6 +18,7 @@
     ["Ctrl Enter", "Move the active saved Flow into the main view"], ["Tab at paste", "Expand pasted text"], ["↑ / ↓ · Tab / Enter", "Select and insert a command from the composer suggestions"],
     ["Ctrl End", "Follow latest"], ["F4", "Expand attached quote"], ["Ctrl U", "Remove quote or last image"],
     ["Shift Tab", "Focus the input queue"], ["↑ / ↓ · Ctrl ↑ / ↓", "Select or move a queued input"], ["E / I / Delete", "Edit, change delivery or cancel the selected input"],
+    ["Ctrl G / B / R", "Prefix the draft with !nudge, !course-correct or !redirect"], ["Ctrl X", "Stop the focused turn when the composer has no selection"],
     ["Ctrl T", "Cycle reasoning"], ["Ctrl A / E", "Start / end of draft"], ["Ctrl W / Alt Backspace", "Delete previous word"], ["Ctrl H", "Backspace"], ["Esc", "Close the front panel"],
   ];
   export async function open(asHelp = false) {

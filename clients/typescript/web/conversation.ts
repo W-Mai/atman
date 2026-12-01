@@ -52,6 +52,7 @@ export type ConsoleSnapshot = Readonly<{
   canShowHistory?: boolean;
   canCompletePaths?: boolean;
   canCompleteCommands?: boolean;
+  canPrefillInterjections?: boolean;
   canAskQuestion?: boolean;
   inbox?: InboxView;
   attachments?: DraftAttachments;
@@ -649,6 +650,7 @@ export function showConversation(
       ...(options.deviceImageInput ? { deviceImageInput: true } : {}),
       canShowHistory: verified && options.history !== undefined,
       canCompletePaths: verified && !!options.imagePaths,
+      canPrefillInterjections: verified && !options.deviceInput,
       canCompleteCommands: verified && !!options.commandCompletions,
       canAskQuestion: verified && options.askQuestion !== undefined,
       ...(queue === undefined ? {} : { inbox: queue }),

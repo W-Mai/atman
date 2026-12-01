@@ -753,6 +753,7 @@ export class QuestionWindow {
         (this.#stop ? "Checking stop…" : this.#refresh ? "Checking reference…" : "Read-only reference"));
       retryRead.hidden = !canRetryRead || this.#retired;
       stop.hidden = !this.controls.stop || this.#retired || !!this.#keep || this.#disposal !== undefined || (!this.#stop && !execution?.stoppable);
+      stop.dataset.stoppable = String(!this.#stop && !!execution?.stoppable);
       stop.disabled = this.#stopWriting || (!!this.#stop && (!!execution?.stop || (executionRead && !executionError)));
       const stopLabel = this.#stop ? (canRetryStop() ? "Retry stop" : "Check stop") : "Stop response";
       stop.title = stopLabel;

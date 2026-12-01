@@ -21,6 +21,8 @@ export const commands = {
   flows: ["Flow Map", "Navigation"],
   overview: ["Overview", "Navigation"],
   activity: ["Activity", "Navigation", "Ctrl ]"],
+  cancel: ["Stop Current Turn", "Session", "Ctrl X"],
+  recover: ["Recover Interrupted Turn", "Session"],
   suggest: ["Suggest a Reusable Flow", "Session"],
   compact: ["Compact Context", "Session"],
   goal: ["Manage Goal", "Session", "Ctrl Y"],

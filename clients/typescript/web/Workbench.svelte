@@ -3,7 +3,7 @@
   import logo from "../../../static/ATMAN-LOGO.png";
   import FormulaSettings from "./FormulaSettings.svelte";
   import CommandMenu from "./CommandMenu.svelte";
-  import type { CommandId } from "./command-menu.ts";
+  import { usable, type CommandId } from "./command-menu.ts";
   import FlowMap from "./FlowMap.svelte";
   import type { FlowMapView } from "./flow-map.ts";
   import OverviewPanel from "./OverviewPanel.svelte";
@@ -182,6 +182,13 @@
       event.preventDefault(); if (!event.repeat) void menu.open(key === "f1"); return;
     }
     if (!event.ctrlKey) return;
+    if (key === "x" && !event.shiftKey && event.target instanceof HTMLTextAreaElement && composer.contains(event.target) &&
+        event.target.selectionStart === event.target.selectionEnd) {
+      const question = shell.querySelector<HTMLButtonElement>('.flow-window.active button[data-command="question stop"][data-stoppable="true"]');
+      if (question && usable(shell, question)) { event.preventDefault(); if (!event.repeat) question.click(); }
+      else if (!event.repeat && menu.activate("cancel")) event.preventDefault();
+      return;
+    }
     const id = key === "]" || (key === "a" && event.shiftKey) ? "activity" : event.shiftKey ? undefined
       : key === "k" ? "history" : key === "y" ? "goal" : key === "l" ? "projects" : undefined;
     if (id && !event.repeat && menu.activate(id)) event.preventDefault();
@@ -230,6 +237,16 @@
 <svelte:window onkeydown={handleEscape} />
 
 <div class="shell" class:overview-open={overviewOpen} bind:this={shell}>
+  {#if activity?.canControl}
+    {#key activity.key + "/" + activity.observed?.revision}
+    {#each activity.observed?.allowed_actions ?? [] as action (action)}
+      {#if action === "cancel_turn" || action === "recover"}
+        <button class="command-action" data-command={action === "cancel_turn" ? "cancel" : "recover"}
+          onclick={() => activity && issue(activity, action)}>{action === "cancel_turn" ? "Stop current turn" : "Recover interrupted turn"}</button>
+      {/if}
+    {/each}
+    {/key}
+  {/if}
   <header class="topbar">
     <div class="brand">
       <button bind:this={sidebarToggle} data-command="project-sidebar" type="button" class="icon sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" aria-label="Projects" title="Projects">
