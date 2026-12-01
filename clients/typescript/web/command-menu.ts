@@ -28,6 +28,7 @@ export const commands = {
   model: ["Switch Model", "Composer"],
   reasoning: ["Reasoning Level", "Composer"],
   mode: ["Permissions", "Composer"],
+  "mode-theme": ["Permission Label Theme", "Composer"],
   escalation: ["Eager Escalation", "Composer"],
   quote: ["Edit Quote", "Composer"],
   yank: ["Select and Copy a Message", "Copy"],

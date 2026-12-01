@@ -1236,13 +1236,7 @@ impl ModalManager {
         action: &crate::keys::KeyAction,
         app: &mut crate::app::AppState,
     ) {
-        let themes = [
-            atman_runtime::trust::Theme::Default,
-            atman_runtime::trust::Theme::Wuxia,
-            atman_runtime::trust::Theme::Animal,
-            atman_runtime::trust::Theme::Weather,
-            atman_runtime::trust::Theme::Drink,
-        ];
+        let themes = atman_runtime::trust::Theme::all();
         let max = themes.len();
         match action {
             crate::keys::KeyAction::Escape => {

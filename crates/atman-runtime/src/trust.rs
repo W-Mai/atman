@@ -301,7 +301,8 @@ impl std::fmt::Display for Theme {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ModeColor {
     Cyan,
     Green,
@@ -326,6 +327,16 @@ pub struct EscalationDisplay {
 }
 
 impl Theme {
+    pub const fn all() -> [Self; 5] {
+        [
+            Self::Default,
+            Self::Wuxia,
+            Self::Animal,
+            Self::Weather,
+            Self::Drink,
+        ]
+    }
+
     pub fn display(&self, mode: TrustMode) -> ModeDisplay {
         match (self, mode) {
             (Theme::Default, TrustMode::Calm) => ModeDisplay {

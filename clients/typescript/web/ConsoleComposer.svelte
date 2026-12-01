@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { selectTrustTheme, trustAppearance, withTrustTheme } from "./trust-appearance.ts";
   import { PastedDraft } from "./pasted-draft.ts";
   import { nativeCommands } from "./command-menu.ts";
   import { flushSync } from "svelte";
@@ -67,18 +68,20 @@
   let directEdit = $state<string | null>();
   let returnToEditor = false;
   let model = $derived(view.settings?.model);
-  let trust = $derived(view.settings?.trust);
+  let settings = $derived(withTrustTheme(view.settings, $trustAppearance));
+  let trust = $derived(settings?.trust);
   let escalation = $derived(trust?.mode === "eager" ? trust.escalation : undefined);
   let meter = $derived(model?.status === "ready" ? projectReasoning(model.reasoning) : undefined);
 
   let binding = $state(0);
   let settingsOpen = $state(false);
-  let settingsSection = $state<Dtos["ComposerPreferenceEdit"]["field"]>("model");
+  type Section = Dtos["ComposerPreferenceEdit"]["field"] | "theme";
+  let settingsSection = $state<Section>("model");
   let browseTrigger: HTMLButtonElement | undefined;
   let quoteDialog = $state<HTMLDialogElement>();
   let quoteEdit = $state<{ binding: number; original: string | undefined; text: string; error: string }>();
 
-  function openSettings(event: MouseEvent & { currentTarget: HTMLButtonElement }, section: Dtos["ComposerPreferenceEdit"]["field"] = "model"): void {
+  function openSettings(event: MouseEvent & { currentTarget: HTMLButtonElement }, section: Section = "model"): void {
     if (!current(event)) return;
     returnToEditor = !matchMedia("(pointer: coarse)").matches || returnToEditor;
     browseTrigger = event.currentTarget;
@@ -396,6 +399,8 @@
     <div class="top-controls">
       {#if trust}
         <div class="trust" role="group" aria-label="Permissions">
+          <button type="button" class="command-action" tabindex="-1" data-binding={binding} data-command="mode-theme"
+            onclick={(event) => openSettings(event, "theme")}>Permission label theme</button>
           {#if view.settings?.edit_revisions}
             <button type="button" class="console-button trust-mode" data-color={trust.color} title={trust.description}
               data-binding={binding} data-command="mode" aria-label="Permissions" aria-haspopup="dialog" onclick={(event) => openSettings(event, "trust_mode")}>{trust.icon} {trust.name}</button>
@@ -506,11 +511,13 @@
     {/if}
   </div>
 {/if}
-{#if settingsOpen && view.settings}
+{#if settingsOpen && settings}
   {@const identity = binding}
-  <ComposerSettings settings={view.settings} browse={browseModels} close={closeSettings} section={settingsSection}
+  {#key settingsSection}
+  <ComposerSettings {settings} openTheme={() => settingsSection = "theme"} setTheme={theme => { selectTrustTheme(theme); closeSettings(); }} browse={browseModels} close={closeSettings} section={settingsSection}
     preference={view.preference} edit={(revision, value) => editPreference(identity, revision, value)}
     check={() => checkPreference(identity)} retry={() => retryPreference(identity)} />
+  {/key}
 {/if}
 {#if view.hasPending || view.feedback || imageFeedback}
   <div class="delivery">

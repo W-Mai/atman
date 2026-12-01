@@ -270,6 +270,7 @@ export function generate(bundle: unknown): Generation {
     + `const rules = JSON.parse(${JSON.stringify(JSON.stringify(ordered))}) as Record<string, SchemaRule>;\n`
     + "const decode = createSchemaDecoder<Dtos>(rules);\nexport { decode as decodeDto };\n\n"
     + `export const contract = Object.freeze({ protocol_revision: ${protocol}, schema_revision: ${schemaRevision} });\n`
+    + (input.trust_themes ? `export const trustThemes = ${JSON.stringify(input.trust_themes)} as const;\n` : "")
     + `export const methods = Object.freeze({\n${descriptors.join("\n")}\n});\n`
     + `export const skippedMethods = Object.freeze(${JSON.stringify(skipped, null, 2)});\n`;
   return { source, methods: names, skipped };

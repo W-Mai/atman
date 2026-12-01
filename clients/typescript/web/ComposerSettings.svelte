@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
-  import type { Dtos } from "../src/index.ts";
+  import { trustThemes, type Dtos } from "../src/generated.ts";
   import { reasoningLabel, type ConsoleSettings } from "./composer-settings.ts";
   import type { PreferenceEditorView } from "./preference-editor.ts";
 
@@ -9,12 +9,14 @@
   type Row = { name: string; value: string; origin?: Origin };
 
   type Edit = Dtos["ComposerPreferenceEdit"];
-  type Section = Edit["field"];
-  let { settings, browse, close, section, preference, edit, check, retry }: {
+  type Section = Edit["field"] | "theme";
+  let { settings, browse, close, section, openTheme, setTheme, preference, edit, check, retry }: {
     settings: Snapshot;
     browse: (query: string, signal: AbortSignal) => Promise<Snapshot | undefined>;
     close: () => void;
     section: Section;
+    openTheme: () => void;
+    setTheme: (theme: Dtos["ComposerTrustTheme"]) => void;
     preference: PreferenceEditorView | undefined;
     edit: (revision: string, value: Edit) => string | undefined;
     check: () => void;
@@ -40,7 +42,7 @@
   let details = $derived(fields(settings));
   let locked = $derived(!preference || preference.busy || preference.unsettled);
   const headings: Record<Section, string> = {
-    model: "Browse Models", reasoning: "Reasoning", trust_mode: "Permissions", escalation: "Escalation",
+    model: "Browse Models", reasoning: "Reasoning", trust_mode: "Permissions", escalation: "Escalation", theme: "Permission label theme",
   };
 
   onMount(() => {
@@ -166,7 +168,7 @@
       return;
     }
     if (section !== "model") {
-      if (locked || !(event.target instanceof HTMLButtonElement) || !event.target.closest(".choices")) return;
+      if ((locked && section !== "theme") || !(event.target instanceof HTMLButtonElement) || !event.target.closest(".choices")) return;
       const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown"];
       if (!keys.includes(event.key)) return;
       event.preventDefault();
@@ -221,6 +223,9 @@
   <header class="dialog-heading">
     <h2 id={titleId}>{headings[section]}</h2>
     <div class="heading-actions">
+      {#if section === "trust_mode"}
+        <button type="button" onclick={openTheme}>Theme…</button>
+      {/if}
       {#if section === "model" && !full}
         <button type="button" disabled={preference?.busy} title="Expand model browser (Tab)" aria-label="Expand model browser" onclick={expand}>⋯</button>
       {/if}
@@ -273,6 +278,14 @@
           onclick={() => choose({ field: "reasoning", value: { kind: "selection", selection: choice } })}>{reasoningLabel(choice)}</button>
       {/each}
     </div>
+  {:else if section === "theme"}
+    <div class="choices theme-choices" aria-label="Permission label themes">
+      {#each trustThemes as row (row.theme)}
+        <button type="button" aria-pressed={row.theme === settings.trust?.theme} onclick={() => setTheme(row.theme)}>
+          <strong>{row.theme}</strong><span>{row.modes.map(mode => mode.icon + " " + mode.name).join(" / ")}</span>
+        </button>
+      {/each}
+    </div>
   {:else if section === "trust_mode"}
     <div class="choices" aria-label="Permission modes">
       {#each settings.trust_choices?.modes ?? [] as mode (mode.mode)}
@@ -290,7 +303,7 @@
   {:else}
     <p role="status" class="result-status">This setting is unavailable.</p>
   {/if}
-  {#if preference?.message}
+  {#if preference?.message && section !== "theme"}
     <div class="preference-state">
       <span role="status">{preference.message}</span>
       {#if preference.unsettled && !preference.busy}<button type="button" onclick={check}>Check status</button>{/if}
@@ -355,6 +368,9 @@
   .result-status { margin: 0; padding: 0.4rem 0.45rem; }
   .choices, .preference-state { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
   .choices button, .preference-state button { padding: .25rem .5rem; font: inherit; }
+  .theme-choices { display:grid; align-items:stretch; }
+  .theme-choices button { display:grid; grid-template-columns:8ch 1fr; align-items:baseline; gap:1ch; text-align:start; }
+  .theme-choices span { color:var(--muted); }
   .choices button[aria-pressed="true"] { color: var(--accent); }
 
   @media (max-width: 440px) {
