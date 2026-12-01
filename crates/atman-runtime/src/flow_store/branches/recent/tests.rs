@@ -94,6 +94,77 @@ fn continuation(
 }
 
 #[tokio::test]
+async fn large_conversation_opens_and_pages_without_deferring_an_entire_page() {
+    use crate::flow_runtime::catalog::{ConversationArtifactSources, SessionCatalog};
+
+    let (directory, mut flow, lease) = fixture();
+    let large = "x".repeat(1024 * 1024);
+    for _ in 0..33 {
+        publish(
+            &mut flow,
+            &lease,
+            Message::assistant_text(lease.turn.clone(), &large),
+        );
+    }
+    let older = "older \n".repeat(5_000);
+    let latest = "latest \n".repeat(5_000);
+    for text in [&older, &latest] {
+        publish(
+            &mut flow,
+            &lease,
+            Message::assistant_text(lease.turn.clone(), text),
+        );
+    }
+    let journal = flow.dir().unwrap().join("events.jsonl");
+    assert!(journal.metadata().unwrap().len() > 32 * 1024 * 1024);
+
+    let catalog = SessionCatalog::new(None, Some(directory.path().to_owned()));
+    let cache = Arc::new(ConversationArtifactSources::default());
+    let recent = request(&flow, 32);
+    let first = catalog
+        .read_cached_conversation(recent.clone(), cache.clone(), |_| Ok(()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.items.len(), 1);
+    assert!(
+        texts(&first)[0] == latest,
+        "latest text should fit by itself"
+    );
+    let earlier = RecentConversationRequest {
+        expected: Some(first.boundary.source.clone()),
+        expected_head: Some(first.boundary.observed_head),
+        before: first.before,
+        ..recent.clone()
+    };
+    let next = catalog
+        .read_cached_conversation(earlier, cache.clone(), |_| Ok(()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.boundary.source, first.boundary.source);
+    assert_eq!(next.items.len(), 1);
+    assert!(
+        texts(&next)[0] == older,
+        "earlier text should fit on the next page"
+    );
+    assert!(next.before.is_some());
+
+    publish(
+        &mut flow,
+        &lease,
+        Message::assistant_text(lease.turn.clone(), "new commit"),
+    );
+    let refreshed = catalog
+        .read_cached_conversation(recent, cache, |_| Ok(()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(refreshed.boundary.source.cursor.sequence > first.boundary.source.cursor.sequence);
+    assert_eq!(texts(&refreshed).last().unwrap(), "new commit");
+}
+
+#[tokio::test]
 async fn artifact_reads_recheck_authority_even_with_a_cached_record() {
     use crate::flow_runtime::catalog::{
         ConversationArtifactRequest, ConversationArtifactResult, ConversationArtifactSources,

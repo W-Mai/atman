@@ -26,6 +26,7 @@ pub use image::{ConversationImageRequest, ConversationImageResult};
 use verification::VerificationCache;
 
 const MAX_SOURCES: usize = 4;
+const MAX_SOURCE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const MAX_READERS: usize = 2;
 const BUDGET: OutputRangeBudget = OutputRangeBudget {
     max_verification_bytes: 8 * 1024 * 1024,
@@ -109,8 +110,14 @@ pub enum ConversationArtifactResult {
 /// Host-owned read indexes and temporary output snapshots. Both require fresh authorization.
 #[derive(Default)]
 pub struct ConversationArtifactSources {
-    entries: Mutex<VecDeque<(PathBuf, Box<PreparedConversationSource>)>>,
+    entries: Mutex<VecDeque<CachedSource>>,
     verification: Arc<VerificationCache>,
+}
+
+struct CachedSource {
+    root: PathBuf,
+    source: Box<PreparedConversationSource>,
+    bytes: usize,
 }
 
 impl ConversationArtifactSources {
@@ -120,23 +127,56 @@ impl ConversationArtifactSources {
         expected: &SourceSelection,
         head: &HistoryHead,
     ) -> Option<Box<PreparedConversationSource>> {
-        let mut entries = self.entries.lock().unwrap();
-        let index = entries.iter().position(|(data, prepared)| {
+        self.take_matching(root, |prepared| {
             let boundary = prepared.boundary();
-            data == root && boundary.source == *expected && boundary.observed_head == *head
-        })?;
-        entries.remove(index).map(|(_, source)| source)
+            boundary.source == *expected && boundary.observed_head == *head
+        })
     }
 
-    fn retain(&self, root: PathBuf, source: Box<PreparedConversationSource>) {
+    pub(super) fn take_page(
+        &self,
+        root: &Path,
+        request: &RecentConversationRequest,
+    ) -> Option<Box<PreparedConversationSource>> {
+        self.take_matching(root, |prepared| prepared.matches_page(request))
+    }
+
+    fn take_matching(
+        &self,
+        root: &Path,
+        matches: impl Fn(&PreparedConversationSource) -> bool,
+    ) -> Option<Box<PreparedConversationSource>> {
         let mut entries = self.entries.lock().unwrap();
-        entries.retain(|(data, old)| {
-            data != &root || old.boundary().source.flow != source.boundary().source.flow
+        let index = entries
+            .iter()
+            .position(|entry| entry.root == root && matches(&entry.source))?;
+        entries.remove(index).map(|entry| entry.source)
+    }
+
+    pub(super) fn retain(&self, root: PathBuf, source: Box<PreparedConversationSource>) {
+        let bytes = source.retained_metadata_bytes();
+        if bytes > MAX_SOURCE_CACHE_BYTES {
+            return;
+        }
+        let mut entries = self.entries.lock().unwrap();
+        entries.retain(|entry| {
+            entry.root != root
+                || entry.source.boundary() != source.boundary()
+                || (entry.source.has_work_log_index() && !source.has_work_log_index())
         });
-        if entries.len() == MAX_SOURCES {
+        let mut used = bytes + entries.iter().map(|entry| entry.bytes).sum::<usize>();
+        while entries.len() >= MAX_SOURCES || used > MAX_SOURCE_CACHE_BYTES {
+            used -= entries
+                .back()
+                .expect("over-capacity cache has an entry")
+                .bytes;
             entries.pop_back();
         }
-        entries.push_front((root, source));
+        entries.push_front(CachedSource {
+            root,
+            source,
+            bytes,
+        });
     }
 }
 

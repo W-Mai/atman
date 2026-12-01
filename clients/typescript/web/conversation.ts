@@ -9,7 +9,7 @@ import { deviceImageSizeMessage, fitsImageSubmission, imageSizeMessage } from ".
 import type { ConsoleSettings } from "./composer-settings.ts";
 import { createDraftObserver } from "./draft-observer.ts";
 import type { DraftObservationState } from "./draft-observer.ts";
-import { observeDurable } from "./durable-observer.ts";
+import { observeDurable, waitForReadRetry } from "./durable-observer.ts";
 import type { DurableObservationState } from "./durable-observer.ts";
 import { observeInbox } from "./inbox.ts";
 import type { InboxAction, InboxControls, InboxView } from "./inbox.ts";
@@ -212,6 +212,7 @@ export function showConversation(
   let observationAfter: Readonly<DurableCursor> | undefined;
   let observationState: DurableObservationState | undefined;
   let readError = "";
+  let earlierReadFailed = false;
   let settings: Dtos["FlowComposerResponse"] | undefined;
   let settingsEdition = 0;
   const preferences = options.preferenceReceipt && new PreferenceEditor(
@@ -658,6 +659,7 @@ export function showConversation(
       placeholder,
       hasEarlier: before != null,
       loading,
+      ...(!loading && readError && (!page || earlierReadFailed) ? { readProblem: readError } : {}),
       ...(options.artifacts && verified ? { artifacts: { targets: artifactTargets, read: readArtifact } } : {}),
       ...(options.images && verified ? { images: part => {
         const target = imageTargets.get(part);
@@ -774,7 +776,8 @@ export function showConversation(
   function syncStatus(): void {
     if (closed.aborted) return;
     if (readError) {
-      status(readError, false, true);
+      if (page && !earlierReadFailed) status(readError, false, true);
+      else status("");
     } else if (observationState?.state === "checking_source") {
       status("Checking conversation source", true);
     } else if (observationState?.state === "reconnecting") {
@@ -945,15 +948,16 @@ export function showConversation(
     }
     for (const previous of earlier) recordDetails(previous);
     recordDetails(next);
+    const incoming = earlier.length ? [...earlier.flatMap(previous => previous.items), ...next.items] : next.items;
     const lastLoaded = items.at(-1);
     const lastKey = lastLoaded === undefined ? undefined : recordKey(lastLoaded.id);
-    const canMerge = sameSource && lastKey !== undefined && next.items.some((item) => recordKey(item.id) === lastKey);
-    const first = next.items[0];
+    const canMerge = sameSource && lastKey !== undefined && incoming.some((item) => recordKey(item.id) === lastKey);
+    const first = incoming[0];
     const seam = canMerge && first ? items.findIndex((item) => recordKey(item.id) === recordKey(first.id)) : -1;
-    if (seam > 0) items = [...items.slice(0, seam), ...next.items];
+    if (seam > 0) items = [...items.slice(0, seam), ...incoming];
     else {
       before = (earlier[0] ?? next).before;
-      items = earlier.length ? [...earlier.flatMap(previous => previous.items), ...next.items] : next.items;
+      items = incoming;
     }
     updateUsageWitnesses();
     if (!sameSource) checkpoints.clear();
@@ -977,22 +981,26 @@ export function showConversation(
   }
 
   async function readConversation(cursor?: Dtos["ConversationBefore"] | null, signal = closed) {
-    return (await flow.conversation({
+    const request = {
       ...(cursor == null ? {} : { before: cursor }),
       ...(live || options.artifacts || options.images || options.workUsage ? { include_source_parts: true } : {}),
       ...(options.workDiffs ? { include_work_diffs: true } : {}),
       ...(options.workLogs ? { include_work_logs: true } : {}),
-    }, { signal })).result;
+    };
+    let { result } = await flow.conversation(request, { signal });
+    for (const delay of [200, 600, 1200]) {
+      if (result.state !== "capacity" || result.kind !== "readers_busy" || !await waitForReadRetry(delay, signal)) break;
+      ({ result } = await flow.conversation(request, { signal }));
+    }
+    return result;
   }
 
-  async function readToAnchor(next: Page, key: string): Promise<Page[]> {
+  async function readEarlierUntil(next: Page, contains: (pages: readonly Page[]) => boolean): Promise<Page[]> {
     const pages = [next];
     // Restore within the normal retained-history window using the same verified pagination.
     const signal = AbortSignal.any([closed, AbortSignal.timeout(3000)]);
     for (;;) {
-      const { rows } = project({ flow: next.flow, head: next.head, cursor: next.source.cursor,
-        items: pages.flatMap(part => part.items) });
-      if (rows.some(row => row.key === key)) return pages.slice(0, -1);
+      if (contains(pages)) return pages.slice(0, -1);
       const cursor = pages[0]!.before;
       if (!cursor || signal.aborted || pages.length === 7) return [];
       try {
@@ -1017,11 +1025,12 @@ export function showConversation(
       const result = await readConversation(cursor);
       if (closed.aborted) return;
       if (result.state === "capacity") {
-        if (page === undefined)
-          placeholder = "Conversation exceeds the browser read limit.";
         readError = result.kind === "readers_busy"
-          ? "Conversation readers are busy. Refresh to retry."
-          : "Conversation read limit reached.";
+          ? "The host is reading other conversations. Try again in a moment."
+          : result.kind === "source_record" || result.kind === "decode_work"
+            ? "A history record exceeds the host’s per-record limit."
+            : "This part of the history exceeds the host’s read limit.";
+        earlierReadFailed = older;
         syncStatus();
         return;
       }
@@ -1035,18 +1044,27 @@ export function showConversation(
         draw(false, true);
       } else {
         const restored = !page && options.reading ? options.reading.archive.read(options.reading.scope, next) : undefined;
-        const earlier = restored?.anchor ? await readToAnchor(next, restored.anchor.key) : undefined;
+        const key = restored?.anchor?.key;
+        const last = items.at(-1);
+        const prior = page && last && pageIdentity(page) === pageIdentity(next) ? recordKey(last.id) : undefined;
+        const earlier = key
+          ? await readEarlierUntil(next, pages => project({ flow: next.flow, head: next.head, cursor: next.source.cursor,
+            items: pages.flatMap(part => part.items) }).rows.some(row => row.key === key))
+          : prior && next.before
+            ? await readEarlierUntil(next, pages => pages.some(part => part.items.some(item => recordKey(item.id) === prior)))
+            : undefined;
         if (closed.aborted) return;
         installPage(next, restored, earlier);
       }
       readError = "";
+      earlierReadFailed = false;
       syncStatus();
       return next;
     } catch (error) {
       if (!closed.aborted) {
         readError =
           error instanceof Error ? error.message : "Conversation read failed";
-        if (page === undefined) placeholder = readError;
+        earlierReadFailed = older;
         syncStatus();
       }
       if (propagate) throw error;

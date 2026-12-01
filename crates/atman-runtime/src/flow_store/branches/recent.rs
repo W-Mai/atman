@@ -137,11 +137,25 @@ impl Default for RecentConversationLimits {
 }
 
 impl RecentConversationLimits {
+    const MAX_INDEX_ENTRIES: usize = 65_536;
+    const MAX_HEAD_CHANGES: usize = 1_024;
+    const MAX_SELECTION_WORK: usize = 16_384;
+
+    pub(crate) fn for_catalog() -> Self {
+        Self {
+            retained_positions: NonZeroUsize::new(Self::MAX_INDEX_ENTRIES).unwrap(),
+            markers: NonZeroUsize::new(Self::MAX_INDEX_ENTRIES).unwrap(),
+            head_changes: NonZeroUsize::new(Self::MAX_HEAD_CHANGES).unwrap(),
+            selection_work: NonZeroUsize::new(Self::MAX_SELECTION_WORK).unwrap(),
+            ..Self::default()
+        }
+    }
+
     fn validate(self) -> io::Result<()> {
-        if self.retained_positions.get() > 65_536
-            || self.markers.get() > 65_536
-            || self.head_changes.get() > 1024
-            || self.selection_work.get() > 16_384
+        if self.retained_positions.get() > Self::MAX_INDEX_ENTRIES
+            || self.markers.get() > Self::MAX_INDEX_ENTRIES
+            || self.head_changes.get() > Self::MAX_HEAD_CHANGES
+            || self.selection_work.get() > Self::MAX_SELECTION_WORK
             || self.source_record_bytes.get() > 4 * 1024 * 1024
             || self.page_source_bytes.get() > 8 * 1024 * 1024
             || self.inline_bytes.get() > 256 * 1024
@@ -500,13 +514,6 @@ impl RecentConversationPreparation {
         Ok(())
     }
 
-    pub(crate) fn captured_bytes(&self) -> io::Result<u64> {
-        self.pending
-            .as_ref()
-            .map(|pending| pending.scanner.progress().captured_bytes)
-            .ok_or_else(|| invalid("conversation preparation is retired"))
-    }
-
     /// Explicitly admit a larger allowance after a resumable capacity response.
     pub fn admit_limits(&mut self, limits: RecentConversationLimits) -> io::Result<()> {
         let pending = self
@@ -786,6 +793,29 @@ fn missing_record() -> io::Error {
 impl PreparedConversationSource {
     pub fn boundary(&self) -> &ConversationBoundary {
         &self.boundary
+    }
+
+    pub(crate) fn set_observation(&mut self, control: SourceCaptureControl) {
+        self.control = control;
+    }
+
+    pub(crate) fn matches_page(&self, request: &RecentConversationRequest) -> bool {
+        let boundary = &self.boundary;
+        request.flow == boundary.source.flow
+            && request.expected.as_ref().map_or_else(
+                || {
+                    boundary.source.branch == self.history.head.branch
+                        && boundary.source.cursor == self.history.observed
+                },
+                |expected| expected == &boundary.source,
+            )
+            && request
+                .expected_head
+                .as_ref()
+                .is_none_or(|head| *head == boundary.observed_head)
+            && (!request.include_work_logs
+                || request.inherited_logs_after.is_some()
+                || self.has_work_log_index())
     }
 
     pub(crate) fn storage_is_current(&self) -> bool {
@@ -1076,6 +1106,21 @@ impl PreparedConversationSource {
 }
 
 impl ConversationPagePreparation {
+    fn take_body(
+        message: &Message,
+        maximum: usize,
+        inline_bytes: &mut usize,
+    ) -> io::Result<Option<ConversationItemBody>> {
+        let already_used = *inline_bytes;
+        let body = bounded_message(message, maximum, inline_bytes)?;
+        // A message that does not fit the remainder gets its own fresh page budget.
+        // On an empty budget, keep its stable deferred row so the cursor can advance.
+        Ok(
+            (already_used == 0 || !matches!(body, ConversationItemBody::Deferred { .. }))
+                .then_some(body),
+        )
+    }
+
     /// Decode at most one admitted original batch per worker invocation.
     pub fn step(
         &mut self,
@@ -1147,7 +1192,7 @@ impl ConversationPagePreparation {
         cancelled(&self.control)?;
         cancelled(&source.control)?;
         self.source_bytes += bytes;
-        for (fact_index, fact) in facts.iter().enumerate().rev() {
+        'records: for (fact_index, fact) in facts.iter().enumerate().rev() {
             let messages = fact.shared_messages();
             let end = if let Some(before) = self.request.before.filter(|before| {
                 before.record.commit == receipt.sequence && before.record.fact == fact_index
@@ -1169,7 +1214,7 @@ impl ConversationPagePreparation {
             for (message_index, message) in messages[..end].iter().enumerate().rev() {
                 if self.selected.len() == self.request.limit.get() {
                     self.extra_item = true;
-                    break;
+                    break 'records;
                 }
                 let id = ConversationItemId {
                     record: FlowRecordId {
@@ -1179,11 +1224,15 @@ impl ConversationPagePreparation {
                     },
                     message: message_index,
                 };
-                let body = bounded_message(
+                let Some(body) = Self::take_body(
                     message,
                     source.limits.inline_bytes.get(),
                     &mut self.inline_bytes,
-                )?;
+                )?
+                else {
+                    self.extra_item = true;
+                    break 'records;
+                };
                 let user_turn = (message.role == MessageRole::User)
                     .then(|| source.markers.cutoff(receipt, fact_index, fact))
                     .flatten();

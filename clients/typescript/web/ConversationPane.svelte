@@ -20,6 +20,7 @@
     placeholder: string;
     hasEarlier: boolean;
     loading: boolean;
+    readProblem?: string;
     history?: { canRevert: (item: Dtos["ConversationItem"]) => boolean;
       canForkBefore: (item: Dtos["ConversationItem"]) => boolean;
       review: (item: Dtos["ConversationItem"], trigger: HTMLButtonElement) => void };
@@ -181,7 +182,7 @@
   <div class="transcript-nav">
     {#if view.hasEarlier}
       <button type="button" class="earlier" onclick={loadEarlier} disabled={view.loading}>
-        <span aria-hidden="true">↑</span> Earlier
+        <span aria-hidden="true">↑</span> {view.readProblem ? "Retry earlier" : "Earlier"}
       </button>
     {/if}
     {#if view.fork}
@@ -191,16 +192,26 @@
     {#if view.branches}
       <button type="button" disabled={view.loading} onclick={(event) => view.branches?.(event.currentTarget)}>Branches</button>
     {/if}
-    <button type="button" class="refresh" aria-label="Refresh conversation" title="Refresh conversation"
-      onclick={refresh} disabled={view.loading}>↻</button>
+    {#if view.rows.length || !view.readProblem}
+      <button type="button" class="refresh" aria-label="Refresh conversation" title="Refresh conversation"
+        onclick={refresh} disabled={view.loading}>↻</button>
+    {/if}
   </div>
 
   {#if view.rows.length === 0 && !view.inheritedLogs?.targets.length}
-    <p class="transcript-placeholder">
-      {#if view.loading}<span class="loading-mark" aria-hidden="true"></span>{/if}
-      {view.placeholder}
-    </p>
+    {#if view.readProblem}
+      <div class="transcript-placeholder read-problem">
+        <div role="alert"><strong>Could not open conversation</strong><p>{view.readProblem}</p></div>
+        <button type="button" onclick={refresh}>Retry</button>
+      </div>
+    {:else}
+      <p class="transcript-placeholder" role="status">
+        {#if view.loading}<span class="loading-mark" aria-hidden="true"></span>{/if}
+        {view.placeholder}
+      </p>
+    {/if}
   {:else}
+    {#if view.readProblem}<p class="entry-muted earlier-problem" role="alert">{view.readProblem}</p>{/if}
     {#if view.diffs?.clipped}<p class="entry-muted" role="status">Some Work diffs are outside the read limit.</p>{/if}
     {#if view.logs?.clipped}<p class="entry-muted" role="status">Some Work logs are outside the read limit.</p>{/if}
     <div class="transcript-items">
@@ -363,6 +374,10 @@
     text-align: center;
     font: 0.85rem/1.6 var(--atman-mono);
   }
+
+  .read-problem { display: grid; justify-items: center; gap: .75rem; padding-inline: 1rem; }
+  .read-problem strong { color: var(--fg); }
+  .read-problem p, .earlier-problem { margin: .3rem 0; }
 
   .transcript-items {
     display: grid;

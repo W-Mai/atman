@@ -251,7 +251,14 @@ impl ForkHistory {
                     },
                     message: index,
                 };
-                let body = bounded_message(message, inline_limit, &mut page.inline_bytes)?;
+                let Some(body) = ConversationPagePreparation::take_body(
+                    message,
+                    inline_limit,
+                    &mut page.inline_bytes,
+                )?
+                else {
+                    return Ok(true);
+                };
                 let tool_artifacts = match &record.record {
                     FlowRecord::Publication(publication) => publication
                         .tool_artifacts

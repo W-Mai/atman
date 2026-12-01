@@ -20,7 +20,6 @@ use crate::{
 };
 
 const MAX_READERS: usize = 2;
-const MAX_FLOW_SCAN_BYTES: usize = 32 * 1024 * 1024;
 static READERS: Semaphore = Semaphore::const_new(MAX_READERS);
 
 mod artifact;
@@ -49,6 +48,27 @@ impl SessionCatalog {
         request: RecentConversationRequest,
         authorize: impl Fn(&FlowRef) -> io::Result<()>,
     ) -> io::Result<Result<RecentConversationPage, ConversationCapacity>> {
+        self.read_recent_conversation_inner(request, None, authorize)
+            .await
+    }
+
+    pub async fn read_cached_conversation(
+        &self,
+        request: RecentConversationRequest,
+        cache: Arc<ConversationArtifactSources>,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+    ) -> io::Result<Result<RecentConversationPage, ConversationCapacity>> {
+        self.read_recent_conversation_inner(request, Some(cache), authorize)
+            .await
+    }
+
+    async fn read_recent_conversation_inner(
+        &self,
+        request: RecentConversationRequest,
+        cache: Option<Arc<ConversationArtifactSources>>,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+    ) -> io::Result<Result<RecentConversationPage, ConversationCapacity>> {
+        request.validate()?;
         authorize(&request.flow)?;
         let Ok(permit) = READERS.try_acquire() else {
             return Ok(Err(ConversationCapacity {
@@ -60,12 +80,32 @@ impl SessionCatalog {
         };
         let permit = Arc::new(permit);
         let observation = Observation::default();
-        let mut source = match self
-            .prepare_conversation(request.clone(), &permit, &observation.0, None)
+        let root = self.recorded_root()?;
+        let retained = cache
+            .as_ref()
+            .and_then(|cache| cache.take_page(&root, &request));
+        let cached = if let Some(mut retained) = retained {
+            let control = observation.0.clone();
+            read_step(&permit, move || {
+                if !retained.storage_is_current() {
+                    return Ok(None);
+                }
+                retained.set_observation(control);
+                Ok(Some(retained))
+            })
             .await?
-        {
-            Ok(source) => source,
-            Err(value) => return Ok(Err(value)),
+        } else {
+            None
+        };
+        let mut source = match cached {
+            Some(source) => source,
+            None => match self
+                .prepare_conversation(request.clone(), &permit, &observation.0, None)
+                .await?
+            {
+                Ok(source) => source,
+                Err(value) => return Ok(Err(value)),
+            },
         };
 
         if let Err(error) = authorize(&request.flow) {
@@ -93,15 +133,30 @@ impl SessionCatalog {
                     ConversationPageStep::Capacity(value) => {
                         ControlFlow::Break(Err(restart_capacity(value)))
                     }
-                    ConversationPageStep::Ready(page) => ControlFlow::Break(Ok(*page)),
+                    ConversationPageStep::Ready(page) => ControlFlow::Break(Ok((source, *page))),
                 })
             })
             .await?;
             match result {
                 ControlFlow::Continue(next) => (source, page) = next,
                 ControlFlow::Break(Err(value)) => return Ok(Err(value)),
-                ControlFlow::Break(Ok(page)) => {
-                    authorize(&flow)?;
+                ControlFlow::Break(Ok((source, page))) => {
+                    if let Err(error) = authorize(&flow) {
+                        crate::read_work::retire((source, Arc::clone(&permit)));
+                        return Err(error);
+                    }
+                    if let Some(cache) = cache {
+                        read_step(&permit, move || {
+                            if source.storage_is_current() {
+                                cache.retain(root, source);
+                            }
+                            Ok(())
+                        })
+                        .await?;
+                        authorize(&flow)?;
+                    } else {
+                        crate::read_work::retire((source, Arc::clone(&permit)));
+                    }
                     return Ok(Ok(page));
                 }
             }
@@ -118,30 +173,18 @@ impl SessionCatalog {
         request.validate()?;
         let data = self.recorded_root()?;
         let control = control.clone();
-        let limits = RecentConversationLimits::default();
+        let limits = RecentConversationLimits::for_catalog();
         let budget = inspection_budget(limits);
         let prepared = read_step(permit, move || {
             let session = RuntimeStore::inspect_session(&data, request.flow.session_id.0)?;
             let mut pending = session.prepare_recent_conversation(request, limits, control)?;
-            let captured = usize::try_from(pending.captured_bytes()?).unwrap_or(usize::MAX);
-            if captured > MAX_FLOW_SCAN_BYTES {
-                return Ok(Err(ConversationCapacity {
-                    kind: ConversationCapacityKind::ScanBytes,
-                    required_at_least: captured,
-                    allowed: MAX_FLOW_SCAN_BYTES,
-                    restart_required: true,
-                }));
-            }
             if let Some(lease) = usage {
                 pending.observe_work_usage(lease)?;
             }
-            Ok(Ok(Box::new(pending)))
+            Ok(Box::new(pending))
         })
         .await?;
-        let mut pending = match prepared {
-            Ok(pending) => pending,
-            Err(value) => return Ok(Err(value)),
-        };
+        let mut pending = prepared;
         loop {
             let result = read_step(permit, move || {
                 Ok(match pending.step(budget)? {

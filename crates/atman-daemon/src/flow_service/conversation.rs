@@ -56,7 +56,11 @@ pub(super) async fn read(
     let include_source_parts = wire.include_source_parts || include_work_diffs || include_work_logs;
     let catalog = SessionCatalog::new(None, Some(state.data_dir().to_path_buf()));
     let result = catalog
-        .read_recent_conversation(core_request(wire)?, |_| Ok(()))
+        .read_cached_conversation(
+            core_request(wire)?,
+            state.conversation_artifacts.clone(),
+            |_| Ok(()),
+        )
         .await
         .map_err(|_| {
             JsonRpcError::application("Conversation is unavailable or its history changed")
