@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ReaderSelection } from "./reader-selection.ts";
   import { onDestroy, onMount, tick } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
 
@@ -21,6 +22,57 @@
   let returnTo: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let fitted = "";
+  let maximized = $state(false);
+  let selection = $state.raw<ReaderSelection>();
+  let notice = $state("");
+
+  function endSelection() {
+    selection?.close();
+    selection = undefined;
+    notice = "";
+  }
+
+  function selectText(key: string) {
+    if (!viewport) return;
+    viewport.focus({preventScroll: true});
+    selection ??= ReaderSelection.start(viewport);
+    if (selection) selection.move(key);
+    else notice = "Select text with the pointer or your browser’s caret controls.";
+  }
+
+  async function copySelection() {
+    const range = window.getSelection();
+    if (!range || !viewport?.contains(range.anchorNode) || !viewport.contains(range.focusNode)) return;
+    const text = range.toString();
+    const source = selection;
+    if (!text) { notice = "Press V to set an anchor, then move to select text."; return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      if (source === selection) { endSelection(); notice = "Copied."; }
+    } catch { if (source === selection) notice = "Clipboard unavailable. Use your browser’s copy command."; }
+  }
+
+  function keys(event: KeyboardEvent) {
+    if (!dialog?.open || !selected || event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.key === "F10" && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) maximized = !maximized;
+      return;
+    }
+    if (event.key === "Escape" && selection) {
+      event.preventDefault();
+      endSelection();
+      viewport?.focus();
+      return;
+    }
+    if (event.target !== viewport || (event.shiftKey && !["G", "V"].includes(event.key))) return;
+    if (event.key === "v" || event.key === "V" ||
+        (selection && ["h", "j", "k", "l", "g", "G", "Home", "End", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key))) {
+      event.preventDefault(); selectText(event.key);
+    } else if (selection && event.key === "Enter") {
+      event.preventDefault(); void copySelection();
+    }
+  }
 
   const ansi = ["#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",
     "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff"];
@@ -40,7 +92,7 @@
     read = undefined;
     busy = false;
   }
-  onDestroy(retire);
+  onDestroy(() => { retire(); endSelection(); });
 
   export function open() {
     if (dialog.open) return;
@@ -52,6 +104,8 @@
 
   function close() {
     retire();
+    endSelection();
+    maximized = false;
     shown = false;
     selected = undefined;
     frame = undefined;
@@ -60,6 +114,8 @@
 
   async function list(start: number) {
     retire();
+    endSelection();
+    maximized = false;
     selected = undefined;
     frame = undefined;
     lines = [];
@@ -129,7 +185,10 @@
       if (read !== controller) return;
       top = next.top;
       left = next.left;
-      if (next.lines) lines = next.lines;
+      if (next.lines) {
+        if (selection) { endSelection(); notice = "Terminal screen changed."; }
+        lines = next.lines;
+      }
       frame = next;
       if (!next.task.finished) timer = setTimeout(refresh, 350);
     } catch (e) {
@@ -138,6 +197,7 @@
   }
 
   function page(row: number, column: number) {
+    endSelection();
     top = row;
     left = column;
     frame = undefined;
@@ -157,28 +217,37 @@
   });
 </script>
 
-<dialog bind:this={dialog} class:watching={!!selected} aria-label="Terminals" onclose={close}>
+<svelte:window onkeydown={keys} />
+<dialog bind:this={dialog} class:watching={!!selected} class:maximized aria-label="Terminals" onclose={close}>
   <header>
     {#if selected}<button type="button" class="back" onclick={back}>‹ Terminals</button>{:else}<h2>Terminals</h2>{/if}
-    {#if selected}<strong>{selected.label}</strong>{/if}
+    {#if selected}
+      <strong>{selected.label}</strong>
+      <button class="expand" title={maximized ? "Restore panel size (F10)" : "Maximize panel (F10)"}
+        aria-label={maximized ? "Restore panel size" : "Maximize panel"} aria-pressed={maximized}
+        onclick={() => maximized = !maximized}>{maximized ? "▣" : "□"}</button>
+    {/if}
     <button class="dismiss" type="button" aria-label="Close terminals" onclick={() => dialog.close()}>×</button>
   </header>
   {#if selected}
     {#if selected.command}<code class="command" title={selected.command}>{selected.command}</code>{/if}
-    <div class="screen" bind:this={viewport} role="region" aria-label="Terminal screen">
+    <div class="screen">
       <span class="unit" aria-hidden="true" bind:this={cell}>0</span>
-      {#each lines as row}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (The screen accepts selection and scroll keys.) -->
+      <div class="grid" bind:this={viewport} role="region" aria-label="Terminal screen" tabindex="0" onpointerdown={endSelection}>{#each lines as row}
         <div class="line">{#each row as run}<span style:width={run.columns + "ch"}
           style:color={color(run.inverse ? run.bg : run.fg) ?? (run.inverse ? "var(--rail)" : undefined)}
           style:background-color={color(run.inverse ? run.fg : run.bg) ?? (run.inverse ? "var(--fg)" : undefined)}
           class:bold={run.bold} class:italic={run.italic} class:underline={run.underline} class:dim={run.dim}>{run.text}</span>{/each}</div>
-      {/each}
+      {/each}</div>
       {#if !frame && busy}<span class="loading-mark" aria-label="Reading terminal"></span>{/if}
+      {#if selection || notice}<small class="screen-note" role="status">{notice || "H J K L or arrows move · V anchors · Enter copies · Esc cancels"}</small>{/if}
     </div>
     <footer>
       {#if frame}
         <span>{frame.exit_code == null ? frame.task.status : `Exited (${frame.exit_code})`}</span>
         <span>{frame.cols} × {frame.rows}</span>
+        <button aria-pressed={!!selection} title="Select terminal text (V)" onclick={() => selection ? endSelection() : selectText("v")}>Select text</button>
         {#if frame.rows > 64 || frame.cols > 160}
           <button aria-label="Previous rows" disabled={top === 0} onclick={() => page(Math.max(0, top - 64), left)}>↑</button>
           <button aria-label="Next rows" disabled={top + 64 >= frame.rows} onclick={() => page(top + 64, left)}>↓</button>
@@ -213,15 +282,21 @@
   dialog { padding: .85rem; }
   dialog[open] { display: flex; flex-direction: column; gap: .6rem; }
   dialog.watching { width: min(82ch, calc(100vw - 2rem)); height: min(33rem, 82dvh); max-width: calc(100vw - 1rem); max-height: 92dvh; min-width: min(20rem, 88vw); min-height: 12rem; resize: both; overflow: auto; }
+  dialog.maximized { width: calc(100vw - 1rem) !important; height: calc(100dvh - 1rem) !important; max-height: calc(100dvh - 1rem); resize: none; }
   header, footer, .task-row { display: flex; align-items: center; gap: .65rem; }
   h2, p { margin: 0; }
   header strong, .command, .task-row strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .dismiss { margin-inline-start: auto; }
+  .expand, header > .dismiss:only-of-type { margin-inline-start: auto; }
+  .expand + .dismiss { margin-inline-start: 0; }
+  .screen-note { position: absolute; inset: auto .25rem .25rem auto; padding: .15rem .5rem; background: var(--surface); color: var(--muted); pointer-events: none; }
   .command, footer, .task-row span { font-size: .8rem; color: var(--muted); }
   .tasks { max-height: 56dvh; overflow: auto; }
   .tasks p { color: var(--muted); margin: .65rem 0; }
   .task-row { width: 100%; text-align: start; justify-content: space-between; }
-  .screen { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--rail); color: var(--fg); font: .85rem/1.35 ui-monospace, monospace; font-variant-ligatures: none; }
+  .screen { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--rail); color: var(--fg); font: .85rem/1.35 var(--atman-mono); font-variant-ligatures: none; }
+  .grid { position: relative; width: 100%; height: 100%; overflow: auto; overscroll-behavior: contain; }
+  .grid:global(.selecting)::after { content: ""; position: absolute; pointer-events: none; left: var(--cursor-x); top: var(--cursor-y); height: var(--cursor-height, 0); width: 2px; background: var(--accent); }
+  .screen > :global(.loading-mark) { position: absolute; inset: 0 auto auto 0; }
   .line { display: flex; width: max-content; min-height: 1lh; }
   .line span { flex: none; white-space: pre; }
   .unit { position: absolute; visibility: hidden; width: 1ch; height: 1lh; }
