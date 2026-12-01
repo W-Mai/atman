@@ -98,6 +98,8 @@ methods! {
     FlowMcpBrowse, FLOW_MCP_BROWSE, "flow.mcp_browse", Command, Some("BrowseMcpRequest"), Some("McpBrowsePage");
     FlowMcpConfig, FLOW_MCP_CONFIG, "flow.mcp_config", Query, Some("McpConfigQuery"), Some("McpConfigPage");
     FlowMcpTest, FLOW_MCP_TEST, "flow.mcp_test", Command, Some("McpConfigTest"), Some("McpTestReceipt");
+    FlowModelDefinitions, FLOW_MODEL_DEFINITIONS, "flow.model_definitions", Query, Some("ModelDefinitionsQuery"), Some("ModelDefinitionsPage");
+    FlowModelDefinitionEdit, FLOW_MODEL_DEFINITION_EDIT, "flow.model_definition_edit", Command, Some("ModelDefinitionEdit"), Some("ModelDefinitionReceipt");
     FlowMcpConfigEdit, FLOW_MCP_CONFIG_EDIT, "flow.mcp_config_edit", Command, Some("McpConfigEdit"), Some("McpConfigReceipt");
     FlowMcpReload, FLOW_MCP_RELOAD, "flow.mcp_reload", Command, Some("FlowRequest"), Some("McpReloadReceipt");
     FlowKnowledgeEdit, FLOW_KNOWLEDGE_EDIT, "flow.knowledge_edit", Command, Some("EditKnowledgeRequest"), Some("KnowledgeReceipt");

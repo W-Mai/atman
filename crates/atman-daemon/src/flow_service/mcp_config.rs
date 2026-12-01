@@ -1,30 +1,13 @@
 use super::*;
 use atman_proto::{mcp_browser::*, overview::OverviewMcpTransport};
 use atman_runtime::{
-    config_hub::{ConfigError, ConfigHub, McpConfigEntry},
+    config_hub::{ConfigError, McpConfigEntry},
     mcp::{McpServerConfig, TransportKind},
     tool::Tier,
 };
 
-async fn config(
-    service: &SessionService,
-    flow: &FlowAddress,
-) -> Result<(ConfigHub, String, FlowWorker)> {
-    let worker = service.host.flow(&core_address(flow.clone())).await?;
-    anyhow::ensure!(
-        !worker.is_stopped() && !worker.is_transient(),
-        "MCP configuration is unavailable for this Flow"
-    );
-    let session = service.session(flow.session_id.0)?.snapshot().await?;
-    let hub = execution::config(&session.catalog.descriptor)?;
-    let scope = blake3::hash(&serde_json::to_vec(&hub.source())?)
-        .to_hex()
-        .to_string();
-    Ok((hub, scope, worker))
-}
-
 pub(super) async fn page(service: &SessionService, request: McpConfigQuery) -> Result<Value> {
-    let (hub, scope, _) = config(service, &request.flow).await?;
+    let (hub, scope, _) = config_scope(service, &request.flow).await?;
     let entries = tokio::task::spawn_blocking(move || hub.mcp_entries()).await??;
     let query = request.query.trim().to_lowercase();
     let mut matching = entries
@@ -80,7 +63,7 @@ fn row(entry: McpConfigEntry) -> McpConfigRow {
 }
 
 pub(super) async fn edit(service: &SessionService, request: McpConfigEdit) -> Result<Value> {
-    let (hub, scope, _) = config(service, &request.flow).await?;
+    let (hub, scope, _) = config_scope(service, &request.flow).await?;
     anyhow::ensure!(scope == request.scope, "Configuration source changed");
     let original = request.original;
     let key = original.clone();
@@ -107,7 +90,7 @@ pub(super) async fn edit(service: &SessionService, request: McpConfigEdit) -> Re
 
 pub(super) async fn test(service: &SessionService, request: McpConfigTest) -> Result<Value> {
     use atman_runtime::mcp::{McpClient, McpError};
-    let (hub, scope, worker) = config(service, &request.flow).await?;
+    let (hub, scope, worker) = config_scope(service, &request.flow).await?;
     anyhow::ensure!(scope == request.scope, "Configuration source changed");
     let cwd = worker
         .project()

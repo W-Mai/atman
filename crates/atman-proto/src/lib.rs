@@ -17,6 +17,7 @@ pub mod knowledge;
 pub mod live;
 pub mod mcp_browser;
 pub mod methods;
+pub mod model_definitions;
 pub mod overview;
 pub mod preview;
 pub mod projects;

@@ -217,6 +217,12 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowMcpTest => {
             parsed::<atman_proto::mcp_browser::McpConfigTest>(params, |v| Some(v.flow.session_id.0))
         }
+        Method::FlowModelDefinitions => parsed::<
+            atman_proto::model_definitions::ModelDefinitionsQuery,
+        >(params, |v| Some(v.flow.session_id.0)),
+        Method::FlowModelDefinitionEdit => parsed::<
+            atman_proto::model_definitions::ModelDefinitionEdit,
+        >(params, |v| Some(v.flow.session_id.0)),
         Method::FlowMcpConfigEdit => {
             parsed::<atman_proto::mcp_browser::McpConfigEdit>(params, |v| Some(v.flow.session_id.0))
         }

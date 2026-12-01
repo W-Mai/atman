@@ -2156,6 +2156,22 @@ export class FlowClient {
     return result;
   }
 
+  async modelDefinitions(section: Dtos["DefinitionSection"], query = "", offset = 0, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.model_definitions"], {flow:this.#address, section, query, offset}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.section === section && result.query === query && result.offset === offset &&
+      result.rows.length === Math.min(48, Math.max(0,result.total - offset)) &&
+      result.rows.every(row => (row.options != null) === (section === "models")), "Model definitions belong to another page");
+    return result;
+  }
+
+  async editModelDefinition(scope: string, revision: string, change: Dtos["ModelDefinitionChange"], options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.model_definition_edit"], {flow:this.#address, scope, revision, change}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.scope === scope && result.observed_revision === revision && result.name === change.name, "Model definition receipt belongs to another edit");
+    return result;
+  }
+
   async mcpConfig(query = "", offset = 0, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.mcp_config"], {flow:this.#address, query, offset}, options);
     sameFlow(this.#address, result.flow);

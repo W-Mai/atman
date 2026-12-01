@@ -50,6 +50,7 @@ mod live;
 mod management;
 mod mcp_browser;
 mod mcp_config;
+mod model_definitions;
 pub(crate) mod overview;
 mod preview;
 pub(crate) mod questions;
@@ -123,6 +124,23 @@ impl SessionService {
             .session(id)
             .context("open the persistent session before accessing its flows")
     }
+}
+
+async fn config_scope(
+    service: &SessionService,
+    flow: &FlowAddress,
+) -> Result<(atman_runtime::config_hub::ConfigHub, String, FlowWorker)> {
+    let worker = service.host.flow(&core_address(flow.clone())).await?;
+    anyhow::ensure!(
+        !worker.is_stopped() && !worker.is_transient(),
+        "Configuration is unavailable for this Flow"
+    );
+    let session = service.session(flow.session_id.0)?.snapshot().await?;
+    let hub = execution::config(&session.catalog.descriptor)?;
+    let scope = blake3::hash(&serde_json::to_vec(&hub.source())?)
+        .to_hex()
+        .to_string();
+    Ok((hub, scope, worker))
 }
 
 pub(crate) async fn dispatch(
@@ -438,6 +456,8 @@ enum Request {
     GoalEdit(atman_proto::overview::FlowGoalEdit),
     McpConfig(atman_proto::mcp_browser::McpConfigQuery),
     McpTest(atman_proto::mcp_browser::McpConfigTest),
+    ModelDefinitions(atman_proto::model_definitions::ModelDefinitionsQuery),
+    ModelDefinitionEdit(atman_proto::model_definitions::ModelDefinitionEdit),
     McpConfigEdit(atman_proto::mcp_browser::McpConfigEdit),
     McpReload(FlowRequest),
     McpBrowse(atman_proto::mcp_browser::BrowseMcpRequest),
@@ -578,6 +598,8 @@ impl Request {
             Method::FlowMcpBrowse => Self::McpBrowse(decode(params)?),
             Method::FlowMcpConfig => Self::McpConfig(decode(params)?),
             Method::FlowMcpTest => Self::McpTest(decode(params)?),
+            Method::FlowModelDefinitions => Self::ModelDefinitions(decode(params)?),
+            Method::FlowModelDefinitionEdit => Self::ModelDefinitionEdit(decode(params)?),
             Method::FlowMcpConfigEdit => Self::McpConfigEdit(decode(params)?),
             Method::FlowMcpReload => Self::McpReload(decode(params)?),
             Method::FlowKnowledgeEdit => Self::KnowledgeEdit(decode(params)?),
@@ -748,6 +770,20 @@ impl Request {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::McpTest(request) => (request.flow.session_id.0, Some(request.flow.instance_id)),
+            Self::ModelDefinitions(request) => {
+                if request.query.len() > 1024 {
+                    return Err(JsonRpcError::invalid_params("Invalid model query"));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::ModelDefinitionEdit(request) => {
+                if request.scope.len() != 64 || request.revision.len() != 64 {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid model catalog revision",
+                    ));
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::McpConfigEdit(request) => {
                 if request.original.trim().is_empty()
                     || request.original.len() > 1024
@@ -1348,6 +1384,8 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::KnowledgeEdit(request) => knowledge::edit(state, service, request).await,
         Request::McpConfig(request) => mcp_config::page(service, request).await,
         Request::McpTest(request) => mcp_config::test(service, request).await,
+        Request::ModelDefinitions(request) => model_definitions::page(service, request).await,
+        Request::ModelDefinitionEdit(request) => model_definitions::edit(service, request).await,
         Request::McpConfigEdit(request) => mcp_config::edit(service, request).await,
         Request::McpBrowse(request) => mcp_browser::browse(state, service, request).await,
         Request::McpReload(request) => mcp_browser::reload(state, service, request.flow).await,

@@ -1684,7 +1684,7 @@ impl ModelInfo {
     }
 }
 
-fn reasoning_selection(entry: &ModelEntry) -> ReasoningSelection {
+pub fn reasoning_selection(entry: &ModelEntry) -> ReasoningSelection {
     if let Some(tokens) = entry.reasoning_budget_tokens {
         return ReasoningSelection::BudgetTokens { tokens };
     }

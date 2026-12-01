@@ -9,6 +9,8 @@
     mcp: boolean;
     mcpBrowser: boolean;
     mcpConfig: boolean;
+    definitions: boolean;
+    catalogChanged: () => void;
     goalReceipts: {
       get(key: string): Dtos["FlowGoalEdit"] | undefined;
       set(key: string, edit: Dtos["FlowGoalEdit"]): void;
@@ -23,13 +25,14 @@
   import { ClientError } from "../src/index.ts";
   import { onDestroy, tick } from "svelte";
   import KnowledgeBrowser from "./KnowledgeBrowser.svelte";
+  import ModelDefinitions from "./ModelDefinitions.svelte";
   import McpBrowser from "./McpBrowser.svelte";
   import AnswerText from "./AnswerText.svelte";
   import WorkMark from "./WorkMark.svelte";
   let { target }: { target: OperatorPanelsTarget } = $props();
   let dialog: HTMLDialogElement;
   let field = $state<HTMLInputElement>();
-  const titles = {history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers"} as const;
+  const titles = {history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let servers = $derived(mcp?.servers.filter(row => (row.name.text + " " + row.state + " " + row.transport).toLowerCase().includes(query.trim().toLowerCase())) ?? []);
@@ -63,7 +66,7 @@
     visible = true;
     dialog.showModal();
     await tick();
-    if (next === "history") field?.focus(); else if (next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
+    if (next === "history") field?.focus(); else if (next !== "models" && next !== "aliases" && next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
   }
   async function load(command?: Dtos["FlowGoalEdit"]) {
     if (!target.current() || !dialog.open) return;
@@ -131,6 +134,10 @@
   function resetQuery() { cancel(); result = undefined; problem = ""; index = 0; }
 </script>
 
+{#if target.definitions}
+  <button type="button" class="command-action" data-command="models" onclick={e => open("models", e.currentTarget)}>Manage models</button>
+  <button type="button" class="command-action" data-command="aliases" onclick={e => open("aliases", e.currentTarget)}>Manage aliases</button>
+{/if}
 {#if target.memory}<button type="button" class="command-action" data-command="memory" onclick={e => open("memory", e.currentTarget)}>Knowledge</button>{/if}
 {#if target.mcp}<button type="button" class="command-action" data-command="mcp" onclick={e => open("mcp", e.currentTarget)}>MCP servers</button>{/if}
 {#if target.history}<button type="button" class="nav-action" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}>⌕</button>{/if}
@@ -158,6 +165,8 @@
       {#if hit}{#key hit}<section bind:this={preview} class="preview" aria-label="History preview"><AnswerText text={hit.preview.join("\n\n") || hit.snippet}/></section>{/key}{/if}
       {#each result.warnings as warning}<p>{warning}</p>{/each}
     {/if}
+  {:else if mode === "models" || mode === "aliases"}
+    {#if visible}<ModelDefinitions initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "memory"}
     {#if visible}<KnowledgeBrowser flow={target.flow} current={target.current} management={target.knowledgeEdit}/>{/if}
   {:else if mode === "mcp" && target.mcpBrowser}

@@ -407,7 +407,7 @@ pub(super) fn core_reasoning(value: ComposerReasoning) -> Result<ReasoningSelect
     })
 }
 
-fn reasoning(value: ReasoningSelection) -> ComposerReasoning {
+pub(super) fn reasoning(value: ReasoningSelection) -> ComposerReasoning {
     match value {
         ReasoningSelection::ProviderDefault => ComposerReasoning::ProviderDefault,
         ReasoningSelection::Disabled => ComposerReasoning::Disabled,

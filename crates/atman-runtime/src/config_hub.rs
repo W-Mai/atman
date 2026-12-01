@@ -10,6 +10,8 @@ use crate::user_input::preferences::{ComposerReasoning, PreferenceEdit};
 
 mod mcp;
 pub use mcp::McpConfigEntry;
+mod model_definitions;
+pub use model_definitions::DefinitionChange;
 mod model_scope;
 
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -1651,38 +1653,11 @@ impl ConfigHub {
     }
 
     pub fn upsert_model(&self, update: ModelConfigUpdate<'_>) -> Result<(), ConfigError> {
-        self.update_config_toml(|doc| {
-            validate_model_name(doc, update.old_name, update.name)?;
-            crate::model_registry::apply_model_config_update(doc, update)
-                .map_err(|error| ConfigError::Invalid(error.to_string()))
-        })
+        self.edit_model_definitions(None, DefinitionChange::SaveModel(update))
     }
 
     pub fn remove_model(&self, name: &str) -> Result<(), ConfigError> {
-        self.update_config_toml(|doc| {
-            let aliases = table_entries(doc, "alias")?;
-            let mut dependents = aliases
-                .into_iter()
-                .filter_map(|(alias, entry)| {
-                    (entry.get("model").and_then(toml_edit::Item::as_str) == Some(name))
-                        .then_some(alias)
-                })
-                .collect::<Vec<_>>();
-            dependents.sort();
-            if !dependents.is_empty() {
-                return Err(ConfigError::Invalid(format!(
-                    "model `{name}` is referenced by aliases: {}",
-                    dependents.join(", ")
-                )));
-            }
-            let models = required_table_mut(doc, "models")?;
-            if models.remove(name).is_none() {
-                return Err(ConfigError::Invalid(format!(
-                    "config model `{name}` does not exist"
-                )));
-            }
-            Ok(())
-        })
+        self.edit_model_definitions(None, DefinitionChange::RemoveModel(name))
     }
 
     pub fn upsert_provider(&self, update: ProviderConfigUpdate<'_>) -> Result<(), ConfigError> {
@@ -1846,7 +1821,7 @@ impl ConfigHub {
     }
 
     pub fn bind_default_model(&self, model: &str) -> Result<(), ConfigError> {
-        self.update_config_toml(|doc| bind_default_model_document(doc, model))
+        self.edit_model_definitions(None, DefinitionChange::DefaultModel(model))
     }
 
     pub fn update_alias(
@@ -1855,42 +1830,18 @@ impl ConfigHub {
         new_alias: &str,
         model: &str,
     ) -> Result<(), ConfigError> {
-        self.update_config_toml(|doc| {
-            validate_alias_name(doc, old_alias, new_alias)?;
-            if doc.get("alias").is_none() {
-                doc.insert("alias", toml_edit::Item::Table(toml_edit::Table::new()));
-            }
-            let aliases = doc
-                .get_mut("alias")
-                .and_then(toml_edit::Item::as_table_mut)
-                .ok_or_else(|| ConfigError::Invalid("alias is not a table".into()))?;
-            if let Some(old) = old_alias.filter(|old| *old != new_alias) {
-                aliases.remove(old);
-            }
-            let mut entry = toml_edit::Table::new();
-            entry.insert("model", toml_edit::value(model));
-            aliases.insert(new_alias, toml_edit::Item::Table(entry));
-            Ok(())
-        })
+        self.edit_model_definitions(
+            None,
+            DefinitionChange::SaveAlias {
+                old_alias,
+                new_alias,
+                model,
+            },
+        )
     }
 
     pub fn remove_alias(&self, alias: &str) -> Result<(), ConfigError> {
-        self.update_config_toml(|doc| {
-            let Some(aliases) = doc.get_mut("alias") else {
-                return Err(ConfigError::Invalid(format!(
-                    "config alias `{alias}` does not exist"
-                )));
-            };
-            let aliases = aliases
-                .as_table_mut()
-                .ok_or_else(|| ConfigError::Invalid("alias is not a table".into()))?;
-            if aliases.remove(alias).is_none() {
-                return Err(ConfigError::Invalid(format!(
-                    "config alias `{alias}` does not exist"
-                )));
-            }
-            Ok(())
-        })
+        self.edit_model_definitions(None, DefinitionChange::RemoveAlias(alias))
     }
 
     pub(crate) fn remove_provider_config_and_then<T>(
@@ -1954,28 +1905,7 @@ impl ConfigHub {
         &self,
     ) -> Result<Option<crate::model_registry::ProviderConfig>, ConfigError> {
         let text = self.read_config_toml()?;
-        if text.trim().is_empty() {
-            return Ok(None);
-        }
-        let document = text.parse::<toml_edit::DocumentMut>()?;
-        if document.get("providers").is_none()
-            && document.get("models").is_none()
-            && document.get("alias").is_none()
-        {
-            return Ok(None);
-        }
-        let has_model_entries = ["providers", "models", "alias"].iter().any(|section| {
-            document
-                .get(section)
-                .and_then(toml_edit::Item::as_table)
-                .is_some_and(|table| !table.is_empty())
-        });
-        if !has_model_entries {
-            return Ok(None);
-        }
-        crate::model_registry::parse_config(&text)
-            .ok_or_else(|| ConfigError::Invalid("invalid model configuration".into()))
-            .map(Some)
+        model_definitions::parse(&text, &text.parse()?)
     }
 
     pub fn load_mcp(&self) -> Vec<crate::mcp::McpServerConfig> {
