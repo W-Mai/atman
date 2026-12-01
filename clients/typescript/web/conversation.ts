@@ -134,7 +134,7 @@ type ConversationOptions = {
   approvals?: {
     changes: EventTarget;
     current: () => ApprovalView | undefined;
-    review: (view: ApprovalView, request: PendingApproval, trigger: HTMLButtonElement) => void;
+    review: (view: ApprovalView, request: PendingApproval, trigger: HTMLButtonElement, source: "tool" | "workflow") => void;
   };
   inbox?: InboxControls;
   active: () => boolean;
@@ -358,8 +358,8 @@ export function showConversation(
     target: content,
     props: {
       loadEarlier: () => { void read(true); },
-      reviewApproval: (view, request, trigger) => {
-        if (verified && options.active() && page) options.approvals?.review(view, request, trigger);
+      reviewApproval: (view, request, trigger, source) => {
+        if (verified && options.active() && page) options.approvals?.review(view, request, trigger, source);
       },
       refresh: () => { void read(); },
       anchor: (node: HTMLElement) => {

@@ -705,103 +705,19 @@ fn inspector(
             if let Some(time) = duration(node, true) {
                 field(surface, "time", &time);
             }
-            match &node.kind {
-                WorkflowNodeKind::ToolCall {
-                    tool, tool_use_id, ..
-                } => {
-                    field(surface, "tool", tool);
-                    field(
-                        surface,
-                        "call",
-                        &short_id(tool_use_id, state.source_details),
-                    );
+            use atman_runtime::projection::workflow_outline::{SourceKind, source_fields};
+            let mut in_measurements = false;
+            source_fields(node, wrapper, state.source_details, |kind, name, value| {
+                if kind == SourceKind::Measurement && !in_measurements {
+                    surface.line(Vec::new());
+                    in_measurements = true;
                 }
-                WorkflowNodeKind::Flow { run_id, .. }
-                | WorkflowNodeKind::Subflow { run_id, .. } => {
-                    field(surface, "run", &short_id(run_id, state.source_details))
+                if kind == SourceKind::Identity {
+                    field(surface, name, &short_id(value, state.source_details));
+                } else {
+                    field(surface, name, value);
                 }
-                WorkflowNodeKind::Stmt { node_kind } => match node_kind {
-                    atman_runtime::nodegraph::NodeKind::ToolCall { path } => {
-                        field(surface, "tool", path)
-                    }
-                    atman_runtime::nodegraph::NodeKind::When { condition_preview } => {
-                        field(surface, "when", condition_preview)
-                    }
-                    atman_runtime::nodegraph::NodeKind::Llm { model: Some(model) } => {
-                        field(surface, "model", model)
-                    }
-                    atman_runtime::nodegraph::NodeKind::FlowFuture { name }
-                    | atman_runtime::nodegraph::NodeKind::Subflow { name } => {
-                        field(surface, "flow", name)
-                    }
-                    atman_runtime::nodegraph::NodeKind::FlowAwait { target } => {
-                        field(surface, "await", target)
-                    }
-                    atman_runtime::nodegraph::NodeKind::Message { role } => {
-                        field(surface, "role", role)
-                    }
-                    _ => {}
-                },
-                WorkflowNodeKind::FanoutBranch { branch_index } => {
-                    field(surface, "branch", &branch_index.to_string())
-                }
-            }
-            field(surface, "node", &short_id(id, state.source_details));
-            if let Some(wrapper) = wrapper {
-                field(
-                    surface,
-                    "parent",
-                    &short_id(&wrapper.id, state.source_details),
-                );
-            }
-            if state.source_details {
-                if let Some(start) = node.started_at {
-                    field(surface, "started", &start.to_rfc3339());
-                }
-                if let Some(end) = node.ended_at {
-                    field(surface, "ended", &end.to_rfc3339());
-                }
-            }
-            if let Some(stats) = node
-                .llm_stats
-                .as_ref()
-                .or_else(|| wrapper.and_then(|node| node.llm_stats.as_ref()))
-            {
-                surface.line(Vec::new());
-                field(surface, "model", &stats.model);
-                field(
-                    surface,
-                    "route",
-                    &format!(
-                        "{} · {:?} / {:?}",
-                        stats.provider, stats.context_call_purpose, stats.context_call_scope
-                    ),
-                );
-                field(
-                    surface,
-                    "tokens",
-                    &format!(
-                        "↑{}  ↓{}",
-                        stats
-                            .input_tokens
-                            .saturating_add(stats.cache_read)
-                            .saturating_add(stats.cache_write),
-                        stats.output_tokens
-                    ),
-                );
-                field(
-                    surface,
-                    "cache",
-                    &format!("read {} / write {}", stats.cache_read, stats.cache_write),
-                );
-                field(surface, "TTFT", &format!("{}ms", stats.ttft_ms));
-                field(
-                    surface,
-                    "speed",
-                    &format!("{:.1} tok/s", stats.tokens_per_second),
-                );
-                field(surface, "wall", &format!("{}ms", stats.wallclock_ms));
-            }
+            });
             surface.line(Vec::new());
             let mut controls = Vec::new();
             surface.control(

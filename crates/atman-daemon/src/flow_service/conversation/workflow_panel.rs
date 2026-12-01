@@ -27,10 +27,20 @@ pub(in crate::flow_service) fn validate(
             "invalid compact workflow window",
         ));
     }
-    if request.expanded_groups.len() > 64
+    if request
+        .inspect
+        .as_ref()
+        .is_some_and(|id| id.is_empty() || id.len() > ID_BYTES)
+        || request.expanded_groups.len() > 64
+        || request.collapsed_groups.len() > 64
+        || request
+            .collapsed_groups
+            .iter()
+            .any(|id| request.expanded_groups.contains(id))
         || request
             .expanded_groups
             .iter()
+            .chain(&request.collapsed_groups)
             .any(|id| id.is_empty() || id.len() > ID_BYTES)
     {
         return Err(JsonRpcError::invalid_params(
@@ -97,6 +107,7 @@ fn project_node(
         connector,
         has_children: !node.children.is_empty(),
         completed_group,
+        group_open: None,
         parallel: node.parallelism == Parallelism::Parallel,
         elapsed_ms: node
             .started_at
@@ -163,15 +174,58 @@ fn project_node(
 }
 
 fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest) -> Reply {
+    let inspector = request.inspect.as_deref().and_then(|id| {
+        use atman_proto::conversation::{
+            WorkflowInspector, WorkflowSourceField, WorkflowSourceKind,
+        };
+        use workflow_outline::SourceKind;
+        let node = graph.find_node(id)?;
+        let wrapper = workflow_outline::wrapper_for(graph, id);
+        let mut fields = Vec::new();
+        workflow_outline::source_fields(node, wrapper, true, |kind, name, value| {
+            let value = if kind == SourceKind::Identity && value.len() <= ID_BYTES {
+                value.to_owned()
+            } else {
+                preview(value)
+            };
+            fields.push(WorkflowSourceField {
+                name: name.into(),
+                value,
+                kind: match kind {
+                    SourceKind::Text => WorkflowSourceKind::Text,
+                    SourceKind::Identity => WorkflowSourceKind::Identity,
+                    SourceKind::Timestamp => WorkflowSourceKind::Timestamp,
+                    SourceKind::Measurement => WorkflowSourceKind::Measurement,
+                },
+            });
+        });
+        let pending_user_request = graph
+            .permission_request_for_node(id)
+            .filter(|r| {
+                r.state.is_pending()
+                    && matches!(
+                        r.payload.target,
+                        atman_runtime::permission_audit::PermissionAuditTarget::User
+                    )
+            })
+            .and_then(|r| r.payload.request_id.as_ref())
+            .map(ToString::to_string);
+        Some(Box::new(WorkflowInspector {
+            node: project_node(graph, node, wrapper, 0, String::new(), 0),
+            fields,
+            pending_user_request,
+        }))
+    });
     let completed = request
         .expanded_groups
         .into_iter()
         .map(|id| (id, true))
+        .chain(request.collapsed_groups.into_iter().map(|id| (id, false)))
         .collect();
     let outline = workflow_outline::rows(
         &graph.root,
         &Outline {
-            selected: None,
+            selected: request.inspect.as_deref(),
             structure: request.structure,
             completed: &completed,
             collapsed: &Default::default(),
@@ -202,14 +256,18 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
         if row.depth > 0 {
             connector.push_str(if row.last { "└─" } else { "├─" });
         }
-        rows.push(project_node(
+        let mut projected = project_node(
             graph,
             node,
             row.wrapper,
             row.depth,
             connector,
             row.completed.len(),
-        ));
+        );
+        if !row.completed.is_empty() {
+            projected.group_open = Some(row.completed_open);
+        }
+        rows.push(projected);
     }
     let summary = graph.summary();
     let edits = graph.applied_edits();
@@ -261,6 +319,8 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
         rows,
         total,
         summary: metrics,
+        supports_inspection: Some(true),
+        inspector,
         last_tool: graph
             .last_tool()
             .filter(|(node, _)| node.id.len() <= ID_BYTES)

@@ -127,8 +127,12 @@ export class ApprovalActivity {
   }
 
   reviewTool(flow: Flow, view: ApprovalView, request: PendingApproval): ApprovalView | undefined {
+    if (!request.toolCallKey || this.#snapshot?.requests.filter(({ toolCallKey }) => toolCallKey === request.toolCallKey).length !== 1) return;
+    return this.reviewRequest(flow, view, request);
+  }
+
+  reviewRequest(flow: Flow, view: ApprovalView, request: PendingApproval): ApprovalView | undefined {
     if (flow !== this.#target?.flow || view !== this.#view || this.#snapshot?.state !== "ready" ||
-        !request.toolCallKey || this.#snapshot.requests.filter(({ toolCallKey }) => toolCallKey === request.toolCallKey).length !== 1 ||
         !this.#snapshot.requests.includes(request)) return;
     if (this.review(view, { kind: "requests", ids: [request.id] })) return this.#view;
   }

@@ -8,15 +8,15 @@
   import WorkDiff from "./WorkDiff.svelte";
   import WorkLog from "./WorkLog.svelte";
   import WorkflowPanel from "./WorkflowPanel.svelte";
-  import type { WorkflowObservation } from "./workflow.ts";
+  import type { WorkflowObservation, WorkflowReview } from "./workflow.ts";
   import WorkUsage from "./WorkUsage.svelte";
   import { workFoldMotion } from "./work-fold-motion.ts";
 
-  let { row, open, active, patches, logs, usage, workflow, readDiff, readLog, anchor, toggle, children }: {
+  let { row, open, active, patches, logs, usage, workflow, workflowReview, readDiff, readLog, anchor, toggle, children }: {
     row: Extract<Row, { kind: "work" }>;
     open: boolean; active: boolean;
     patches: readonly DiffTarget[]; logs: readonly LogTarget[];
-    workflow: WorkflowObservation | undefined;
+    workflow: WorkflowObservation | undefined; workflowReview: WorkflowReview;
     usage: UsageObservation | undefined; readDiff: ReadDiff | undefined; readLog: ReadLog | undefined;
     anchor: (node: HTMLElement) => void; toggle: (node: HTMLElement) => void; children: Snippet<[visible: boolean]>;
   } = $props();
@@ -54,7 +54,7 @@
   <div class="work-fold work-clip" class:open data-expanded={open} inert={!open} use:fold={open}>
     <div class="work-body">
       {#if workflow && (open || visitedWorkflow)}{#key workflow.key}
-        <WorkflowPanel observation={workflow} active={open && active} {anchor} />
+        <WorkflowPanel observation={workflow} {workflowReview} active={open && active} {anchor} />
       {/key}{/if}
       {@render children(visible)}
       {#if usage}{#key usage.key}

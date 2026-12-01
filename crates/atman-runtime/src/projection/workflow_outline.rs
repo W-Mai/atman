@@ -59,6 +59,95 @@ pub fn kind_name(node: &WorkflowNode) -> &'static str {
     }
 }
 
+/// Source facts for the selected node. Views decide how to format identity and time rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    Text,
+    Identity,
+    Timestamp,
+    Measurement,
+}
+
+pub fn source_fields(
+    node: &WorkflowNode,
+    wrapper: Option<&WorkflowNode>,
+    timestamps: bool,
+    mut field: impl FnMut(SourceKind, &'static str, &str),
+) {
+    use SourceKind::*;
+    match &node.kind {
+        WorkflowNodeKind::ToolCall {
+            tool, tool_use_id, ..
+        } => {
+            field(Text, "tool", tool);
+            field(Identity, "call", tool_use_id);
+        }
+        WorkflowNodeKind::Flow { run_id, .. } | WorkflowNodeKind::Subflow { run_id, .. } => {
+            field(Identity, "run", run_id);
+        }
+        WorkflowNodeKind::Stmt { node_kind } => match node_kind {
+            NodeKind::ToolCall { path } => field(Text, "tool", path),
+            NodeKind::When { condition_preview } => field(Text, "when", condition_preview),
+            NodeKind::Llm { model: Some(model) } => field(Text, "model", model),
+            NodeKind::FlowFuture { name } | NodeKind::Subflow { name } => field(Text, "flow", name),
+            NodeKind::FlowAwait { target } => field(Text, "await", target),
+            NodeKind::Message { role } => field(Text, "role", role),
+            _ => {}
+        },
+        WorkflowNodeKind::FanoutBranch { branch_index } => {
+            field(Text, "branch", &branch_index.to_string())
+        }
+    }
+    field(Identity, "node", &node.id);
+    if let Some(wrapper) = wrapper {
+        field(Identity, "parent", &wrapper.id);
+    }
+    if timestamps && let Some(start) = node.started_at {
+        field(Timestamp, "started", &start.to_rfc3339());
+    }
+    if timestamps && let Some(end) = node.ended_at {
+        field(Timestamp, "ended", &end.to_rfc3339());
+    }
+    if let Some(stats) = node
+        .llm_stats
+        .as_ref()
+        .or_else(|| wrapper.and_then(|w| w.llm_stats.as_ref()))
+    {
+        field(Measurement, "model", &stats.model);
+        field(
+            Measurement,
+            "route",
+            &format!(
+                "{} · {} / {}",
+                stats.provider,
+                stats.context_call_purpose.as_str(),
+                stats.context_call_scope.as_str()
+            ),
+        );
+        let input = stats
+            .input_tokens
+            .saturating_add(stats.cache_read)
+            .saturating_add(stats.cache_write);
+        field(
+            Measurement,
+            "tokens",
+            &format!("↑{}  ↓{}", input, stats.output_tokens),
+        );
+        field(
+            Measurement,
+            "cache",
+            &format!("read {} / write {}", stats.cache_read, stats.cache_write),
+        );
+        field(Measurement, "TTFT", &format!("{}ms", stats.ttft_ms));
+        field(
+            Measurement,
+            "speed",
+            &format!("{:.1} tok/s", stats.tokens_per_second),
+        );
+        field(Measurement, "wall", &format!("{}ms", stats.wallclock_ms));
+    }
+}
+
 pub struct Row<'a> {
     pub node: &'a WorkflowNode,
     pub wrapper: Option<&'a WorkflowNode>,

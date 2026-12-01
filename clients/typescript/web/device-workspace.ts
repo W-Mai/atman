@@ -627,9 +627,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         approvals: {
           changes: approvalChanges,
           current: () => read === view && activityTarget?.flow === flow ? approvalView : undefined,
-          review: (observed, request, trigger) => {
+          review: (observed, request, trigger, entry) => {
             if (read !== view || binding !== source) return;
-            const next = approvals.reviewTool(flow, observed, request);
+            const next = entry === "workflow" ? approvals.reviewRequest(flow, observed, request) : approvals.reviewTool(flow, observed, request);
             if (next) openApprovals(next, trigger);
           },
         },

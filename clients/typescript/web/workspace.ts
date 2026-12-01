@@ -1825,9 +1825,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         current: () => activityTargets.get(read)?.flow === flow &&
           (activeWindow === undefined ? conversationRead : windowReads.get(activeWindow)) === read
           ? approvalView : undefined,
-        review: (view, request, trigger) => {
+        review: (view, request, trigger, entry) => {
           if (read.signal.aborted || openingSession) return;
-          const next = approvals.reviewTool(flow, view, request);
+          const next = entry === "workflow" ? approvals.reviewRequest(flow, view, request) : approvals.reviewTool(flow, view, request);
           if (next) openApprovals(next, trigger);
         },
       } } : {}),

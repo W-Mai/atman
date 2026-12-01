@@ -49,7 +49,7 @@
     loadEarlier: () => void;
     refresh: () => void;
     anchor: (node: HTMLElement) => void;
-    reviewApproval: (view: ApprovalView, request: PendingApproval, trigger: HTMLButtonElement) => void;
+    reviewApproval: (view: ApprovalView, request: PendingApproval, trigger: HTMLButtonElement, source: "tool" | "workflow") => void;
   } = $props();
 
   let view: View = $state.raw({
@@ -90,6 +90,13 @@
     }
     return requests;
   });
+
+  function workflowReview(id: string) {
+    const view = approvals;
+    if (!view || view.failed || view.reading || view.sending || view.snapshot?.state !== "ready") return;
+    const request = view.snapshot.requests.find(row => row.id === id);
+    if (request) return (trigger: HTMLButtonElement) => reviewApproval(view, request, trigger, "workflow");
+  }
 
   let overrides = $state.raw<WorkOverrides>(new Map());
 
@@ -281,7 +288,7 @@
                   {@const displayed = approvals}
                   <button type="button" class="tool-approval" aria-label={`Review approval for ${part.name}`}
                     title="Review approval" disabled={displayed.reading || displayed.sending}
-                    onclick={(event) => reviewApproval(displayed, request, event.currentTarget)}>◇</button>
+                    onclick={(event) => reviewApproval(displayed, request, event.currentTarget, "tool")}>◇</button>
                 {/if}
               </div>
             {:else}{@render present(part, visible)}{/if}
@@ -376,7 +383,7 @@
           <WorkFold {row} open={isOpen(row)} active={artifactActive}
             patches={view.diffs?.targets.get(lease) ?? []} readDiff={view.diffs?.read}
             logs={view.logs?.targets.get(lease) ?? []} readLog={view.logs?.read} usage={view.usage?.(row.lease)} workflow={view.workflow?.(row.lease)}
-            {anchor} toggle={(node) => toggle(row, node)}>
+            {anchor} {workflowReview} toggle={(node) => toggle(row, node)}>
             {#snippet children(visible)}{@render units(row.units, visible, undefined, row.running)}{/snippet}
           </WorkFold>
         {:else if row.kind === "final"}

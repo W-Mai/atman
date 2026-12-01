@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack, tick } from "svelte";
   import type { Dtos } from "../src/index.ts";
-  import { workflowBlocks, type WorkflowObservation } from "./workflow.ts";
+  import { workflowBlocks, type WorkflowObservation, type WorkflowReview } from "./workflow.ts";
   import WorkMark from "./WorkMark.svelte";
 
-  let { observation, active, anchor }: {
-    observation: WorkflowObservation; active: boolean; anchor: (node: HTMLElement) => void;
+  let { observation, active, anchor, workflowReview }: {
+    workflowReview: WorkflowReview; observation: WorkflowObservation; active: boolean; anchor: (node: HTMLElement) => void;
   } = $props();
 
   type Node = Dtos["ConversationWorkflowNode"];
@@ -28,8 +28,10 @@
   let slot: HTMLDivElement;
   let collapsed = $state.raw(new Set<string>());
   let groups = $state.raw<string[]>([]);
+  let closedGroups = $state.raw<string[]>([]);
   let selected = $state<string>();
   let section = $state<Section>("Source");
+  let sourceDetails = $state(false);
   let report = $state.raw<Report>();
   let notice = $state("");
   let busy = $state(false);
@@ -43,16 +45,23 @@
   let sampledAt = $state(0);
   let now = $state(0);
   onDestroy(() => clearTimeout(busyTimer));
+  const requestedNode = $derived(report?.supports_inspection ? selected : undefined);
   const compact = $derived(!structure && !fullscreen && !groups.length && !collapsed.size && !lanes);
-  const mode = $derived(JSON.stringify([structure, compact, groups]));
+  const mode = $derived(JSON.stringify([structure, compact, groups, closedGroups, structure ? null : requestedNode]));
   const version = $derived(observation.locator.source.cursor.digest);
-  const desired = $derived(JSON.stringify([mode, version, offset, retry]));
+  const desired = $derived(JSON.stringify([mode, version, offset, retry, requestedNode]));
   const watching = $derived(active && (fullscreen || onScreen) && shown);
   const blocks = $derived(workflowBlocks(report?.rows ?? [], collapsed, lanes && wide && report?.rows.length === report?.total));
   let shortcut = $state.raw<{node: Node; digest: string}>();
-  const inspected = $derived(report?.rows.find(row => !row.completed_group && row.id === selected) ??
+  const detail = $derived(report?.inspector?.node.id === selected ? report?.inspector : undefined);
+  const inspected = $derived(detail?.node ?? report?.rows.find(row => !row.completed_group && row.id === selected) ??
     (report?.last_tool?.id === selected ? report?.last_tool : undefined) ??
     (shortcut?.digest === version && shortcut.node.id === selected ? shortcut.node : undefined));
+  const review = $derived(active && report?.locator.source.cursor.digest === version && detail?.pending_user_request
+    ? workflowReview(detail.pending_user_request) : undefined);
+  const foldedPath = $derived(!!inspected && !blocks.some(block => "row" in block
+    ? block.row.id === selected && !block.row.completed_group
+    : block.lanes.some(lane => lane.some(node => node.id === selected && !node.completed_group))));
   const stats = $derived(report?.summary);
 
   let animateHere = $state(false);
@@ -118,9 +127,8 @@
       if (!active || detail.digest !== version) return;
       shown = true;
       if (selected === detail.node.id) { selected = undefined; shortcut = undefined; return; }
-      shortcut = detail;
       element.scrollIntoView({block:"nearest"});
-      void inspect(detail.node);
+      void inspect(detail.node, detail.digest);
     };
     element.addEventListener("atman-workflow-tool", receive);
     observer.observe(element);
@@ -128,8 +136,7 @@
   }
   function measure(element: HTMLElement) {
     const observer = new ResizeObserver(() => {
-      const ch = parseFloat(getComputedStyle(element).fontSize) * 0.6;
-      wide = element.clientWidth >= ch * 100;
+      wide = getComputedStyle(element).getPropertyValue("--workflow-wide").trim() === "1";
     });
     observer.observe(element);
     return { destroy: () => observer.disconnect() };
@@ -149,7 +156,7 @@
 
   async function refresh() {
     if (!watching || issued || received === desired) return;
-    const key = desired, layout = mode, source = version;
+    const key = desired, layout = mode, source = version, inspect = requestedNode;
     clearTimeout(busyTimer);
     const request = new AbortController();
     issued = request;
@@ -159,8 +166,8 @@
     const start = report?.locator.source.cursor.digest === source && loadedMode === layout ? offset : 0;
     try {
       const result = await observation.read({ locator: observation.locator, structure, compact,
-        expanded_groups: groups, offset: start }, request.signal);
-      if (request.signal.aborted || layout !== mode) return;
+        expanded_groups: groups, offset: start, ...(closedGroups.length && report?.supports_inspection ? {collapsed_groups:closedGroups} : {}), ...(inspect ? { inspect } : {}) }, request.signal);
+      if (request.signal.aborted || layout !== mode || inspect !== requestedNode) return;
       received = key;
       if (result.state === "ready") {
         const previous = start ? report?.rows.slice(0, start) ?? [] : [];
@@ -188,13 +195,22 @@
   }
 
   function toggleStructure(element: HTMLElement) {
-    anchor(element); structure = !structure; shown = true; offset = 0; selected = undefined;
+    anchor(element); structure = !shown || !structure; shown = true; offset = 0;
+  }
+  function groupOpen(node: Node) {
+    if (closedGroups.includes(node.id)) return false;
+    return groups.includes(node.id) || node.group_open === true;
   }
   function toggleNode(node: Node, element: HTMLElement) {
     anchor(element);
     if (node.completed_group) {
-      if (groups.includes(node.id)) groups = groups.filter(id => id !== node.id);
-      else if (groups.length < 64) groups = [...groups, node.id];
+      if (groupOpen(node)) {
+        groups = groups.filter(id => id !== node.id);
+        if (report?.supports_inspection) closedGroups = [...closedGroups.slice(-63), node.id];
+      } else {
+        closedGroups = closedGroups.filter(id => id !== node.id);
+        if (groups.length < 64) groups = [...groups, node.id];
+      }
       offset = 0;
     } else {
       const next = new Set(collapsed);
@@ -202,34 +218,52 @@
       collapsed = next;
     }
   }
-  async function inspect(node: Node) {
+  async function inspect(node: Node, digest = report?.locator.source.cursor.digest ?? version) {
     selected = node.id;
+    shortcut = {node, digest};
     section = node.permission === "Denied" || node.permission === "Pending" ? "Permission"
-      : node.status === "error" ? "Result" : node.arguments ? "Arguments" : "Source";
+      : node.status === "error" ? "Result" : node.kind === "ToolCall" ? "Arguments" : "Source";
     await tick();
     if (!wide) inspector?.scrollIntoView({ block: "nearest" });
   }
   function expand() {
     shown = true; fullscreen = true; modal.showModal();
   }
+  async function reviewPermission(trigger: HTMLButtonElement) {
+    const open = review;
+    if (!open) return;
+    if (fullscreen) {
+      fullscreen = false;
+      modal.close();
+      await tick();
+      trigger = slot.querySelector<HTMLButtonElement>(".expand") ?? trigger;
+    }
+    open(trigger);
+  }
   async function closeModal() {
+    if (!fullscreen) return;
     fullscreen = false;
     await tick();
     slot.querySelector<HTMLButtonElement>(".expand")?.focus({ preventScroll: true });
   }
+  function identity(value: string) {
+    const chars = Array.from(value);
+    return sourceDetails || chars.length <= 19 ? value : chars.slice(0,8).join("") + "…" + chars.slice(-8).join("");
+  }
+  function toggleMetrics() { metrics = !shown || !metrics; shown = true; }
   function elapsed(ms: number) { return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s"; }
 </script>
 
 {#snippet line(node: Node, base = 0)}
   {@const group = node.completed_group > 0}
-  {@const expanded = group ? groups.includes(node.id) : !collapsed.has(node.id)}
+  {@const expanded = group ? groupOpen(node) : !collapsed.has(node.id)}
   <div class="node" class:selected={!group && inspected?.id === node.id}>
     <span class="wire" aria-hidden="true">{node.connector.slice(base * 2)}</span>
     {#if group || node.has_children}
       <button class="branch" title={expanded ? "Hide descendants" : "Show descendants"} aria-label={(expanded ? "Collapse " : "Expand ") + node.label}
         aria-expanded={expanded} onclick={e => toggleNode(node, e.currentTarget)}>{expanded ? "−" : "+"}</button>
     {:else}<span class="spacer"></span>{/if}
-    <button class="pick" title={group ? "Completed operations" : node.kind + " · " + statusName[node.status] + " · " + node.label}
+    <button class="pick" tabindex={group ? -1 : 0} title={group ? "Completed operations" : node.kind + " · " + statusName[node.status] + " · " + node.label}
       onclick={e => group ? toggleNode(node, e.currentTarget) : inspect(node)}>
       <span class="glyph" data-status={node.status} aria-label={statusName[node.status]}>
         {#if node.status === "running"}<WorkMark running={active && (onScreen || fullscreen)} />{:else}{statusGlyph[node.status]}{/if}
@@ -243,7 +277,7 @@
 
 {#snippet counters(footer: boolean)}
       {#if stats && heading && (heading.input || heading.output || heading.cache || heading.files || stats.insertions || stats.deletions)}
-        <button class="totals" class:footer title="Workflow metrics" onclick={() => { shown = true; metrics = !metrics; }}>
+        <button class="totals" class:footer tabindex="-1" title="Workflow metrics" onclick={toggleMetrics}>
           {#each [[0, "↑", heading.input, 6], [1, "↓", heading.output, 5], [2, "↻", heading.cache, 4], [3, "+", stats.insertions, 4], [4, "−", stats.deletions, 4], [5, "▧", heading.files, 3]] as [i, symbol, value, width]}
             {#if value}
               {@const n = displayed[Number(i)] ?? Number(value)}
@@ -255,7 +289,7 @@
 {/snippet}
 
 {#snippet panel()}
-  <section class="workflow-panel" aria-label="Workflow" use:measure>
+  <section class="workflow-panel" aria-label="Workflow">
     <header>
       <button class="heading" aria-expanded={shown} title="Show / hide workflow" onclick={e => { if (e.shiftKey && !fullscreen) expand(); else { anchor(e.currentTarget); shown = !shown; } }}>
         <span class="dot" data-status={stats?.status}><WorkMark running={!!stats && stats.status === "running" && active && (onScreen || fullscreen)} /></span>
@@ -263,9 +297,9 @@
       </button>
       {@render counters(false)}
       <nav aria-label="Workflow controls">
-        <button title="Metrics" aria-label="Workflow metrics" aria-pressed={metrics} onclick={() => { shown = true; metrics = !metrics; }}>∑</button>
+        <button title="Metrics" aria-label="Workflow metrics" aria-pressed={metrics} onclick={toggleMetrics}>∑</button>
         <button title="Overview / complete structure" aria-label="Complete structure" aria-pressed={structure} onclick={e => toggleStructure(e.currentTarget)}>{structure ? "┆" : "≡"}</button>
-        <button title="Outline / parallel lanes" aria-label="Parallel lanes" aria-pressed={lanes} onclick={() => { shown = true; lanes = !lanes; }}>{lanes ? "╂" : "⇄"}</button>
+        <button title="Outline / parallel lanes" aria-label="Parallel lanes" aria-pressed={lanes} onclick={() => { lanes = !shown || !lanes; shown = true; }}>{lanes ? "╂" : "⇄"}</button>
         {#if fullscreen}<button aria-label="Close workflow window" title="Close" onclick={() => modal.close()}>×</button>
         {:else}<button class="expand" aria-label="Open workflow window" title="Open workflow window" onclick={expand}>↗</button>{/if}
       </nav>
@@ -282,25 +316,26 @@
       {:else if !report}<p role="status">Reading workflow…</p>
       {:else if !stats?.nodes}<p>No recorded workflow nodes.</p>{/if}
       {#if report}
-        <div class="body" class:inspecting={!!inspected}>
+        <div class="body" class:inspecting={!!inspected} use:measure>
           <div class="tree">
-            {#each blocks as block}
+            {#each blocks as block ("row" in block ? (block.row.completed_group ? "group:" : "node:") + block.row.id : "lanes:" + block.lanes[0]![0]!.id)}
               {#if "row" in block}{@render line(block.row)}
               {:else}
                 <div class="lanes" style:grid-template-columns={'repeat(' + block.lanes.length + ', minmax(0, 1fr))'}>
-                  {#each block.lanes as column}<div>{#each column as row}{@render line(row, block.baseDepth)}{/each}</div>{/each}
+                  {#each block.lanes as column}<div>{#each column as row ((row.completed_group ? "group:" : "node:") + row.id)}{@render line(row, block.baseDepth)}{/each}</div>{/each}
                 </div>
                 {#if block.join}<span class="wire" aria-hidden="true"> └─┴─</span>{/if}
               {/if}
             {/each}
             {#if report.total > report.rows.length}
-              {#if compact}<button class="more" title="Show complete structure" onclick={e => toggleStructure(e.currentTarget)}>⋯ {report.total - report.rows.length}</button>
+              {#if compact}<button class="more" tabindex="-1" title="Show complete structure" onclick={e => toggleStructure(e.currentTarget)}>⋯ {report.total - report.rows.length}</button>
               {:else}<button class="more" disabled={busy} onclick={() => offset = report?.rows.length ?? 0}>More nodes ↓</button>{/if}
             {/if}
           </div>
           {#if inspected}
             <aside bind:this={inspector} aria-label="Workflow node details">
               <div class="detail-head"><strong>{inspected.label}</strong><button title="Close inspector" aria-label="Close node details" onclick={() => selected = undefined}>×</button></div>
+              {#if foldedPath}<span class="field">+ folded path</span>{/if}
               <nav class="tabs" aria-label="Node details">
                 {#each sectionNames as name}
                   {#if name !== "Permission" || inspected.permission}
@@ -311,10 +346,29 @@
               {#key inspected.id + section}
                 <div class="detail-content">
                   {#if section === "Source"}
-                    <dl>{#each [["Kind",inspected.kind],["State",statusName[inspected.status]],["Model",inspected.model],["Execution",inspected.parallel ? "Parallel" : null],["Elapsed",inspected.elapsed_ms != null ? elapsed(inspected.elapsed_ms) : null],["ID",inspected.id]] as [name, value]}
-                      {#if value}<div><dt>{name}</dt><dd>{value}</dd></div>{/if}
-                    {/each}</dl>
-                  {:else}<span class="field">{section === "Permission" ? "Permission audit" : section === "Arguments" ? "Recorded arguments" : "Recorded result"}</span><pre>{(section === "Arguments" ? inspected.arguments : section === "Result" ? inspected.result : [inspected.permission, inspected.permission_detail].filter(Boolean).join("\n")) || "—"}</pre>{/if}
+                    <dl>
+                      <div><dt>kind</dt><dd>{inspected.kind}</dd></div>
+                      <div><dt>state</dt><dd>{statusName[inspected.status]}</dd></div>
+                      {#if inspected.parallel}<div><dt>mode</dt><dd>Parallel</dd></div>{/if}
+                      {#if inspected.elapsed_ms != null}<div><dt>time</dt><dd>{elapsed(inspected.elapsed_ms)}</dd></div>{/if}
+                      {#if detail}
+                        {#each detail.fields as field}
+                          {#if sourceDetails || field.kind !== "timestamp"}
+                            <div><dt>{field.name}</dt><dd>{field.kind === "identity" ? identity(field.value) : field.value}</dd></div>
+                          {/if}
+                        {/each}
+                      {:else}
+                        {#if inspected.model}<div><dt>Model</dt><dd>{inspected.model}</dd></div>{/if}
+                        <div><dt>node</dt><dd>{identity(inspected.id)}</dd></div>
+                      {/if}
+                    </dl>
+                    <button aria-label="Recorded identities and timestamps" title="Recorded identities and timestamps" aria-expanded={sourceDetails}
+                      onclick={() => sourceDetails = !sourceDetails}>{sourceDetails ? "− #" : "+ #"}</button>
+                  {:else}<span class="field">{section === "Permission" ? "Permission audit" : section === "Arguments" ? "Recorded arguments" : "Recorded result"}</span><pre>{(section === "Arguments" ? inspected.arguments : section === "Result" ? inspected.result : [inspected.permission, inspected.permission_detail].filter(Boolean).join("\n")) || "—"}</pre>
+                    {#if section === "Permission" && review}
+                      <button aria-label="Review current permission" title="Review current permission" onclick={e => reviewPermission(e.currentTarget)}>! ↗</button>
+                    {/if}
+                  {/if}
                 </div>
               {/key}
             </aside>
@@ -352,7 +406,7 @@
   .dot[data-status="ok"] { color: var(--success, #7ab989); }
   [data-status="error"], .audit { color: var(--danger); }
   [data-status="cancelled"] { color: var(--warn, #d3ad70); }
-  .body { display: grid; min-width: 0; gap: 1ch; }
+  .body { --workflow-wide: 0; display: grid; min-width: 0; gap: 1ch; }
   .tree { min-width: 0; }
   .node { min-width: 0; min-height: 1.45em; }
   .wire { white-space: pre; flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--work-rail); }
@@ -367,6 +421,8 @@
   .tabs { flex-wrap: wrap; }
   .tabs { gap: 1ch; padding-bottom: .25lh; border-bottom: 1px solid var(--work-rail); }
   .field { color: var(--work-meta); }
+  .detail-content dl > div { display:grid; grid-template-columns:7ch minmax(0,1fr); align-items:baseline; }
+  .detail-content dd { min-width:0; font-variant-numeric:tabular-nums; }
   .detail-content { max-height: min(40dvh, 20lh); overflow: auto; overscroll-behavior: contain; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   pre, dl, dd, p { margin: 0; }
@@ -377,6 +433,6 @@
   dialog { color: var(--fg); background: var(--bg); border: 1px solid var(--work-rail); padding: 1ch; width: min(110ch, 96vw); max-height: 90dvh; overflow: auto; font: 1rem/1.45 var(--atman-mono); }
   dialog::backdrop { background: #0009; }
   @container (max-width: 72ch) { header .totals { display: none; } }
-  @container (min-width: 100ch) { .body.inspecting { grid-template-columns: minmax(0, 1fr) clamp(30ch, 33%, 42ch); } aside { position: sticky; top: 0; } }
+  @container (min-width: 100ch) { .body { --workflow-wide: 1; } .body.inspecting { grid-template-columns: minmax(0, 1fr) clamp(30ch, 33%, 42ch); } aside { position: sticky; top: 0; } }
   @media (pointer: coarse) { button { min-height: 2rem; } .pick, .branch { align-items: center; } }
 </style>

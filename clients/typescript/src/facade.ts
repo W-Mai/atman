@@ -675,10 +675,11 @@ const conversationWorkflow = checked(methods["flow.conversation_workflow"], ({ l
   workLocator(locator);
   ordinal(offset);
   source(expanded_groups.length <= 64, "Too many expanded workflow groups");
-}, ({ locator, offset, compact }, result) => {
+}, ({ locator, offset, compact, inspect }, result) => {
   if (result.state !== "ready") return;
   sameWorkLocator(locator, result.locator);
   ordinal(result.total);
+  source(!result.inspector || result.inspector.node.id === inspect, "Workflow inspector belongs to another node");
   source(result.offset === offset && result.rows.length === Math.max(0, Math.min(compact ? 19 : 96, result.total - offset)),
     "Invalid workflow row window");
 });

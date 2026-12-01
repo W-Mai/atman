@@ -1,5 +1,7 @@
 import type { Dtos } from "../src/index.ts";
 
+export type WorkflowReview = (id: string) => ((trigger: HTMLButtonElement) => void) | undefined;
+
 export type WorkflowObservation = Readonly<{
   animateMetrics: boolean;
   key: string;

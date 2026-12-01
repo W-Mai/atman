@@ -10,7 +10,13 @@ pub struct ReadConversationWorkflowRequest {
     pub compact: bool,
     #[schema(max_items = 64)]
     pub expanded_groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(max_items = 64)]
+    pub collapsed_groups: Vec<String>,
     pub offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(min_length = 1, max_length = 1024)]
+    pub inspect: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
@@ -34,6 +40,8 @@ pub struct ConversationWorkflowNode {
     pub connector: String,
     pub has_children: bool,
     pub completed_group: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_open: Option<bool>,
     pub parallel: bool,
     pub elapsed_ms: Option<u64>,
     pub arguments: Option<String>,
@@ -41,6 +49,29 @@ pub struct ConversationWorkflowNode {
     pub permission: Option<String>,
     pub permission_detail: Option<String>,
     pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct WorkflowSourceField {
+    pub name: String,
+    pub value: String,
+    pub kind: WorkflowSourceKind,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowSourceKind {
+    Text,
+    Identity,
+    Timestamp,
+    Measurement,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct WorkflowInspector {
+    pub node: ConversationWorkflowNode,
+    pub fields: Vec<WorkflowSourceField>,
+    pub pending_user_request: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
@@ -76,6 +107,10 @@ pub enum ReadConversationWorkflowResponse {
     Ready {
         locator: Box<ConversationUsageLocator>,
         summary: ConversationWorkflowSummary,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supports_inspection: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inspector: Option<Box<WorkflowInspector>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_tool: Option<Box<ConversationWorkflowNode>>,
         offset: usize,
