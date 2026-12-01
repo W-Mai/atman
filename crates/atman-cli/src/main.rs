@@ -23,7 +23,7 @@ mod oauth_login;
 mod peer_repl;
 mod repl_completer;
 mod session_catalog;
-mod suggest;
+use atman_runtime::suggest;
 mod sync;
 mod tui_panels;
 mod tui_projects;
@@ -2370,55 +2370,6 @@ fn write_osc52(payload: &str) {
     let _ = std::io::stderr().flush();
 }
 
-fn install_suggested_flow(
-    config_dir: &std::path::Path,
-    flow_name: &str,
-    dsl_src: &str,
-) -> anyhow::Result<(String, std::path::PathBuf)> {
-    use std::io::Write;
-
-    let cmd_dir = config_dir.join("commands");
-    std::fs::create_dir_all(&cmd_dir)?;
-    let hub = atman_runtime::config_hub::ConfigHub::from_config_dir(config_dir);
-    let mut suffix = 1usize;
-    loop {
-        let final_name = if suffix == 1 {
-            flow_name.to_string()
-        } else {
-            format!("{flow_name}_v{suffix}")
-        };
-        let target = cmd_dir.join(format!("{final_name}.at"));
-        let final_src = dsl_src;
-        let mut file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                suffix += 1;
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let write_result = file
-            .write_all(format!("{final_src}\n").as_bytes())
-            .and_then(|_| file.sync_all());
-        drop(file);
-        if let Err(error) = write_result {
-            let _ = std::fs::remove_file(&target);
-            return Err(error.into());
-        }
-
-        let trigger = format!("{final_name} ");
-        if let Err(error) = hub.append_dsl_route(&final_name, &trigger) {
-            let _ = std::fs::remove_file(&target);
-            return Err(anyhow::anyhow!(error));
-        }
-        return Ok((final_name, target));
-    }
-}
-
 pub fn load_model_config_from_disk() {
     let Ok(hub) = atman_runtime::config_hub::ConfigHub::global() else {
         return;
@@ -2490,19 +2441,6 @@ fn auto_snapshot_flows(source_path: &Path, program: &LinkedProgram) {
             Err(e) => atman_runtime::notify!(error, "auto_snapshot: {name}: {e}"),
         }
     }
-}
-
-fn load_suggest_model(executor: &Executor) -> String {
-    let hub = executor
-        .provider_lifecycle()
-        .map(|lifecycle| lifecycle.config_hub().clone())
-        .or_else(|| atman_runtime::config_hub::ConfigHub::global().ok());
-    let configured = hub.and_then(|hub| hub.suggest_model().ok().flatten());
-    select_suggest_model(configured)
-}
-
-fn select_suggest_model(configured: Option<String>) -> String {
-    configured.unwrap_or_else(|| "gpt-4o-mini".to_string())
 }
 
 async fn cmd_cost(session_id: Option<String>, all: bool) -> Result<()> {
@@ -6125,13 +6063,6 @@ mod tests {
     }
 
     #[test]
-    fn suggest_model_uses_configured_value_or_default() {
-        assert_eq!(select_suggest_model(Some("smart".into())), "smart");
-        assert_eq!(select_suggest_model(Some(String::new())), "");
-        assert_eq!(select_suggest_model(None), "gpt-4o-mini");
-    }
-
-    #[test]
     fn flow_arguments_decode_from_declared_types() {
         let file = parse_file(
             r#"flow typed(count: int, ratio: float, ready: bool, label: string, file: path, items: [int], config: { enabled: bool }, payload: value, review: Review) {}"#,
@@ -6273,59 +6204,6 @@ mod tests {
                 }
             }) if name == "jira" && tool == "search" && input == r#"{"query":"open"}"#
         ));
-    }
-
-    #[test]
-    fn install_suggested_flow_retries_all_filename_collisions_without_overwriting() {
-        let config = tempfile::tempdir().unwrap();
-        let commands = config.path().join("commands");
-        std::fs::create_dir(&commands).unwrap();
-        for name in ["review", "review_v2", "review_v3"] {
-            std::fs::write(commands.join(format!("{name}.at")), format!("old {name}")).unwrap();
-        }
-
-        let (name, path) = install_suggested_flow(
-            config.path(),
-            "review",
-            "flow review(input: string) -> string { return input }",
-        )
-        .unwrap();
-
-        assert_eq!(name, "review_v4");
-        assert_eq!(path, commands.join("review_v4.at"));
-        assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("flow review(")
-        );
-        for name in ["review", "review_v2", "review_v3"] {
-            assert_eq!(
-                std::fs::read_to_string(commands.join(format!("{name}.at"))).unwrap(),
-                format!("old {name}")
-            );
-        }
-        let routes = std::fs::read_to_string(config.path().join("routes.at")).unwrap();
-        assert!(routes.contains("route \"review_v4 \" { flow: review_v4 }"));
-    }
-
-    #[test]
-    fn install_suggested_flow_removes_new_command_when_route_append_fails() {
-        let config = tempfile::tempdir().unwrap();
-        std::fs::write(config.path().join("routes.at"), "route invalid").unwrap();
-
-        let error = install_suggested_flow(
-            config.path(),
-            "review",
-            "flow review(input: string) -> string { return input }",
-        )
-        .unwrap_err();
-
-        assert!(error.to_string().contains("parse existing routes.at"));
-        assert!(!config.path().join("commands/review.at").exists());
-        assert_eq!(
-            std::fs::read_to_string(config.path().join("routes.at")).unwrap(),
-            "route invalid"
-        );
     }
 
     #[test]

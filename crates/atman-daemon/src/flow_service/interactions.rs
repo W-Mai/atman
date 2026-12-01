@@ -99,7 +99,7 @@ fn read(
     }
 }
 
-fn loaded_flow(
+pub(super) fn loaded_flow(
     service: &SessionService,
     flow: &FlowAddress,
 ) -> Option<(SessionHandle, FlowWorker)> {

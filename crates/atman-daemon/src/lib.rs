@@ -248,6 +248,7 @@ async fn dispatch_with_routing(
         | Method::FlowInteractions
         | Method::FlowInteractionReply
         | Method::FlowInteractionStatus
+        | Method::FlowSuggest
         | Method::FlowCompactStart
         | Method::FlowCompactResult
         | Method::FlowHistoryBranches

@@ -126,7 +126,7 @@ impl<T: Clone + Send + 'static> Operations<T> {
                 if !accepted { return Ok("Suggestion discarded".into()); }
                 let _publication = publication.map(|reply| reply.begin_publication()
                     .context("Suggestion installation cancelled during shutdown")).transpose()?;
-                let (name, path) = crate::install_suggested_flow(config.config_dir(), &proposal.name, &proposal.source)?;
+                let (name, path) = proposal.install(config.config_dir())?;
                 Ok(format!("Installed /{name} at {}", path.display()))
         });
         Ok(())

@@ -1596,6 +1596,24 @@ function manualCompactReceipt(receipt: Dtos["ManualCompactReceipt"]) {
   }
 }
 
+const flowSuggestion = checked(methods["flow.suggest"], request => {
+  flowSource(request.flow);
+  historyHead(request.head);
+  if (request.action.kind !== "inspect") canonicalUuid(request.action.revision);
+  if (request.action.kind === "generate") canonicalUuid(request.action.request_id);
+}, (request, response) => {
+  sameFlow(request.flow, response.flow);
+  sameHead(request.head, response.head);
+  canonicalUuid(response.revision);
+  if (request.action.kind === "install" || request.action.kind === "discard")
+    source(sameId(request.action.revision, response.revision), "Suggestion receipt belongs to another proposal");
+  if (response.outcome.state === "review") {
+    source(Number.isSafeInteger(response.outcome.remaining_ms) && response.outcome.remaining_ms >= 0 && response.outcome.remaining_ms <= 300_000, "Invalid suggestion expiry");
+    source(/^[a-z][a-z0-9_]*$/.test(response.outcome.name) && response.outcome.source.length > 0 &&
+      new TextEncoder().encode(response.outcome.source).length <= 65536, "Invalid proposal source");
+  }
+});
+
 const compactStart = checked(methods["flow.compact_start"], request => {
   flowSource(request.flow);
   historyHead(request.head);
@@ -2163,6 +2181,10 @@ export class FlowClient {
 
   async inbox(offset = 0, options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadFlowInboxResponse"]>> {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(inboxPage, { flow: this.#address, offset }, options) });
+  }
+
+  async suggestion(head: Dtos["HistoryHead"], action: Dtos["FlowSuggestionAction"], options: RequestOptions = {}): Promise<Dtos["FlowSuggestionResponse"]> {
+    return this.#transport.request(flowSuggestion, {flow:this.#address, head, action}, options);
   }
 
   async startManualCompact(head: Dtos["HistoryHead"], revision: string, requestId: string, options: RequestOptions = {}): Promise<FlowResult<Dtos["StartManualCompactResponse"]>> {

@@ -45,6 +45,7 @@ mod history_wire;
 mod human;
 pub(crate) mod inbox;
 pub(crate) mod interactions;
+mod suggestions;
 mod knowledge;
 mod live;
 mod management;
@@ -524,6 +525,7 @@ enum Request {
     Interactions(atman_proto::interactions::ReadFlowInteractionsRequest),
     InteractionReply(atman_proto::interactions::ReplyFlowInteractionRequest),
     InteractionStatus(atman_proto::interactions::FlowInteractionOperation),
+    Suggest(atman_proto::interactions::FlowSuggestionRequest),
     CompactStart(atman_proto::interactions::StartManualCompactRequest),
     CompactResult(atman_proto::interactions::FlowInteractionOperation),
     Conversation(atman_proto::conversation::ReadConversationRequest),
@@ -678,6 +680,7 @@ impl Request {
             Method::FlowInteractions => Self::Interactions(decode(params)?),
             Method::FlowInteractionReply => Self::InteractionReply(decode(params)?),
             Method::FlowInteractionStatus => Self::InteractionStatus(decode(params)?),
+            Method::FlowSuggest => Self::Suggest(decode(params)?),
             Method::FlowCompactStart => Self::CompactStart(decode(params)?),
             Method::FlowCompactResult => Self::CompactResult(decode(params)?),
             Method::FlowInputStatus => Self::InputStatus(decode(params)?),
@@ -1044,6 +1047,10 @@ impl Request {
                 interactions::validate_reply(request)?;
                 let flow = &request.operation.flow;
                 (flow.session_id.0, Some(flow.instance_id))
+            }
+            Self::Suggest(request) => {
+                suggestions::validate(request)?;
+                (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::CompactStart(request) => {
                 if request.expected_revision.is_nil()
@@ -1465,6 +1472,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::KnowledgeEdit(request) => knowledge::edit(state, service, request).await,
         Request::McpConfig(request) => mcp_config::page(service, request).await,
         Request::McpTest(request) => mcp_config::test(service, request).await,
+        Request::Suggest(request) => suggestions::handle(state, service, request).await,
         Request::CompactStart(request) => {
             interactions::start_compact(state, service, request).await
         }

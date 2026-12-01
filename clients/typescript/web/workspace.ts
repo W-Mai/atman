@@ -201,6 +201,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let definitions = false;
   let modelTest = false;
   let storageSupported = false;
+  let suggestSupported = false;
   let coAuthorSupported = false;
   let searchHistorySupported = false;
   let goalPanelSupported = false;
@@ -1833,7 +1834,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, knowledgeEdit, mcp: mcpSupported, mcpBrowser, mcpConfig, definitions, modelTest, storage: storageSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
+      operator: { memory: knowledgeSupported, knowledgeEdit, mcp: mcpSupported, mcpBrowser, mcpConfig, definitions, modelTest, storage: storageSupported, suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -2107,6 +2108,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
       knowledgeSupported = available("flow.knowledge");
       knowledgeEdit = available("flow.knowledge_edit");
+      suggestSupported = available("flow.suggest");
       storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       modelTest = available("flow.model_test");
       definitions = available("flow.model_definitions") && available("flow.model_definition_edit");
@@ -2276,7 +2278,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
-    coAuthorSupported = storageSupported = modelTest = definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = suggestSupported = storageSupported = modelTest = definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;

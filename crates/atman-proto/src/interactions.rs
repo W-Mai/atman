@@ -233,3 +233,51 @@ pub struct StartManualCompactResponse {
     pub flow: FlowAddress,
     pub receipt: ManualCompactReceipt,
 }
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlowSuggestionRequest {
+    pub flow: FlowAddress,
+    pub head: HistoryHead,
+    pub action: FlowSuggestionAction,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FlowSuggestionAction {
+    Inspect,
+    Generate { revision: Uuid, request_id: Uuid },
+    Install { revision: Uuid },
+    Discard { revision: Uuid },
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct FlowSuggestionResponse {
+    pub flow: FlowAddress,
+    pub head: HistoryHead,
+    pub revision: Uuid,
+    pub outcome: FlowSuggestionOutcome,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FlowSuggestionOutcome {
+    Idle,
+    Generating,
+    NoneFound,
+    Review {
+        name: String,
+        directory: String,
+        #[schema(max_length = 65536)]
+        source: String,
+        remaining_ms: u64,
+    },
+    Installing,
+    Installed {
+        name: String,
+        path: String,
+    },
+    Discarded,
+    Expired,
+    Failed,
+}

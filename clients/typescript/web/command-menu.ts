@@ -17,6 +17,7 @@ export const commands = {
   flows: ["Flow Map", "Navigation"],
   overview: ["Overview", "Navigation"],
   activity: ["Activity", "Navigation", "Ctrl ]"],
+  suggest: ["Suggest a Reusable Flow", "Session"],
   compact: ["Compact Context", "Session"],
   goal: ["Manage Goal", "Session", "Ctrl Y"],
   history: ["Search History", "Session", "Ctrl K"],

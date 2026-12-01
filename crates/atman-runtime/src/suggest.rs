@@ -1,16 +1,18 @@
+pub mod review;
+
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
-use atman_rt::Value as CoreValue;
-use atman_rt::parse_file;
-use atman_runtime::provider::{LlmRequest, Provider, user_text_message};
-use atman_runtime::{
+use crate::provider::{LlmRequest, Provider, user_text_message};
+use crate::{
     Executor,
     message::{Message, MessageOrigin, MessagePart, MessageRole},
 };
+use anyhow::{Context, Result, bail};
+use atman_rt::Value as CoreValue;
+use atman_rt::parse_file;
 
-type Value = CoreValue<atman_runtime::AtmanPayload, atman_runtime::RuntimeError>;
+type Value = CoreValue<crate::AtmanPayload, crate::RuntimeError>;
 
 const DEFAULT_RECENT_TURNS: usize = 30;
 const META_PROMPT_HEADER: &str = "\
@@ -34,12 +36,24 @@ Recent turns (most recent last):
 ";
 
 /// A validated proposal, independent of the terminal hosting the confirmation.
+#[derive(Debug)]
 pub struct Proposal {
-    pub name: String,
-    pub source: String,
+    name: String,
+    source: String,
 }
 
 impl Proposal {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn install(&self, config_dir: &Path) -> Result<(String, std::path::PathBuf)> {
+        install_suggested_flow(config_dir, &self.name, &self.source)
+    }
+
     pub fn confirmation(&self, config_dir: &Path) -> String {
         format!(
             "Install suggested flow `{}` in {}?\n\n```atman\n{}\n```\n\nReview the complete source before accepting. Installation adds a command route; it does not execute the flow.",
@@ -54,7 +68,7 @@ pub async fn prepare(executor: &Executor, transcript: &str) -> Result<Option<Pro
     if transcript.trim().is_empty() {
         return Ok(None);
     }
-    let model = crate::load_suggest_model(executor);
+    let model = load_suggest_model(executor);
     let config = executor.providers.models().model_call_config(&model);
     let provider = executor
         .providers
@@ -71,7 +85,7 @@ fn validate_reply(executor: &Executor, reply: &str) -> Result<Option<Proposal>> 
     let source = extract_code_block(reply).context("suggestion has no fenced flow source")?;
     let name = extract_flow_name(&source)?;
     let parsed = parse_file(&source)?;
-    atman_runtime::validate::validate(&parsed.flows[0], &executor.tools)
+    crate::validate::validate(&parsed.flows[0], &executor.tools)
         .map_err(|errors| anyhow::anyhow!("suggestion validation failed: {errors:?}"))?;
     Ok(Some(Proposal { name, source }))
 }
@@ -231,7 +245,7 @@ pub async fn generate_suggestion(
         cache_prompt: false,
         prompt_cache_key: None,
         tools: Vec::new(),
-        reasoning: atman_runtime::provider::ReasoningSelection::ProviderDefault,
+        reasoning: crate::provider::ReasoningSelection::ProviderDefault,
         stall_timeout_secs: 0,
     };
     let reply = provider
@@ -241,6 +255,68 @@ pub async fn generate_suggestion(
     Ok(reply.message.text_concat())
 }
 
+fn install_suggested_flow(
+    config_dir: &std::path::Path,
+    flow_name: &str,
+    dsl_src: &str,
+) -> anyhow::Result<(String, std::path::PathBuf)> {
+    use std::io::Write;
+
+    let cmd_dir = config_dir.join("commands");
+    std::fs::create_dir_all(&cmd_dir)?;
+    let hub = crate::config_hub::ConfigHub::from_config_dir(config_dir);
+    let mut suffix = 1usize;
+    loop {
+        let final_name = if suffix == 1 {
+            flow_name.to_string()
+        } else {
+            format!("{flow_name}_v{suffix}")
+        };
+        let target = cmd_dir.join(format!("{final_name}.at"));
+        let final_src = dsl_src;
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                suffix += 1;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let write_result = file
+            .write_all(format!("{final_src}\n").as_bytes())
+            .and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&target);
+            return Err(error.into());
+        }
+
+        let trigger = format!("{final_name} ");
+        if let Err(error) = hub.append_dsl_route(&final_name, &trigger) {
+            let _ = std::fs::remove_file(&target);
+            return Err(anyhow::anyhow!(error));
+        }
+        return Ok((final_name, target));
+    }
+}
+
+fn load_suggest_model(executor: &Executor) -> String {
+    let hub = executor
+        .provider_lifecycle()
+        .map(|lifecycle| lifecycle.config_hub().clone())
+        .or_else(|| crate::config_hub::ConfigHub::global().ok());
+    let configured = hub.and_then(|hub| hub.suggest_model().ok().flatten());
+    select_suggest_model(configured)
+}
+
+fn select_suggest_model(configured: Option<String>) -> String {
+    configured.unwrap_or_else(|| "gpt-4o-mini".to_string())
+}
+
 pub fn recent_turns_limit() -> usize {
     DEFAULT_RECENT_TURNS
 }
@@ -248,7 +324,67 @@ pub fn recent_turns_limit() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atman_runtime::providers::mock::MockProvider;
+    #[test]
+    fn suggest_model_uses_configured_value_or_default() {
+        assert_eq!(select_suggest_model(Some("smart".into())), "smart");
+        assert_eq!(select_suggest_model(Some(String::new())), "");
+        assert_eq!(select_suggest_model(None), "gpt-4o-mini");
+    }
+
+    #[test]
+    fn install_suggested_flow_retries_all_filename_collisions_without_overwriting() {
+        let config = tempfile::tempdir().unwrap();
+        let commands = config.path().join("commands");
+        std::fs::create_dir(&commands).unwrap();
+        for name in ["review", "review_v2", "review_v3"] {
+            std::fs::write(commands.join(format!("{name}.at")), format!("old {name}")).unwrap();
+        }
+
+        let (name, path) = install_suggested_flow(
+            config.path(),
+            "review",
+            "flow review(input: string) -> string { return input }",
+        )
+        .unwrap();
+
+        assert_eq!(name, "review_v4");
+        assert_eq!(path, commands.join("review_v4.at"));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("flow review(")
+        );
+        for name in ["review", "review_v2", "review_v3"] {
+            assert_eq!(
+                std::fs::read_to_string(commands.join(format!("{name}.at"))).unwrap(),
+                format!("old {name}")
+            );
+        }
+        let routes = std::fs::read_to_string(config.path().join("routes.at")).unwrap();
+        assert!(routes.contains("route \"review_v4 \" { flow: review_v4 }"));
+    }
+
+    #[test]
+    fn install_suggested_flow_removes_new_command_when_route_append_fails() {
+        let config = tempfile::tempdir().unwrap();
+        std::fs::write(config.path().join("routes.at"), "route invalid").unwrap();
+
+        let error = install_suggested_flow(
+            config.path(),
+            "review",
+            "flow review(input: string) -> string { return input }",
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("parse existing routes.at"));
+        assert!(!config.path().join("commands/review.at").exists());
+        assert_eq!(
+            std::fs::read_to_string(config.path().join("routes.at")).unwrap(),
+            "route invalid"
+        );
+    }
+
+    use crate::providers::mock::MockProvider;
 
     #[test]
     fn build_meta_prompt_includes_recent() {
@@ -325,7 +461,7 @@ mod tests {
 
     #[test]
     fn message_snapshot_retains_turns_and_tool_evidence_without_internal_context() {
-        type TurnId = atman_rt::TurnId<atman_runtime::event::AtmanUuid>;
+        type TurnId = atman_rt::TurnId<crate::event::AtmanUuid>;
         let old = TurnId::now();
         let current = TurnId::now();
         let mut messages = vec![

@@ -145,6 +145,7 @@ methods! {
     FlowInteractions, FLOW_INTERACTIONS, "flow.interactions", Query, Some("ReadFlowInteractionsRequest"), Some("ReadFlowInteractionsResponse");
     FlowInteractionReply, FLOW_INTERACTION_REPLY, "flow.interaction_reply", Command, Some("ReplyFlowInteractionRequest"), Some("FlowInteractionReplyResponse");
     FlowInteractionStatus, FLOW_INTERACTION_STATUS, "flow.interaction_status", Query, Some("FlowInteractionOperation"), Some("FlowInteractionReplyResponse");
+    FlowSuggest, FLOW_SUGGEST, "flow.suggest", Command, Some("FlowSuggestionRequest"), Some("FlowSuggestionResponse");
     FlowCompactStart, FLOW_COMPACT_START, "flow.compact_start", Command, Some("StartManualCompactRequest"), Some("StartManualCompactResponse");
     FlowCompactResult, FLOW_COMPACT_RESULT, "flow.compact_result", Query, Some("FlowInteractionOperation"), Some("FlowCompactResultResponse");
     FlowInputStatus, FLOW_INPUT_STATUS, "flow.input_status", Query, Some("InputStatusRequest"), Some("InputStatusResponse");

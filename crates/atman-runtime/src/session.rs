@@ -298,6 +298,7 @@ pub struct Session {
     current_root: std::sync::Mutex<Option<String>>,
     successful_flow_count: std::sync::atomic::AtomicU64,
     pub compaction: CompactionState,
+    pub suggestions: std::sync::Arc<crate::suggest::review::Suggestions>,
     pub interactions: InteractionServices,
     injection_queue: Mutex<Vec<Injection>>,
     injected_submissions: Mutex<HashMap<InjectionId, crate::submission_queue::QueuedSubmission>>,
@@ -1750,6 +1751,7 @@ impl Session {
             input_preferences: None,
             current_root: std::sync::Mutex::new(None),
             successful_flow_count: std::sync::atomic::AtomicU64::new(0),
+            suggestions: Default::default(),
             compaction: CompactionState::new(),
             interactions: InteractionServices::new(deferred_form_inbox.clone()),
             injection_queue: Mutex::new(Vec::new()),
@@ -1990,6 +1992,7 @@ impl Session {
             input_preferences: None,
             current_root: std::sync::Mutex::new(None),
             successful_flow_count: std::sync::atomic::AtomicU64::new(0),
+            suggestions: Default::default(),
             compaction: {
                 let c = CompactionState::new();
                 c.restore_context_epoch(checkpoint_epoch);
@@ -2079,6 +2082,7 @@ impl Session {
             input_preferences: None,
             current_root: std::sync::Mutex::new(None),
             successful_flow_count: std::sync::atomic::AtomicU64::new(0),
+            suggestions: Default::default(),
             compaction: CompactionState::new(),
             interactions: InteractionServices::new(deferred_form_inbox.clone()),
             injection_queue: Mutex::new(Vec::new()),

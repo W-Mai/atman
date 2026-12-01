@@ -91,6 +91,7 @@ pub mod routing;
 pub mod safety;
 pub mod sandbox;
 pub mod session;
+pub mod suggest;
 pub mod session_meta;
 pub mod session_naming;
 pub mod settings_catalog;

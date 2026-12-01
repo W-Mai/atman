@@ -273,6 +273,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
                 Some(value.flow.session_id.0)
             })
         }
+        Method::FlowSuggest => {
+            parsed::<atman_proto::interactions::FlowSuggestionRequest>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
+        }
         Method::FlowCompactStart => {
             parsed::<atman_proto::interactions::StartManualCompactRequest>(params, |v| {
                 Some(v.flow.session_id.0)

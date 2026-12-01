@@ -12,6 +12,8 @@
     definitions: boolean;
     modelTest: boolean;
     storage: boolean;
+    suggest: boolean;
+    head: Dtos["HistoryHead"];
     catalogChanged: () => void;
     goalReceipts: {
       get(key: string): Dtos["FlowGoalEdit"] | undefined;
@@ -27,6 +29,7 @@
   import { ClientError } from "../src/index.ts";
   import { onDestroy, tick } from "svelte";
   import KnowledgeBrowser from "./KnowledgeBrowser.svelte";
+  import FlowSuggestion from "./FlowSuggestion.svelte";
   import ProjectStorage from "./ProjectStorage.svelte";
   import ModelDefinitions from "./ModelDefinitions.svelte";
   import McpBrowser from "./McpBrowser.svelte";
@@ -35,7 +38,8 @@
   let { target }: { target: OperatorPanelsTarget } = $props();
   let dialog: HTMLDialogElement;
   let field = $state<HTMLInputElement>();
-  const titles = {storage:"Project storage", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  let observedHead = $state.raw<Dtos["HistoryHead"]>();
+  const titles = {suggest:"Suggest a reusable Flow", storage:"Project storage", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let servers = $derived(mcp?.servers.filter(row => (row.name.text + " " + row.state + " " + row.transport).toLowerCase().includes(query.trim().toLowerCase())) ?? []);
@@ -63,13 +67,14 @@
     cancel();
     origin = document.activeElement instanceof HTMLElement && !button.getClientRects().length ? document.activeElement : button;
     mode = next;
+    if (next === "suggest") observedHead = target.head;
     problem = ""; result = undefined; index = 0; query = ""; edit = false;
     mcp = undefined;
     if (next === "goal") { panel = undefined; pending = target.goalReceipts.get(receiptKey); }
     visible = true;
     dialog.showModal();
     await tick();
-    if (next === "history") field?.focus(); else if (next !== "storage" && next !== "models" && next !== "aliases" && next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
+    if (next === "history") field?.focus(); else if (next !== "suggest" && next !== "storage" && next !== "models" && next !== "aliases" && next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
   }
   async function load(command?: Dtos["FlowGoalEdit"]) {
     if (!target.current() || !dialog.open) return;
@@ -137,6 +142,7 @@
   function resetQuery() { cancel(); result = undefined; problem = ""; index = 0; }
 </script>
 
+{#if target.suggest}<button type="button" class="command-action" data-command="suggest" onclick={e => open("suggest", e.currentTarget)}>Suggest a reusable Flow</button>{/if}
 {#if target.storage}<button type="button" class="command-action" data-command="storage" onclick={e => open("storage", e.currentTarget)}>Project storage</button>{/if}
 {#if target.definitions}
   <button type="button" class="command-action" data-command="models" onclick={e => open("models", e.currentTarget)}>Manage models</button>
@@ -169,6 +175,8 @@
       {#if hit}{#key hit}<section bind:this={preview} class="preview" aria-label="History preview"><AnswerText text={hit.preview.join("\n\n") || hit.snippet}/></section>{/key}{/if}
       {#each result.warnings as warning}<p>{warning}</p>{/each}
     {/if}
+  {:else if mode === "suggest"}
+    {#if visible && observedHead}<FlowSuggestion flow={target.flow} head={observedHead} current={() => target.current() && observedHead?.branch === target.head.branch && observedHead.version === target.head.version} />{/if}
   {:else if mode === "storage"}
     {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "models" || mode === "aliases"}
