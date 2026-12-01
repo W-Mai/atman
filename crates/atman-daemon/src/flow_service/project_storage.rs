@@ -24,10 +24,11 @@ pub(super) async fn setting(
     flow: FlowAddress,
     change: Option<SetProjectStorageRequest>,
 ) -> Result<Value> {
-    let (descriptor, _worker) = config_target(service, &flow).await?;
+    let (descriptor, worker) = config_target(service, &flow).await?;
+    let binding_project = worker.project().await?;
     let project = tokio::task::spawn_blocking(move || -> Result<_> {
-        let Some(project) = descriptor.project.as_ref() else {
-            anyhow::ensure!(change.is_none(), "Session has no project");
+        let Some(project) = binding_project.as_ref() else {
+            anyhow::ensure!(change.is_none(), "Flow has no project");
             return Ok(None);
         };
         let hub = execution::config(&descriptor)?;
@@ -38,7 +39,7 @@ pub(super) async fn setting(
         let new_session_scope = if let Some(edit) = change {
             anyhow::ensure!(
                 binding == edit.binding,
-                "Session project changed. Refresh the setting."
+                "Flow project changed. Refresh the setting."
             );
             let applied = hub
                 .set_project_storage_if_current(root, Some(core(edit.expected)), core(edit.scope))

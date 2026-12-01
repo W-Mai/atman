@@ -32,7 +32,7 @@
 {#if project}
   <dl>
     <dt>Project</dt><dd>{project.project_root}</dd>
-    <dt>This Session</dt><dd>{labels[project.session_scope]}<code>{project.storage_root}</code></dd>
+    <dt>This Flow</dt><dd>{labels[project.session_scope]}<code>{project.storage_root}</code></dd>
   </dl>
   <fieldset disabled={busy || !!problem}>
     <legend>Project data for new Sessions</legend>
@@ -41,7 +41,7 @@
     {/each}
   </fieldset>
 {:else if project === null}
-  <p>This Session has no project.</p>
+  <p>This Flow has no project.</p>
 {/if}
 {#if problem}<p role="alert">{problem}</p>{/if}
 <div class="storage-actions">
