@@ -18,8 +18,7 @@ pub(crate) use worker::{background, read_only, spawn_background, urgent};
 
 use crate::{
     execute_model_mutation, execute_provider_mutation, loaded_rule_views,
-    spawn_provider_mutation_task, suggest_confession_organization, switch_smart_model,
-    test_model_endpoint,
+    spawn_provider_mutation_task, switch_smart_model, test_model_endpoint,
 };
 
 pub(crate) fn resolve_permission(
@@ -559,7 +558,7 @@ impl PanelServices {
                     let result = match store {
                         Some(store) => {
                             let progress_tx = tx.clone();
-                            suggest_confession_organization(
+                            atman_runtime::memory::organization::suggest_confession_organization(
                                 &executor,
                                 &session,
                                 &store,

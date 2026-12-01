@@ -3,10 +3,15 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import WorkMark from "./WorkMark.svelte";
 
-  let { flow, current, management }: { flow: FlowClient; current: () => boolean; management: boolean } = $props();
-  const sections = ["confessions","rules"] as const;
+  import KnowledgeOrganization from "./KnowledgeOrganization.svelte";
+
+  let { flow, current, management, organize }: { flow: FlowClient; current: () => boolean; management: boolean; organize:boolean } = $props();
+  type Section = Dtos["KnowledgeSection"] | "organize";
+  let store = $state<string>();
+  let visitedOrganization = $state(false);
+  const sections = $derived<Section[]>(organize && store ? ["confessions","rules","organize"] : ["confessions","rules"]);
   const tabId = $props.id();
-  let section = $state<Dtos["KnowledgeSection"]>("confessions");
+  let section = $state<Section>("confessions");
   let query = $state("");
   let page = $state.raw<Dtos["FlowKnowledgePage"]>();
   type DraftFields = { [K in keyof typeof labels]: string };
@@ -28,12 +33,13 @@
   function openTab(next: typeof section) {
     if (next === section || saving || edit || reviewing) return;
     section = next; trail = []; notice = "";
-    void load();
+    if (next === "organize") { cancel(); visitedOrganization = true; } else void load();
   }
   function tabKeys(event: KeyboardEvent) {
     if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
     event.preventDefault();
-    const next = event.key === "Home" ? "confessions" : event.key === "End" ? "rules" : section === "rules" ? "confessions" : "rules";
+    const i = sections.indexOf(section);
+    const next = sections[event.key === "Home" ? 0 : event.key === "End" ? sections.length - 1 : (i + (event.key === "ArrowRight" ? 1 : -1) + sections.length) % sections.length]!;
     openTab(next);
     document.getElementById(tabId + "-" + next)?.focus();
   }
@@ -67,7 +73,7 @@
   onMount(() => { void load(); });
 
   async function load(offset = 0, selected?: string, historyOffset?: number, relatedOffset?: number) {
-    if (!current() || saving) return;
+    if (!current() || saving || section === "organize") return;
     cancel();
     const controller = new AbortController();
     active = controller; reading = true; problem = ""; edit = undefined; reviewing = false;
@@ -76,7 +82,7 @@
     try {
       const reply = await flow.knowledge({section, offset, selected: selected ?? null, query: query.trim(),
         history_offset: historyOffset ?? null, related_offset:relatedOffset ?? null}, {signal: controller.signal});
-      if (controller === active && current()) page = reply;
+      if (controller === active && current()) { page = reply; store = reply.store ?? undefined; }
     } catch (error) {
       if (active === controller && current()) problem = error instanceof Error ? error.message : "Knowledge unavailable";
     } finally {
@@ -113,15 +119,19 @@
   }
 </script>
 
-<nav role="tablist" aria-label="Knowledge section">
+<div role="tablist" aria-label="Knowledge section">
   {#each sections as tab}
     <button role="tab" id={tabId+"-"+tab} aria-controls={tabId+"-panel"} aria-selected={section === tab}
       tabindex={section === tab ? 0 : -1} disabled={saving || !!edit || reviewing} onkeydown={tabKeys} onclick={() => openTab(tab)}>
-      {tab === "confessions" ? "Project confessions" : "Loaded rules"}
+      {tab === "confessions" ? "Project confessions" : tab === "rules" ? "Loaded rules" : "Organize"}
     </button>
   {/each}
-</nav>
-<section role="tabpanel" id={tabId+"-panel"} aria-labelledby={tabId+"-"+section}>
+</div>
+<div role="tabpanel" id={tabId+"-panel"} aria-labelledby={tabId+"-"+section}>
+{#if visitedOrganization && store}
+  <div hidden={section !== "organize"}><KnowledgeOrganization {flow} {store} {current} visible={section === "organize"} /></div>
+{/if}
+{#if section !== "organize"}
 <form onsubmit={e => {e.preventDefault(); notice = ""; trail = []; void load();}}>
   <input aria-label="Filter knowledge" placeholder="Find by name or description…" maxlength="256" disabled={saving || !!edit || reviewing} bind:value={query} oninput={search}/>
   <button disabled={saving || !!edit || reviewing}>Find</button>
@@ -194,15 +204,16 @@
   {/if}
 {:else if problem}<button onclick={() => load()}>Reload catalog</button>{/if}
 
-</section>
+{/if}
+</div>
 
 <style>
   [role="tab"][aria-selected="true"] { color:var(--accent); border-color:var(--accent); }
   .rule-source { overflow-wrap:anywhere; color:var(--work-meta); }
   nav[aria-label="Related records"] button { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  form, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 1ch; margin-block: .5lh; }
+  [role="tablist"], form, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 1ch; margin-block: .5lh; }
   input { flex: 1; min-width: 12ch; }
-  select, textarea { max-width: 100%; padding: .3lh .7ch; border: 1px solid var(--line); color: var(--fg); background: var(--bg); font: inherit; }
+  textarea { max-width: 100%; padding: .3lh .7ch; border: 1px solid var(--line); color: var(--fg); background: var(--bg); font: inherit; }
   small { color: var(--work-meta); }
   .hits, .preview { max-height: 26dvh; overflow: auto; overscroll-behavior: contain; }
   .hits button { display: flex; width: 100%; text-align: start; gap: 2ch; border: 0; background: transparent; }

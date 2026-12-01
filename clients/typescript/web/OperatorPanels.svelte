@@ -6,6 +6,7 @@
     goals: boolean;
     memory: boolean;
     knowledgeEdit: boolean;
+    knowledgeOrganize: boolean;
     mcp: boolean;
     mcpBrowser: boolean;
     mcpConfig: boolean;
@@ -193,7 +194,7 @@
   {:else if mode === "models" || mode === "aliases"}
     {#if visible}<ModelDefinitions testAvailable={target.modelTest} initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "memory"}
-    {#if visible}<KnowledgeBrowser flow={target.flow} current={target.current} management={target.knowledgeEdit}/>{/if}
+    {#if visible}<KnowledgeBrowser flow={target.flow} current={target.current} management={target.knowledgeEdit} organize={target.knowledgeOrganize}/>{/if}
   {:else if mode === "mcp" && target.mcpBrowser}
     {#if visible}<McpBrowser flow={target.flow} current={target.current} management={target.mcpConfig}/>{/if}
   {:else if mode === "mcp"}

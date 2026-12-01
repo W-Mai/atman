@@ -328,14 +328,7 @@ pub struct RuleView {
     pub content: String,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct OrganizationProposal {
-    pub id: atman_runtime::memory::MemoryId,
-    pub base_revision: u64,
-    pub category: String,
-    pub related_ids: Vec<atman_runtime::memory::MemoryId>,
-    pub reason: String,
-}
+pub use atman_runtime::memory::organization::OrganizationProposal;
 
 #[derive(Debug, Clone)]
 pub struct SessionPickerRow {

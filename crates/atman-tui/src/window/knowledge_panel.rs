@@ -1995,6 +1995,7 @@ mod tests {
         let id = view.confession.id;
         let state = Arc::new(Mutex::new(KnowledgeState {
             proposals: vec![OrganizationProposal {
+                title: "Record".into(),
                 id: id.clone(),
                 base_revision: 0,
                 category: "workflow".into(),
@@ -2322,6 +2323,7 @@ mod tests {
         let state = Arc::new(Mutex::new(KnowledgeState {
             confessions: vec![view].into(),
             proposals: vec![OrganizationProposal {
+                title: "Record".into(),
                 id: id.clone(),
                 base_revision: 0,
                 category: "workflow".into(),

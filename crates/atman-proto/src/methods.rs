@@ -109,6 +109,7 @@ methods! {
     FlowModelDefinitionEdit, FLOW_MODEL_DEFINITION_EDIT, "flow.model_definition_edit", Command, Some("ModelDefinitionEdit"), Some("ModelDefinitionReceipt");
     FlowMcpConfigEdit, FLOW_MCP_CONFIG_EDIT, "flow.mcp_config_edit", Command, Some("McpConfigEdit"), Some("McpConfigReceipt");
     FlowMcpReload, FLOW_MCP_RELOAD, "flow.mcp_reload", Command, Some("FlowRequest"), Some("McpReloadReceipt");
+    FlowKnowledgeOrganize, FLOW_KNOWLEDGE_ORGANIZE, "flow.knowledge_organize", Command, Some("KnowledgeOrganizationRequest"), Some("KnowledgeOrganizationPage");
     FlowKnowledgeEdit, FLOW_KNOWLEDGE_EDIT, "flow.knowledge_edit", Command, Some("EditKnowledgeRequest"), Some("KnowledgeReceipt");
     FlowKnowledge, FLOW_KNOWLEDGE, "flow.knowledge", Query, Some("FlowKnowledgeRequest"), Some("FlowKnowledgePage");
     FlowHistorySearch, FLOW_HISTORY_SEARCH, "flow.history_search", Query, Some("SearchHistoryRequest"), Some("SearchHistoryResponse");

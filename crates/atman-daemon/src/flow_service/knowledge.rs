@@ -1,3 +1,4 @@
+pub(super) mod organization;
 use super::*;
 use atman_proto::knowledge::*;
 use atman_runtime::{
@@ -32,10 +33,12 @@ pub(super) async fn read(
     let mut rule_source = None;
     let mut rows = Vec::new();
     let mut total = 0;
-    let mut visit = |id: &str, title: &str, scope: &str| {
-        if ![id, title, scope]
-            .iter()
-            .any(|value| value.to_lowercase().contains(&query))
+    let mut visit = |id: &str, title: &str, scope: &str, extra: &[&str]| {
+        if !query.is_empty()
+            && ![id, title, scope]
+                .iter()
+                .chain(extra)
+                .any(|value| value.to_lowercase().contains(&query))
         {
             return false;
         }
@@ -56,10 +59,21 @@ pub(super) async fn read(
                 let records = store.list_with_meta(false).await?;
                 for view in &records {
                     let c = &view.confession;
+                    // Only a date-like query needs a formatted date for every record.
+                    let date = query
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_digit)
+                        .then(|| c.created_at.format("%Y-%m-%d").to_string());
                     if visit(
                         &c.id.to_string(),
                         &c.trigger,
                         view.category.as_deref().unwrap_or("Project"),
+                        &[
+                            &c.rule_violated,
+                            &c.mitigation,
+                            date.as_deref().unwrap_or(""),
+                        ],
                     ) {
                         if let Some(offset) = request.history_offset {
                             // A later revision can arrive between the two reads. Only show the observed revision's prefix.
@@ -145,7 +159,12 @@ pub(super) async fn read(
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .unwrap_or(name);
-                    if visit(name, description, fields["scope"].as_str().unwrap_or("")) {
+                    if visit(
+                        name,
+                        description,
+                        fields["scope"].as_str().unwrap_or(""),
+                        &[fields["source_path"].as_str().unwrap_or("")],
+                    ) {
                         let field = |name: &str| {
                             super::history_search::bounded(
                                 fields[name].as_str().unwrap_or("").to_owned(),

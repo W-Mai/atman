@@ -507,6 +507,7 @@ enum Request {
     McpConfigEdit(atman_proto::mcp_browser::McpConfigEdit),
     McpReload(FlowRequest),
     McpBrowse(atman_proto::mcp_browser::BrowseMcpRequest),
+    KnowledgeOrganize(atman_proto::knowledge::KnowledgeOrganizationRequest),
     KnowledgeEdit(atman_proto::knowledge::EditKnowledgeRequest),
     Knowledge(atman_proto::knowledge::FlowKnowledgeRequest),
     HistorySearch(atman_proto::history::SearchHistoryRequest),
@@ -660,6 +661,7 @@ impl Request {
             Method::FlowModelDefinitionEdit => Self::ModelDefinitionEdit(decode(params)?),
             Method::FlowMcpConfigEdit => Self::McpConfigEdit(decode(params)?),
             Method::FlowMcpReload => Self::McpReload(decode(params)?),
+            Method::FlowKnowledgeOrganize => Self::KnowledgeOrganize(decode(params)?),
             Method::FlowKnowledgeEdit => Self::KnowledgeEdit(decode(params)?),
             Method::FlowKnowledge => Self::Knowledge(decode(params)?),
             Method::FlowHistorySearch => Self::HistorySearch(decode(params)?),
@@ -928,6 +930,10 @@ impl Request {
                         "Invalid MCP catalog selection",
                     ));
                 }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::KnowledgeOrganize(request) => {
+                knowledge::organization::validate(request)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::KnowledgeEdit(request) => {
@@ -1525,6 +1531,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
                 project,
             };
             describe_session(&service.attach(descriptor.id, Some(descriptor)).await?).await
+        }
+        Request::KnowledgeOrganize(request) => {
+            knowledge::organization::handle(state, service, request).await
         }
         Request::KnowledgeEdit(request) => knowledge::edit(state, service, request).await,
         Request::McpConfig(request) => mcp_config::page(service, request).await,

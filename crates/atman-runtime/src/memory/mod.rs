@@ -8,6 +8,8 @@ use crate::error::RuntimeError;
 
 pub mod confession;
 pub mod goal;
+pub mod organization;
+pub mod organization_review;
 pub mod plan;
 pub mod spec;
 pub mod todo;

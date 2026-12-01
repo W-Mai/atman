@@ -298,6 +298,7 @@ pub struct Session {
     current_root: std::sync::Mutex<Option<String>>,
     successful_flow_count: std::sync::atomic::AtomicU64,
     pub compaction: CompactionState,
+    pub organization: crate::memory::organization_review::OrganizationReview,
     pub suggestions: std::sync::Arc<crate::suggest::review::Suggestions>,
     pub interactions: InteractionServices,
     injection_queue: Mutex<Vec<Injection>>,
@@ -1751,6 +1752,7 @@ impl Session {
             input_preferences: None,
             current_root: std::sync::Mutex::new(None),
             successful_flow_count: std::sync::atomic::AtomicU64::new(0),
+            organization: Default::default(),
             suggestions: Default::default(),
             compaction: CompactionState::new(),
             interactions: InteractionServices::new(deferred_form_inbox.clone()),
@@ -1992,6 +1994,7 @@ impl Session {
             input_preferences: None,
             current_root: std::sync::Mutex::new(None),
             successful_flow_count: std::sync::atomic::AtomicU64::new(0),
+            organization: Default::default(),
             suggestions: Default::default(),
             compaction: {
                 let c = CompactionState::new();
@@ -2082,6 +2085,7 @@ impl Session {
             input_preferences: None,
             current_root: std::sync::Mutex::new(None),
             successful_flow_count: std::sync::atomic::AtomicU64::new(0),
+            organization: Default::default(),
             suggestions: Default::default(),
             compaction: CompactionState::new(),
             interactions: InteractionServices::new(deferred_form_inbox.clone()),

@@ -196,6 +196,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let workUsageSupported = false;
   let knowledgeSupported = false;
   let knowledgeEdit = false;
+  let knowledgeOrganize = false;
   let mcpSupported = false;
   let mcpBrowser = false;
   let mcpConfig = false;
@@ -1878,7 +1879,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, knowledgeEdit, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, definitions, modelTest, storage: storageSupported, suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
+      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, definitions, modelTest, storage: storageSupported, suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -2163,6 +2164,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogsSupported = conversationSupported && available("flow.conversation_log");
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
       knowledgeSupported = available("flow.knowledge");
+      knowledgeOrganize = available("flow.knowledge_organize");
       knowledgeEdit = available("flow.knowledge_edit");
       suggestSupported = available("flow.suggest");
       imagePaths = available("flow.image_paths");
@@ -2341,7 +2343,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
-    coAuthorSupported = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;

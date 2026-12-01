@@ -2383,6 +2383,14 @@ export class FlowClient {
     return result;
   }
 
+  async organizeKnowledge(store: string, offset: number, query:string, action: Dtos["KnowledgeOrganizationAction"], options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.knowledge_organize"], {flow:this.#address,store,offset,query,action}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.store === store && result.offset === offset && result.query === query && (action.kind === "inspect" || (action.kind === "generate" ? result.request === action.request : result.revision === action.revision)), "Organization receipt belongs to another review");
+    if (result.outcome.kind === "review") source(result.outcome.rows.length === Math.min(25, Math.max(0, result.outcome.matches - offset)), "Incomplete organization page");
+    return result;
+  }
+
   async editKnowledge(store: string, change: Dtos["KnowledgeChange"], options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.knowledge_edit"], { flow: this.#address, store, change }, options);
     sameFlow(this.#address, result.flow);

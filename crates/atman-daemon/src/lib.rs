@@ -199,6 +199,7 @@ async fn dispatch_with_routing(
         | Method::FlowModelDefinitionEdit
         | Method::FlowMcpConfigEdit
         | Method::FlowMcpReload
+        | Method::FlowKnowledgeOrganize
         | Method::FlowKnowledgeEdit
         | Method::FlowKnowledge
         | Method::FlowHistorySearch
