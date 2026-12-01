@@ -69,9 +69,10 @@ impl QueuedSubmission {
         if routed_text.starts_with(':') || routed_text.starts_with('/') {
             return Some("commands run as a separate turn");
         }
-        if routed_text.split_whitespace().any(|word| {
-            word.starts_with("@./") || word.starts_with("@../") || word.starts_with("@/")
-        }) {
+        if crate::user_input::inline_image_paths(routed_text)
+            .next()
+            .is_some()
+        {
             return Some("path attachments need a separate turn");
         }
         if require_empty_env && !self.invocation_env.is_empty() {

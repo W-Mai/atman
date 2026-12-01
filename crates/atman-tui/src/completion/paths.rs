@@ -107,7 +107,10 @@ fn scan(prefix: &str, cancelled: &CancellationToken) -> Vec<CompletionItem> {
             insert: if is_dir {
                 format!("@{dir}{name}/")
             } else {
-                format!("@{dir}{name} ")
+                format!(
+                    "{} ",
+                    atman_runtime::user_input::image_path_token(&format!("{dir}{name}"))
+                )
             },
             hint: if is_dir { "dir".into() } else { "file".into() },
         });

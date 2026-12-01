@@ -621,6 +621,17 @@ fn validate_text_input(descriptor: &FlowDescriptor, roots: &SourceRoots) -> Resu
     Ok(())
 }
 
+/// Base directory for inline images in a Flow's original workspace.
+pub fn image_path_base<'a>(
+    record: Option<&'a LaunchRecord>,
+    project: Option<&'a ProjectContext>,
+) -> Option<&'a Path> {
+    record
+        .and_then(|record| record.input.workspace.as_ref())
+        .map(|workspace| workspace.binding.path.as_path())
+        .or_else(|| project.map(|project| project.root()))
+}
+
 /// Import an explicitly authored host path using the original conversation's attachment store.
 pub fn import_user_image(
     context: &crate::Session,
@@ -631,10 +642,7 @@ pub fn import_user_image(
     let path = if path.is_absolute() {
         path.to_owned()
     } else {
-        record
-            .and_then(|record| record.input.workspace.as_ref())
-            .map(|workspace| workspace.binding.path.as_path())
-            .or_else(|| project.map(|project| project.root()))
+        image_path_base(record, project)
             .context("relative image paths require a bound project or workspace")?
             .join(path)
     };
@@ -660,15 +668,13 @@ fn extract_presented_at_paths(
 fn extract_at_paths(line: &str) -> (String, Vec<std::path::PathBuf>) {
     let mut text = String::with_capacity(line.len());
     let mut attachments = Vec::new();
-    for chunk in line.split_inclusive(char::is_whitespace) {
-        let token = chunk.trim_end();
-        if token.starts_with("@./") || token.starts_with("@../") || token.starts_with("@/") {
-            attachments.push(std::path::PathBuf::from(&token[1..]));
-            text.push_str(&chunk[token.len()..]);
-        } else {
-            text.push_str(chunk);
-        }
+    let mut end = 0;
+    for (range, path) in super::inline_image_paths(line) {
+        text.push_str(&line[end..range.start]);
+        attachments.push(std::path::PathBuf::from(path.as_ref()));
+        end = range.end;
     }
+    text.push_str(&line[end..]);
     if !attachments.is_empty() {
         text.truncate(text.trim_end().len());
     }
@@ -681,6 +687,14 @@ mod tests {
 
     #[test]
     fn inline_image_paths_preserve_unrelated_prompt_formatting() {
+        let token = super::super::image_path_token("photos/两 张.png");
+        assert_eq!(
+            extract_at_paths(&format!("look {token} and @./old.png")),
+            (
+                "look  and".into(),
+                vec!["./photos/两 张.png".into(), "./old.png".into()]
+            )
+        );
         for text in [
             "first\n  second\n",
             "中文  spaces\tand @symbol",

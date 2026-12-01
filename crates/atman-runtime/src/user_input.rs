@@ -1,6 +1,7 @@
 mod command;
 pub mod controls;
 mod conversation;
+mod image_paths;
 pub mod preference_authority;
 pub mod preferences;
 mod submission;
@@ -9,8 +10,11 @@ pub use command::{
     CommandArguments, ResolvedCommand, decode_flow_argument, resolve_command, resolve_slash_command,
 };
 pub use conversation::{PreparedConversationEntry, prepare_conversation_entry};
+pub use image_paths::image_path_token;
+pub(crate) use image_paths::inline_image_paths;
 pub use submission::{
-    HumanInputAuthorization, HumanInputRequest, HumanInputService, import_user_image,
+    HumanInputAuthorization, HumanInputRequest, HumanInputService, image_path_base,
+    import_user_image,
 };
 
 use serde::{Deserialize, Serialize};
