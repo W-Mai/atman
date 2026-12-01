@@ -39,6 +39,8 @@ pub struct ConversationWorkflowNode {
     pub depth: usize,
     pub connector: String,
     pub has_children: bool,
+    #[serde(default)]
+    pub current: bool,
     pub completed_group: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_open: Option<bool>,
@@ -48,7 +50,24 @@ pub struct ConversationWorkflowNode {
     pub result: Option<String>,
     pub permission: Option<String>,
     pub permission_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_badge: Option<WorkflowApprovalBadge>,
     pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct WorkflowApprovalBadge {
+    pub state: WorkflowApprovalState,
+    pub grouped: bool,
+    pub pending_user_request: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowApprovalState {
+    Pending,
+    Approved,
+    Denied,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]

@@ -280,12 +280,7 @@ fn row(
         .selected
         .as_deref()
         .is_some_and(|id| id == row.node.id || row.wrapper.is_some_and(|node| node.id == id));
-    let current = row.node.status == NodeStatus::Running
-        && !row
-            .node
-            .children
-            .iter()
-            .any(|node| node.status == NodeStatus::Running);
+    let current = atman_runtime::projection::workflow_outline::is_current(row.node);
     let background = if selected {
         t.work_hover_bg.into()
     } else {
@@ -305,16 +300,7 @@ fn row(
     let badge = if grouped {
         None
     } else {
-        let approval = match row.node.approval.as_ref() {
-            Some(atman_runtime::workflow::ApprovalState::Approved)
-                if !request.is_some_and(|request| {
-                    request.state == atman_runtime::workflow::WorkflowPermissionState::Approved
-                }) =>
-            {
-                None
-            }
-            approval => approval,
-        };
+        let approval = atman_runtime::projection::workflow_outline::row_approval(row.node, request);
         approval_badge(
             approval,
             None,
@@ -374,14 +360,7 @@ fn row(
     if let Some((glyph, style)) = badge {
         spans.push(Span::styled(format!(" {glyph} "), style.bg(background)));
         let action = request
-            .filter(|request| {
-                request.state.is_pending()
-                    && matches!(
-                        request.payload.target,
-                        atman_runtime::permission_audit::PermissionAuditTarget::User
-                    )
-            })
-            .and_then(|request| request.payload.request_id.as_ref())
+            .and_then(|request| request.pending_user_id())
             .map(|id| Action::Review(id.to_string()))
             .unwrap_or_else(|| Action::Inspect(row.node.id.clone(), Section::Permission));
         surface.hit(

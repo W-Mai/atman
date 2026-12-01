@@ -15,6 +15,30 @@ pub struct Outline<'a> {
     pub completed: &'a HashMap<String, bool>,
 }
 
+pub fn is_current(node: &WorkflowNode) -> bool {
+    node.status == NodeStatus::Running
+        && !node
+            .children
+            .iter()
+            .any(|child| child.status == NodeStatus::Running)
+}
+
+/// An ordinary successful tool is distinct from a recorded permission grant.
+pub fn row_approval<'a>(
+    node: &'a WorkflowNode,
+    request: Option<&crate::workflow::WorkflowPermissionRequest>,
+) -> Option<&'a crate::workflow::ApprovalState> {
+    use crate::workflow::{ApprovalState, WorkflowPermissionState};
+    match node.approval.as_ref() {
+        Some(ApprovalState::Approved)
+            if !request.is_some_and(|r| r.state == WorkflowPermissionState::Approved) =>
+        {
+            None
+        }
+        approval => approval,
+    }
+}
+
 pub fn label(node: &WorkflowNode) -> String {
     match &node.kind {
         WorkflowNodeKind::ToolCall {

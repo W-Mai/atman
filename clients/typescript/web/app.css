@@ -10,6 +10,7 @@
   --work-hover: #d9e2e7;
   --work-title: #4e545e;
   --work-meta: #707680;
+  --workflow-done: #547261;
   --work-rail: #aeb4be;
   --code-bg: #f0f0f0;
   --heading: #00648c;
@@ -770,6 +771,7 @@ dialog::backdrop {
     --work-hover: #222730;
     --work-title: #8a909a;
     --work-meta: #6a707a;
+    --workflow-done: #829b8e;
     --work-rail: #3a404a;
     --code-bg: #191c22;
     --heading: #83dadd;

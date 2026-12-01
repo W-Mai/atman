@@ -15,6 +15,7 @@
   const sections = { Arguments: "{ }", Result: "↳", Permission: "!", Source: "#" } as const;
   const sectionNames = Object.keys(sections) as Section[];
   const statusGlyph = { pending: "○", running: "⠋", ok: "✓", error: "×", cancelled: "⊘", empty: "·" };
+  const approvalGlyph = {pending: "◷", approved: "✓", denied: "⊘"};
   const statusName = { pending: "Pending", running: "Running", ok: "Completed", error: "Failed", cancelled: "Cancelled", empty: "Empty" };
   let shown = $state(true);
   let onScreen = $state(false);
@@ -218,19 +219,24 @@
       collapsed = next;
     }
   }
-  async function inspect(node: Node, digest = report?.locator.source.cursor.digest ?? version) {
+  async function inspect(node: Node, digest = report?.locator.source.cursor.digest ?? version, tab?: Section) {
     selected = node.id;
     shortcut = {node, digest};
-    section = node.permission === "Denied" || node.permission === "Pending" ? "Permission"
-      : node.status === "error" ? "Result" : node.kind === "ToolCall" ? "Arguments" : "Source";
+    section = tab ?? (node.permission === "Denied" || node.permission === "Pending" ? "Permission"
+      : node.status === "error" ? "Result" : node.kind === "ToolCall" ? "Arguments" : "Source");
     await tick();
     if (!wide) inspector?.scrollIntoView({ block: "nearest" });
   }
   function expand() {
     shown = true; fullscreen = true; modal.showModal();
   }
-  async function reviewPermission(trigger: HTMLButtonElement) {
-    const open = review;
+  function badgeClick(node: Node, trigger: HTMLButtonElement) {
+    const id = node.approval_badge?.pending_user_request;
+    const live = active && report?.locator.source.cursor.digest === version && id ? workflowReview(id) : undefined;
+    if (live) void reviewPermission(trigger, live);
+    else void inspect(node, undefined, "Permission");
+  }
+  async function reviewPermission(trigger: HTMLButtonElement, open = review) {
     if (!open) return;
     if (fullscreen) {
       fullscreen = false;
@@ -251,15 +257,25 @@
     return sourceDetails || chars.length <= 19 ? value : chars.slice(0,8).join("") + "…" + chars.slice(-8).join("");
   }
   function toggleMetrics() { metrics = !shown || !metrics; shown = true; }
-  function elapsed(ms: number) { return ms < 1000 ? ms + "ms" : (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + "s"; }
+  function seconds(s: number) {
+    if (s < 60) return s + "s";
+    if (s < 3600) return Math.floor(s / 60) + "m" + s % 60 + "s";
+    if (s < 86400) return Math.floor(s / 3600) + "h" + Math.floor(s % 3600 / 60) + "m";
+    return Math.floor(s / 86400) + "d" + Math.floor(s % 86400 / 3600) + "h";
+  }
+  function elapsed(ms: number, precise = false) {
+    return ms < 1000 ? ms + "ms" : precise ? (ms / 1000).toFixed(3) + "s" : seconds(Math.floor(ms / 1000));
+  }
 </script>
 
 {#snippet line(node: Node, base = 0)}
   {@const group = node.completed_group > 0}
   {@const expanded = group ? groupOpen(node) : !collapsed.has(node.id)}
-  <div class="node" class:selected={!group && inspected?.id === node.id}>
-    <span class="wire" aria-hidden="true">{node.connector.slice(base * 2)}</span>
-    {#if group || node.has_children}
+  {@const branch = group || node.has_children}
+  {@const wire = " " + node.connector.slice(base * 2)}
+  <div class="node" class:current={node.current ?? false} class:selected={!group && inspected?.id === node.id}>
+    <span class="wire" aria-hidden="true">{branch ? wire.slice(0, -1) : wire}</span>
+    {#if branch}
       <button class="branch" title={expanded ? "Hide descendants" : "Show descendants"} aria-label={(expanded ? "Collapse " : "Expand ") + node.label}
         aria-expanded={expanded} onclick={e => toggleNode(node, e.currentTarget)}>{expanded ? "−" : "+"}</button>
     {:else}<span class="spacer"></span>{/if}
@@ -268,10 +284,17 @@
       <span class="glyph" data-status={node.status} aria-label={statusName[node.status]}>
         {#if node.status === "running"}<WorkMark running={active && (onScreen || fullscreen)} />{:else}{statusGlyph[node.status]}{/if}
       </span>
-      <span class="label">{group ? node.completed_group + " completed" : node.label}</span>
-      {#if node.permission === "Pending" || node.permission === "Denied"}<span class="audit">{node.permission}</span>{/if}
-      {#if !group && node.elapsed_ms != null}<span class="time">{elapsed(node.elapsed_ms)}</span>{/if}
+      <span class="label">{#if group}{node.completed_group}<span class="visually-hidden"> completed</span>{:else}{node.label}{/if}</span>
     </button>
+    {#if !group}
+      {@const badge = node.approval_badge}
+      {#if badge}
+        {@const label = (badge.grouped ? "Grouped permission" : "Permission") + " · " + badge.state}
+        <button class="audit" data-approval={badge.state} title={label} aria-label={label + " · " + node.label}
+          onclick={e => badgeClick(node, e.currentTarget)}>{approvalGlyph[badge.state]}{badge.grouped ? "Ⓖ" : ""}</button>
+      {/if}
+      {#if node.elapsed_ms != null}<button class="time" tabindex="-1" title={elapsed(node.elapsed_ms, true)} onclick={() => inspect(node)}>{elapsed(node.elapsed_ms)}</button>{/if}
+    {/if}
   </div>
 {/snippet}
 
@@ -293,7 +316,7 @@
     <header>
       <button class="heading" aria-expanded={shown} title="Show / hide workflow" onclick={e => { if (e.shiftKey && !fullscreen) expand(); else { anchor(e.currentTarget); shown = !shown; } }}>
         <span class="dot" data-status={stats?.status}><WorkMark running={!!stats && stats.status === "running" && active && (onScreen || fullscreen)} /></span>
-        <strong>workflow</strong>{#if stats}<span class="clock">{stats.elapsed_secs + (stats.status === "running" ? Math.max(0, Math.floor((now - sampledAt) / 1000)) : 0)}s</span>{/if}
+        <strong>workflow</strong>{#if stats}<span class="clock">{seconds(stats.elapsed_secs + (stats.status === "running" ? Math.max(0, Math.floor((now - sampledAt) / 1000)) : 0))}</span>{/if}
       </button>
       {@render counters(false)}
       <nav aria-label="Workflow controls">
@@ -350,7 +373,7 @@
                       <div><dt>kind</dt><dd>{inspected.kind}</dd></div>
                       <div><dt>state</dt><dd>{statusName[inspected.status]}</dd></div>
                       {#if inspected.parallel}<div><dt>mode</dt><dd>Parallel</dd></div>{/if}
-                      {#if inspected.elapsed_ms != null}<div><dt>time</dt><dd>{elapsed(inspected.elapsed_ms)}</dd></div>{/if}
+                      {#if inspected.elapsed_ms != null}<div><dt>time</dt><dd>{elapsed(inspected.elapsed_ms, true)}</dd></div>{/if}
                       {#if detail}
                         {#each detail.fields as field}
                           {#if sourceDetails || field.kind !== "timestamp"}
@@ -404,17 +427,25 @@
   .dot { color: var(--work-meta); }
   [data-status="running"] { color: var(--accent); }
   .dot[data-status="ok"] { color: var(--success, #7ab989); }
-  [data-status="error"], .audit { color: var(--danger); }
+  [data-status="error"], .audit[data-approval="denied"] { color: var(--danger); }
+  .audit[data-approval="pending"] { color: var(--warn, #d3ad70); }
+  .audit { flex: none; }
   [data-status="cancelled"] { color: var(--warn, #d3ad70); }
   .body { --workflow-wide: 0; display: grid; min-width: 0; gap: 1ch; }
   .tree { min-width: 0; }
   .node { min-width: 0; min-height: 1.45em; }
   .wire { white-space: pre; flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--work-rail); }
-  .branch, .spacer { box-sizing: border-box; flex: 0 0 3ch; }
-  .pick { flex: 1; min-width: 6ch; gap: 1ch; text-align: start; color: var(--fg); }
+  .branch { box-sizing: border-box; flex: 0 0 3ch; }
+  .spacer { flex: 0 0 2ch; }
+  .pick { flex: 1; min-width: 0; gap: 1ch; padding-inline-start: 0; text-align: start; color: var(--work-title); }
+  .current .label { font-weight: bold; color: var(--fg); }
+  .selected .label { color: var(--accent); }
+  .node:not(.current) .glyph { --work-dot: var(--work-meta); }
+  .glyph[data-status="ok"] { color: var(--workflow-done); }
+  .glyph[data-status="error"] { color: var(--danger); }
   .label, .detail-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .glyph { color: var(--work-meta); flex: none; }
-  .time { margin-inline-start: auto; flex: none; }
+  .time { flex: 0 0 7ch; text-align: end; padding: 0 1ch; white-space: nowrap; }
   .lanes { display: grid; } .lanes > div { min-width: 0; border-inline-end: 1px solid var(--work-rail); }
   aside { min-width: 0; border-inline-start: 1px dotted var(--work-rail); padding-inline-start: 1ch; align-self: start; }
   .detail-head { justify-content: space-between; }

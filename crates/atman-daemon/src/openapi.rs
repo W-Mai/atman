@@ -433,6 +433,8 @@ fn openapi_endpoint() {}
         atman_proto::conversation::ConversationWorkflowStatus,
         atman_proto::conversation::ConversationWorkflowNode,
         atman_proto::conversation::WorkflowInspector,
+        atman_proto::conversation::WorkflowApprovalBadge,
+        atman_proto::conversation::WorkflowApprovalState,
         atman_proto::conversation::WorkflowSourceField,
         atman_proto::conversation::WorkflowSourceKind,
         atman_proto::conversation::ReadConversationUsageResponse,

@@ -1,7 +1,7 @@
 use atman_proto::conversation::{
     ConversationCapacityKind, ConversationWorkflowNode, ConversationWorkflowStatus as Status,
     ConversationWorkflowSummary, ReadConversationWorkflowRequest,
-    ReadConversationWorkflowResponse as Reply,
+    ReadConversationWorkflowResponse as Reply, WorkflowApprovalBadge, WorkflowApprovalState,
 };
 use atman_runtime::{
     flow_runtime::catalog::ConversationUsageResult,
@@ -76,6 +76,7 @@ fn project_node(
         _ => None,
     };
     let audit = graph.permission_request_for_node(&node.id);
+    let approval = workflow_outline::row_approval(node, audit);
     let permission = audit
         .map(|request| match request.state {
             WorkflowPermissionState::Pending => "Pending",
@@ -86,7 +87,7 @@ fn project_node(
             WorkflowPermissionState::Unrestricted => "Unrestricted",
         })
         .or_else(|| {
-            node.approval.as_ref().map(|approval| match approval {
+            approval.map(|approval| match approval {
                 ApprovalState::Pending { .. } => "Pending",
                 ApprovalState::Approved => "Approved",
                 ApprovalState::Denied { .. } => "Denied",
@@ -106,6 +107,7 @@ fn project_node(
         depth,
         connector,
         has_children: !node.children.is_empty(),
+        current: workflow_outline::is_current(node),
         completed_group,
         group_open: None,
         parallel: node.parallelism == Parallelism::Parallel,
@@ -118,6 +120,21 @@ fn project_node(
             .map(|value| preview(value)),
         result: workflow_outline::result_preview(node, wrapper).map(preview),
         permission: permission.map(str::to_owned),
+        approval_badge: if completed_group > 0 {
+            None
+        } else {
+            approval.map(|approval| WorkflowApprovalBadge {
+                state: match approval {
+                    ApprovalState::Pending { .. } => WorkflowApprovalState::Pending,
+                    ApprovalState::Approved => WorkflowApprovalState::Approved,
+                    ApprovalState::Denied { .. } => WorkflowApprovalState::Denied,
+                },
+                grouped: audit.is_some_and(|r| !r.payload.group_ids.is_empty()),
+                pending_user_request: audit
+                    .and_then(|r| r.pending_user_id())
+                    .map(ToString::to_string),
+            })
+        },
         permission_detail: audit.map(|request| {
             use atman_runtime::{
                 permission::ExecutionBoundary,
@@ -201,14 +218,7 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
         });
         let pending_user_request = graph
             .permission_request_for_node(id)
-            .filter(|r| {
-                r.state.is_pending()
-                    && matches!(
-                        r.payload.target,
-                        atman_runtime::permission_audit::PermissionAuditTarget::User
-                    )
-            })
-            .and_then(|r| r.payload.request_id.as_ref())
+            .and_then(|r| r.pending_user_id())
             .map(ToString::to_string);
         Some(Box::new(WorkflowInspector {
             node: project_node(graph, node, wrapper, 0, String::new(), 0),

@@ -85,6 +85,21 @@ pub enum WorkflowPermissionState {
     Unrestricted,
 }
 
+impl WorkflowPermissionRequest {
+    pub fn pending_user_id(&self) -> Option<&PermissionRequestId> {
+        if self.state.is_pending()
+            && matches!(
+                self.payload.target,
+                crate::permission_audit::PermissionAuditTarget::User
+            )
+        {
+            self.payload.request_id.as_ref()
+        } else {
+            None
+        }
+    }
+}
+
 impl WorkflowPermissionState {
     pub fn is_pending(self) -> bool {
         matches!(self, Self::Pending)
