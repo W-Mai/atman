@@ -140,3 +140,51 @@ pub struct HistoricalContinuation {
     pub digest: String,
     pub flow: crate::flows::FlowAddress,
 }
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OriginalHistoryQuery {
+    pub session: Uuid,
+    pub deletion: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct OriginalHistoryReview {
+    pub session: Uuid,
+    pub title: Option<String>,
+    pub removal_digest: Option<String>,
+    pub cleanup_pending: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OriginalHistoryChange {
+    Rename {
+        expected_title: Option<String>,
+        title: Option<String>,
+    },
+    Delete {
+        digest: String,
+        old_executor_stopped: bool,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditOriginalHistory {
+    pub session: Uuid,
+    pub change: OriginalHistoryChange,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OriginalHistoryReceipt {
+    Renamed {
+        session: Uuid,
+        title: Option<String>,
+    },
+    Deleted {
+        session: Uuid,
+        digest: String,
+    },
+}

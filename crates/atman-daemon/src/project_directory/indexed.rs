@@ -2,6 +2,7 @@
 use super::{DaemonState, JsonRpcError, Value, lower_hex};
 use anyhow::{Result, ensure};
 use atman_proto::{indexed_history::*, methods::Method};
+use atman_runtime::flow_store::{LegacySessionRemoval, RuntimeStore};
 use atman_runtime::history_index::{self, IndexedSession, IndexedSource};
 use serde::de::DeserializeOwned;
 
@@ -90,6 +91,87 @@ pub(crate) async fn handle(
     crate::flow_service::authorize_operator(principal)?;
     let failed = |e: anyhow::Error| JsonRpcError::application(e.to_string());
     let result = match method {
+        Method::OriginalHistoryReview => {
+            let query: OriginalHistoryQuery = decode(params)?;
+            if query.session.is_nil() {
+                return Err(JsonRpcError::invalid_params("Missing original Session"));
+            }
+            let (title, removal, cleanup_pending) = RuntimeStore::review_legacy_edit(
+                state.data_dir().to_owned(),
+                query.session,
+                query.deletion,
+            )
+            .await
+            .map_err(|e| failed(e.into()))?;
+            serde_json::to_value(OriginalHistoryReview {
+                session: query.session,
+                title,
+                removal_digest: removal.map(|r| r.digest),
+                cleanup_pending,
+            })
+        }
+        Method::OriginalHistoryEdit => {
+            let edit: EditOriginalHistory = decode(params)?;
+            let id = edit.session;
+            let valid = !id.is_nil()
+                && match &edit.change {
+                    OriginalHistoryChange::Rename { title, .. } => title.as_ref().is_none_or(|s| {
+                        !s.is_empty()
+                            && s.trim() == s
+                            && s.chars().count() <= 4096
+                            && !s.chars().any(char::is_control)
+                    }),
+                    OriginalHistoryChange::Delete {
+                        digest,
+                        old_executor_stopped,
+                    } => *old_executor_stopped && lower_hex(digest, 64),
+                };
+            if !valid {
+                return Err(JsonRpcError::invalid_params(
+                    "Invalid original Session change or missing stopped-executor confirmation",
+                ));
+            }
+            let owner = state
+                .runtime_host()
+                .retain_host_operation()
+                .map_err(|e| failed(e.into()))?;
+            let data = state.data_dir().to_owned();
+            let receipt = tokio::task::spawn_blocking(move || -> Result<_> {
+                let _owner = owner;
+                let store = RuntimeStore::open(&data)?;
+                match edit.change {
+                    OriginalHistoryChange::Rename {
+                        expected_title,
+                        title,
+                    } => {
+                        store.rename_legacy_if_current(id, Some(&expected_title), title.clone())?;
+                        Ok(OriginalHistoryReceipt::Renamed { session: id, title })
+                    }
+                    OriginalHistoryChange::Delete {
+                        digest,
+                        old_executor_stopped,
+                    } => {
+                        let directory = atman_runtime::fs_access::canonicalize_stable(
+                            &data.join("sessions").join(id.to_string()),
+                        );
+                        let request = LegacySessionRemoval {
+                            session_id: id,
+                            directory,
+                            digest: digest.clone(),
+                        };
+                        store.delete_legacy_session(&request, old_executor_stopped)?;
+                        Ok(OriginalHistoryReceipt::Deleted {
+                            session: id,
+                            digest,
+                        })
+                    }
+                }
+            })
+            .await
+            .map_err(|_| JsonRpcError::application("Original Session edit outcome unavailable"))?
+            .map_err(failed)?;
+            serde_json::to_value(receipt)
+        }
         Method::IndexedHistoryList => {
             let query: IndexedHistoryQuery = decode(params)?;
             if query.query.len() > 1024

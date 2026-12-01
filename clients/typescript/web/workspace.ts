@@ -327,7 +327,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     focusConversation: () => content.focus({ preventScroll: true }),
   } });
   forkStatusButton.addEventListener("click", () => fork.show(forkStatusButton), { signal: lifetime.signal });
-  type SessionRow = Dtos["ListSessionsResponse"][number];
+  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean};
   type OpenSession = Pick<Dtos["SessionView"], "session_id" | "project_root" | "title">;
   const mainSessions = new Map<string, OpenSession>();
   const panelSessions = new Map<string, OpenSession>();
@@ -653,15 +653,25 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   function sessionRow(row: SessionRow, allowPanel: boolean, opened: boolean): HTMLElement {
     const label = row.title || row.id.slice(0, 8);
+    const legacy = row.persistent == null;
     const pickForDeletion = allowPanel && choosingDeletion;
+    const editable = (legacy ? originalEditSupported : sessionEditSupported) && row.status !== "unavailable";
+    const openAction = (mode: "rename" | "delete") => {
+      if (legacy) {
+        if (originalEditSupported && api && connectionRead) sessionEditor.show({
+          id:row.id, api, signal:connectionRead.signal, original:true, autoName:false, instance:undefined,
+        }, label, row.cleanupPending ? "delete" : mode, []);
+      } else openEditor(row.id, label, mode);
+    };
     const node = button("", label, () => {
       if (pickForDeletion) {
-        if (!choosingDeletion || !canDeleteSession(row.id)) return;
+        if (!choosingDeletion || !editable || (!legacy && !canDeleteSession(row.id))) return;
         chooseDeletion(false);
         search.focus({preventScroll:true});
-        openEditor(row.id,label,"delete");
+        openAction("delete");
         return;
       }
+      if (row.cleanupPending) { openAction("delete"); return; }
       setSidebar(false);
       sidebarProjects.set(row.project_root ?? "", true);
       if (row.persistent == null) {
@@ -675,7 +685,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     node.dataset.session = `${row.id}/${row.persistent == null ? "legacy" : "native"}`;
     const copy = element("span", "session-title", label);
     if (row.persistent == null) {
-      copy.append(element("span", "session-meta", "Legacy"));
+      copy.append(element("span", "session-meta", row.cleanupPending ? "Cleanup pending" : "Legacy"));
     } else if (allowPanel && opened && projectPreviewSupported) {
       copy.append(element("span", "session-preview"));
       previewRows.set(row.id, node);
@@ -688,30 +698,27 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     paintProjectPreview(node, row.id);
     node.classList.toggle("session-open", opened);
     if (pickForDeletion) {
-      node.disabled = !sessionEditSupported || !row.persistent || row.status === "unavailable" || !canDeleteSession(row.id, opened);
+      node.disabled = !editable || (!legacy && !canDeleteSession(row.id, opened));
       node.setAttribute("aria-haspopup","dialog");
       return node;
     }
-    if (row.persistent == null) return node;
-    const editable = sessionEditSupported && row.status !== "unavailable";
-    const canOpenPanel = allowPanel && conversationSupported &&
+    const canOpenPanel = !legacy && allowPanel && conversationSupported &&
       !(activeFlow?.address.session_id === row.id && selected?.default_flow === activeFlow.address.instance_id);
     if (!opened && !canOpenPanel && !editable) return node;
     const item = element("div", "project-session-actions");
     const actions = element("div", "session-actions");
     const pending = panelRequest?.session === row.id && panelRequest.selection === panelSelection ? panelRequest : undefined;
     if (editable) {
-      const open = (mode: "rename" | "delete") => openEditor(row.id, label, mode);
-      const edit = button("⋯", `Manage ${label}`, () => open("rename"), "session-panel-launch");
+      const edit = button("⋯", `Manage ${label}`, () => openAction("rename"), "session-panel-launch");
       edit.dataset.session = node.dataset.session;
       edit.dataset.action = "manage";
       edit.setAttribute("aria-haspopup", "dialog");
       actions.append(edit);
-      node.addEventListener("contextmenu", event => { event.preventDefault(); open("rename"); });
+      node.addEventListener("contextmenu", event => { event.preventDefault(); openAction("rename"); });
       node.addEventListener("keydown", event => {
         if (event.key !== "F2" && event.key !== "Delete") return;
         event.preventDefault();
-        open(event.key === "F2" ? "rename" : "delete");
+        openAction(event.key === "F2" ? "rename" : "delete");
       });
     }
     if (canOpenPanel) {
@@ -750,7 +757,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         count: page?.page.total ?? group.session_count,
         sessions: (page?.rows ?? group.preview).map((row): SessionRow => ({
           id: row.id, title: row.title, project_root: root || null,
-          status: row.available ? "idle" : "unavailable", ...(row.kind === "native" ? { persistent: {} } : {}),
+          cleanupPending: !!row.cleanup_pending, status: row.available ? "idle" : "unavailable", ...(row.kind === "native" ? { persistent: {} } : {}),
         })),
       });
     }
@@ -1993,6 +2000,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   function canDeleteSession(id: string, opened = openedSessions().has(id)) {
     return !opened && requestedSession !== id && panelRequest?.session !== id;
   }
+  let originalEditSupported = false;
   let historicalSessionsSupported = false;
   const historicalSessions=mount(HistoricalSessions,{target:document.body,props:{
     recovered:refreshDirectory,
@@ -2003,6 +2011,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }});
   const sessionEditor = mount(SessionEditor, { target: document.body, props: {
     canDelete: canDeleteSession,
+    originalEdited: (source: AtmanClient) => { if (source === api) refreshDirectory(); },
     installed: (source: AtmanClient, result: Dtos["EditSessionResponse"]) => {
       if (api !== source) return;
       if (result.kind === "deleted") {
@@ -2175,12 +2184,13 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       if (approvalsSupported) approvals.connect(negotiated.methods.resolve_permission_requests?.revision === 1);
       draftsSupported = negotiated.methods["flow.drafts"]?.revision === 1;
       const available = (method: string) => negotiated.methods[method]?.revision === 1;
+      originalEditSupported = ["history.original_review","history.original_edit"].every(available);
       historicalSessionsSupported=["history.session_review","history.session_continue"].every(available);
       indexedHistoryButton.hidden=!historicalSessionsSupported || !["history.index_list","history.index_review","history.index_recover"].every(available);
       defaultFlowSupported = available("session.select_flow");
       autoNameSupported = available("session.auto_name");
       sessionEditSupported = available("session.edit") && available("session.open");
-      deleteSessionCommand.disabled = !sessionEditSupported;
+      deleteSessionCommand.disabled = !sessionEditSupported && !originalEditSupported;
       if (conversationSupported && available("flow.interactions")) interactions.connect(draftScope, connection.signal,
         available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"), available("flow.compact_start"));
       artifactsSupported = conversationSupported && available("flow.conversation_artifact");
@@ -2357,7 +2367,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     deleteSessionCommand.disabled = coAuthorCommand.disabled = true;
     choosingDeletion = false; deleteGuide.hidden = true;
     autoNameSupported = sessionEditSupported = false;
-    sessionEditor.dismiss(); historicalSessions.dismiss(); historicalSessionsSupported=false; indexedHistoryButton.hidden=true;
+    sessionEditor.dismiss(); historicalSessions.dismiss(); originalEditSupported=false; historicalSessionsSupported=false; indexedHistoryButton.hidden=true;
     defaultFlowRequests.clear();
     overview.select(undefined);
     activitySupported = false;

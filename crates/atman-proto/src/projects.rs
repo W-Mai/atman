@@ -91,6 +91,8 @@ pub struct ProjectSessionEntry {
     pub title: String,
     pub updated_at: Option<DateTime<Utc>>,
     pub available: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup_pending: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

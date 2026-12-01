@@ -2504,6 +2504,22 @@ export class AtmanClient {
     return this.session(sessionId).open(options);
   }
 
+  async reviewOriginalHistory(session: string, deletion: boolean, options: RequestOptions = {}) {
+    const review = await this.#transport.request(methods["history.original_review"], {session, deletion}, options);
+    source(review.session === session && (review.removal_digest != null) === deletion, "Original history review belongs to another action");
+    return review;
+  }
+
+  async editOriginalHistory(review: Dtos["OriginalHistoryReview"], change: Dtos["OriginalHistoryChange"], options: RequestOptions = {}) {
+    const matches = change.kind === "rename" ? !review.removal_digest && (change.expected_title ?? null) === (review.title ?? null)
+      : change.old_executor_stopped && change.digest === review.removal_digest;
+    source(matches, "Select and review the original history before editing it");
+    const receipt = await this.#transport.request(methods["history.original_edit"], {session:review.session, change}, options);
+    source(receipt.session === review.session && (receipt.kind === "renamed" ? change.kind === "rename" && (receipt.title ?? null) === (change.title ?? null)
+      : change.kind === "delete" && receipt.digest === change.digest), "Original history edit belongs to another review");
+    return receipt;
+  }
+
   async indexedHistory(request: Dtos["IndexedHistoryQuery"], options: RequestOptions = {}) {
     const page = await this.#transport.request(methods["history.index_list"], request, options);
     source(page.query === request.query && page.offset === request.offset && (!request.revision || page.revision === request.revision) &&

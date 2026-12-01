@@ -36,6 +36,7 @@ pub struct DirectorySession {
     pub project_fingerprint: Option<String>,
     pub updated_at: Option<DateTime<Utc>>,
     pub available: bool,
+    pub cleanup_pending: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -124,10 +125,9 @@ fn scan(
     for entry in legacy.into_iter().flatten() {
         let entry = entry?;
         if entry.file_type()?.is_dir()
-            && let Some(id) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| Uuid::parse_str(name).ok())
+            && let Some(name) = entry.file_name().to_str()
+            && let Ok(id) = Uuid::parse_str(name)
+            && name == id.to_string()
         {
             paths.push((Legacy, id, entry.path()));
         }
@@ -135,14 +135,20 @@ fn scan(
             break;
         }
     }
+    let pending = RuntimeStore::pending_legacy_removals(data)?;
+    paths.extend(
+        pending
+            .iter()
+            .map(|id| (Legacy, *id, data.join("sessions").join(id.to_string()))),
+    );
+    paths.sort_unstable();
+    paths.dedup_by_key(|(kind, id, _)| (*kind, *id));
     if paths.len() > MAX_SESSIONS {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Session directory exceeds its metadata budget",
         ));
     }
-    paths.sort_unstable();
-    paths.dedup_by_key(|(kind, id, _)| (*kind, *id));
     cached.retain(|&(kind, id), _| {
         paths
             .binary_search_by_key(&(kind, id), |(source, session, _)| (*source, *session))
@@ -170,6 +176,12 @@ fn scan(
             }
         };
         let mut row = entry.row.clone();
+        if kind == Legacy && pending.binary_search(&id).is_ok() {
+            row.cleanup_pending = true;
+            if row.title.is_empty() {
+                row.title = "Original history cleanup".into();
+            }
+        }
         row.updated_at = session_activity_time(&dir, &entry.flows)
             .or_else(|| dir.metadata().ok()?.modified().ok())
             .map(DateTime::<Utc>::from)
@@ -194,6 +206,7 @@ fn read(
         project_fingerprint: None,
         updated_at: None,
         available: true,
+        cleanup_pending: false,
     };
     let mut flows = Vec::new();
     match kind {

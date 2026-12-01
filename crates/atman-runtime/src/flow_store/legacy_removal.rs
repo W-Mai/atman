@@ -21,25 +21,85 @@ pub struct LegacySessionRemoval {
     pub digest: String,
 }
 
+fn original_metadata(
+    data: &Path,
+    id: Uuid,
+) -> io::Result<(PathBuf, crate::session_meta::SessionMeta)> {
+    let source = data.join("sessions").join(id.to_string());
+    if !source.symlink_metadata()?.is_dir()
+        || !source.join("events.jsonl").symlink_metadata()?.is_file()
+    {
+        return Err(invalid("original session history is unavailable"));
+    }
+    let path = source.join("meta.json");
+    let meta = match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            serde_json::from_reader(fs::File::open(path)?).map_err(invalid)?
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(e),
+        Ok(_) => return Err(invalid("original history metadata is not a regular file")),
+    };
+    Ok((source, meta))
+}
+
 impl RuntimeStore {
-    /// Update original history metadata without recreating a removed session directory.
+    /// A deletion review includes every file in the original directory. Renaming only reads metadata.
+    pub async fn review_legacy_edit(
+        data: PathBuf,
+        id: Uuid,
+        deletion: bool,
+    ) -> io::Result<(Option<String>, Option<LegacySessionRemoval>, bool)> {
+        crate::read_work::capture(move || {
+            if let Some(receipt) = Self::inspect_legacy_removal(&data, id)? {
+                return if deletion {
+                    Ok((None, Some(receipt), true))
+                } else {
+                    Err(invalid("original Session was deleted"))
+                };
+            }
+            if deletion {
+                let removal = Self::review_legacy_removal(&data, id)?;
+                let title = original_metadata(&data, id)
+                    .ok()
+                    .and_then(|(_, meta)| meta.title);
+                Ok((title, Some(removal), false))
+            } else {
+                Ok((original_metadata(&data, id)?.1.title, None, false))
+            }
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
     pub fn rename_legacy_session(&self, id: Uuid, title: Option<String>) -> io::Result<()> {
+        self.rename_legacy_if_current(id, None, title)
+    }
+
+    /// Compare and write inside the catalog lock shared with native rename and deletion.
+    pub fn rename_legacy_if_current(
+        &self,
+        id: Uuid,
+        expected: Option<&Option<String>>,
+        title: Option<String>,
+    ) -> io::Result<()> {
         let _catalog = self.lock_catalog()?;
         let data = self.root.parent().unwrap();
         if Self::inspect_legacy_removal(data, id)?.is_some() {
             return Err(invalid("original session has been deleted"));
         }
-        let source = data.join("sessions").join(id.to_string());
-        if !source.symlink_metadata()?.file_type().is_dir()
-            || !source
-                .join("events.jsonl")
-                .symlink_metadata()?
-                .file_type()
-                .is_file()
-        {
-            return Err(invalid("original session history is unavailable"));
+        let (source, mut meta) = original_metadata(data, id)?;
+        if meta.title == title && meta.name_source == crate::session_meta::NameSource::User {
+            return Ok(());
         }
-        crate::session_meta::SessionMeta::set_title(&source, title)
+        if expected.is_some_and(|previous| previous != &meta.title) {
+            return Err(invalid(
+                "original Session name changed; reload it before renaming",
+            ));
+        }
+        meta.title = title;
+        meta.name_source = crate::session_meta::NameSource::User;
+        super::write_json(&source.join("meta.json"), &meta)
     }
 
     /// Inspect all original history files without opening an executor or writing metadata.
@@ -191,6 +251,12 @@ mod tests {
             .unwrap();
         let request = RuntimeStore::review_legacy_removal(data.path(), id).unwrap();
         root.rename_legacy_session(id, Some("Reviewed title".into()))
+            .unwrap();
+        assert!(
+            root.rename_legacy_if_current(id, Some(&None), Some("Stale rename".into()))
+                .is_err()
+        );
+        root.rename_legacy_if_current(id, Some(&None), Some("Reviewed title".into()))
             .unwrap();
         assert!(root.delete_legacy_session(&request, true).is_err());
         fs::remove_file(source.join("meta.json")).unwrap();

@@ -272,6 +272,7 @@ fn group(
             },
             updated_at: row.updated_at,
             available: row.available,
+            cleanup_pending: row.cleanup_pending,
         });
     }
     groups

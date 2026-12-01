@@ -329,7 +329,9 @@ async fn dispatch_with_routing(
                 Err(error) => JsonRpcResponse::err(id, error),
             }
         }
-        Method::IndexedHistoryList
+        Method::OriginalHistoryReview
+        | Method::OriginalHistoryEdit
+        | Method::IndexedHistoryList
         | Method::IndexedHistoryReview
         | Method::IndexedHistoryRecover => {
             match project_directory::indexed::handle(
