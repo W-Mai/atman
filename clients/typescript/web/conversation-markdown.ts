@@ -11,6 +11,18 @@ markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => 
   return renderer.renderToken(tokens, index, options);
 };
 
+// Keep code in one text node so selecting or copying it excludes the gutter.
+const codeBlock: NonNullable<typeof markdown.renderer.rules.fence> = (tokens, index) => {
+  const { content, info } = tokens[index]!;
+  const escape = markdown.utils.escapeHtml;
+  const language = info.trim().split(/\s+/, 1)[0] || "code";
+  const lines = content.split("\n").length - Number(content.endsWith("\n"));
+  const numbers = Array.from({length: lines}, (_, i) => i + 1).join("\n");
+  return `<figure class="answer-code"><figcaption><span>${escape(language)}</span><button type="button" data-copy-code aria-label="Copy code">Copy</button></figcaption><pre><span class="code-gutter" aria-hidden="true">${numbers}</span><code>${escape(content)}</code></pre></figure>\n`;
+};
+markdown.renderer.rules.fence = codeBlock;
+markdown.renderer.rules.code_block = codeBlock;
+
 export function renderAnswer(text: string): string {
   return markdown.render(text);
 }

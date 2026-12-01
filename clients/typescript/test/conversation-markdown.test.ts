@@ -13,5 +13,7 @@ test("formats an assistant answer without turning embedded content into active m
   expect(html).toContain("&lt;button&gt;Run&lt;/button&gt; diagram");
   expect(html.match(/href=/g)).toHaveLength(1);
   expect(html).toContain('href="https://example.com/"');
-  expect(html).not.toMatch(/<(img|button)\b/);
+  expect(html).not.toMatch(/<img\b|<button>Run/);
+  expect(html).toContain('<figcaption><span>html</span>');
+  expect(html).toContain('<span class="code-gutter" aria-hidden="true">1</span><code>&lt;img src=x&gt;\n</code>');
 });
