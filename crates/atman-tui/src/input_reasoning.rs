@@ -59,21 +59,6 @@ pub(crate) struct Projection {
     fraction: Option<f32>,
 }
 
-fn rank(effort: &ReasoningEffort) -> Option<u32> {
-    use ReasoningEffort::*;
-    match effort {
-        Minimal => Some(0),
-        Low => Some(1),
-        Medium => Some(2),
-        High => Some(3),
-        XHigh => Some(4),
-        Max => Some(5),
-        Ultra => Some(6),
-        Persistent => Some(7),
-        None | Custom(_) => Option::None,
-    }
-}
-
 fn label(selection: &Option<ReasoningSelection>) -> String {
     match selection {
         None => "default".into(),
@@ -108,25 +93,10 @@ impl Projection {
         } else {
             app.input_reasoning.as_ref().or(effective.as_ref())
         };
-        let execution = domain.and_then(ReasoningSelection::execution_mode);
-        let budgets = matches!(domain, Some(ReasoningSelection::BudgetTokens { .. }));
-        let mut ordered: Vec<_> = choices
-            .iter()
-            .enumerate()
-            .filter_map(|(index, selection)| {
-                let order = match selection {
-                    Some(ReasoningSelection::Effort {
-                        effort,
-                        execution_mode,
-                    }) if !budgets && execution_mode.as_ref() == execution => rank(effort),
-                    Some(ReasoningSelection::BudgetTokens { tokens }) if budgets => Some(*tokens),
-                    _ => None,
-                }?;
-                Some((order, index))
-            })
-            .collect();
-        ordered.sort_by_key(|(order, _)| *order);
-        let stops: Vec<_> = ordered.into_iter().map(|(_, index)| index).collect();
+        let stops = atman_runtime::user_input::controls::ordered_reasoning_choices(
+            choices.iter().map(Option::as_ref),
+            domain,
+        );
         let selected = stops
             .iter()
             .position(|index| choices[*index].as_ref() == domain);

@@ -98,7 +98,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     presentOverview,
     presentFlowMap,
     bindOverviewActions,
-    showConversationTarget,
+    showConversationTarget: revealConversation,
     presentActivity,
     presentUsage,
     presentLogs,
@@ -242,6 +242,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     fork.focusChanged();
     syncActivity();
   });
+  async function showConversationTarget(pane: HTMLElement): Promise<void> {
+    await revealConversation(pane);
+    input.resumeFrom(pane);
+  }
   const drafts = new ConversationDrafts();
   let draftScope: string | undefined;
   let preferenceScope: string | undefined;

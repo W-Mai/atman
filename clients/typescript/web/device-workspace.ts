@@ -131,7 +131,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   };
 }): () => void {
   const { shell, sidebarToggle, sidebar, sessions, search, showSessionTitle, tabs, content, composer, status,
-    connectionState, disconnectButton, settingsButton, refreshButton, forkStatusButton, presentFlowMap, showConversationTarget,
+    connectionState, disconnectButton, settingsButton, refreshButton, forkStatusButton, presentFlowMap, showConversationTarget: revealConversation,
     openApprovals, openApprovalQueue, presentApprovals, bindApprovalActions, presentActivity, bindActivityActions,
     presentInteractions, bindInteractionActions, presentUsage, presentLogs, presentOverview, bindOverviewActions } = elements;
   const life = new AbortController();
@@ -145,6 +145,10 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const reading = new ConversationReading(storage);
   const historyUI = historyDialog(storage, life.signal);
   let input: ReturnType<typeof sharedConsole> | undefined;
+  async function showConversationTarget(pane: HTMLElement): Promise<void> {
+    await revealConversation(pane);
+    input?.resumeFrom(pane);
+  }
   let browserNotifications: ReturnType<typeof bindBrowserNotifications> | undefined;
   let nativeNotifications: NativeNotificationControls | undefined;
   let activityTarget: { flow: FlowClient; label: string; resourcesOnly?: true } | undefined;

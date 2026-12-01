@@ -425,7 +425,17 @@ fn reasoning(value: ReasoningSelection) -> ComposerReasoning {
 }
 
 fn reasoning_state(value: InputReasoningControl) -> ComposerReasoningState {
+    let domain = if value.error.is_some() {
+        value.effective.as_ref()
+    } else {
+        value.requested.as_ref().or(value.effective.as_ref())
+    };
+    let ordered = atman_runtime::user_input::controls::ordered_reasoning_choices(
+        value.choices.iter().map(Some),
+        domain,
+    );
     ComposerReasoningState {
+        ordered_choices: Some(ordered),
         available: value.available,
         choices: value.choices.into_iter().map(reasoning).collect(),
         configured: reasoning(value.configured),

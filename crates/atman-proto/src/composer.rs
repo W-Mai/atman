@@ -70,6 +70,9 @@ pub enum ComposerModelUnavailable {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct ComposerReasoningState {
+    /// Ordered indices into choices for direct intensity selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordered_choices: Option<Vec<usize>>,
     pub available: bool,
     pub choices: Vec<ComposerReasoning>,
     pub configured: ComposerReasoning,

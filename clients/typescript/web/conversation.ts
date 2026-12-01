@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, DurableCursor, FlowClient } from "../src/index.ts";
 import ConversationPane from "./ConversationPane.svelte";
-import type { ConversationReading, ReadingPosition, WorkOverrides } from "./conversation-reading.ts";
+import { atTranscriptEnd, visibleInPane, type ConversationReading, type ReadingPosition, type WorkOverrides } from "./conversation-reading.ts";
 import type { ApprovalView } from "./approval-activity.ts";
 import type { PendingApproval } from "../src/approvals.ts";
 import { deviceImageSizeMessage, fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
@@ -58,6 +58,10 @@ export type ConsoleSnapshot = Readonly<{
 }>;
 
 export type ConversationConsole = Readonly<{
+  pane: HTMLElement;
+  draftIdentity: object;
+  releaseReadingAnchor: () => void;
+  toggleLatestWork: () => void;
   edit: (text: string) => void;
   inbox: (action: InboxAction) => void;
   send: () => void;
@@ -65,7 +69,7 @@ export type ConversationConsole = Readonly<{
   retry: () => void;
   jumpLatest: () => void;
   browseModels: (query: string, signal: AbortSignal) => Promise<ConsoleSettings | undefined>;
-  editPreference: (expected: string, edit: Dtos["ComposerPreferenceEdit"]) => void;
+  editPreference: (expected: string, edit: Dtos["ComposerPreferenceEdit"]) => string | undefined;
   checkPreference: () => void;
   retryPreference: () => void;
   showHistory?: (trigger: HTMLButtonElement) => void;
@@ -351,7 +355,8 @@ export function showConversation(
       refresh: () => { void read(); },
       anchor: (node: HTMLElement) => {
         followingTail = false;
-        readingAnchor = { node, top: node.getBoundingClientRect().top, manual: true };
+        readingAnchor = visibleInPane(node, content) ? { node, top: node.getBoundingClientRect().top, manual: true } : undefined;
+        syncComposer();
       },
     },
   });
@@ -494,6 +499,9 @@ export function showConversation(
     const owner = draft;
     const isCurrent = () => !closed.aborted && verified && owner === draft;
     return {
+      pane: content, draftIdentity: owner,
+      releaseReadingAnchor: () => { readingAnchor = undefined; },
+      toggleLatestWork: () => transcript.toggleLatestWork(),
       inbox: (action) => { if (isCurrent()) inbox?.act(action); },
       browseModels: async (query, signal) => {
         if (!isCurrent() || !options.active() || signal.aborted) return;
@@ -504,7 +512,7 @@ export function showConversation(
       },
       editPreference: (revision, edit) => {
         if (devicePreferences && edit.field !== "model" && edit.field !== "reasoning") return;
-        if (isCurrent() && options.active()) preferences?.edit(revision, edit);
+        if (isCurrent() && options.active()) return preferences?.edit(revision, edit);
       },
       checkPreference: () => { if (isCurrent() && options.active()) preferences?.check(); },
       retryPreference: () => { if (isCurrent() && options.active()) preferences?.retry(); },
@@ -557,6 +565,7 @@ export function showConversation(
       jumpLatest: () => {
         if (!isCurrent()) return;
         readingAnchor = undefined;
+        updateReadingPosition();
         content.scrollTo({
           top: content.scrollHeight,
           behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
@@ -567,11 +576,6 @@ export function showConversation(
 
   let consoleOwner: Draft | undefined;
   let consoleActions: ConversationConsole;
-
-  function atTail(): boolean {
-    const distance = content.scrollHeight - content.scrollTop - content.clientHeight;
-    return distance <= 48;
-  }
 
   function syncComposer(): void {
     if (closed.aborted || !options.console) return;
@@ -735,7 +739,7 @@ export function showConversation(
   }
 
   function updateReadingPosition(): void {
-    const next = atTail();
+    const next = !readingAnchor?.manual && atTranscriptEnd(content);
     if (next !== followingTail) {
       followingTail = next;
       syncComposer();

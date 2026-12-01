@@ -60,6 +60,7 @@ export class PreferenceReceipts {
 }
 
 export type PreferenceEditorView = Readonly<{
+  applied?: string;
   busy: boolean;
   unsettled: boolean;
   retryable: boolean;
@@ -77,6 +78,7 @@ const rejection: Record<Dtos["ComposerPreferenceRejection"], string> = {
 
 export class PreferenceEditor {
   #request: Request | undefined;
+  #applied?: string;
   #busy = false;
   #retryable = false;
   #message = "";
@@ -95,10 +97,10 @@ export class PreferenceEditor {
   }
 
   view(): PreferenceEditorView {
-    return { busy: this.#busy, unsettled: this.#request !== undefined, retryable: this.#retryable, message: this.#message };
+    return { ...(this.#applied ? { applied: this.#applied } : {}), busy: this.#busy, unsettled: this.#request !== undefined, retryable: this.#retryable, message: this.#message };
   }
 
-  edit(expected: string, edit: Edit): void {
+  edit(expected: string, edit: Edit): string | undefined {
     if (this.signal.aborted || this.#busy || this.#request ||
         this.current()?.edit_revisions?.[edit.field] !== expected) return;
     const request = { expected_revision: expected, request_id: crypto.randomUUID(), edit };
@@ -109,6 +111,7 @@ export class PreferenceEditor {
     }
     this.#request = request;
     void this.#dispatch(true);
+    return request.request_id;
   }
 
   check(): void { if (!this.#busy && this.#request) void this.#dispatch(false); }
@@ -129,6 +132,7 @@ export class PreferenceEditor {
       const { outcome } = result;
       switch (outcome.status) {
         case "applied":
+          this.#applied = request.request_id;
           this.#message = "Saved";
           this.#clear();
           break;

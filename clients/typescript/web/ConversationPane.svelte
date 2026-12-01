@@ -98,8 +98,17 @@
     return override?.folded === row.folded ? override.open : !row.folded;
   }
 
-  function toggle(row: Extract<Row, { kind: "work" }>, event: MouseEvent & { currentTarget: HTMLButtonElement }) {
-    const block = event.currentTarget.closest<HTMLElement>("[data-conversation-item]");
+  let root: HTMLElement;
+  export function toggleLatestWork(): void {
+    for (let i = view.rows.length - 1; i >= 0; i--) {
+      const row = view.rows[i]!;
+      if (row.kind !== "work") continue;
+      toggle(row, root.querySelector<HTMLElement>(`[data-reading-key="${CSS.escape(row.key)}"]`));
+      return;
+    }
+  }
+
+  function toggle(row: Extract<Row, { kind: "work" }>, block: HTMLElement | null) {
     if (block) anchor(block);
     const next = new Map(overrides);
     next.delete(row.key);
@@ -192,7 +201,7 @@
   {/each}
 {/snippet}
 
-<section class="transcript" aria-label="Conversation" aria-busy={view.loading}>
+<section bind:this={root} class="transcript" aria-label="Conversation" aria-busy={view.loading}>
   <div class="transcript-nav">
     {#if view.hasEarlier}
       <button type="button" class="earlier" onclick={loadEarlier} disabled={view.loading}>
@@ -263,7 +272,7 @@
           {@const count = row.units.length + diffs.length + logs.length}
           {@const summary = workSummary(row.units) || diffs[0]?.title || (logs.length ? "Logs" : "")}
           <article data-conversation-item data-reading-key={row.key} class="entry work" style:--work-duration={`${Math.min(700, 400 + count * 40)}ms`}>
-            <button type="button" class="work-toggle" aria-expanded={open} onclick={(event) => toggle(row, event)}>
+            <button type="button" class="work-toggle" aria-expanded={open} aria-keyshortcuts="Alt+O" onclick={(event) => toggle(row, event.currentTarget.closest("[data-conversation-item]"))}>
               <span class="work-mark" aria-hidden="true">∴</span><span>Work <span class="work-count">· {count}</span></span>
               <span class="disclosure" aria-hidden="true">{open ? "▾" : "▸"}</span>
               {#if summary}<span class="work-summary">{summary}</span>{/if}

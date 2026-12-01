@@ -6,7 +6,7 @@
   import type { InboxAction } from "./inbox.ts";
   import ComposerSettings from "./ComposerSettings.svelte";
   import { clipboardImages, imageMimeTypes, readComposerImages } from "./composer-images.ts";
-  import { projectReasoning, type ConsoleSettings } from "./composer-settings.ts";
+  import { projectReasoning, reasoningLabel, type ConsoleSettings } from "./composer-settings.ts";
   import type { ConsoleSnapshot } from "./conversation.ts";
 
   let { openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
@@ -24,7 +24,7 @@
     removeAttachment: (attachment: Dtos["InlineImage"] | "quote") => void;
     editQuote: (identity: number, original: string | undefined, text: string) => string | undefined;
     browseModels: (query: string, signal: AbortSignal) => Promise<ConsoleSettings | undefined>;
-    editPreference: (identity: number, revision: string, value: Dtos["ComposerPreferenceEdit"]) => void;
+    editPreference: (identity: number, revision: string, value: Dtos["ComposerPreferenceEdit"]) => string | undefined;
     checkPreference: (identity: number) => void;
     retryPreference: (identity: number) => void;
   } = $props();
@@ -52,7 +52,9 @@
   const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
   let composing = false;
-  const cells = Array.from({ length: 8 }, (_, index) => index);
+  let previewLevel = $state<number>();
+  let directEdit = $state<string | null>();
+  let returnToEditor = false;
   let model = $derived(view.settings?.model);
   let trust = $derived(view.settings?.trust);
   let escalation = $derived(trust?.mode === "eager" ? trust.escalation : undefined);
@@ -67,6 +69,7 @@
 
   function openSettings(event: MouseEvent & { currentTarget: HTMLButtonElement }, section: Dtos["ComposerPreferenceEdit"]["field"] = "model"): void {
     if (!current(event)) return;
+    returnToEditor = !matchMedia("(pointer: coarse)").matches || returnToEditor;
     browseTrigger = event.currentTarget;
     settingsSection = section;
     settingsOpen = true;
@@ -76,7 +79,8 @@
     settingsOpen = false;
     const trigger = browseTrigger;
     browseTrigger = undefined;
-    if (trigger?.isConnected) trigger.focus();
+    if (trigger?.isConnected) (returnToEditor && view.editable ? editor : trigger)?.focus({ preventScroll: true });
+    returnToEditor = false;
   }
 
   export function update(next: ConsoleSnapshot, identity: number): void {
@@ -84,6 +88,9 @@
       composing = false;
       readingImages = false;
       imageFeedback = "";
+      directEdit = undefined;
+      previewLevel = undefined;
+      returnToEditor = false;
       settingsOpen = false;
       browseTrigger = undefined;
       quoteDialog?.close();
@@ -98,7 +105,13 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (!current(event) || event.key !== "Enter" || event.shiftKey || event.isComposing || composing || event.keyCode === 229) return;
+    if (!current(event) || event.isComposing || composing || event.keyCode === 229) return;
+    if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === "j") {
+      event.preventDefault();
+      insertText("\n");
+      return;
+    }
+    if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     if (!event.repeat && view.canSend && !readingImages) send();
   }
@@ -220,7 +233,8 @@
     {#if view.attachmentsMemoryOnly}<span class="attachment-state" role="status">Draft with attachments is only available in this tab</span>{/if}
   </div>
 {/if}
-<form class="input-console" data-binding={binding} onsubmit={(event) => {
+<form class="input-console" data-binding={binding}
+  onpointerdowncapture={() => { returnToEditor = document.activeElement === editor; }} onsubmit={(event) => {
   event.preventDefault();
   if (current(event) && view.canSend && !readingImages) {
     editor?.focus({ preventScroll: true });
@@ -291,21 +305,35 @@
   <div class="console-bottom">
     <div class="model-settings" role="group" aria-label="Model and reasoning">
       {#if meter}
-        {#snippet reasoningMeter()}
-          <span class="sr-only">{meter.title}</span>
-          <span class="meter-menu" aria-hidden="true">⋯</span><span class="meter" aria-hidden="true">
-            {#each cells as cell (cell)}
-              <i class:filled={cell < meter.filled}></i>
+        {@const revision = view.settings?.edit_revisions?.reasoning}
+        {@const writable = !!revision && !!view.preference && !view.preference.busy && !view.preference.unsettled}
+        {@const preview = previewLevel !== undefined && meter.stops[previewLevel] ? previewLevel : undefined}
+        {@const filled = preview === undefined ? meter.filled : meter.fill(preview)}
+        <div class="reasoning" role="group" aria-label="Reasoning" data-peak={filled === 8 && (preview !== undefined || !meter.error)}
+          title={preview === undefined ? meter.title : reasoningLabel(meter.stops[preview]!)}>
+          {#if revision}
+            <button type="button" class="console-button meter-menu" aria-label="Reasoning level" aria-haspopup="dialog"
+              data-binding={binding} onclick={(event) => openSettings(event, "reasoning")}>⋯</button>
+          {:else}<span class="meter-menu" aria-label={meter.title}>⋯</span>{/if}
+          <div class="meter" style:--fill={filled / 8} data-preview={preview !== undefined}>
+            {#each meter.targets as target (target.index)}
+              {@const choice = meter.stops[target.index]!}
+              {#if revision}
+                <button type="button" class="meter-stop" style:flex-grow={target.cells}
+                  data-binding={binding} title={reasoningLabel(choice)} aria-label={"Set reasoning to " + reasoningLabel(choice)}
+                  aria-pressed={meter.selected === target.index} disabled={!writable}
+                  onpointerenter={(event) => { if (event.pointerType !== "touch") previewLevel = target.index; }}
+                  onpointerleave={() => { previewLevel = undefined; }}
+                  onfocus={() => { previewLevel = target.index; }} onblur={() => { previewLevel = undefined; }}
+                  onclick={(event) => {
+                    if (!current(event) || !writable) return;
+                    directEdit = editPreference(binding, revision, { field: "reasoning", value: { kind: "selection", selection: choice } }) ?? null;
+                    if (view.editable && (returnToEditor || !matchMedia("(pointer: coarse)").matches)) editor?.focus({ preventScroll: true });
+                  }}></button>
+              {/if}
             {/each}
-          </span>
-        {/snippet}
-        {#if view.settings?.edit_revisions?.reasoning}
-          <button type="button" class="console-button reasoning" title={meter.title} data-peak={meter.filled === cells.length}
-            data-binding={binding} aria-label="Reasoning level" aria-haspopup="dialog"
-            onclick={(event) => openSettings(event, "reasoning")}>{@render reasoningMeter()}</button>
-        {:else}
-          <span class="reasoning" title={meter.title} data-peak={meter.filled === cells.length}>{@render reasoningMeter()}</span>
-        {/if}
+          </div>
+        </div>
       {/if}
       {#if view.settings}
         <button type="button" class="model" title="Browse Models" aria-label="Browse Models" aria-haspopup="dialog"
@@ -322,6 +350,13 @@
     </div>
   </div>
 </form>
+{#if directEdit !== undefined && !settingsOpen && view.preference?.message && view.preference.applied !== directEdit}
+  <div class="delivery" role="status">{view.preference.message}
+    {#if view.preference.unsettled && !view.preference.busy}
+      <button type="button" class="console-button" data-binding={binding} onclick={(event) => openSettings(event, "reasoning")}>Review</button>
+    {/if}
+  </div>
+{/if}
 {#if settingsOpen && view.settings}
   {@const identity = binding}
   <ComposerSettings settings={view.settings} browse={browseModels} close={closeSettings} section={settingsSection}
@@ -570,37 +605,22 @@
     color: var(--muted);
   }
 
-  .reasoning {
-    display: inline-flex;
-    align-items: center;
-    padding: .28rem .5ch;
-    gap: .6ch;
+  .reasoning { display: inline-flex; align-items: center; gap: .3ch; }
+  .meter-menu { padding-inline: .4ch; font-size: inherit; color: var(--muted); }
+  .meter { position: relative; display: flex; align-items: stretch; width: 8ch; height: 1.8rem; }
+  .meter::before, .meter::after {
+    content: ""; position: absolute; pointer-events: none; inset: calc(50% - 2px) 0 auto; height: 3px;
   }
-  .meter-menu { color: var(--muted); }
-
-  .meter {
-    flex: none;
-    display: grid;
-    grid-template-columns: repeat(8, 0.7ch);
-    gap: 0.1ch;
+  .meter::before { background: var(--faint); }
+  .meter::after {
+    background: var(--accent); transform-origin: left; transform: scaleX(var(--fill));
+    transition: transform 180ms cubic-bezier(.33,1,.68,1);
   }
-
-  .meter i {
-    height: 3px;
-    background: var(--faint);
-  }
-
-  .meter .filled {
-    background: var(--accent);
-  }
-
-  .reasoning[data-peak="true"] .meter {
-    background: var(--reasoning-peak, linear-gradient(90deg, var(--danger), var(--warn, var(--accent)), var(--accent), var(--success, var(--accent))));
-  }
-
-  .reasoning[data-peak="true"] .meter .filled {
-    background: transparent;
-  }
+  .reasoning[data-peak="true"] .meter::after { background: var(--reasoning-peak); }
+  .meter[data-preview="true"]::after { opacity: .72; }
+  .meter-stop { min-width: 0; flex-basis: 0; padding: 0; border: 0; }
+  .meter-stop:focus-visible { outline-offset: -1px; }
+  @media (prefers-reduced-motion: reduce) { .meter::after { transition: none; } }
 
   .delivery {
     display: flex;
@@ -616,15 +636,6 @@
     overflow-wrap: anywhere;
   }
 
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    clip-path: inset(50%);
-    overflow: hidden;
-    white-space: nowrap;
-  }
-
   @media (max-width: 430px) {
     .console-top, .console-bottom { inset-inline: .45rem; }
     .console-button { min-block-size: 2.6rem; padding-inline: .4rem; }
@@ -635,7 +646,7 @@
   }
   @media (pointer: coarse) {
     textarea { font-size: max(1rem, 16px); }
-    .console-button, .model { min-block-size: 44px; }
+    .console-button, .model, .meter { min-block-size: 44px; }
     .composer-buttons button { min-inline-size: 44px; }
   }
 </style>

@@ -16,7 +16,7 @@
     close: () => void;
     section: Section;
     preference: PreferenceEditorView | undefined;
-    edit: (revision: string, value: Edit) => void;
+    edit: (revision: string, value: Edit) => string | undefined;
     check: () => void;
     retry: () => void;
   } = $props();
@@ -28,6 +28,12 @@
   let phase = $state<"loading" | "ready" | "unavailable" | "failed" | "too_long">("loading");
   let observed = $state.raw<Snapshot>();
   let catalog = $state.raw<Dtos["ComposerModelCatalog"]>();
+  let complete: Snapshot | undefined;
+  let selectedKey = $state("");
+  let activeIndex = $derived(Math.max(0, catalog?.rows.findIndex(row => row.key === selectedKey) ?? 0));
+  let sent = $state<string | undefined>();
+  let results = $state<HTMLDivElement>();
+  let full = $state(false);
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const encoder = new TextEncoder();
@@ -39,7 +45,9 @@
 
   onMount(() => {
     dialog.showModal();
-    search?.focus();
+    if (search) search.focus();
+    else (dialog.querySelector<HTMLButtonElement>('.choices button[aria-pressed="true"]:enabled') ??
+      dialog.querySelector<HTMLButtonElement>(".choices button:enabled"))?.focus();
   });
 
   let previousModelRevision: string | undefined;
@@ -50,7 +58,16 @@
     if (initialized && modelRevision === previousModelRevision) return;
     initialized = true;
     previousModelRevision = modelRevision;
+    complete = undefined;
     untrack(() => schedule(query, 0));
+  });
+
+  $effect(() => {
+    if (sent && preference?.applied === sent && !preference.busy) untrack(dismiss);
+  });
+  $effect(() => {
+    const index = activeIndex;
+    if (catalog?.rows.length) results?.querySelectorAll(".model-option")[index]?.scrollIntoView({ block: "nearest" });
   });
 
   onDestroy(retire);
@@ -62,19 +79,39 @@
     request = undefined;
   }
 
+  function expand(): void {
+    full = true;
+    search?.focus({ preventScroll: true });
+  }
+
   function dismiss(): void {
     retire();
     dialog.close();
     close();
   }
 
-  function schedule(value: string, delay = 160): void {
+  function install(snapshot: Snapshot, rows: Dtos["ComposerModelCatalog"]): void {
+    observed = snapshot;
+    catalog = rows;
+    const current = snapshot.model.status === "ready" ? snapshot.model.key : "";
+    selectedKey = rows.rows.find(row => row.key === selectedKey)?.key ??
+      rows.rows.find(row => row.key === current)?.key ?? rows.rows[0]?.key ?? "";
+    phase = "ready";
+  }
+
+  function schedule(value: string, delay = 100): void {
     retire();
     query = value;
     catalog = undefined;
     const term = value.trim();
     if (encoder.encode(term).byteLength > 256) {
       phase = "too_long";
+      return;
+    }
+    if (complete?.catalog) {
+      const match = term.toLowerCase();
+      install(complete, { truncated: false, rows: complete.catalog.rows.filter(row =>
+        [row.key, row.model, row.provider].some(field => field.toLowerCase().includes(match))) });
       return;
     }
     phase = "loading";
@@ -85,9 +122,9 @@
       try {
         const result = await browse(term, next.signal);
         if (request !== next || next.signal.aborted) return;
-        if (result) observed = result;
-        catalog = result?.catalog ?? undefined;
-        phase = catalog ? "ready" : "unavailable";
+        if (!result?.catalog) { phase = "unavailable"; return; }
+        if (!term && !result.catalog.truncated) complete = result;
+        install(result, result.catalog);
       } catch {
         if (request === next && !next.signal.aborted) phase = "failed";
       }
@@ -118,82 +155,114 @@
 
   function choose(value: Edit, snapshot = settings): void {
     const revision = snapshot.edit_revisions?.[value.field];
-    if (!locked && revision && revision === settings.edit_revisions?.[value.field]) edit(revision, value);
+    if (!locked && revision && revision === settings.edit_revisions?.[value.field]) sent = edit(revision, value);
   }
 
   function navigate(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") { event.preventDefault(); dismiss(); return; }
-    if (section !== "model") return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!sent || !preference?.busy) dismiss();
+      return;
+    }
+    if (section !== "model") {
+      if (locked || !(event.target instanceof HTMLButtonElement) || !event.target.closest(".choices")) return;
+      const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown"];
+      if (!keys.includes(event.key)) return;
+      event.preventDefault();
+      const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>(".choices button:enabled"));
+      const step = event.key.endsWith("Left") || event.key.endsWith("Up") ? -1 : 1;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        buttons[(buttons.indexOf(event.target) + step + buttons.length) % buttons.length]?.focus();
+      } else {
+        // Wrapped choice rows retain the focused column when moving vertically.
+        const rows: HTMLButtonElement[][] = [];
+        for (const button of buttons) {
+          if (rows.at(-1)?.[0]?.offsetTop !== button.offsetTop) rows.push([]);
+          rows.at(-1)!.push(button);
+        }
+        const row = rows.findIndex(line => line.includes(event.target as HTMLButtonElement));
+        const column = rows[row]!.indexOf(event.target);
+        const next = rows[(row + step + rows.length) % rows.length]!;
+        next[Math.min(column, next.length - 1)]?.focus();
+      }
+      return;
+    }
+    if (event.target === search && (preference?.busy || preference?.unsettled)) return;
+    if (event.target === search && event.key === "Tab" && !event.shiftKey && !full) {
+      event.preventDefault();
+      expand();
+      return;
+    }
     if (event.target === search && event.ctrlKey && event.key.toLowerCase() === "u") {
       event.preventDefault();
       schedule("", 0);
       return;
     }
-    if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
-    const rows = [...dialog.querySelectorAll<HTMLButtonElement>("button.model-option:enabled")];
-    const index = rows.indexOf(event.target as HTMLButtonElement);
-    if ((event.target !== search && index < 0) || !rows.length) return;
-    if (event.key === "Enter") {
-      if (event.target !== search) return;
+    if (event.target !== search || preference?.busy || preference?.unsettled || !catalog?.rows.length || !observed || !results) return;
+    const row = catalog.rows[activeIndex];
+    if (event.key === "Enter" && row) {
       event.preventDefault();
-      if (!event.repeat) rows[0]?.click();
-    } else {
-      event.preventDefault();
-      if (event.key === "ArrowUp" && index <= 0) search?.focus();
-      else rows[Math.min(rows.length - 1, index + (event.key === "ArrowUp" ? -1 : 1))]?.focus();
+      if (!event.repeat) choose({ field: "model", key: row.key }, observed);
+      return;
     }
+    if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)) return;
+    event.preventDefault();
+    const height = results.querySelector(".model-option")?.getBoundingClientRect().height || 1;
+    const step = event.key.startsWith("Page") ? Math.max(1, Math.floor(results.clientHeight / height)) : 1;
+    const next = activeIndex + (event.key.endsWith("Up") ? -step : step);
+    selectedKey = catalog.rows[Math.max(0, Math.min(next, catalog.rows.length - 1))]!.key;
   }
 </script>
 
-<dialog class="model-browser" bind:this={dialog} aria-labelledby={titleId}
+<dialog class="model-browser" class:full bind:this={dialog} aria-labelledby={titleId}
   onkeydown={navigate}
-  oncancel={(event) => { event.preventDefault(); dismiss(); }}>
+  oncancel={(event) => { event.preventDefault(); if (!sent || !preference?.busy) dismiss(); }}>
   <header class="dialog-heading">
     <h2 id={titleId}>{headings[section]}</h2>
-    <button type="button" class="close" aria-label="Close settings" onclick={dismiss}>×</button>
+    <div class="heading-actions">
+      {#if section === "model" && !full}
+        <button type="button" disabled={preference?.busy} title="Expand model browser (Tab)" aria-label="Expand model browser" onclick={expand}>⋯</button>
+      {/if}
+      <button type="button" class="close" disabled={!!sent && preference?.busy} aria-label="Close settings" onclick={dismiss}>×</button>
+    </div>
   </header>
-
 
   {#if section === "model"}
     <input type="search" bind:this={search} value={query} aria-label="Search models" placeholder="Search models or providers"
-    oninput={(event) => schedule(event.currentTarget.value)} />
-  <div class="results" aria-busy={phase === "loading"}>
-    {#if phase === "loading"}
-      <p class="result-status" role="status">Loading models…</p>
-    {:else if phase === "too_long"}
-      <p class="result-status" role="status">Search is limited to 256 bytes.</p>
-    {:else if phase === "failed"}
-      <p class="result-status" role="status">Could not load models. <button type="button" onclick={() => schedule(query, 0)}>Retry</button></p>
-    {:else if phase === "unavailable"}
-      <p class="result-status" role="status">Model directory unavailable for this target.</p>
-    {:else if !catalog?.rows.length}
-      <p class="result-status" role="status">No matching models.</p>
-    {:else}
-      <ul aria-label="Model directory">
-        {#each catalog.rows as row (JSON.stringify([row.alias, row.key]))}
-          <li>
-            {#if preference && observed?.edit_revisions}
-              {@const displayed = observed}
-              <button type="button" class="model-option" disabled={locked || displayed.edit_revisions?.model !== settings.edit_revisions?.model}
-                onclick={() => choose({ field: "model", key: row.key }, displayed)}>
-                <span class="model-key">{row.key}</span>
-                <span class="model-source">{row.alias ? `${row.model} · ` : ""}{row.provider}</span>
-              </button>
-            {:else}
-              <div class="model-option">
-                <span class="model-key">{row.key}</span>
-                <span class="model-source">{row.alias ? `${row.model} · ` : ""}{row.provider}</span>
-              </div>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-      {#if catalog.truncated}
-        <p class="result-status" role="status">More matches available. Narrow the search.</p>
+      role="combobox" aria-autocomplete="list" aria-expanded={phase === "ready"} aria-controls={titleId + "-list"}
+      aria-activedescendant={catalog?.rows.length ? titleId + "-row-" + activeIndex : undefined}
+      readonly={preference?.busy || preference?.unsettled}
+      oninput={(event) => schedule(event.currentTarget.value)} />
+    <div class="results" role="listbox" aria-label="Model directory" id={titleId + "-list"} bind:this={results} aria-busy={phase === "loading"}>
+      {#if phase === "loading"}
+        <p class="result-status" role="status">Loading models…</p>
+      {:else if phase === "too_long"}
+        <p class="result-status" role="status">Search is limited to 256 bytes.</p>
+      {:else if phase === "failed"}
+        <p class="result-status" role="status">Could not load models. <button type="button" onclick={() => schedule(query, 0)}>Retry</button></p>
+      {:else if phase === "unavailable"}
+        <p class="result-status" role="status">Model directory unavailable for this target.</p>
+      {:else if !catalog?.rows.length}
+        <p class="result-status" role="status">No matching models.</p>
+      {:else}
+        <div>
+          {#each catalog.rows as row, index (JSON.stringify([row.alias, row.key]))}
+            {@const displayed = observed}
+            <button type="button" role="option" class="model-option" id={titleId + "-row-" + index}
+              tabindex="-1" aria-selected={index === activeIndex}
+              aria-disabled={locked || !displayed?.edit_revisions?.model || displayed.edit_revisions.model !== settings.edit_revisions?.model}
+              onclick={() => { if (displayed) { selectedKey = row.key; choose({ field: "model", key: row.key }, displayed); } }}>
+              <span class="model-key">{row.key}</span>
+              <span class="model-source">{row.alias ? row.model + " · " : ""}{row.provider}</span>
+            </button>
+          {/each}
+        </div>
+        {#if catalog.truncated}
+          <p class="result-status" role="status">More matches available. Narrow the search.</p>
+        {/if}
       {/if}
-    {/if}
-  </div>
+    </div>
   {:else if section === "reasoning" && settings.model.status === "ready"}
     {@const reasoning = settings.model.reasoning}
     <div class="choices" aria-label="Reasoning choices">
@@ -258,13 +327,19 @@
       .model-browser { position-anchor: --active-console; position-area: top; inset: auto; margin: 0 auto .85rem; max-block-size: min(32rem, 100%); }
     }
   }
+  .model-browser.full {
+    position-area: none; inset: 0; margin: auto;
+    inline-size: min(52rem, calc(100vw - 2rem)); max-block-size: calc(100dvh - 2rem);
+  }
+  .model-browser.full .results { block-size: min(27rem, 50dvh); }
+  .heading-actions { display: flex; gap: .3rem; }
+  .heading-actions button { padding: .15rem .55rem; }
   .model-browser::backdrop { background: #10141a26; }
   .setting-details { color: var(--muted); }
   .setting-details summary { cursor: pointer; padding: .3rem .45rem; }
   .setting-details summary:hover { background: var(--hover); }
   .model-option:focus-visible { background: var(--hover); outline-offset: -1px; }
   .dialog-heading h2 { margin: 0; font-size: 0.95rem; }
-  .close { padding: 0.15rem 0.55rem; }
   .settings { display: grid; gap: 0.35rem; border-block: 1px solid var(--line); padding-block: 0.65rem; margin: 0; }
   .setting { display: grid; grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr) max-content; gap: 0.45rem; align-items: baseline; }
   .setting dd { margin: 0; }
@@ -274,7 +349,7 @@
   .origin.local { color: var(--accent); }
   input { min-inline-size: 0; inline-size: 100%; }
   .results { block-size: min(13rem, 27dvh); overflow: auto; scrollbar-gutter: stable; }
-  .results ul { list-style: none; margin: 0; padding: 0; }
+  .model-option[aria-selected="true"] { color: var(--heading); background: var(--hover); box-shadow: inset 2px 0 var(--accent); }
   .model-option { inline-size: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; padding: 0.36rem 0.45rem; border: 0; border-block-end: 1px solid var(--line); text-align: start; font: inherit; }
   .model-source { text-align: end; }
   .result-status { margin: 0; padding: 0.4rem 0.45rem; }

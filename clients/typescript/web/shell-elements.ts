@@ -25,7 +25,7 @@ export type WorkbenchElements = {
   newProjectButton: HTMLButtonElement;
   refreshButton: HTMLButtonElement;
   presentFlowMap: (view: FlowMapView | undefined) => void;
-  showConversationTarget: (target: HTMLElement) => void;
+  showConversationTarget: (target: HTMLElement) => Promise<void>;
   presentOverview: (view: OverviewView | undefined) => void;
   bindOverviewActions: (actions: Pick<FlowOverview, "refresh" | "visible">) => void;
   presentActivity: (view: ActivityView | undefined) => void;

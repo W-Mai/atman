@@ -95,7 +95,7 @@
       shell, sidebarToggle, connectionState, sidebar, sessions, search,
       showSessionTitle: (title, project) => { sessionTitle = title; projectRoot = project || ""; },
       tabs, content, composer, status, disconnectButton, settingsButton, devicesButton, forkStatusButton, newProjectButton, refreshButton,
-      showConversationTarget: (target) => { void returnToConversation(target); },
+      showConversationTarget: returnToConversation,
       presentFlowMap,
       presentOverview: (view) => { overview = view; },
       bindOverviewActions: (actions) => { overviewActions = actions; },
@@ -135,12 +135,13 @@
     observer.observe(sidebarToggle, { attributeFilter: ["aria-expanded"] });
     observer.observe(tabs, { attributeFilter: ["inert"] });
     async function returnToConversation(target: HTMLElement) {
-      const wasMap = mapOpen;
+      const origin = document.activeElement;
       mapOpen = false;
       if (compactFocus && overviewOpen) await focusRail?.close();
-      else if (!wasMap && !sidebar.contains(document.activeElement)) return;
+
       await tick();
-      if ((compactFocus && overviewOpen) || projectsDrawer || !target.isConnected) return;
+      if ((compactFocus && overviewOpen) || projectsDrawer || !target.isConnected || target.closest("[inert]")) return;
+      if (document.activeElement !== origin && document.activeElement !== document.body && document.activeElement !== target) return;
       target.focus({ preventScroll: true });
     }
     projectsMedia.addEventListener("change", syncLayout);

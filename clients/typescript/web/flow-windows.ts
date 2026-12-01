@@ -171,6 +171,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
   content.addEventListener("pointerdown", () => focus(), { signal: lifetime.signal });
   content.addEventListener("focus", () => focus(), { signal: lifetime.signal });
   main.addEventListener("keydown", (event) => {
+    if (event.target instanceof Element && event.target.closest("dialog")) return;
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !active ||
         !(event.target instanceof Node) || (!layer.contains(event.target) && !composer.contains(event.target))) return;
     event.preventDefault();

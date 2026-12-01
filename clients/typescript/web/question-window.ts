@@ -1,6 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, FlowClient } from "../src/index.ts";
+import { atTranscriptEnd, visibleInPane } from "./conversation-reading.ts";
 import ConversationPane from "./ConversationPane.svelte";
 import { fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
 import { questionEffort, type ConsoleSettings } from "./composer-settings.ts";
@@ -465,6 +466,8 @@ export class QuestionWindow {
     let projection: Projection | undefined;
     let observing = false;
     let followTail = true;
+    let readingAnchor: { node: HTMLElement; top: number } | undefined;
+    const releaseReadingAnchor = () => { readingAnchor = undefined; };
     let resumeKeep = !!this.#keep;
     let readerNotice = "";
     let bringNotice = "";
@@ -483,9 +486,14 @@ export class QuestionWindow {
     let modelOwner: Accepted | undefined;
     let selectingModel = false;
     let modelNotice = "";
+    let appliedModelEdit: string | undefined;
     const transcript = mount(ConversationPane, { target: pane, props: {
       loadEarlier: () => {}, refresh: () => { void observe(); }, reviewApproval: () => {},
-      anchor: () => { followTail = false; },
+      anchor: (node) => {
+        followTail = false;
+        readingAnchor = visibleInPane(node, pane) ? { node, top: node.getBoundingClientRect().top } : undefined;
+        update();
+      },
     } });
     const discard = document.createElement("button");
     discard.type = "button";
@@ -561,7 +569,7 @@ export class QuestionWindow {
       update();
     };
 
-    const chooseModel = async (revision: string, edit: Dtos["ComposerPreferenceEdit"]) => {
+    const chooseModel = async (id: string, revision: string, edit: Dtos["ComposerPreferenceEdit"]) => {
       if (!this.controls.models || revision !== modelRevision || signal.aborted || selectingModel || this.#busy || this.#keep || this.#retired || this.#disposal) return;
       if (edit.field !== "model" && edit.field !== "reasoning") return;
       const current = this.#selection;
@@ -587,6 +595,7 @@ export class QuestionWindow {
         this.#selection = { ...choice, model: model.model };
         modelPreview = { ...model, key: model.model };
         modelRevision = crypto.randomUUID();
+        appliedModelEdit = id;
         modelNotice = "";
         this.flushDraft();
       } catch (error) {
@@ -598,6 +607,7 @@ export class QuestionWindow {
     };
 
     const actions: ConversationConsole = {
+      pane, draftIdentity: this, releaseReadingAnchor, toggleLatestWork: () => transcript.toggleLatestWork(),
       inbox: () => {},
       browseModels: async (query, cancelled) => {
         if (!this.controls.models) return;
@@ -609,7 +619,11 @@ export class QuestionWindow {
         if (!selectingModel) { modelPreview = result.model; update(); }
         return projectModels(result);
       },
-      editPreference: (revision, selection) => { void chooseModel(revision, selection); },
+      editPreference: (revision, selection) => {
+        const id = crypto.randomUUID();
+        void chooseModel(id, revision, selection);
+        return id;
+      },
       checkPreference: () => {}, retryPreference: () => {},
       edit: (text) => {
         if (this.#keep) return;
@@ -621,7 +635,7 @@ export class QuestionWindow {
       },
       send: () => { if (!selectingModel) void this.#submit(); }, retry: () => { if (!selectingModel) void this.#submit(true); },
       checkDelivery: () => { void this.#check(); },
-      jumpLatest: () => { followTail = true; pane.scrollTop = pane.scrollHeight; update(); },
+      jumpLatest: () => { releaseReadingAnchor(); followTail = true; pane.scrollTop = pane.scrollHeight; update(); },
       addImages: (images) => {
         if (this.controls.device?.imageInput === false) return "Image attachments are outside this device’s access.";
         if (this.#pending || this.#busy || this.#keep) return;
@@ -652,8 +666,22 @@ export class QuestionWindow {
         this.#change(true);
       },
     };
+    const resize = new ResizeObserver(() => {
+      if (!pane.clientHeight) return;
+      if (readingAnchor?.node.isConnected) pane.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+      else if (followTail) pane.scrollTop = pane.scrollHeight;
+    });
+    resize.observe(pane);
+    resize.observe(pane.querySelector(".transcript")!);
+    for (const event of ["pointerdown", "wheel", "touchmove"])
+      pane.addEventListener(event, releaseReadingAnchor, { signal, passive: true });
+    pane.addEventListener("keydown", (event) => {
+      if (["ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"].includes(event.key)) releaseReadingAnchor();
+    }, { signal });
     pane.addEventListener("scroll", () => {
-      followTail = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
+      const next = !readingAnchor?.node.isConnected && atTranscriptEnd(pane);
+      if (next === followTail) return;
+      followTail = next;
       update();
     }, { signal });
 
@@ -736,7 +764,7 @@ export class QuestionWindow {
         canSend: !selectingModel && this.#canSend(), canCheck: !!this.#pending && !this.#busy && !this.#disposal,
         canRetry: !selectingModel && this.#retry && !this.#busy && !this.#disposal,
         hasPending: !!this.#pending, hasEarlierView: !followTail,
-        ...(this.controls.models ? { settings: projectModels(), preference: { busy: selectingModel || this.#busy || this.#retired || !!this.#keep || !!this.#disposal,
+        ...(this.controls.models ? { settings: projectModels(), preference: { ...(appliedModelEdit ? { applied: appliedModelEdit } : {}), busy: selectingModel || this.#busy || this.#retired || !!this.#keep || !!this.#disposal,
           unsettled: false, retryable: false, message: modelNotice } } : {}),
         ...(this.#attachments ? { attachments: this.#attachments } : {}) }, actions);
     };
@@ -894,7 +922,7 @@ export class QuestionWindow {
       observeKeep();
     };
     this.#changes.addEventListener("change", () => { update(); void showSelectedModel(); void observe(); void inspectExecution(); resumeSaved(); }, { signal });
-    signal.addEventListener("abort", () => { void unmount(transcript); }, { once: true });
+    signal.addEventListener("abort", () => { resize.disconnect(); void unmount(transcript); }, { once: true });
     draw();
     update();
     void showSelectedModel();

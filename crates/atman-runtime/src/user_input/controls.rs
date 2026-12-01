@@ -12,7 +12,7 @@ use crate::{
     flow_runtime::{FlowWorker, host::SessionHandle},
     flow_store::SessionConfiguration,
     model_registry::{ModelRegistry, ModelRegistrySnapshot},
-    provider::{ReasoningSelection, ReasoningWireProfile},
+    provider::{ReasoningEffort, ReasoningSelection, ReasoningWireProfile},
     trust::TrustConfig,
     user_input::preferences::{
         EffectiveInputPreferences, InputPreferenceOrigins, SessionInputPreferences,
@@ -90,6 +90,46 @@ pub struct InputReasoningControl {
     pub requested: Option<ReasoningSelection>,
     pub effective: Option<ReasoningSelection>,
     pub error: Option<String>,
+}
+
+fn rank(effort: &ReasoningEffort) -> Option<u32> {
+    use ReasoningEffort::*;
+    match effort {
+        Minimal => Some(0),
+        Low => Some(1),
+        Medium => Some(2),
+        High => Some(3),
+        XHigh => Some(4),
+        Max => Some(5),
+        Ultra => Some(6),
+        Persistent => Some(7),
+        None | Custom(_) => Option::None,
+    }
+}
+
+/// Indices of the comparable choices in this composer's current scale and execution mode.
+pub fn ordered_reasoning_choices<'a>(
+    choices: impl Iterator<Item = Option<&'a ReasoningSelection>>,
+    domain: Option<&ReasoningSelection>,
+) -> Vec<usize> {
+    let execution = domain.and_then(ReasoningSelection::execution_mode);
+    let budgets = matches!(domain, Some(ReasoningSelection::BudgetTokens { .. }));
+    let mut ordered: Vec<_> = choices
+        .enumerate()
+        .filter_map(|(index, choice)| {
+            let order = match choice? {
+                ReasoningSelection::Effort {
+                    effort,
+                    execution_mode,
+                } if !budgets && execution_mode.as_ref() == execution => rank(effort)?,
+                ReasoningSelection::BudgetTokens { tokens } if budgets => *tokens,
+                _ => return None,
+            };
+            Some((order, index))
+        })
+        .collect();
+    ordered.sort_by_key(|(order, _)| *order);
+    ordered.into_iter().map(|(_, index)| index).collect()
 }
 
 impl InputControlSource {

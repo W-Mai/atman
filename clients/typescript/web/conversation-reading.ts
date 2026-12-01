@@ -1,5 +1,15 @@
 import type { Dtos } from "../src/index.ts";
 
+export function atTranscriptEnd(pane: HTMLElement): boolean {
+  return pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 1;
+}
+
+export function visibleInPane(node: HTMLElement, pane: HTMLElement): boolean {
+  const row = node.getBoundingClientRect();
+  const viewport = pane.getBoundingClientRect();
+  return row.bottom > viewport.top && row.top < viewport.bottom;
+}
+
 type WorkOverride = { folded: boolean; open: boolean };
 export type WorkOverrides = ReadonlyMap<string, WorkOverride>;
 export type ReadingPosition = {
