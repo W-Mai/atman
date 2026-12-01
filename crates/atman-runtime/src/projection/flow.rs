@@ -12,7 +12,10 @@ use super::flow_workflow::FlowWorkflows;
 pub use super::flow_workflow::{FlowTurnEnd, FlowTurnProjection};
 mod archive;
 mod snapshot;
-pub use archive::{ArchiveTranscript, LegacyFlowView, LegacyHistory};
+pub use archive::{
+    ArchiveTranscript, HistoricalProject, HistoricalSelection, HistoricalSource, HistorySeed,
+    LegacyFlowView, LegacyHistory,
+};
 pub use snapshot::{
     ConversationHistoryRecord, ConversationRecordSource, ImportedHistory, ImportedHistoryRecord,
     ImportedRecordPosition,

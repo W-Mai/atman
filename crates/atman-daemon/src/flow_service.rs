@@ -39,6 +39,7 @@ pub(crate) mod controls;
 mod conversation;
 pub(crate) mod fork;
 pub(crate) mod goal;
+pub(crate) mod historical;
 pub(crate) mod history;
 mod history_search;
 mod history_wire;
@@ -1580,6 +1581,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
                     .into_iter()
                     .map(|row| {
                         Ok::<_, anyhow::Error>(atman_proto::responses::FlowListEntry {
+                            historical: row.historical,
                             flow: address(&row.address),
                             map: row.state.as_ref().map(|state| {
                                 atman_proto::responses::FlowMapNode {

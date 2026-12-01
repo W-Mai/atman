@@ -41,6 +41,7 @@
   let disconnectButton!: HTMLButtonElement;
   let settingsButton!: HTMLButtonElement;
   let devicesButton!: HTMLButtonElement;
+  let indexedHistoryButton!:HTMLButtonElement;
   let forkStatusButton!: HTMLButtonElement;
   let newProjectButton!: HTMLButtonElement;
   let refreshButton!: HTMLButtonElement;
@@ -105,7 +106,7 @@
     const cleanup = onReady({
       shell, sidebarToggle, connectionState, sidebar, sessions, search,
       showSessionTitle: (title, project) => { sessionTitle = title; projectRoot = project || ""; },
-      tabs, content, composer, status, disconnectButton, settingsButton, devicesButton, forkStatusButton, newProjectButton, refreshButton,
+      tabs, content, composer, status, disconnectButton, settingsButton, devicesButton, indexedHistoryButton, forkStatusButton, newProjectButton, refreshButton,
       showConversationTarget: returnToConversation,
       presentFlowMap,
       presentOverview: (view) => { overview = view; },
@@ -290,6 +291,7 @@
     </div>
     <div bind:this={sessions} class="session-list"></div>
     <div class="sidebar-footer">
+      <button bind:this={indexedHistoryButton} data-command="indexed-history" type="button" aria-haspopup="dialog" hidden>Indexed history</button>
       <button bind:this={devicesButton} data-command="devices" type="button" aria-haspopup="dialog" hidden>Devices</button>
     </div>
   </nav>

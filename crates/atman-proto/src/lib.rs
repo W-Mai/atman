@@ -12,6 +12,7 @@ pub mod flows;
 pub mod history;
 pub mod hosts;
 pub mod inbox;
+pub mod indexed_history;
 pub mod interactions;
 pub mod knowledge;
 pub mod live;

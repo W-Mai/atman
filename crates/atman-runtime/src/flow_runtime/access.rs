@@ -84,6 +84,8 @@ pub struct InstancePage {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct InstanceSummary {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub historical: bool,
     pub archived: bool,
     pub address: FlowRef,
     pub entry: Option<String>,
@@ -102,6 +104,8 @@ pub struct InstanceSummary {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct InstanceObservation {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub historical: bool,
     pub display_title: String,
     pub entry: String,
     // The directory filters parent identity before publishing it in InstanceSummary.
@@ -121,6 +125,10 @@ pub struct InstanceObservation {
 impl InstanceObservation {
     pub(crate) fn live(store: &mut crate::flow_store::FlowStore) -> io::Result<Self> {
         Ok(Self {
+            historical: matches!(
+                store.descriptor().content,
+                crate::flow_store::FlowContent::History(_)
+            ),
             display_title: store.display_title(),
             entry: store.descriptor().content.title().to_owned(),
             parent: store.descriptor().created_by.clone(),
@@ -138,6 +146,10 @@ impl InstanceObservation {
     pub(crate) fn recorded(flow: crate::flow_store::FlowInspection) -> Self {
         Self {
             display_title: flow.display_title,
+            historical: matches!(
+                flow.descriptor.content,
+                crate::flow_store::FlowContent::History(_)
+            ),
             entry: flow.descriptor.content.title().to_owned(),
             parent: flow.descriptor.created_by,
             state: flow.state,
@@ -213,6 +225,7 @@ pub(crate) async fn instance_page<
         });
         // An expired caller must not turn a failed authorization into an unavailable row.
         authorize(&address)?;
+        let historical = summary.as_ref().is_ok_and(|v| v.historical);
         let (entry, name, state, unavailable, loaded, trailing_bytes, activity, observation) =
             match summary {
                 Ok(view) => (
@@ -237,6 +250,7 @@ pub(crate) async fn instance_page<
                 ),
             };
         instances.push(InstanceSummary {
+            historical,
             archived: snapshot.catalog.archived_flows.contains(&registration.id),
             address,
             entry,

@@ -3,33 +3,12 @@
 use super::*;
 use atman_runtime::{
     event_log::legacy::LegacyFlowKey,
-    flow_store::{FlowRef, history::LegacyArchive, view::FlowContentSummary},
-    tools::tool_output::OutputSource,
+    flow_store::{FlowRef, history::LegacyArchive},
+    projection::flow::{HistoricalSelection, HistoricalSource},
 };
 use atman_tui::control::ViewAddress;
 
-pub(super) struct HistorySeed {
-    pub source: LegacyArchive,
-    pub transcript: ArchiveTranscript,
-    pub verify_source: bool,
-}
-
-impl HistorySeed {
-    pub fn prepare(&self) -> Result<(tempfile::TempDir, Vec<OutputSource>)> {
-        let staging = tempfile::Builder::new()
-            .prefix("atman-history-outputs-")
-            .tempdir()?;
-        let outputs = self
-            .transcript
-            .outputs
-            .capture_archived_references(&self.transcript.context, staging.path())?;
-        // A source edit during asset capture cannot silently change the selected history.
-        if self.verify_source {
-            self.source.source.verify()?;
-        }
-        Ok((staging, outputs))
-    }
-}
+pub(super) use atman_runtime::projection::flow::HistorySeed;
 
 impl scopes::Scopes {
     pub(super) async fn continue_history(
@@ -51,80 +30,39 @@ impl scopes::Scopes {
                 return Ok(flow);
             }
         }
-        let (history, title, seed) = match address {
+        let source = match address {
             ViewAddress::QuestionDraft { .. } => {
-                anyhow::bail!("Question draft is not historical continuation")
+                bail!("Question draft is not historical continuation")
             }
             ViewAddress::Legacy { session, owner } => {
-                ensure!(
-                    !matches!(owner, LegacyFlowKey::Unassigned),
-                    "unassigned historical records cannot seed an executable conversation"
-                );
-                let (view, meta) = legacy_selection(&self.root, session, Some(owner)).await?;
-                let config = configuration.map(Ok).unwrap_or_else(ConfigHub::global)?;
-                let project = meta
-                    .as_ref()
-                    .and_then(|meta| meta.project_root.as_deref())
-                    .map(|root| {
-                        atman_runtime::storage::ProjectContext::resolve(&config, root, &self.root)
-                    })
-                    .transpose()?;
-                let title = meta
-                    .and_then(|meta| meta.title)
-                    .unwrap_or_else(|| "Historical session".into());
-                let source = view.continuation_source();
-                let transcript = view.into_transcript();
-                (
-                    HistorySeed {
-                        source,
-                        transcript,
-                        verify_source: true,
-                    },
-                    title,
-                    scopes::SessionSeed {
-                        config,
-                        project,
-                        directory: None,
-                        prompt_resolver: None,
-                    },
-                )
+                HistoricalSource::Original(session, Some(owner))
             }
             ViewAddress::Instance(flow) => {
-                let archive =
-                    archived_selection(&self.root, flow.session_id.0, Some(flow.instance_id))
-                        .await?
-                        .context("only a historical flow can create a continuation")?;
-                let Some(FlowContentSummary::History(source)) = archive.view.transcript().content()
-                else {
-                    bail!("selected flow has no historical source");
-                };
-                if let Some(flow) = self
-                    .existing_continuation(source.session_id, &source.owner)
-                    .await?
-                {
-                    return Ok(flow);
-                }
-                ensure!(
-                    !matches!(source.owner, LegacyFlowKey::Unassigned),
-                    "unassigned historical records cannot seed an executable conversation"
-                );
-                let config = configuration.map(Ok).unwrap_or_else(ConfigHub::global)?;
-                (
-                    HistorySeed {
-                        source: source.clone(),
-                        transcript: archive.view.transcript().archived_transcript()?,
-                        verify_source: false,
-                    },
-                    archive.title.unwrap_or_else(|| "Historical session".into()),
-                    scopes::SessionSeed {
-                        config,
-                        project: archive.project,
-                        directory: None,
-                        prompt_resolver: None,
-                    },
-                )
+                HistoricalSource::Archive(flow.session_id.0, Some(flow.instance_id))
             }
         };
+        let selection = HistoricalSelection::read(self.root.clone(), source, Ok).await?;
+        let history = selection.seed;
+        ensure!(
+            history.source.owner != LegacyFlowKey::Unassigned,
+            "unassigned historical records cannot seed an executable conversation"
+        );
+        if !history.verify_source {
+            if let Some(flow) = self
+                .existing_continuation(history.source.session_id, &history.source.owner)
+                .await?
+            {
+                return Ok(flow);
+            }
+        }
+        let config = configuration.map(Ok).unwrap_or_else(ConfigHub::global)?;
+        let seed = scopes::SessionSeed {
+            project: selection.project.resolve(&config, &self.root)?,
+            config,
+            directory: None,
+            prompt_resolver: None,
+        };
+        let title = selection.title;
         ensure!(
             !history.transcript.context.is_empty(),
             "historical flow has no recoverable conversation context"

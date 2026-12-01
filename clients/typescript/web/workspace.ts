@@ -11,6 +11,7 @@ import {
 } from "../src/index.ts";
 import type { Dtos, FlowClient } from "../src/index.ts";
 import { mount, unmount } from "svelte";
+import HistoricalSessions from "./HistoricalSessions.svelte";
 import SessionEditor from "./SessionEditor.svelte";
 import SessionFork from "./SessionFork.svelte";
 import WorkspacePicker from "./WorkspacePicker.svelte";
@@ -94,7 +95,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     status,
     disconnectButton,
     settingsButton,
-    devicesButton,
+    devicesButton, indexedHistoryButton,
     forkStatusButton,
     newProjectButton,
     refreshButton,
@@ -1153,7 +1154,16 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     void loadSessions();
   }
 
+  function reviewArchive(flow: FlowClient): boolean {
+    const {session_id,instance_id}=flow.address;
+    const edition = selectedEdition?.view.session_id === session_id ? selectedEdition : flowCatalog?.cached(session_id);
+    if (!historicalSessionsSupported || !api || !connectionRead || !edition?.flows.instances.some(r => r.flow.instance_id === instance_id && r.historical)) return false;
+    historicalSessions.show(api, connectionRead.signal, {kind:"archive", session:session_id, instance:instance_id});
+    return true;
+  }
+
   function showLegacySession(id: string, label: string): void {
+    if (historicalSessionsSupported && api && connectionRead) { historicalSessions.show(api,connectionRead.signal,{kind:"original",session:id}); return; }
     revision++;
     setOpening(false, false);
     requestedSession = id;
@@ -1435,7 +1445,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     renderSessions();
   }
 
-  async function selectSession(id: string, prepare = false): Promise<void> {
+  async function selectSession(id: string, prepare = false, preferred?: FlowClient): Promise<void> {
     const source = api;
     const directory = flowCatalog;
     if (!source || !directory) return;
@@ -1448,7 +1458,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     windows.main();
     renderSessions();
     if (cached) {
-      installSession(source, cached);
+      installSession(source, cached, preferred && {flow: preferred});
     } else {
       if (!activeFlow) empty("Opening Session", "");
       setStatus("Opening Session", true);
@@ -1456,12 +1466,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     try {
       const edition = await directory.refresh(id);
       if (api !== source || request !== revision) return;
-      const start = installSession(source, edition);
+      const start = installSession(source, edition, preferred && {flow: preferred});
       if (prepare && start !== undefined) await bootstrap(start);
     } catch (error) {
       if (api !== source || request !== revision) return;
       setOpening(false);
-      const retry = button("Retry", "Retry opening Session", () => void selectSession(id), "primary");
+      const retry = button("Retry", "Retry opening Session", () => void selectSession(id, prepare, preferred), "primary");
       if (activeFlow) {
         requestedSession = selected?.session_id ?? displayed?.session_id;
         renderSessions();
@@ -1476,6 +1486,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   function selectFlow(flow: FlowClient, seed?: ConversationSeed): void {
     if (openingSession) return;
+    if (reviewArchive(flow)) {
+      closeConversation(false);windows.main();syncActivity();
+      empty("Archived conversation", "", button("Review history","Review archived conversation",()=>reviewArchive(flow)));
+      return;
+    }
     panelSelection++;
     if (flow.address.session_id === activeFlow?.address.session_id &&
         flow.address.instance_id === activeFlow.address.instance_id) {
@@ -1665,6 +1680,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   function openFlowPanel(flow: FlowClient, label: string, reportLimit = true, owner = selected): boolean {
+    if (reviewArchive(flow)) return true;
     if (openingSession || !conversationSupported || (activeFlow && flowKey(activeFlow) === flowKey(flow))) return false;
     panelSelection++;
     const key = flowKey(flow);
@@ -1977,6 +1993,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   function canDeleteSession(id: string, opened = openedSessions().has(id)) {
     return !opened && requestedSession !== id && panelRequest?.session !== id;
   }
+  let historicalSessionsSupported = false;
+  const historicalSessions=mount(HistoricalSessions,{target:document.body,props:{
+    recovered:refreshDirectory,
+    opened:(source:AtmanClient, flow:Dtos["FlowAddress"])=>{
+      if(source!==api)return;
+      setSidebar(false); refreshDirectory(); void selectSession(flow.session_id, false, source.session(flow.session_id).flow(flow.instance_id)); void showConversationTarget(content);
+    },
+  }});
   const sessionEditor = mount(SessionEditor, { target: document.body, props: {
     canDelete: canDeleteSession,
     installed: (source: AtmanClient, result: Dtos["EditSessionResponse"]) => {
@@ -2151,6 +2175,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       if (approvalsSupported) approvals.connect(negotiated.methods.resolve_permission_requests?.revision === 1);
       draftsSupported = negotiated.methods["flow.drafts"]?.revision === 1;
       const available = (method: string) => negotiated.methods[method]?.revision === 1;
+      historicalSessionsSupported=["history.session_review","history.session_continue"].every(available);
+      indexedHistoryButton.hidden=!historicalSessionsSupported || !["history.index_list","history.index_review","history.index_recover"].every(available);
       defaultFlowSupported = available("session.select_flow");
       autoNameSupported = available("session.auto_name");
       sessionEditSupported = available("session.edit") && available("session.open");
@@ -2331,7 +2357,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     deleteSessionCommand.disabled = coAuthorCommand.disabled = true;
     choosingDeletion = false; deleteGuide.hidden = true;
     autoNameSupported = sessionEditSupported = false;
-    sessionEditor.dismiss();
+    sessionEditor.dismiss(); historicalSessions.dismiss(); historicalSessionsSupported=false; indexedHistoryButton.hidden=true;
     defaultFlowRequests.clear();
     overview.select(undefined);
     activitySupported = false;
@@ -2480,6 +2506,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   newProjectButton.addEventListener("click", () => {
     workspacePicker.show(newProjectButton);
   }, listener);
+  indexedHistoryButton.addEventListener("click",()=>{if(api && connectionRead)historicalSessions.show(api,connectionRead.signal);},listener);
   refreshButton.addEventListener("click", refreshDirectory, listener);
   shell.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
@@ -2523,7 +2550,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     newSessionCommand.remove(); sessionSearch.remove(); projectSearch.remove();
     deleteSessionCommand.remove(); deleteGuide.remove(); coAuthorCommand.remove();
     for (const control of sessionEditCommands) control.remove();
-    void unmount(sessionEditor);
+    void unmount(sessionEditor); void unmount(historicalSessions);
     void unmount(workspacePicker);
     void unmount(deviceManager);
     historyUI.destroy();

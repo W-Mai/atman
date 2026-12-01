@@ -2468,6 +2468,14 @@ export class FlowClient {
   }
 }
 
+function sameHistoricalSession(a: Dtos["HistoricalSession"], b: Dtos["HistoricalSession"]) {
+  return a.kind === b.kind && a.session === b.session && (a.kind !== "archive" || (b.kind === "archive" && (a.instance ?? null) === (b.instance ?? null)));
+}
+function samePartition(a: Dtos["HistoryPartition"], b: Dtos["HistoryPartition"]) {
+  return a.kind === b.kind && (a.kind !== "agent" || (b.kind === "agent" && a.owner === b.owner)) &&
+    (a.kind !== "spawned_run" || (b.kind === "spawned_run" && a.run_id === b.run_id));
+}
+
 /** Portable entry points retain explicit targets and caller-owned business request IDs. */
 export class AtmanClient {
   readonly #transport: HttpClient;
@@ -2494,6 +2502,41 @@ export class AtmanClient {
 
   openSession(sessionId: string, options: RequestOptions = {}): Promise<SessionResult<Dtos["SessionView"]>> {
     return this.session(sessionId).open(options);
+  }
+
+  async indexedHistory(request: Dtos["IndexedHistoryQuery"], options: RequestOptions = {}) {
+    const page = await this.#transport.request(methods["history.index_list"], request, options);
+    source(page.query === request.query && page.offset === request.offset && (!request.revision || page.revision === request.revision) &&
+      page.entries.length === Math.min(32, Math.max(0,page.total-page.offset)), "Unexpected indexed directory page");
+    return page;
+  }
+
+  async reviewIndex(selected: Dtos["IndexedHistorySource"], options: RequestOptions = {}) {
+    const review = await this.#transport.request(methods["history.index_review"], selected, options);
+    source(review.source.session === selected.session && review.source.index === selected.index, "Index review belongs to another source");
+    return review;
+  }
+
+  async recoverIndex(review: Dtos["IndexedHistoryReview"], options: RequestOptions = {}) {
+    const receipt = await this.#transport.request(methods["history.index_recover"], {source:review.source,digest:review.digest}, options);
+    source(receipt.source.index === review.source.index && receipt.source.session === review.source.session && receipt.digest === review.digest, "Index recovery belongs to another review");
+    return receipt;
+  }
+
+  async reviewHistoricalSession(request: Dtos["HistoricalSessionQuery"], options: RequestOptions = {}) {
+    const review = await this.#transport.request(methods["history.session_review"],request,options);
+    source(sameHistoricalSession(request.source,review.source) && (!request.owner || samePartition(request.owner,review.owner)) &&
+      (!request.digest || request.digest === review.digest) && review.offset === request.offset && review.partition_offset === request.partition_offset &&
+      review.preview.length === Math.min(12,Math.max(0,review.context_messages-review.offset)), "Historical Session review changed");
+    return review;
+  }
+
+  async continueHistoricalSession(review: Dtos["HistoricalSessionReview"], options: RequestOptions = {}) {
+    if (!review.destination) throw new Error("This partition has no executable continuation");
+    const receipt = await this.#transport.request(methods["history.session_continue"], {source:review.source,owner:review.owner,digest:review.digest,source_session:review.source_session,destination:review.destination},options);
+    source(sameHistoricalSession(receipt.source,review.source) && samePartition(receipt.owner,review.owner) && receipt.digest === review.digest &&
+      receipt.flow.session_id === review.destination && receipt.flow.instance_id === review.destination, "Continuation belongs to another review");
+    return receipt;
   }
 
   listProjects(request: Dtos["ListProjectsRequest"] = {}, options: RequestOptions = {}): Promise<Dtos["ProjectListPage"]> {

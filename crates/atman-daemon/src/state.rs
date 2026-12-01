@@ -25,6 +25,7 @@ struct PendingPrompt {
 }
 
 pub struct DaemonState {
+    pub(crate) indexed_history: std::sync::Arc<atman_runtime::history_index::DiscoveryCache>,
     pub(crate) history_search: atman_runtime::history_search::SearchService,
     pub(crate) session_service: std::sync::OnceLock<crate::flow_service::SessionService>,
     data_dir: PathBuf,
@@ -82,6 +83,7 @@ impl DaemonState {
         let observe_forms = forms.subscribe();
         Self {
             session_service: Default::default(),
+            indexed_history: Default::default(),
             project_sessions: crate::project_directory::SessionDirectory::new(data_dir.clone()),
             data_dir,
             daemon_generation,

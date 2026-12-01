@@ -77,6 +77,11 @@ methods! {
     ManagementOpen, MANAGEMENT_OPEN, "management.open", Command, None, None;
     ManagementSelect, MANAGEMENT_SELECT, "management.select", Command, Some("SelectManagementRequest"), None;
     ProjectList, PROJECT_LIST, "project.list", Query, Some("ListProjectsRequest"), Some("ProjectListPage");
+    HistoricalSessionReview, HISTORICAL_SESSION_REVIEW, "history.session_review", Query, Some("HistoricalSessionQuery"), Some("HistoricalSessionReview");
+    HistoricalSessionContinue, HISTORICAL_SESSION_CONTINUE, "history.session_continue", Command, Some("ContinueHistoricalSession"), Some("HistoricalContinuation");
+    IndexedHistoryList, INDEXED_HISTORY_LIST, "history.index_list", Query, Some("IndexedHistoryQuery"), Some("IndexedHistoryPage");
+    IndexedHistoryReview, INDEXED_HISTORY_REVIEW, "history.index_review", Query, Some("IndexedHistorySource"), Some("IndexedHistoryReview");
+    IndexedHistoryRecover, INDEXED_HISTORY_RECOVER, "history.index_recover", Command, Some("RecoverIndexedHistoryRequest"), Some("RecoveredIndexedHistory");
     ProjectDirectory, PROJECT_DIRECTORY, "project.directory", Query, Some("ReadProjectDirectoryRequest"), Some("ReadProjectDirectoryResponse");
     ProjectSetPinned, PROJECT_SET_PINNED, "project.set_pinned", Command, Some("SetProjectPinnedRequest"), Some("SetProjectPinnedResponse");
     ProjectWorkspaceRoots, PROJECT_WORKSPACE_ROOTS, "project.workspaceRoots", Query, Some("ListWorkspaceRootsRequest"), Some("WorkspaceRootsResponse");

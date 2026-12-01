@@ -21,6 +21,7 @@ export type WorkbenchElements = {
   disconnectButton: HTMLButtonElement;
   settingsButton: HTMLButtonElement;
   devicesButton: HTMLButtonElement;
+  indexedHistoryButton: HTMLButtonElement;
   forkStatusButton: HTMLButtonElement;
   newProjectButton: HTMLButtonElement;
   refreshButton: HTMLButtonElement;

@@ -30,6 +30,7 @@ mod tests;
 
 pub(super) enum BootstrapScope {
     Session,
+    History(Box<atman_runtime::projection::flow::HistorySeed>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Workspace {
         proof: Box<atman_runtime::flow_store::profile::workspace_open::WorkspaceBootstrap>,
@@ -41,6 +42,16 @@ impl BootstrapScope {
     async fn verify(&self, _catalog: &atman_runtime::flow_store::SessionProjection) -> Result<()> {
         match self {
             Self::Session => Ok(()),
+            Self::History(seed) => {
+                ensure!(
+                    atman_runtime::flow_store::history::LegacyArchive::continuation_id(
+                        seed.source.session_id,
+                        &seed.source.owner
+                    )? == _catalog.descriptor.id,
+                    "Continuation identity changed"
+                );
+                Ok(())
+            }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Workspace { proof, reader } => {
                 ensure!(proof.matches(_catalog), "Workspace Session binding changed");
@@ -218,7 +229,14 @@ impl SessionService {
                 "canonical conversation conflicts with its recorded creation"
             );
             if let Some(record) = worker.launch_record().await? {
-                validate_conversation(&record, request.session_id.0)?;
+                if let BootstrapScope::History(seed) = &scope {
+                    ensure!(
+                        record.input.continued_from.as_ref() == Some(&seed.source),
+                        "Continuation belongs to a different history"
+                    );
+                } else {
+                    validate_conversation(&record, request.session_id.0)?;
+                }
                 return Ok(serde_json::to_value(wire::launch(
                     address(&flow),
                     &record,
@@ -251,14 +269,20 @@ impl SessionService {
             |row| row.project.clone(),
         );
         let config = execution::config(&descriptor)?;
-        let executor = self
-            .executor(
-                state,
-                &descriptor,
-                project.as_ref(),
-                execution::launcher_home(state),
+        let historical = matches!(scope, BootstrapScope::History(_));
+        let executor = if historical {
+            None
+        } else {
+            Some(
+                self.executor(
+                    state,
+                    &descriptor,
+                    project.as_ref(),
+                    execution::launcher_home(state),
+                )
+                .await?,
             )
-            .await?;
+        };
         let authority = match self.host.authority_domain() {
             Some(domain) => Some(
                 domain
@@ -299,7 +323,7 @@ impl SessionService {
                 &descriptor,
                 project.as_ref(),
                 source.as_ref(),
-                true,
+                !historical,
                 None,
             )
         })
@@ -310,6 +334,22 @@ impl SessionService {
             created_by: None,
             content: entry.into(),
         });
+        let inherited = match scope {
+            BootstrapScope::History(seed) => Some(
+                tokio::task::spawn_blocking(move || {
+                    let (staging, outputs) = seed.prepare()?;
+                    anyhow::Ok((staging, outputs, seed.source, seed.transcript.context))
+                })
+                .await??,
+            ),
+            _ => None,
+        };
+        let (_staging, outputs, source, context) = match inherited {
+            Some((staging, outputs, source, context)) => {
+                (Some(staging), outputs, Some(source), context)
+            }
+            None => (None, vec![], None, vec![]),
+        };
         let input = LaunchInput {
             name: None,
             display_label: None,
@@ -318,7 +358,7 @@ impl SessionService {
             initial_goal: None,
             execution: Some(EntryBinding {
                 user_routes: true,
-                session_start: true,
+                session_start: !historical,
                 first_turn: atman_rt::TurnId(request.session_id.0.into()),
                 first_run: atman_rt::RunId(request.session_id.0.into()),
                 authority: authority.clone(),
@@ -331,10 +371,20 @@ impl SessionService {
                 invocation: Default::default(),
                 start,
             },
-            inherited_outputs: vec![],
-            continued_from: None,
-            inherited_context: vec![],
+            inherited_outputs: outputs,
+            continued_from: source,
+            inherited_context: context,
             result_route: None,
+        };
+        let Some(executor) = executor else {
+            let launched = self
+                .host
+                .launch_flow_at(descriptor, input, snapshot.cursor, |_, _| Ok(()))
+                .await?;
+            return Ok(serde_json::to_value(wire::launch(
+                address(&flow),
+                &launched.record,
+            )?)?);
         };
         let launched = self
             .host

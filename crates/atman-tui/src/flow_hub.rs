@@ -2671,6 +2671,7 @@ mod tests {
                 default_flow: None,
                 page: InstancePage {
                     instances: vec![InstanceSummary {
+                        historical: false,
                         parent: None,
                         name: None,
                         archived: false,
@@ -3163,6 +3164,7 @@ mod tests {
                 default_flow: Some(flow.instance_id.clone()),
                 page: InstancePage {
                     instances: vec![InstanceSummary {
+                        historical: false,
                         parent: None,
                         name: None,
                         archived: false,

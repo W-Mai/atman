@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::DaemonState;
 
+pub(crate) mod indexed;
 mod sessions;
 pub(crate) use sessions::{SessionDirectory, read_directory};
 

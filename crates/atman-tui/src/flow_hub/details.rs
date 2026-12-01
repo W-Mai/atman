@@ -196,6 +196,7 @@ mod tests {
                     next: None,
                     total: 1,
                     instances: vec![InstanceSummary {
+                        historical: false,
                         parent: None,
                         name: None,
                         archived: false,

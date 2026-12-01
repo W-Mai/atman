@@ -201,6 +201,8 @@ pub struct FlowListPage {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct FlowListEntry {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub historical: bool,
     pub flow: FlowAddress,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map: Option<FlowMapNode>,

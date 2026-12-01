@@ -51,6 +51,16 @@ pub struct DiscoveryCache {
 }
 
 impl DiscoveryCache {
+    pub async fn browse<T: Send + 'static>(
+        self: std::sync::Arc<Self>,
+        data: PathBuf,
+        select: impl FnOnce(Vec<IndexedSession>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        crate::read_work::capture(move || select(self.discover(&data)?))
+            .await
+            .map_err(anyhow::Error::msg)?
+    }
+
     pub fn discover(&self, data: &Path) -> Result<Vec<IndexedSession>> {
         let directories = directories(data)?;
         let mut entries = self

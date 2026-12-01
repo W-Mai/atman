@@ -189,6 +189,12 @@ pub fn review(data: &Path, source: &IndexedSource) -> Result<IndexReview> {
     snapshot(&index, source, &mut std::io::sink())
 }
 
+pub async fn read_review(data: PathBuf, source: IndexedSource) -> Result<IndexReview> {
+    crate::read_work::capture(move || review(&data, &source))
+        .await
+        .map_err(anyhow::Error::msg)?
+}
+
 fn snapshot(
     index: &AnchorIndex,
     source: &IndexedSource,
@@ -292,11 +298,18 @@ fn normalize_assets(event: &mut Event, review: &mut IndexReview) {
 
 /// Retain the reviewed index snapshot as an independent read-only archive. Original indexes and logs stay untouched.
 pub fn recover(data: &Path, expected: &IndexReview, configuration: &ConfigHub) -> Result<Uuid> {
-    let (index, project) = open(data, &expected.source)?;
-    let key = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&expected.source)?)
-    );
+    recover_digest(data, &expected.source, &expected.digest, configuration)
+}
+
+/// Recover only the exact original index revision that the operator reviewed.
+pub fn recover_digest(
+    data: &Path,
+    indexed: &IndexedSource,
+    digest: &str,
+    configuration: &ConfigHub,
+) -> Result<Uuid> {
+    let (index, project) = open(data, indexed)?;
+    let key = format!("{:x}", Sha256::digest(serde_json::to_vec(indexed)?));
     let directory = data.join("runtime-v1/.index-recovery").join(key);
     fs::create_dir_all(&directory)?;
     let _lock = crate::file_lock::FileLock::exclusive(
@@ -306,14 +319,14 @@ pub fn recover(data: &Path, expected: &IndexReview, configuration: &ConfigHub) -
             .open(directory.join(".lock"))?,
     )?;
     let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
-    let current = snapshot(&index, &expected.source, temporary.as_file_mut())?;
+    let current = snapshot(&index, indexed, temporary.as_file_mut())?;
     ensure!(
-        current.digest == expected.digest,
+        current.digest == digest,
         "Indexed history changed; review it again before recovery"
     );
     temporary.as_file().sync_all()?;
     let source = directory.join("events.jsonl");
-    let inspected = crate::event_log::legacy::inspect(temporary.path(), expected.source.session)?;
+    let inspected = crate::event_log::legacy::inspect(temporary.path(), indexed.session)?;
     match fs::hard_link(temporary.path(), &source) {
         Ok(()) => crate::event_log::journal::sync_parent(&source)?,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -326,13 +339,13 @@ pub fn recover(data: &Path, expected: &IndexReview, configuration: &ConfigHub) -
         }
         Err(error) => return Err(error.into()),
     }
-    let source_id = migration::destination_id(&source, expected.source.session)?;
+    let source_id = migration::destination_id(&source, indexed.session)?;
     let destination = migration::destination_id(&source, source_id)?;
     let descriptor = SessionDescriptor {
         id: destination,
         title: format!(
             "Indexed history · {} · partial",
-            &expected.source.session.to_string()[..8]
+            &indexed.session.to_string()[..8]
         ),
         project: project
             .as_deref()

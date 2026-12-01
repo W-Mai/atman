@@ -316,6 +316,34 @@ async fn dispatch_with_routing(
                 Err(error) => JsonRpcResponse::err(id, error),
             }
         }
+        Method::HistoricalSessionReview | Method::HistoricalSessionContinue => {
+            match Box::pin(flow_service::historical::dispatch(
+                &state,
+                method,
+                req.params.unwrap_or(json!({})),
+                principal_id,
+            ))
+            .await
+            {
+                Ok(value) => JsonRpcResponse::ok(id, value),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
+        Method::IndexedHistoryList
+        | Method::IndexedHistoryReview
+        | Method::IndexedHistoryRecover => {
+            match project_directory::indexed::handle(
+                &state,
+                method,
+                req.params.unwrap_or(json!({})),
+                principal_id,
+            )
+            .await
+            {
+                Ok(value) => JsonRpcResponse::ok(id, value),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
         Method::ProjectDirectory => {
             match project_directory::read_directory(
                 &state,
