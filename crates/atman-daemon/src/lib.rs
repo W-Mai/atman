@@ -318,6 +318,7 @@ async fn dispatch_with_routing(
         }
         Method::ContinuationOrigin
         | Method::HistoricalSessionReview
+        | Method::HistoricalMessage
         | Method::HistoricalSessionContinue => {
             match Box::pin(flow_service::historical::dispatch(
                 &state,

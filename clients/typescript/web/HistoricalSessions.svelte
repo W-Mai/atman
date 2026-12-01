@@ -2,15 +2,18 @@
   import {tick} from "svelte";
   import type {AtmanClient,Dtos} from "../src/index.ts";
   import WorkMark from "./WorkMark.svelte";
+  import MessagePages, {type MessageReader} from "./MessagePages.svelte";
   let {opened, recovered}: {opened:(api:AtmanClient,flow:Dtos["FlowAddress"])=>void; recovered:()=>void} = $props();
   type Source = Dtos["HistoricalSession"];
   type Owner = Dtos["HistoryPartition"];
+  type MessageSource = Omit<Dtos["HistoricalMessageQuery"], "position">;
   let dialog: HTMLDialogElement;
   let filter = $state<HTMLInputElement>();
   let query = $state("");
   let catalog = $state.raw<Dtos["IndexedHistoryPage"]>();
   let index = $state.raw<Dtos["IndexedHistoryReview"]>();
   let history = $state.raw<Dtos["HistoricalSessionReview"]>();
+  let expanded = $state.raw<MessageSource>();
   let selected = $state.raw<Source>();
   let indexed = $state(false);
   let busy = $state("");
@@ -27,6 +30,7 @@
     if(source) void review(source); else {void list();void tick().then(()=>filter?.focus());}
   }
   export function dismiss() {
+    expanded=undefined;
     pending?.abort(); pending=undefined; api=undefined; busy=""; problem=""; retry=undefined;
     if(dialog?.open) dialog.close();
   }
@@ -43,6 +47,7 @@
     } finally {if(pending===request){pending=undefined;busy="";}}
   }
   function list(offset=0) {
+    expanded=undefined;
     selected=undefined;history=index=undefined;
     const term=query.trim();
     if (catalog?.query !== term) offset=0;
@@ -59,6 +64,7 @@
     },recover,"Recovering archive…");
   }
   function review(source:Source,owner?:Owner,offset=0,partitionOffset=0,digest?:string) {
+    expanded=undefined;
     selected=source;
     const request={source,owner:owner ?? null,offset,partition_offset:partitionOffset,digest:digest ?? null};
     void read((c,s)=>c.reviewHistoricalSession(request,{signal:s}),result=>history=result,()=>review(source,owner));
@@ -72,6 +78,15 @@
   function page(offset:number,part:number,owner=history?.owner) {
     if(history) review(history.source,owner,offset,part,history.digest);
   }
+  function toggleMessage(message:number) {
+    if (!history) return;
+    expanded = expanded?.message === message ? undefined : {source:history.source,owner:history.owner,digest:history.digest,message};
+  }
+  const readMessage: MessageReader<MessageSource> = async (source,position,signal) => {
+    if (!api) throw new Error("Session history closed");
+    const {role, kind, text, next} = await api.historicalMessage({...source,position},{signal:AbortSignal.any([signal,connection])});
+    return {state:"ready", role, kind, position, text, next:next ?? null};
+  };
 </script>
 <dialog bind:this={dialog} aria-label="Session history" onclose={() => {if(!dialog.open)dismiss();}}>
   <header><h2>{selected ? "Historical Session" : index ? "Review indexed history" : "Indexed history"}</h2><button aria-label="Close history" onclick={dismiss}>×</button></header>
@@ -89,7 +104,19 @@
       {#if history.omitted_records}<p>{history.omitted_records} records could not be parsed into conversation context.</p>{/if}
       {#if history.context_messages}
         <section class="entries" aria-label="Retained context">
-          {#each history.preview as item}<div><strong>{item.role}</strong><pre>{item.text}{item.truncated ? "…" : ""}</pre></div>{/each}
+          {#each history.preview as item,i}
+            {@const message = history.context_messages-history.offset-history.preview.length+i}
+            <div><strong>{item.role}</strong>
+              {#if item.truncated}
+                <button aria-expanded={expanded?.message === message} disabled={!!busy} onclick={()=>toggleMessage(message)}>
+                  {expanded?.message === message ? "Close reader" : "Read message"}
+                </button>
+              {/if}
+              {#if expanded?.message === message}
+                {#key expanded}<MessagePages locator={expanded} read={readMessage} active={true}/>{/key}
+              {:else}<pre>{item.text}{item.truncated ? "…" : ""}</pre>{/if}
+            </div>
+          {/each}
         </section>
         {#if history.context_messages>12}<nav aria-label="Context pages">
           <button disabled={!!busy || history.offset+12>=history.context_messages} onclick={()=>page(history!.offset+12,history!.partition_offset)}>Earlier</button>

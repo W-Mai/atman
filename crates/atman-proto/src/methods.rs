@@ -81,6 +81,7 @@ methods! {
     OriginalHistoryEdit, ORIGINAL_HISTORY_EDIT, "history.original_edit", Command, Some("EditOriginalHistory"), Some("OriginalHistoryReceipt");
     ContinuationOrigin, CONTINUATION_ORIGIN, "history.continuation_origin", Query, Some("ContinuationOriginQuery"), Some("ContinuationOrigin");
     HistoricalSessionReview, HISTORICAL_SESSION_REVIEW, "history.session_review", Query, Some("HistoricalSessionQuery"), Some("HistoricalSessionReview");
+    HistoricalMessage, HISTORICAL_MESSAGE, "history.session_message", Query, Some("HistoricalMessageQuery"), Some("HistoricalMessagePage");
     HistoricalSessionContinue, HISTORICAL_SESSION_CONTINUE, "history.session_continue", Command, Some("ContinueHistoricalSession"), Some("HistoricalContinuation");
     IndexedHistoryList, INDEXED_HISTORY_LIST, "history.index_list", Query, Some("IndexedHistoryQuery"), Some("IndexedHistoryPage");
     IndexedHistoryReview, INDEXED_HISTORY_REVIEW, "history.index_review", Query, Some("IndexedHistorySource"), Some("IndexedHistoryReview");

@@ -64,16 +64,19 @@ type TextPage = (
     Option<ConversationTextPosition>,
 );
 
-fn slice(message: &Message, position: ConversationTextPosition) -> io::Result<TextPage> {
+pub(in crate::flow_service) fn display_parts(
+    message: &Message,
+) -> impl Iterator<Item = (ConversationTextKind, &str)> {
     use ConversationTextKind as Kind;
     let authored = message.input_presentation();
     let quote = authored
         .and_then(|p| p.quote.as_ref())
         .map(|q| (Kind::Quote, q.text.as_str()));
     let prompt = authored.map(|p| (Kind::Text, p.prompt.as_str()));
-    let parts = message.parts.iter().filter_map(|part| {
+    let parts = message.parts.iter().filter_map(move |part| {
         Some(match part {
             MessagePart::Text { text } if authored.is_none() => (Kind::Text, text.as_str()),
+            MessagePart::CompactSummary { summary, .. } => (Kind::Text, summary.as_str()),
             MessagePart::PeerInput { text, .. } => (Kind::Text, text.as_str()),
             MessagePart::Thinking { thinking, .. } => (Kind::Thinking, thinking.as_str()),
             MessagePart::ToolUse { name, .. } => (Kind::ToolCall, name.as_str()),
@@ -85,11 +88,18 @@ fn slice(message: &Message, position: ConversationTextPosition) -> io::Result<Te
             _ => return None,
         })
     });
-    let mut parts = quote.into_iter().chain(prompt).chain(parts);
+    quote.into_iter().chain(prompt).chain(parts)
+}
+
+pub(in crate::flow_service) fn slice(
+    message: &Message,
+    position: ConversationTextPosition,
+) -> io::Result<TextPage> {
+    let mut parts = display_parts(message);
     let bad_range = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid message text range");
     let (kind, text) = match parts.nth(position.part) {
         Some(part) => part,
-        None if position == ConversationTextPosition::default() => (Kind::Text, ""),
+        None if position == ConversationTextPosition::default() => (ConversationTextKind::Text, ""),
         None => return Err(bad_range()),
     };
     if !text.is_char_boundary(position.offset)

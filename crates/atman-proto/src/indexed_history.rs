@@ -106,6 +106,25 @@ pub struct HistoricalPreview {
     pub truncated: bool,
 }
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalMessageQuery {
+    pub source: HistoricalSession,
+    pub owner: HistoryPartition,
+    pub digest: String,
+    /// Zero-based message in this ownership partition's retained context.
+    pub message: usize,
+    pub position: crate::conversation::ConversationTextPosition,
+}
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct HistoricalMessagePage {
+    pub request: HistoricalMessageQuery,
+    pub role: crate::conversation::ConversationRole,
+    pub kind: crate::conversation::ConversationTextKind,
+    #[schema(max_length = 8192)]
+    pub text: String,
+    pub next: Option<crate::conversation::ConversationTextPosition>,
+}
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct HistoricalSessionReview {
     pub source: HistoricalSession,
     pub owner: HistoryPartition,

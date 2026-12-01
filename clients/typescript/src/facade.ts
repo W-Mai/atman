@@ -728,11 +728,15 @@ const conversationMessage = checked(methods["flow.conversation_message"], ({ loc
   sameHead(locator.head, actual.head);
   source(sameId(locator.source.branch, actual.source.branch) && conversationItemKey(locator.item) === conversationItemKey(actual.item)
     && result.position.part === position.part && result.position.offset === position.offset, "Message page belongs to another source");
+  checkMessageTextPage(position, result);
+});
+
+function checkMessageTextPage(position: Dtos["ConversationTextPosition"], result: {text: string; next?: Dtos["ConversationTextPosition"] | null}) {
   const length = new TextEncoder().encode(result.text).length;
   source(length <= 8192, "Message page exceeds its byte limit");
   if (result.next) source((result.next.part === position.part && length > 0 && result.next.offset === position.offset + length)
     || (result.next.part === position.part + 1 && result.next.offset === 0), "Invalid message continuation");
-});
+}
 
 const conversationImage = checked(methods["flow.conversation_image"], ({ locator }) => conversationPart(locator),
   ({ locator }, result) => {
@@ -2553,6 +2557,19 @@ export class AtmanClient {
       (!request.digest || request.digest === review.digest) && review.offset === request.offset && review.partition_offset === request.partition_offset &&
       review.preview.length === Math.min(12,Math.max(0,review.context_messages-review.offset)), "Historical Session review changed");
     return review;
+  }
+
+  async historicalMessage(request: Dtos["HistoricalMessageQuery"], options: RequestOptions = {}) {
+    ordinal(request.message);
+    ordinal(request.position.part);
+    ordinal(request.position.offset);
+    const result = await this.#transport.request(methods["history.session_message"],request,options);
+    const actual = result.request;
+    source(sameHistoricalSession(request.source,actual.source) && samePartition(request.owner,actual.owner) &&
+      request.digest === actual.digest && request.message === actual.message && request.position.part === actual.position.part &&
+      request.position.offset === actual.position.offset, "Historical message belongs to another review");
+    checkMessageTextPage(request.position, result);
+    return result;
   }
 
   async continueHistoricalSession(review: Dtos["HistoricalSessionReview"], options: RequestOptions = {}) {

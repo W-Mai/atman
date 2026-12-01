@@ -3,11 +3,13 @@
   type Locator = Dtos["ConversationMessageLocator"];
   type Position = Dtos["ConversationTextPosition"];
   type Result = Dtos["ReadConversationMessageResponse"];
-  export type MessageReader = (locator: Locator, position: Position, signal: AbortSignal) => Promise<Result>;
+  type Ready = Pick<Extract<Result,{state:"ready"}>, "state" | "position" | "role" | "kind" | "text" | "next">;
+  type PageResult = Ready | Exclude<Result,{state:"ready"}>;
+  export type MessageReader<Source = Locator> = (locator: Source, position: Position, signal: AbortSignal) => Promise<PageResult>;
 </script>
-<script lang="ts">
+<script lang="ts" generics="Source">
   import { untrack } from "svelte";
-  let {locator, read, active}: {locator?: Locator | undefined; read?: MessageReader | undefined; active: boolean} = $props();
+  let {locator, read, active}: {locator?: Source | undefined; read?: MessageReader<Source> | undefined; active: boolean} = $props();
   const labels = {text:"Message", quote:"Quote", thinking:"Thinking", tool_call:"Tool call", tool_preview:"Tool output preview", image:"Image"};
   const first: Position = {part:0, offset:0};
   let onScreen = $state(false);
@@ -15,7 +17,7 @@
   let index = $state(0);
   let retry = $state(0);
   let busyRetries = 0;
-  let loaded = $state.raw<{source: Locator; page: Extract<Result,{state:"ready"}>}>();
+  let loaded = $state.raw<{source: Source; page: Ready}>();
   const shown = $derived(loaded?.source === locator ? loaded?.page : undefined);
   let error = $state("");
   let busy = $state(false);
@@ -48,7 +50,7 @@
         error = result.state === "source_changed" ? "The conversation changed. Reopen the message."
           : result.state === "capacity" ? "The host could not read this page yet." : "Message text unavailable.";
       }
-    }).catch(() => {if (!controller.signal.aborted) error = "Could not read the message.";})
+    }).catch(problem => {if (!controller.signal.aborted) error = problem instanceof Error ? problem.message : "Could not read the message.";})
       .finally(() => {if (!controller.signal.aborted && timer === undefined) busy = false;});
     return () => {clearTimeout(timer); controller.abort();};
   });

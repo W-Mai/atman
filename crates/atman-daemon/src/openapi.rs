@@ -174,6 +174,8 @@ fn openapi_endpoint() {}
         atman_proto::indexed_history::EditOriginalHistory,
         atman_proto::indexed_history::OriginalHistoryReceipt,
         atman_proto::indexed_history::HistoricalSessionQuery,
+        atman_proto::indexed_history::HistoricalMessageQuery,
+        atman_proto::indexed_history::HistoricalMessagePage,
         atman_proto::indexed_history::HistoricalPartitionEntry,
         atman_proto::indexed_history::HistoricalPreview,
         atman_proto::indexed_history::HistoricalSessionReview,

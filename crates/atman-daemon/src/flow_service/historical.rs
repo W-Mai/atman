@@ -6,7 +6,7 @@ use atman_runtime::flow_store::SessionConfiguration;
 use atman_runtime::{
     event_log::legacy::LegacyFlowKey,
     flow_store::history::LegacyArchive,
-    message::{Message, MessagePart, MessageRole},
+    message::{Message, MessageRole},
     projection::flow::{HistoricalSelection, HistoricalSource},
 };
 
@@ -70,16 +70,10 @@ fn selection(
 }
 
 fn preview(message: &Message) -> HistoricalPreview {
-    let mut parts = message
-        .parts
-        .iter()
-        .filter_map(|p| match p {
-            MessagePart::Text { text } => Some(text.as_str()),
-            MessagePart::CompactSummary { summary, .. } => Some(summary.as_str()),
-            MessagePart::ToolUse { name, .. } => Some(name.as_str()),
-            MessagePart::ToolResult { content, .. } => Some(content.as_str()),
-            MessagePart::Image { .. } => Some("[Image]"),
-            _ => None,
+    let mut parts = conversation::display_parts(message)
+        .map(|(kind, text)| match kind {
+            atman_proto::conversation::ConversationTextKind::Image => "[Image]",
+            _ => text,
         })
         .filter(|s| !s.is_empty())
         .peekable();
@@ -170,6 +164,39 @@ async fn read(
                     records,
                 })
                 .collect(),
+        })
+    })
+    .await
+}
+
+async fn message_page(
+    state: &DaemonState,
+    request: HistoricalMessageQuery,
+) -> Result<HistoricalMessagePage> {
+    let selected = selection(&request.source, Some(&request.owner))?;
+    ensure!(
+        request.digest.len() == 64 && request.digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid history snapshot"
+    );
+    HistoricalSelection::read(state.data_dir().to_owned(), selected, move |history| {
+        let source = &history.seed.source;
+        ensure!(
+            request.digest == source.source.sha256 && request.owner == partition(&source.owner),
+            "History changed. Reopen the message."
+        );
+        let message = history
+            .seed
+            .transcript
+            .context
+            .get(request.message)
+            .context("Historical message is outside the retained context")?;
+        let (role, kind, text, next) = conversation::message_slice(message, request.position)?;
+        Ok(HistoricalMessagePage {
+            request,
+            role,
+            kind,
+            text,
+            next,
         })
     })
     .await
@@ -362,6 +389,11 @@ pub(crate) async fn dispatch(
         ),
         Method::HistoricalSessionReview => serde_json::to_value(
             read(state, serde_json::from_value(params).map_err(invalid)?)
+                .await
+                .map_err(wire::application_error)?,
+        ),
+        Method::HistoricalMessage => serde_json::to_value(
+            message_page(state, serde_json::from_value(params).map_err(invalid)?)
                 .await
                 .map_err(wire::application_error)?,
         ),
