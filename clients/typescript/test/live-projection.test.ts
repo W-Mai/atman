@@ -178,3 +178,14 @@ test("coalesced publication retires a still-present bounded preview without tran
   expect(work.units[0]!.key).toBe(before.rows[1]!.units[0]!.key);
   expect(work.units[1]!.key).not.toBe(before.rows[1]!.units[1]!.key);
 });
+
+test("oversize Work and final messages retain separate source-bound readers", () => {
+  const body = {kind:"deferred" as const, required_at_least:70000, allowed:65536};
+  const work: Item = {id:itemId(2), body, work:{role:"work", lease, publication:null}};
+  const final: Item = {id:itemId(3), body, work:{role:"final_answer", lease, publication:"pub"}};
+  const {rows} = project(input(3, undefined, [authored, work, final]));
+  expect(rows.map(row => row.kind)).toEqual(["item", "work", "final"]);
+  expect(rows[1]!.units[0]!.deferred).toBe(work);
+  expect(rows[2]!.units[0]!.deferred).toBe(final);
+  expect(rows[2]!.units[0]!.truncated).toBe(true);
+});

@@ -20,9 +20,11 @@ use uuid::Uuid;
 
 mod diff;
 mod image;
+mod record;
 mod verification;
 pub use diff::{ConversationDiffRequest, ConversationDiffResult};
 pub use image::{ConversationImageRequest, ConversationImageResult};
+pub use record::ConversationRecordResult;
 use verification::VerificationCache;
 
 const MAX_SOURCES: usize = 4;

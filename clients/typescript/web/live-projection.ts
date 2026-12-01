@@ -38,6 +38,7 @@ export type Unit = {
   assistantText?: true;
   truncated: boolean;
   authoredItem?: Item;
+  deferred?: Item;
 };
 export type Row =
   | { kind: "item"; key: string; item: Item; units: Unit[] }
@@ -102,7 +103,10 @@ function draftUnits(call: DraftCall, lane: string, publication?: string): DraftU
 }
 
 function durableUnits(item: Item, id: string): DurableUnit[] {
-  if (item.body.kind !== "message") return [];
+  if (item.body.kind === "deferred") return [{
+    key: key("deferred", id), origin: "durable", parts: [], ordinals: [], deferred: item,
+    truncated: true, final: item.work?.role === "final_answer",
+  }];
   const { parts } = item.body;
   const units: DurableUnit[] = [];
   for (let start = 0; start < parts.length;) {
@@ -253,7 +257,7 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
     if (owner?.role === "work") {
       const row = getWork(owner.lease);
       row.units.push(...units);
-    } else if (owner?.role === "final_answer" && owner.publication && item.body.kind === "message") {
+    } else if (owner?.role === "final_answer" && owner.publication) {
       const row = getWork(owner.lease);
       row.units.push(...units.filter(unit => !unit.final));
       row.folded = true;

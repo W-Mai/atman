@@ -6,6 +6,7 @@
   import { tick } from "svelte";
   import TranscriptReader from "./TranscriptReader.svelte";
   import ToolOutput from "./ToolOutput.svelte";
+  import MessagePages, {type MessageReader} from "./MessagePages.svelte";
   import AnswerText from "./AnswerText.svelte";
   import ConversationImage from "./ConversationImage.svelte";
   import ViewLoading from "./ViewLoading.svelte";
@@ -35,6 +36,7 @@
     branches?: (trigger: HTMLButtonElement) => void;
     openForkSource?: (origin: Dtos["ForkRecordSource"]) => void;
     artifacts?: { targets: ArtifactTargets; read: ReadArtifact };
+    messages?: {targets: WeakMap<Dtos["ConversationItem"], Dtos["ConversationMessageLocator"]>; read: MessageReader};
     images?: (part: Part) => ImageObservation | undefined;
     diffs?: { targets: DiffTargets; read: ReadDiff; clipped: boolean };
     logs?: { targets: LogTargets; read: ReadLog; clipped: boolean };
@@ -279,7 +281,12 @@
     {@const first = unit.parts[0]}
     {@const authored = unit.authoredItem ?? (index === 0 ? author : undefined)}
     <div class="conversation-unit" data-unit={unit.key} data-origin={unit.origin}>
-      {#if first?.kind === "tool_call"}
+      {#if unit.deferred}
+        {@const locator = view.messages?.targets.get(unit.deferred)}
+        {#key locator?.source.cursor.digest}
+          <MessagePages {locator} read={view.messages?.read} active={visible && artifactActive} />
+        {/key}
+      {:else if first?.kind === "tool_call"}
         <details class="tool-group">
           <summary onclick={(event) => anchor(event.currentTarget)}>
             {@render mark(live)}
@@ -405,7 +412,7 @@
         {:else}
           {@const body = row.item.body}
           {#if body.kind === "deferred"}
-            <article data-conversation-item data-reading-key={row.key} class="entry entry-muted">Message exceeds the browser page limit.</article>
+            <article data-conversation-item data-reading-key={row.key} class="entry">{@render units(row.units, true)}</article>
           {:else if row.units.length > 0}
             <article data-conversation-item data-reading-key={row.key} class="entry" class:authored={body.role === "user"}
               class:entry-muted={body.role === "system" || body.role === "tool"}>

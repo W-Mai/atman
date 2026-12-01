@@ -189,6 +189,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let draftsSupported = false;
   let artifactsSupported = false;
   let imagesSupported = false;
+  let messagePagesSupported = false;
   let workDiffsSupported = false;
   let workLogsSupported = false;
   let workUsageSupported = false;
@@ -1827,7 +1828,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       },
       live: draftsSupported,
       artifacts: artifactsSupported,
-      images: imagesSupported,
+      images: imagesSupported, messagePages: messagePagesSupported,
       workDiffs: workDiffsSupported,
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
@@ -2099,6 +2100,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       if (conversationSupported && available("flow.interactions")) interactions.connect(draftScope, connection.signal,
         available("flow.interaction_reply") && available("flow.interaction_status"), available("flow.compact_result"), available("flow.compact_start"));
       artifactsSupported = conversationSupported && available("flow.conversation_artifact");
+      messagePagesSupported = conversationSupported && available("flow.conversation_message");
       imagesSupported = conversationSupported && available("flow.conversation_image");
       workDiffsSupported = conversationSupported && available("flow.conversation_diff");
       workLogsSupported = conversationSupported && available("flow.conversation_log");
@@ -2269,6 +2271,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     draftsSupported = false;
     artifactsSupported = false;
     imagesSupported = false;
+    messagePagesSupported = false;
     workDiffsSupported = false;
     workLogsSupported = false;
     workUsageSupported = false;

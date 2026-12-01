@@ -28,6 +28,7 @@ pub use artifact::{
     ConversationArtifactRequest, ConversationArtifactResult, ConversationArtifactSources,
     ConversationArtifactVerification, ConversationDiffRequest, ConversationDiffResult,
     ConversationImageRequest, ConversationImageResult, ConversationLogRequest,
+    ConversationRecordResult,
 };
 pub use usage::{ConversationUsageRequest, ConversationUsageResult};
 

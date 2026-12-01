@@ -36,9 +36,11 @@ use atman_runtime::{
 use super::{address, core_address, events, wire};
 use crate::DaemonState;
 
+mod message_reader;
 mod work_diff;
 mod work_log;
 mod work_usage;
+pub(super) use message_reader::{message, validate_message};
 mod workflow_panel;
 pub(super) use work_diff::{read as diff, validate as validate_diff};
 pub(super) use work_log::{read as log, validate as validate_log};

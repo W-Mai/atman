@@ -234,6 +234,7 @@ async fn dispatch_with_routing(
         | Method::FlowInputStatus
         | Method::FlowConversation
         | Method::FlowConversationArtifact
+        | Method::FlowConversationMessage
         | Method::FlowConversationImage
         | Method::FlowConversationDiff
         | Method::FlowConversationLog

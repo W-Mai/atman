@@ -360,6 +360,61 @@ pub enum ReadConversationArtifactResponse {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ConversationMessageLocator {
+    pub source: HistorySource,
+    pub head: HistoryHead,
+    pub item: ConversationItemId,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationTextPosition {
+    pub part: usize,
+    pub offset: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadConversationMessageRequest {
+    pub locator: ConversationMessageLocator,
+    pub position: ConversationTextPosition,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationTextKind {
+    Text,
+    Quote,
+    Thinking,
+    ToolCall,
+    ToolPreview,
+    Image,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ReadConversationMessageResponse {
+    Ready {
+        locator: Box<ConversationMessageLocator>,
+        role: ConversationRole,
+        kind: ConversationTextKind,
+        #[schema(max_length = 8192)]
+        text: String,
+        position: ConversationTextPosition,
+        next: Option<ConversationTextPosition>,
+    },
+    Capacity {
+        kind: ConversationCapacityKind,
+        required_at_least: usize,
+        allowed: usize,
+    },
+    SourceChanged,
+    InvalidRange,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ConversationImageLocator {
     pub source: HistorySource,
     pub head: HistoryHead,

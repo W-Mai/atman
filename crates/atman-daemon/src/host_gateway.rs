@@ -125,13 +125,21 @@ fn parsed<T: DeserializeOwned>(
 pub(crate) fn conversation_detail_flow(method: Method, params: &Value) -> Option<FlowAddress> {
     use atman_proto::conversation::{
         ReadConversationArtifactRequest, ReadConversationDiffRequest, ReadConversationImageRequest,
-        ReadConversationLogRequest, ReadConversationUsageRequest, ReadConversationWorkflowRequest,
+        ReadConversationLogRequest, ReadConversationMessageRequest, ReadConversationUsageRequest,
+        ReadConversationWorkflowRequest,
     };
     use serde::Deserialize;
 
     let flow = match method {
         Method::FlowConversationArtifact => {
             ReadConversationArtifactRequest::deserialize(params)
+                .ok()?
+                .locator
+                .source
+                .flow
+        }
+        Method::FlowConversationMessage => {
+            ReadConversationMessageRequest::deserialize(params)
                 .ok()?
                 .locator
                 .source
@@ -422,6 +430,7 @@ fn target(method: Method, params: &Value) -> Option<Target> {
             })
         }
         Method::FlowConversationArtifact
+        | Method::FlowConversationMessage
         | Method::FlowConversationImage
         | Method::FlowConversationDiff
         | Method::FlowConversationLog

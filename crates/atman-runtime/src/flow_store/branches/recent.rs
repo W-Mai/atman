@@ -895,6 +895,30 @@ impl PreparedConversationSource {
         Ok(Ok(artifact.cloned().ok_or_else(missing_record)?))
     }
 
+    pub(crate) fn project_message<T>(
+        &mut self,
+        item: ConversationItemId,
+        project: impl FnOnce(&Message) -> io::Result<T>,
+    ) -> io::Result<Result<T, ConversationCapacity>> {
+        if item.is_imported() {
+            let message = self.inherited().ok_or_else(missing_record)?.message(item)?;
+            return project(message).map(Ok);
+        }
+        if item.record.item != 0 {
+            return Err(missing_record());
+        }
+        let facts = match self.read_visible_batch(item.record.commit)? {
+            Ok(facts) => facts,
+            Err(capacity) => return Ok(Err(capacity)),
+        };
+        // Use the same visible message set and ordinals as the original page.
+        let message = facts
+            .get(item.record.fact)
+            .and_then(|fact| fact.shared_messages().get(item.message))
+            .ok_or_else(missing_record)?;
+        project(message).map(Ok)
+    }
+
     pub(crate) fn read_image_record(
         &mut self,
         item: ConversationItemId,

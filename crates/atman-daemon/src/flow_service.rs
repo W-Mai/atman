@@ -273,6 +273,9 @@ pub(crate) async fn dispatch(
     if let Request::ConversationArtifact(request) = request {
         return Box::pin(conversation::artifact(&state, request)).await;
     }
+    if let Request::ConversationMessage(request) = request {
+        return Box::pin(conversation::message(&state, request)).await;
+    }
     if let Request::ConversationImage(request) = request {
         return Box::pin(conversation::image(&state, request)).await;
     }
@@ -525,6 +528,7 @@ enum Request {
     CompactResult(atman_proto::interactions::FlowInteractionOperation),
     Conversation(atman_proto::conversation::ReadConversationRequest),
     ConversationArtifact(atman_proto::conversation::ReadConversationArtifactRequest),
+    ConversationMessage(atman_proto::conversation::ReadConversationMessageRequest),
     ConversationImage(atman_proto::conversation::ReadConversationImageRequest),
     ConversationDiff(atman_proto::conversation::ReadConversationDiffRequest),
     ConversationLog(atman_proto::conversation::ReadConversationLogRequest),
@@ -679,6 +683,7 @@ impl Request {
             Method::FlowInputStatus => Self::InputStatus(decode(params)?),
             Method::FlowConversation => Self::Conversation(decode(params)?),
             Method::FlowConversationArtifact => Self::ConversationArtifact(decode(params)?),
+            Method::FlowConversationMessage => Self::ConversationMessage(decode(params)?),
             Method::FlowConversationImage => Self::ConversationImage(decode(params)?),
             Method::FlowConversationDiff => Self::ConversationDiff(decode(params)?),
             Method::FlowConversationLog => Self::ConversationLog(decode(params)?),
@@ -1087,6 +1092,11 @@ impl Request {
                 let flow = &request.locator.source.flow;
                 (flow.session_id.0, Some(flow.instance_id))
             }
+            Self::ConversationMessage(request) => {
+                conversation::validate_message(request)?;
+                let flow = &request.locator.source.flow;
+                (flow.session_id.0, Some(flow.instance_id))
+            }
             Self::ConversationImage(request) => {
                 conversation::validate_image(request)?;
                 let flow = &request.locator.source.flow;
@@ -1385,6 +1395,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::InputStatus(_) => unreachable!("read-only status is dispatched without ownership"),
         Request::Conversation(_)
         | Request::ConversationArtifact(_)
+        | Request::ConversationMessage(_)
         | Request::ConversationImage(_)
         | Request::ConversationDiff(_)
         | Request::ConversationLog(_)

@@ -150,6 +150,7 @@ methods! {
     FlowInputStatus, FLOW_INPUT_STATUS, "flow.input_status", Query, Some("InputStatusRequest"), Some("InputStatusResponse");
     FlowConversation, FLOW_CONVERSATION, "flow.conversation", Query, Some("ReadConversationRequest"), Some("ReadConversationResponse");
     FlowConversationArtifact, FLOW_CONVERSATION_ARTIFACT, "flow.conversation_artifact", Query, Some("ReadConversationArtifactRequest"), Some("ReadConversationArtifactResponse");
+    FlowConversationMessage, FLOW_CONVERSATION_MESSAGE, "flow.conversation_message", Query, Some("ReadConversationMessageRequest"), Some("ReadConversationMessageResponse");
     FlowConversationImage, FLOW_CONVERSATION_IMAGE, "flow.conversation_image", Query, Some("ReadConversationImageRequest"), Some("ReadConversationImageResponse");
     FlowConversationDiff, FLOW_CONVERSATION_DIFF, "flow.conversation_diff", Query, Some("ReadConversationDiffRequest"), Some("ReadConversationDiffResponse");
     FlowConversationLog, FLOW_CONVERSATION_LOG, "flow.conversation_log", Query, Some("ReadConversationLogRequest"), Some("ReadConversationLogResponse");

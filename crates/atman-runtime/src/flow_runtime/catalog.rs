@@ -5,7 +5,7 @@ pub use conversation::{
     ConversationArtifactRequest, ConversationArtifactResult, ConversationArtifactSources,
     ConversationArtifactVerification, ConversationDiffRequest, ConversationDiffResult,
     ConversationImageRequest, ConversationImageResult, ConversationLogRequest,
-    ConversationUsageRequest, ConversationUsageResult,
+    ConversationRecordResult, ConversationUsageRequest, ConversationUsageResult,
 };
 mod overview;
 mod scan;

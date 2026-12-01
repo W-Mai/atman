@@ -93,6 +93,7 @@ export type ConversationMemory = {
   work: WorkOverrides;
   artifactTargets: ArtifactTargets;
   imageTargets: ImageTargets;
+  messageTargets?: WeakMap<Item, Dtos["ConversationMessageLocator"]>;
   diffTargets: DiffTargets;
   diffIndexClipped: boolean;
   logTargets: LogTargets;
@@ -121,6 +122,7 @@ type ConversationOptions = {
   live?: boolean;
   artifacts?: boolean;
   images?: boolean;
+  messagePages?: boolean;
   workDiffs?: boolean;
   workLogs?: boolean;
   workUsage?: boolean;
@@ -205,6 +207,7 @@ export function showConversation(
   let before = cached?.before;
   let items: readonly Item[] = cached?.items ?? [];
   const artifactTargets: ArtifactTargets = cached?.artifactTargets ?? new WeakMap();
+  const messageTargets = cached?.messageTargets ?? new WeakMap<Item, Dtos["ConversationMessageLocator"]>();
   const imageTargets: ImageTargets = cached?.imageTargets ?? new WeakMap();
   const diffTargets: DiffTargets = cached?.diffTargets ?? new Map();
   const logTargets: LogTargets = cached?.logTargets ?? new Map();
@@ -400,6 +403,13 @@ export function showConversation(
         page?.source.cursor.journal_id !== locator.source.cursor.journal_id)
       throw new DOMException("Conversation view changed", "AbortError");
   }
+  const readMessage = async (locator: Dtos["ConversationMessageLocator"], position: Dtos["ConversationTextPosition"], signal: AbortSignal) => {
+    const request = AbortSignal.any([closed, signal]);
+    checkDetailTarget(locator, request);
+    const {result} = await flow.conversationMessage({locator, position}, {signal: request});
+    checkDetailTarget(locator, request);
+    return result;
+  };
   const readImage: ReadImage = async ({ locator }, signal) => {
     const request = AbortSignal.any([closed, signal]);
     checkDetailTarget(locator, request);
@@ -695,6 +705,7 @@ export function showConversation(
       loading,
       ...(!loading && readError && (!page || earlierReadFailed) ? { readProblem: readError } : {}),
       ...(options.artifacts && verified ? { artifacts: { targets: artifactTargets, read: readArtifact } } : {}),
+      ...(options.messagePages && verified ? {messages: {targets:messageTargets, read:readMessage}} : {}),
       ...(options.images && verified ? { images: part => {
         const target = imageTargets.get(part);
         return target && { key: target.key, read: signal => readImage(target, signal) };
@@ -955,6 +966,9 @@ export function showConversation(
   }
 
   function recordDetails(next: Page): void {
+    if (options.messagePages) for (const item of next.items) {
+      if (item.body.kind === "deferred") messageTargets.set(item, {source:next.source, head:next.head, item:item.id});
+    }
     if (options.artifacts) recordArtifacts(artifactTargets, next);
     if (options.images) recordImages(imageTargets, next);
     if (options.workDiffs) {
@@ -1277,7 +1291,7 @@ export function showConversation(
             followingTail: !retained || followingTail,
             work: transcript.workOverrides(),
             artifactTargets,
-            imageTargets,
+            imageTargets, messageTargets,
             diffTargets,
             diffIndexClipped,
             logTargets,

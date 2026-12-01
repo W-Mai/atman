@@ -698,7 +698,7 @@ const conversationUsage = checked(methods["flow.conversation_usage"], ({ locator
   }
 });
 
-function conversationPart(locator: Dtos["ConversationImageLocator"]): void {
+function conversationPart(locator: Dtos["ConversationMessageLocator"]): void {
   conversationBoundary(locator.source.flow, locator);
   source(locator.item.commit > 0 && locator.item.commit <= locator.source.cursor.sequence,
     "Part record is outside its observed conversation");
@@ -714,6 +714,24 @@ function sameConversationPart(
   source(conversationItemKey(expected.item) === conversationItemKey(actual.item) && expected.part === actual.part,
     "Part reply differs from its original conversation record");
 }
+
+const conversationMessage = checked(methods["flow.conversation_message"], ({ locator, position }) => {
+  conversationPart(locator);
+  ordinal(position.part);
+  ordinal(position.offset);
+}, ({locator, position}, result) => {
+  if (result.state !== "ready") return;
+  const actual = result.locator;
+  sameFlow(locator.source.flow, actual.source.flow);
+  sameReceipt(locator.source.cursor, actual.source.cursor);
+  sameHead(locator.head, actual.head);
+  source(sameId(locator.source.branch, actual.source.branch) && conversationItemKey(locator.item) === conversationItemKey(actual.item)
+    && result.position.part === position.part && result.position.offset === position.offset, "Message page belongs to another source");
+  const length = new TextEncoder().encode(result.text).length;
+  source(length <= 8192, "Message page exceeds its byte limit");
+  if (result.next) source((result.next.part === position.part && length > 0 && result.next.offset === position.offset + length)
+    || (result.next.part === position.part + 1 && result.next.offset === 0), "Invalid message continuation");
+});
 
 const conversationImage = checked(methods["flow.conversation_image"], ({ locator }) => conversationPart(locator),
   ({ locator }, result) => {
@@ -1844,6 +1862,12 @@ export class FlowClient {
     sameFlow(this.#address, request.locator.source.flow);
     const result = await this.#transport.request(conversationUsage, request, options);
     return Object.freeze({ flow: this.address, result });
+  }
+
+  async conversationMessage(request: Dtos["ReadConversationMessageRequest"], options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadConversationMessageResponse"]>> {
+    sameFlow(this.#address, request.locator.source.flow);
+    const result = await this.#transport.request(conversationMessage, request, options);
+    return Object.freeze({flow: this.address, result});
   }
 
   async conversationImage(request: Dtos["ReadConversationImageRequest"], options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadConversationImageResponse"]>> {
