@@ -2250,6 +2250,22 @@ export class FlowClient {
     return result;
   }
 
+  async imagePaths(prefix: string, options: RequestOptions = {}) {
+    source(!/\p{Cc}/u.test(prefix) && new TextEncoder().encode(prefix).length <= 4096, "Invalid image path prefix");
+    const result = await this.#transport.request(methods["flow.image_paths"], {flow: this.#address, prefix}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.prefix === prefix && result.entries.length <= 32 && (!result.unavailable || !result.entries.length),
+      "Image paths belong to another query");
+    const names = new Set<string>();
+    const basename = prefix.slice(prefix.lastIndexOf("/") + 1);
+    for (const {name} of result.entries) {
+      source(!!name && !name.startsWith(".") && !/[/\\\p{Cc}]/u.test(name) &&
+        name.slice(0, basename.length).toLowerCase() === basename.toLowerCase() && !names.has(name), "Invalid image path completion");
+      names.add(name);
+    }
+    return result;
+  }
+
   async commandCompletions(prefix: string, options: RequestOptions = {}) {
     source(!/[\s/\p{Cc}]/u.test(prefix) && new TextEncoder().encode(prefix).length <= 255, "Invalid command prefix");
     const result = await this.#transport.request(methods["flow.command_completions"], {flow: this.#address, prefix}, options);

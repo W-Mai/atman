@@ -101,7 +101,7 @@ impl FolderReceipts {
     }
 }
 
-fn reader(state: &DaemonState) -> Result<WorkspaceReader, WorkspaceBrowseFailure> {
+pub(crate) fn reader(state: &DaemonState) -> Result<WorkspaceReader, WorkspaceBrowseFailure> {
     let launcher = state.launcher();
     let config_dir = launcher
         .as_ref()
@@ -114,7 +114,7 @@ fn reader(state: &DaemonState) -> Result<WorkspaceReader, WorkspaceBrowseFailure
     ))
 }
 
-fn failure(error: BrowseError) -> WorkspaceBrowseFailure {
+pub(crate) fn failure(error: BrowseError) -> WorkspaceBrowseFailure {
     match error {
         BrowseError::Busy => WorkspaceBrowseFailure::Busy,
         BrowseError::InvalidPolicy => WorkspaceBrowseFailure::InvalidPolicy,

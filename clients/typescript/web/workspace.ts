@@ -202,6 +202,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let modelTest = false;
   let storageSupported = false;
   let suggestSupported = false;
+  let imagePaths = false;
   let commandCompletions = false;
   let coAuthorSupported = false;
   let searchHistorySupported = false;
@@ -1828,7 +1829,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         overview.invalidate(flow);
         syncWorkDetails();
       },
-      live: draftsSupported, commandCompletions,
+      live: draftsSupported, commandCompletions, imagePaths,
       artifacts: artifactsSupported,
       images: imagesSupported, messagePages: messagePagesSupported,
       workDiffs: workDiffsSupported,
@@ -2110,6 +2111,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       knowledgeSupported = available("flow.knowledge");
       knowledgeEdit = available("flow.knowledge_edit");
       suggestSupported = available("flow.suggest");
+      imagePaths = available("flow.image_paths");
       commandCompletions = available("flow.command_completions");
       storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       modelTest = available("flow.model_test");
@@ -2280,7 +2282,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workLogsSupported = false;
     workUsageSupported = false;
     workWorkflowSupported = false;
-    coAuthorSupported = commandCompletions = suggestSupported = storageSupported = modelTest = definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = definitions = mcpConfig = mcpBrowser = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;

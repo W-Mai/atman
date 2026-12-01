@@ -147,4 +147,4 @@ fn unsupported(operation_id: uuid::Uuid) -> WorkspaceOpenResponse {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use local::FolderReceipts;
+pub(crate) use local::{FolderReceipts, failure, reader};

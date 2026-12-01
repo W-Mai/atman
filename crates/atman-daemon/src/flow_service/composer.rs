@@ -19,6 +19,56 @@ use uuid::Uuid;
 
 use crate::DaemonState;
 
+pub(super) async fn image_paths(
+    state: &DaemonState,
+    request: ImagePathQuery,
+) -> anyhow::Result<Value> {
+    use atman_proto::projects::WorkspaceBrowseFailure;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let result = {
+        let service = state
+            .session_service
+            .get()
+            .context("Session is not attached")?;
+        let (_, worker) = super::interactions::loaded_flow(service, &request.flow)
+            .context("Image path source is unavailable")?;
+        let record = worker.launch_record().await?;
+        let project = worker.project().await?;
+        let base = atman_runtime::user_input::image_path_base(record.as_ref(), project.as_ref())
+            .map(ToOwned::to_owned);
+        match crate::workspace_directory::reader(state) {
+            Ok(reader) => {
+                let shutdown = state.shutdown_signal();
+                tokio::select! {
+                    _ = shutdown.cancelled() => Err(WorkspaceBrowseFailure::DirectoryUnavailable),
+                    result = reader.image_paths(base, request.prefix.clone()) => result.map_err(crate::workspace_directory::failure),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let result: Result<Vec<(String, bool)>, _> = {
+        let _ = state;
+        Err(WorkspaceBrowseFailure::Unsupported)
+    };
+    let (entries, unavailable) = match result {
+        Ok(rows) => (
+            rows.into_iter()
+                .map(|(name, directory)| ImagePathEntry { name, directory })
+                .collect(),
+            None,
+        ),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    Ok(serde_json::to_value(ImagePathCompletions {
+        flow: request.flow,
+        prefix: request.prefix,
+        entries,
+        unavailable,
+    })?)
+}
+
 pub(super) async fn command_completions(
     state: &DaemonState,
     request: CommandCompletionQuery,

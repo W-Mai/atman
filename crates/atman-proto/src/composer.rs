@@ -8,6 +8,29 @@ use crate::flows::FlowAddress;
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ImagePathQuery {
+    pub flow: FlowAddress,
+    #[schema(max_length = 4096)]
+    pub prefix: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct ImagePathCompletions {
+    pub flow: FlowAddress,
+    pub prefix: String,
+    #[schema(max_items = 32)]
+    pub entries: Vec<ImagePathEntry>,
+    pub unavailable: Option<crate::projects::WorkspaceBrowseFailure>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct ImagePathEntry {
+    pub name: String,
+    pub directory: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CommandCompletionQuery {
     pub flow: FlowAddress,
     #[schema(max_length = 255)]

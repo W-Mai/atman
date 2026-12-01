@@ -2,6 +2,7 @@
   import { selectTrustTheme, trustAppearance, withTrustTheme } from "./trust-appearance.ts";
   import ReasoningMeter from "./ReasoningMeter.svelte";
   import { PastedDraft } from "./pasted-draft.ts";
+  import { workspaceBrowseError } from "./project-directory.ts";
   import { collectCommands, nativeCommands, usable } from "./command-menu.ts";
   import { flushSync, onDestroy, tick } from "svelte";
   import type { ApprovalView } from "./approval-activity.ts";
@@ -13,11 +14,12 @@
   import { projectReasoning, reasoningLabel, type ConsoleSettings } from "./composer-settings.ts";
   import type { ConsoleSnapshot } from "./conversation.ts";
 
-  let { history, completeFlows, openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
+  let { history, completeFlows, completePaths, openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
     editPreference, checkPreference, retryPreference }: {
     openApprovals: (view: ApprovalView, trigger: HTMLButtonElement) => void;
     inbox: (identity: number, action: InboxAction) => void;
     history: () => string[];
+    completePaths: (prefix: string, signal: AbortSignal) => Promise<Dtos["ImagePathCompletions"] | undefined>;
     completeFlows: (prefix: string, signal: AbortSignal) => Promise<readonly Dtos["InstalledCommand"][]>;
     edit: (value: string) => void;
     send: () => void;
@@ -58,12 +60,13 @@
   const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
   let composing = false;
-  type Completion = { token: string; label: string; control?: HTMLButtonElement };
+  type Completion = { token: string; label: string; insert?: string; control?: HTMLButtonElement };
   let completions = $state.raw<Completion[]>([]);
   let completionIndex = $state(0);
   const completionId = $props.id();
   let lookup: AbortController | undefined;
   let completedPrefix: string | undefined;
+  let lookupNotice = $state("");
   let lookupTimer: ReturnType<typeof setTimeout> | undefined;
 
   function closeCompletions() {
@@ -71,10 +74,17 @@
     lookup?.abort();
     lookup = undefined;
     completedPrefix = undefined;
+    lookupNotice = "";
     completions = [];
     completionIndex = 0;
   }
   onDestroy(closeCompletions);
+
+  function remoteCompletion(text: string) {
+    if (view.canCompleteCommands && /^\/[^\s/\p{Cc}]*$/u.test(text) && new TextEncoder().encode(text).length <= 256) return "flow";
+    if (view.canCompletePaths && text.startsWith("@") && !text.startsWith('@"') && !/[\p{Cc}]|\s$/u.test(text) &&
+        new TextEncoder().encode(text).length <= 4097) return "path";
+  }
 
   function completeCommand() {
     const shell = editor?.closest<HTMLElement>(".shell");
@@ -86,30 +96,46 @@
         .map(row => ({token: ":" + row.id, label: row.label, control: row.control}))
         .filter(row => row.token.startsWith(prefix.toLowerCase()))
         .sort((a, b) => Number(b.token === prefix.toLowerCase()) - Number(a.token === prefix.toLowerCase()));
-    } else if (view.canCompleteCommands && /^\/[^\s/\p{Cc}]*$/u.test(prefix) && new TextEncoder().encode(prefix).length <= 256) {
-      const request = lookup = new AbortController();
-      lookupTimer = setTimeout(async () => {
-        try {
-          const rows = await completeFlows(prefix.slice(1), request.signal);
-          if (!request.signal.aborted && prefix === draft.text && editor === document.activeElement)
-            completions = rows.map(row => ({token: "/" + row.name, label: row.project ? "Project Flow" : "User Flow"}));
-        } catch {
-          // Completion is optional. The original draft can still be submitted.
-        } finally {
-          if (lookup === request) { lookup = undefined; completedPrefix = prefix; }
-        }
-      }, 75);
+      return;
     }
+    const kind = remoteCompletion(prefix);
+    if (!kind) return;
+    const request = lookup = new AbortController();
+    const currentQuery = () => !request.signal.aborted && prefix === draft.text && editor === document.activeElement;
+    lookupTimer = setTimeout(async () => {
+      const query = prefix.slice(1);
+      try {
+        if (kind === "flow") {
+          const rows = await completeFlows(query, request.signal);
+          if (currentQuery()) completions = rows.map(row => ({token: "/" + row.name, label: row.project ? "Project Flow" : "User Flow"}));
+        } else {
+          const result = await completePaths(query, request.signal);
+          if (!result || !currentQuery()) return;
+          if (result.unavailable) lookupNotice = workspaceBrowseError[result.unavailable];
+          const parent = query.slice(0, query.lastIndexOf("/") + 1);
+          const base = /^(\.\.?\/|\/)/.test(parent) ? parent : "./" + parent;
+          completions = result.entries.map(({name, directory}) => {
+            const path = base + name;
+            const token = "@" + path + (directory ? "/" : "");
+            return {token, label: directory ? "dir" : "image", insert: directory ? token : "@" + (/\s/u.test(path) ? JSON.stringify(path) : path) + " "};
+          });
+        }
+      } catch {
+        if (kind === "path" && currentQuery()) lookupNotice = "Couldn’t read this folder.";
+      } finally {
+        if (lookup === request) { lookup = undefined; completedPrefix = prefix; }
+      }
+    }, 75);
   }
 
   function acceptCommand(row: Completion) {
     const shell = editor?.closest<HTMLElement>(".shell");
-    if (!shell || (row.control && !usable(shell, row.control)) || !completions.includes(row) ||
-        !row.token.toLowerCase().startsWith(draft.text.toLowerCase())) {
+    const matches = row.control ? !!shell && usable(shell, row.control) && row.token.startsWith(draft.text.toLowerCase()) : completedPrefix === draft.text;
+    if (!matches || !completions.includes(row)) {
       completeCommand();
       return;
     }
-    replaceText(row.token + " ", 0, draft.shown.length);
+    replaceText(row.insert ?? row.token + " ", 0, draft.shown.length);
     editor?.focus({preventScroll: true});
   }
   let recalled: { entries: string[]; index: number; original: PastedDraft } | undefined;
@@ -173,7 +199,7 @@
       quoteEdit = undefined;
     }
     binding = identity;
-    if (!next.editable || next.text !== draft.text || (view.canCompleteCommands && !next.canCompleteCommands)) closeCompletions();
+    if (!next.editable || next.text !== draft.text || (view.canCompleteCommands && !next.canCompleteCommands) || (view.canCompletePaths && !next.canCompletePaths)) closeCompletions();
     draft.sync(next.text);
     displayed = draft.shown;
     lastFold = draft.lastFold;
@@ -261,9 +287,9 @@
       event.preventDefault();
       return;
     }
-    if (key === "escape" && lookup) { event.preventDefault(); closeCompletions(); return; }
+    if (key === "escape" && (lookup || lookupNotice)) { event.preventDefault(); closeCompletions(); return; }
     if (key === "tab" && !event.ctrlKey && !event.shiftKey && (/^:[^\n]*$/.test(editor.value) ||
-        (view.canCompleteCommands && /^\/[^\s/\p{Cc}]*$/u.test(editor.value)))) {
+        remoteCompletion(editor.value))) {
       if (lookup) { event.preventDefault(); return; }
       if (completedPrefix === editor.value) return;
       completeCommand();
@@ -537,7 +563,7 @@
     onkeydown={onKeydown} onpaste={paste}></textarea>
 
   {#if completions.length}
-    <div class="completion-list" id={completionId} role="listbox" aria-label="Command completions">
+    <div class="completion-list" id={completionId} role="listbox" aria-label={displayed.startsWith("@") ? "Image path completions" : "Command completions"}>
       {#each completions as row, index (row.token)}
         <button type="button" role="option" id={completionId + "-" + index} tabindex="-1"
           aria-selected={index === completionIndex} onpointermove={() => completionIndex = index}
@@ -546,6 +572,8 @@
         </button>
       {/each}
     </div>
+  {:else if lookupNotice}
+    <div class="completion-list" role="status">{lookupNotice}</div>
   {/if}
   <div class="console-bottom">
     <div class="model-settings" role="group" aria-label="Model and reasoning">

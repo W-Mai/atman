@@ -1,5 +1,15 @@
 import type { AtmanClient, Dtos } from "../src/index.ts";
 
+export const workspaceBrowseError: Record<Dtos["WorkspaceBrowseFailure"], string> = {
+  busy: "The host is busy. Try again.",
+  directory_changed: "This folder changed. Refresh its listing.",
+  directory_too_large: "This folder exceeds the host’s listing limit.",
+  directory_unavailable: "This folder is unavailable.",
+  invalid_policy: "Check workspace-roots.toml on the host.",
+  unknown_root: "This folder is outside the configured workspace roots.",
+  unsupported: "This host cannot browse workspace folders.",
+};
+
 export type ProjectSort = Dtos["ProjectSessionSort"];
 type Rows = Dtos["ProjectDirectoryRows"];
 type Result = Dtos["ReadProjectDirectoryResponse"];

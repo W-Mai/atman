@@ -85,6 +85,7 @@ fn available(method: Method) -> bool {
             method,
             Method::ProjectWorkspaceRoots
                 | Method::ProjectWorkspaceFolders
+                | Method::FlowImagePaths
                 | Method::ProjectOpenWorkspace
                 | Method::ProjectWorkspaceOpenStatus
         )

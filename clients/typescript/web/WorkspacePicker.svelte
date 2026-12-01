@@ -2,6 +2,7 @@
   import { onDestroy, tick } from "svelte";
   import { canonicalUuid } from "../src/index.ts";
   import type { AtmanClient, Dtos } from "../src/index.ts";
+  import { workspaceBrowseError } from "./project-directory.ts";
   import { waitForReadRetry } from "./durable-observer.ts";
 
   type Root = Dtos["WorkspaceRoot"];
@@ -56,15 +57,6 @@
   };
   let selectedPage = $derived(root && branch(root.id, selected).page);
   let selectedPath = $derived(root && [root.label, ...selected].join(" / "));
-  const browseError: Record<Dtos["WorkspaceBrowseFailure"], string> = {
-    busy: "The host is busy. Try again.",
-    directory_changed: "This folder changed. Refresh its listing.",
-    directory_too_large: "This folder exceeds the host’s listing limit.",
-    directory_unavailable: "This folder is unavailable.",
-    invalid_policy: "Check workspace-roots.toml on the host.",
-    unknown_root: "Access to this root has changed.",
-    unsupported: "This host cannot browse workspace folders.",
-  };
   const openError: Record<Dtos["WorkspaceOpenFailure"], string> = {
     selection_expired: "The folder selection expired.",
     directory_changed: "The selected folder or its access changed.",
@@ -204,7 +196,7 @@
         const next = roots.find(({ id }) => id === root?.id) ?? roots[0];
         if (next) switchRoot(next);
         else root = undefined;
-      } else rootError = browseError[result.reason];
+      } else rootError = workspaceBrowseError[result.reason];
     } catch {
       if (!signal.aborted) rootError = "Could not load workspace roots.";
     } finally {
@@ -282,7 +274,7 @@
           continue;
         }
         if (result.reason === "busy" && attempts < 3 && await waitForReadRetry(90 * (attempts + 1), signal)) continue;
-        if (currentRead()) setError(browseError[result.reason]);
+        if (currentRead()) setError(workspaceBrowseError[result.reason]);
         return;
       }
       if (currentRead()) setError("Could not refresh the folder.");

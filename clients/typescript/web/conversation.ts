@@ -50,6 +50,7 @@ export type ConsoleSnapshot = Readonly<{
   deviceInput?: true;
   deviceImageInput?: true;
   canShowHistory?: boolean;
+  canCompletePaths?: boolean;
   canCompleteCommands?: boolean;
   canAskQuestion?: boolean;
   inbox?: InboxView;
@@ -66,6 +67,7 @@ export type ConversationConsole = Readonly<{
   toggleLatestWork: () => void;
   toggleLatestTool: () => void;
   inputHistory: () => string[];
+  completePaths?: (prefix: string, signal: AbortSignal) => Promise<Dtos["ImagePathCompletions"] | undefined>;
   completeCommands?: (prefix: string, signal: AbortSignal) => Promise<readonly Dtos["InstalledCommand"][]>;
   edit: (text: string) => void;
   inbox: (action: InboxAction) => void;
@@ -122,6 +124,7 @@ type ConversationOptions = {
   executionChanged?: () => void;
   pauseWhenHidden?: boolean;
   live?: boolean;
+  imagePaths?: boolean;
   commandCompletions?: boolean;
   artifacts?: boolean;
   images?: boolean;
@@ -542,6 +545,11 @@ export function showConversation(
     const isCurrent = () => !closed.aborted && verified && owner === draft;
     return {
       pane: content, draftIdentity: owner,
+      completePaths: async (prefix, signal) => {
+        if (!options.imagePaths || !isCurrent() || !options.active()) return;
+        const result = await flow.imagePaths(prefix, {signal: AbortSignal.any([signal, closed])});
+        return isCurrent() && options.active() ? result : undefined;
+      },
       completeCommands: async (prefix, signal) => {
         if (!options.commandCompletions || !isCurrent() || !options.active()) return [];
         const rows = await flow.commandCompletions(prefix, {signal: AbortSignal.any([signal, closed])});
@@ -640,6 +648,7 @@ export function showConversation(
       ...(options.deviceInput ? { deviceInput: true } : {}),
       ...(options.deviceImageInput ? { deviceImageInput: true } : {}),
       canShowHistory: verified && options.history !== undefined,
+      canCompletePaths: verified && !!options.imagePaths,
       canCompleteCommands: verified && !!options.commandCompletions,
       canAskQuestion: verified && options.askQuestion !== undefined,
       ...(queue === undefined ? {} : { inbox: queue }),

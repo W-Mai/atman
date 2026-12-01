@@ -119,6 +119,53 @@ impl WorkspaceReader {
         .await
     }
 
+    pub async fn image_paths(
+        self,
+        base: Option<PathBuf>,
+        prefix: String,
+    ) -> Result<Vec<(String, bool)>> {
+        self.read(false, move |reader, cancelled| {
+            let (parent, name) = prefix.split_at(prefix.rfind('/').map_or(0, |i| i + 1));
+            let path = if Path::new(parent).is_absolute() {
+                PathBuf::from(parent)
+            } else {
+                base.ok_or(BrowseError::Unavailable)?.join(parent)
+            };
+            let profile = reader.profile()?;
+            let (config, policy) = reader.policy()?;
+            // The browser supplies a prefix, never a new browsing root. Walk only from an existing grant.
+            let root = config
+                .roots
+                .values()
+                .filter(|root| path.starts_with(&root.path))
+                .max_by_key(|root| root.path.components().count())
+                .ok_or(BrowseError::UnknownRoot)?;
+            let mut parts = Vec::new();
+            for part in path
+                .strip_prefix(&root.path)
+                .map_err(|_| BrowseError::UnknownRoot)?
+                .components()
+            {
+                match part {
+                    Component::Normal(name) => {
+                        parts.push(name.to_str().ok_or(BrowseError::Unavailable)?.to_owned())
+                    }
+                    Component::CurDir => (),
+                    _ => return Err(BrowseError::Unavailable),
+                }
+            }
+            let prefix = name.to_ascii_lowercase();
+            let (mut rows, _, _) =
+                reader.observe_directory(root, &parts, profile, policy, |dir| {
+                    unix::entries(dir, Some(&prefix), &cancelled)
+                })?;
+            rows.sort_unstable();
+            rows.truncate(32);
+            Ok(rows)
+        })
+        .await
+    }
+
     pub async fn check_selection(self, selection: WorkspaceSelection) -> Result<()> {
         self.read(true, move |reader, _| {
             let profile = reader.profile()?;
@@ -227,26 +274,13 @@ impl WorkspaceReader {
         parts: &[String],
         cancelled: &CancellationToken,
     ) -> Result<ObservedFolders> {
-        if !valid_path(parts) {
-            return Err(BrowseError::Unavailable);
-        }
         let profile = self.profile()?;
         let (config, policy) = self.policy()?;
         let root = config.roots.get(root_id).ok_or(BrowseError::UnknownRoot)?;
-        let (directory, trail) = unix::walk(&root.path, parts).map_err(directory_error)?;
-        self.check_private_identity(&trail, parts.len())?;
-        let before = directory.metadata().map_err(directory_error)?;
-        let mut names = unix::names(&directory, cancelled)?;
-        let (reopened, current) =
-            unix::walk(&root.path, parts).map_err(|_| BrowseError::Changed)?;
-        if trail != current
-            || changed(&before, &reopened.metadata().map_err(directory_error)?)
-            || self.policy()?.1 != policy
-            || self.profile()? != profile
-        {
-            return Err(BrowseError::Changed);
-        }
-        self.check_private_identity(&current, parts.len())?;
+        let (mut names, trail, before) =
+            self.observe_directory(root, parts, profile, policy, |dir| {
+                unix::names(dir, cancelled)
+            })?;
         names.sort_unstable();
         let mut revision = blake3::Hasher::new();
         stamp(&mut revision, &before);
@@ -261,6 +295,34 @@ impl WorkspaceReader {
             },
             names,
         })
+    }
+
+    fn observe_directory<T>(
+        &self,
+        root: &Root,
+        parts: &[String],
+        profile: Uuid,
+        policy: [u8; 32],
+        read: impl FnOnce(&std::fs::File) -> Result<T>,
+    ) -> Result<(T, Vec<(u64, u64)>, Metadata)> {
+        if !valid_path(parts) {
+            return Err(BrowseError::Unavailable);
+        }
+        let (directory, trail) = unix::walk(&root.path, parts).map_err(directory_error)?;
+        self.check_private_identity(&trail, parts.len())?;
+        let before = directory.metadata().map_err(directory_error)?;
+        let value = read(&directory)?;
+        let (reopened, current) =
+            unix::walk(&root.path, parts).map_err(|_| BrowseError::Changed)?;
+        if trail != current
+            || changed(&before, &reopened.metadata().map_err(directory_error)?)
+            || self.policy()?.1 != policy
+            || self.profile()? != profile
+        {
+            return Err(BrowseError::Changed);
+        }
+        self.check_private_identity(&current, parts.len())?;
+        Ok((value, trail, before))
     }
 
     pub(crate) fn grant(

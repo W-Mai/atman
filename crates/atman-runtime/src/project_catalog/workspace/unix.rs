@@ -233,6 +233,18 @@ pub(super) fn names(
     directory: &File,
     cancellation: &CancellationToken,
 ) -> super::Result<Vec<String>> {
+    Ok(entries(directory, None, cancellation)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
+}
+
+/// Folder discovery and inline image completion enumerate the same opened directory.
+pub(super) fn entries(
+    directory: &File,
+    image_prefix: Option<&str>,
+    cancellation: &CancellationToken,
+) -> super::Result<Vec<(String, bool)>> {
     let mut stream = DirectoryStream::new(directory).map_err(super::directory_error)?;
     let mut count = 0;
     let mut names = Vec::new();
@@ -250,20 +262,41 @@ pub(super) fn names(
         if count > MAX_SCANNED {
             return Err(BrowseError::TooLarge);
         }
-        if !matches!(entry.d_type, libc::DT_DIR | libc::DT_UNKNOWN) {
+        if !matches!(entry.d_type, libc::DT_DIR | libc::DT_UNKNOWN)
+            && !(image_prefix.is_some() && entry.d_type == libc::DT_REG)
+        {
             continue;
         }
         let Ok(text) = name.to_str() else {
             continue;
         };
-        if valid_name(text) && child_is_directory(directory, name, device) {
-            names.push(text.to_owned());
+        if !valid_name(text)
+            || image_prefix.is_some_and(|prefix| !text.to_ascii_lowercase().starts_with(prefix))
+        {
+            continue;
+        }
+        if let Some(kind) = child_kind(directory, name, device) {
+            let folder = kind == libc::S_IFDIR;
+            let image = image_prefix.is_some()
+                && kind == libc::S_IFREG
+                && Path::new(text)
+                    .extension()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "gif" | "webp"
+                        )
+                    });
+            if folder || image {
+                names.push((text.to_owned(), folder));
+            }
         }
     }
     Ok(names)
 }
 
-fn child_is_directory(directory: &File, name: &CStr, device: u64) -> bool {
+fn child_kind(directory: &File, name: &CStr, device: u64) -> Option<libc::mode_t> {
     let mut metadata = MaybeUninit::<libc::stat>::uninit();
     if unsafe {
         libc::fstatat(
@@ -274,13 +307,13 @@ fn child_is_directory(directory: &File, name: &CStr, device: u64) -> bool {
         )
     } != 0
     {
-        return false;
+        return None;
     }
     // fstatat initialized metadata for this component without following links.
     let metadata = unsafe { metadata.assume_init() };
     #[allow(clippy::unnecessary_cast)]
     let child_device = metadata.st_dev as u64;
-    metadata.st_mode & libc::S_IFMT == libc::S_IFDIR && child_device == device
+    (child_device == device).then_some(metadata.st_mode & libc::S_IFMT)
 }
 
 #[cfg(test)]
