@@ -4,7 +4,9 @@
   import WorkMark from "./WorkMark.svelte";
 
   let { flow, current, management }: { flow: FlowClient; current: () => boolean; management: boolean } = $props();
-  let section = $state<Dtos["KnowledgeSection"]>("rules");
+  const sections = ["confessions","rules"] as const;
+  const tabId = $props.id();
+  let section = $state<Dtos["KnowledgeSection"]>("confessions");
   let query = $state("");
   let page = $state.raw<Dtos["FlowKnowledgePage"]>();
   type DraftFields = { [K in keyof typeof labels]: string };
@@ -20,21 +22,60 @@
   const labels = {trigger: "Trigger", rule_violated: "Rule", what_i_did: "Action", why: "Reason", mitigation: "Mitigation"} as const;
   const keys = Object.keys(labels) as (keyof typeof labels)[];
   const record = $derived(page?.confession);
+  const related = $derived(record?.related);
+  let trail = $state.raw<{query:string; offset:number; id:string; related:number}[]>([]);
+  let list = $state<HTMLDivElement>();
+  function openTab(next: typeof section) {
+    if (next === section || saving || edit || reviewing) return;
+    section = next; trail = []; notice = "";
+    void load();
+  }
+  function tabKeys(event: KeyboardEvent) {
+    if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? "confessions" : event.key === "End" ? "rules" : section === "rules" ? "confessions" : "rules";
+    openTab(next);
+    document.getElementById(tabId + "-" + next)?.focus();
+  }
+  function moveRow(event: KeyboardEvent) {
+    if (event.isComposing || !list || !["ArrowDown","ArrowUp","Home","End"].includes(event.key)) return;
+    const rows = [...list.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    const index = rows.indexOf(event.currentTarget as HTMLButtonElement);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : index + (event.key === "ArrowDown" ? 1 : -1);
+    event.preventDefault();
+    rows[Math.max(0, Math.min(rows.length - 1,next))]?.focus();
+  }
+  async function follow(id: string) {
+    if (!page || !record) return;
+    trail = [...trail.slice(-31), {query,offset:page.offset,id:record.id,related:related?.offset ?? 0}];
+    query = id; notice = ""; await load(0,id); await focusRecord(id);
+  }
+  async function back() {
+    const previous = trail.at(-1);
+    if (!previous) return;
+    trail = trail.slice(0,-1); query = previous.query;
+    await load(previous.offset,previous.id,undefined,previous.related); await focusRecord(previous.id);
+  }
+
+  async function focusRecord(id: string) {
+    await tick();
+    if (current() && page?.selected === id) list?.querySelector<HTMLButtonElement>('button[aria-current="true"]')?.focus({preventScroll:true});
+  }
 
   function cancel() { clearTimeout(timer); active?.abort(); active = undefined; reading = false; }
   onDestroy(cancel);
   onMount(() => { void load(); });
 
-  async function load(offset = 0, selected?: string, historyOffset?: number) {
+  async function load(offset = 0, selected?: string, historyOffset?: number, relatedOffset?: number) {
     if (!current() || saving) return;
     cancel();
     const controller = new AbortController();
     active = controller; reading = true; problem = ""; edit = undefined; reviewing = false;
     page = page && page.section === section && page.query === query.trim() && page.offset === offset
-      ? { ...page, selected: selected ?? null, confession: null, history: null, content: null } : undefined;
+      ? { ...page, selected: selected ?? null, confession: null, rule_source:null, history: null, content: null } : undefined;
     try {
       const reply = await flow.knowledge({section, offset, selected: selected ?? null, query: query.trim(),
-        history_offset: historyOffset ?? null}, {signal: controller.signal});
+        history_offset: historyOffset ?? null, related_offset:relatedOffset ?? null}, {signal: controller.signal});
       if (controller === active && current()) page = reply;
     } catch (error) {
       if (active === controller && current()) problem = error instanceof Error ? error.message : "Knowledge unavailable";
@@ -44,7 +85,7 @@
   }
 
   function search() {
-    cancel(); page = undefined; notice = ""; problem = ""; edit = undefined; reviewing = false;
+    cancel(); page = undefined; trail = []; notice = ""; problem = ""; edit = undefined; reviewing = false;
     timer = setTimeout(() => void load(), 160);
   }
   function revise() {
@@ -72,21 +113,28 @@
   }
 </script>
 
-<form onsubmit={e => {e.preventDefault(); notice = ""; void load();}}>
-  <select aria-label="Knowledge section" bind:value={section} disabled={saving || !!edit || reviewing} onchange={() => {notice = ""; void load();}}>
-    <option value="rules">Loaded rules</option><option value="confessions">Project confessions</option>
-  </select>
+<nav role="tablist" aria-label="Knowledge section">
+  {#each sections as tab}
+    <button role="tab" id={tabId+"-"+tab} aria-controls={tabId+"-panel"} aria-selected={section === tab}
+      tabindex={section === tab ? 0 : -1} disabled={saving || !!edit || reviewing} onkeydown={tabKeys} onclick={() => openTab(tab)}>
+      {tab === "confessions" ? "Project confessions" : "Loaded rules"}
+    </button>
+  {/each}
+</nav>
+<section role="tabpanel" id={tabId+"-panel"} aria-labelledby={tabId+"-"+section}>
+<form onsubmit={e => {e.preventDefault(); notice = ""; trail = []; void load();}}>
   <input aria-label="Filter knowledge" placeholder="Find by name or description…" maxlength="256" disabled={saving || !!edit || reviewing} bind:value={query} oninput={search}/>
   <button disabled={saving || !!edit || reviewing}>Find</button>
 </form>
 {#if reading || saving}<p role="status"><WorkMark running/> {saving ? "Saving…" : "Loading…"}</p>{/if}
 {#if problem}<p role="alert">{problem}</p>{/if}
 {#if notice}<p role="status">{notice}</p>{/if}
+{#if trail.length}<button disabled={reading || saving || !!edit || reviewing} onclick={back}>‹ Back to record</button>{/if}
 {#if page}
   {#if section === "rules" && management && page.store}<button disabled={saving} onclick={() => save({kind:"reload_rules"})}>Reload rules</button>{/if}
-  <div class="hits" aria-label="Knowledge entries">
+  <div class="hits" bind:this={list} aria-label="Knowledge entries">
     {#each page.rows as row}
-      <button disabled={saving || !!edit || reviewing} aria-current={row.id === page.selected} onclick={() => {notice = ""; void load(page!.offset, row.id);}}>
+      <button disabled={saving || !!edit || reviewing} aria-current={row.id === page.selected} onkeydown={moveRow} onclick={() => {notice = ""; void load(page!.offset, row.id);}}>
         <small>{row.scope}</small><span>{row.id === row.title || section === "confessions" ? row.title : row.id + " · " + row.title}</span>
       </button>
     {:else}<p>No matching {section}.</p>{/each}
@@ -107,7 +155,7 @@
     </form>
   {:else if page.selected}
     {#if record}
-      <small>Revision {record.revision} · {new Date(record.created_at).toLocaleString()}</small>
+      <small>{record.category || "Uncategorized"} · Revision {record.revision} · {new Date(record.created_at).toLocaleString()}</small>
       <nav aria-label="Record actions">
         <button disabled={saving || reviewing} aria-pressed={!!page.history} onclick={() => load(page!.offset, record!.id, page!.history ? undefined : 0)}>History</button>
         {#if management && page.store}
@@ -119,6 +167,20 @@
         <nav><button disabled={saving} onclick={() => reviewing = false}>Cancel</button>
           <button disabled={saving} onclick={() => save({kind:"archive", id:record!.id, revision:record!.revision})}>Confirm archive</button></nav>
       {/if}
+    {/if}
+    {#if page.rule_source}
+      <p class="rule-source"><strong>{page.selected}</strong> · {page.rule_source.scope} · {page.rule_source.source}<br/>{page.rule_source.path}</p>
+    {/if}
+    {#if related && record && !page.history && !reviewing}
+      <nav aria-label="Related records"><small>Related · {related.total}</small>
+        {#each related.rows as row}
+          <button disabled={reading || saving || row.title == null} title={row.id} onclick={() => follow(row.id)}>{row.title ?? row.id}</button>
+        {/each}
+      </nav>
+      {#if related.total > 24}<nav aria-label="Related record pages">
+        <button disabled={reading || saving || !related.offset} onclick={() => load(page!.offset,record!.id,undefined,Math.max(0,related!.offset-24))}>Previous related</button>
+        <button disabled={reading || saving || related.offset+24 >= related.total} onclick={() => load(page!.offset,record!.id,undefined,related!.offset+24)}>Next related</button>
+      </nav>{/if}
     {/if}
     {#if page.history && record}
       <section class="preview" aria-label="Revision history">
@@ -132,7 +194,12 @@
   {/if}
 {:else if problem}<button onclick={() => load()}>Reload catalog</button>{/if}
 
+</section>
+
 <style>
+  [role="tab"][aria-selected="true"] { color:var(--accent); border-color:var(--accent); }
+  .rule-source { overflow-wrap:anywhere; color:var(--work-meta); }
+  nav[aria-label="Related records"] button { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   form, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 1ch; margin-block: .5lh; }
   input { flex: 1; min-width: 12ch; }
   select, textarea { max-width: 100%; padding: .3lh .7ch; border: 1px solid var(--line); color: var(--fg); background: var(--bg); font: inherit; }

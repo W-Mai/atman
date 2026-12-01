@@ -17,6 +17,7 @@ pub struct FlowKnowledgeRequest {
     pub query: String,
     pub offset: usize,
     pub history_offset: Option<usize>,
+    pub related_offset: Option<usize>,
     /// A returned catalog identity. Never interpreted as a path.
     pub selected: Option<String>,
 }
@@ -38,6 +39,7 @@ pub struct FlowKnowledgePage {
     pub content: Option<String>,
     pub store: Option<String>,
     pub confession: Option<KnowledgeConfession>,
+    pub rule_source: Option<KnowledgeRuleSource>,
     pub history: Option<KnowledgeHistory>,
     pub total: usize,
     #[schema(max_items = 48)]
@@ -54,7 +56,31 @@ pub struct KnowledgeFields {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct KnowledgeRuleSource {
+    pub scope: String,
+    pub source: String,
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct KnowledgeRelation {
+    pub id: uuid::Uuid,
+    /// The active record's trigger at read time.
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct KnowledgeRelations {
+    pub offset: usize,
+    pub total: usize,
+    #[schema(max_items = 24)]
+    pub rows: Vec<KnowledgeRelation>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct KnowledgeConfession {
+    pub category: Option<String>,
+    pub related: Option<KnowledgeRelations>,
     pub id: uuid::Uuid,
     pub revision: u64,
     pub created_at: chrono::DateTime<chrono::Utc>,

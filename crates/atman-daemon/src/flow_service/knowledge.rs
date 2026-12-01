@@ -29,6 +29,7 @@ pub(super) async fn read(
     let mut content = None;
     let mut confession = None;
     let mut history = None;
+    let mut rule_source = None;
     let mut rows = Vec::new();
     let mut total = 0;
     let mut visit = |id: &str, title: &str, scope: &str| {
@@ -52,8 +53,9 @@ pub(super) async fn read(
         KnowledgeSection::Confessions => {
             if let Some(project) = &project {
                 let store = ConfessionStore::at(project.storage_root().join("confessions"));
-                for view in store.list_with_meta(false).await? {
-                    let c = view.confession;
+                let records = store.list_with_meta(false).await?;
+                for view in &records {
+                    let c = &view.confession;
                     if visit(
                         &c.id.to_string(),
                         &c.trigger,
@@ -80,13 +82,22 @@ pub(super) async fn read(
                             c.trigger, c.rule_violated, c.what_i_did, c.why, c.mitigation
                         ));
                         let fields = KnowledgeFields {
-                            trigger: c.trigger,
-                            rule_violated: c.rule_violated,
-                            what_i_did: c.what_i_did,
-                            why: c.why,
-                            mitigation: c.mitigation,
+                            trigger: c.trigger.clone(),
+                            rule_violated: c.rule_violated.clone(),
+                            what_i_did: c.what_i_did.clone(),
+                            why: c.why.clone(),
+                            mitigation: c.mitigation.clone(),
                         };
                         confession = Some(KnowledgeConfession {
+                            category: view
+                                .category
+                                .as_ref()
+                                .map(|s| super::history_search::bounded(s.clone(), 256)),
+                            related: relations(
+                                &records,
+                                &view.related_ids,
+                                request.related_offset.unwrap_or(0),
+                            ),
                             id: c.id.0,
                             revision: view.revision,
                             created_at: c.created_at,
@@ -135,6 +146,17 @@ pub(super) async fn read(
                         .filter(|s| !s.is_empty())
                         .unwrap_or(name);
                     if visit(name, description, fields["scope"].as_str().unwrap_or("")) {
+                        let field = |name: &str| {
+                            super::history_search::bounded(
+                                fields[name].as_str().unwrap_or("").to_owned(),
+                                4096,
+                            )
+                        };
+                        rule_source = Some(KnowledgeRuleSource {
+                            scope: field("scope"),
+                            source: field("source"),
+                            path: field("source_path"),
+                        });
                         if let AtValue::Str(text) = tool
                             .call(
                                 ToolArgs {
@@ -160,6 +182,7 @@ pub(super) async fn read(
             .and_then(|p| p.storage_root().to_str())
             .map(str::to_owned),
         confession,
+        rule_source,
         history,
         query: request.query,
         offset: request.offset,
@@ -168,6 +191,41 @@ pub(super) async fn read(
         total,
         rows,
     })?)
+}
+
+fn relations(
+    records: &[atman_runtime::memory::confession::ConfessionView],
+    ids: &[MemoryId],
+    offset: usize,
+) -> Option<KnowledgeRelations> {
+    if ids.is_empty() {
+        return None;
+    }
+    let keys = ids.iter().skip(offset).take(24).collect::<Vec<_>>();
+    let mut titles = keys
+        .iter()
+        .map(|id| (*id, None))
+        .collect::<std::collections::HashMap<_, _>>();
+    for record in records {
+        if let Some(title) = titles.get_mut(&record.confession.id) {
+            *title = Some(super::history_search::bounded(
+                record.confession.trigger.clone(),
+                1024,
+            ));
+        }
+    }
+    let rows = keys
+        .into_iter()
+        .map(|id| KnowledgeRelation {
+            id: id.0,
+            title: titles[id].clone(),
+        })
+        .collect();
+    Some(KnowledgeRelations {
+        offset,
+        total: ids.len(),
+        rows,
+    })
 }
 
 fn history_entry(change: ConfessionChange) -> String {

@@ -942,7 +942,7 @@ impl Request {
             Self::Knowledge(request) => {
                 if request.query.len() > 1024
                     || request.selected.as_ref().is_some_and(|id| id.len() > 4096)
-                    || (request.history_offset.is_some()
+                    || ((request.history_offset.is_some() || request.related_offset.is_some())
                         && (!matches!(
                             request.section,
                             atman_proto::knowledge::KnowledgeSection::Confessions
