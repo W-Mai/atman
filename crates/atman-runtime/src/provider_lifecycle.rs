@@ -319,7 +319,7 @@ impl ProviderLifecycle {
     }
 
     pub fn remove_config_provider(&self, name: &str) -> Result<(), ProviderLifecycleError> {
-        remove_config_provider_for_hub(&self.hub, name)?;
+        remove_config_provider_for_hub(&self.hub, name, None)?;
         Ok(())
     }
 
@@ -328,7 +328,7 @@ impl ProviderLifecycle {
         update: ProviderConfigUpdate<'_>,
         mode: ProviderConfigWriteMode,
     ) -> Result<(), ProviderLifecycleError> {
-        mutate_config_provider_for_hub(&self.hub, update, mode)?;
+        mutate_config_provider_for_hub(&self.hub, update, mode, None)?;
         Ok(())
     }
 
@@ -1685,19 +1685,20 @@ pub(crate) fn upsert_config_provider_for_hub(
     hub: &ConfigHub,
     update: ProviderConfigUpdate<'_>,
 ) -> Result<(), ConfigError> {
-    mutate_config_provider_for_hub(hub, update, ProviderConfigWriteMode::Upsert)
+    mutate_config_provider_for_hub(hub, update, ProviderConfigWriteMode::Upsert, None)
 }
 
 pub(crate) fn remove_config_provider_for_hub(
     hub: &ConfigHub,
     name: &str,
+    expected: Option<&str>,
 ) -> Result<(), ConfigError> {
     let state = shared_config_provider_state(hub);
     let mut state = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut replaced = Vec::new();
-    hub.remove_provider_config_and_then(name, || {
+    hub.remove_provider_config_and_then(name, expected, || {
         state.registries.retain(|registry| {
             let Some(registry) = registry.upgrade() else {
                 return false;
@@ -1712,17 +1713,18 @@ pub(crate) fn remove_config_provider_for_hub(
     Ok(())
 }
 
-fn mutate_config_provider_for_hub(
+pub(crate) fn mutate_config_provider_for_hub(
     hub: &ConfigHub,
     update: ProviderConfigUpdate<'_>,
     mode: ProviderConfigWriteMode,
+    expected: Option<&str>,
 ) -> Result<(), ConfigError> {
     let state = shared_config_provider_state(hub);
     let mut state = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut replaced = Vec::new();
-    hub.write_provider_config_and_then(update, mode, |entry| {
+    hub.write_provider_config_and_then(update, mode, expected, |entry| {
         state.registries.retain(|registry| {
             let Some(registry) = registry.upgrade() else {
                 return false;

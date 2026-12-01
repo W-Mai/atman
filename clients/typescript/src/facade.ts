@@ -2299,6 +2299,21 @@ export class FlowClient {
     return result;
   }
 
+  async providers(query = "", offset = 0, options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.providers"], {flow:this.#address, query, offset}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.query === query && result.offset === offset && result.rows.length === Math.min(48, Math.max(0, result.total - offset)),
+      "Provider catalog belongs to another page");
+    return result;
+  }
+
+  async editProvider(scope: string, revision: string, name: string, change: Dtos["ProviderChange"], options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.provider_edit"], {flow:this.#address, scope, revision, name, change}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.scope === scope && result.observed_revision === revision && result.name === name, "Provider receipt belongs to another edit");
+    return result;
+  }
+
   async modelDefinitions(section: Dtos["DefinitionSection"], query = "", offset = 0, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.model_definitions"], {flow:this.#address, section, query, offset}, options);
     sameFlow(this.#address, result.flow);

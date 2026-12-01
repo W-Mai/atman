@@ -1,0 +1,246 @@
+use super::*;
+use atman_proto::{model_definitions::ModelDefinitionReceipt, providers::*};
+use atman_runtime::{
+    config_hub::{ConfigError, ProviderConfigUpdate},
+    config_provider::{ConfigProviderAvailability as Availability, config_provider_availability},
+    model_registry::{PROVIDER_PRESETS, config_provider_types},
+};
+
+fn public_endpoint(endpoint: &str) -> bool {
+    reqwest::Url::parse(endpoint).is_ok_and(|u| {
+        matches!(u.scheme(), "https" | "http")
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+            && matches!(u.path(), "/" | "/v1" | "/v1/")
+    })
+}
+
+pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Result<Value> {
+    let (hub, scope, _) = config_scope(service, &request.flow).await?;
+    tokio::task::spawn_blocking(move || {
+        let (revision, config) = hub.provider_definitions()?;
+        let mut rows = Vec::new();
+        for (name, variable) in [
+            ("Anthropic", "ANTHROPIC_API_KEY"),
+            ("OpenAI", "OPENAI_API_KEY"),
+        ] {
+            if std::env::var(variable).is_ok() {
+                rows.push(ProviderRow {
+                    name: name.into(),
+                    source: ProviderSource::Environment,
+                    kind: variable.into(),
+                    status: "Environment key".into(),
+                    models: None,
+                    options: None,
+                });
+            }
+        }
+        for p in hub
+            .load_auth()
+            .map_err(|_| anyhow::anyhow!("Cannot read the sign-in catalog"))?
+            .providers
+        {
+            let kind = serde_json::to_value(&p.kind)?;
+            rows.push(ProviderRow {
+                name: p.name,
+                source: ProviderSource::SignIn,
+                kind: kind.as_str().unwrap_or_default().into(),
+                status: if !p.enabled {
+                    "Disabled"
+                } else if p.model_cache.is_some() {
+                    "Cached"
+                } else {
+                    "Active"
+                }
+                .into(),
+                models: p.model_cache.map(|c| c.models.len()),
+                options: None,
+            });
+        }
+        let mut counts = std::collections::HashMap::<&str, usize>::new();
+        for name in config.models.values().filter_map(|m| m.provider.as_deref()) {
+            *counts.entry(name).or_default() += 1;
+        }
+        for (name, p) in config.providers {
+            let status = match config_provider_availability(&p) {
+                Availability::Available => "Available",
+                Availability::Disabled => "Disabled",
+                Availability::MissingCredential => "Missing credential",
+                Availability::UnsupportedKind => "Unsupported type",
+                Availability::InvalidConfiguration => "Invalid configuration",
+                _ => "Unavailable",
+            };
+            let endpoint = p.base_url.filter(|url| !url.is_empty());
+            let endpoint_hidden = endpoint.as_deref().is_some_and(|url| !public_endpoint(url));
+            rows.push(ProviderRow {
+                models: Some(counts.get(name.as_str()).copied().unwrap_or(0)),
+                name,
+                kind: p.kind,
+                status: status.into(),
+                source: ProviderSource::Config,
+                options: Some(ProviderOptions {
+                    has_key: p.api_key.is_some_and(|k| !k.is_empty()),
+                    api_key_env: p.api_key_env,
+                    base_url: endpoint.filter(|_| !endpoint_hidden),
+                    endpoint_hidden,
+                    api: p.api.map(|a| a.as_str().into()),
+                    reasoning_format: p.reasoning_format.map(|f| f.to_string()),
+                    max_tokens: p.max_tokens,
+                    max_tools: p.max_tools,
+                    enabled: p.enabled.unwrap_or(true),
+                }),
+            });
+        }
+        let query = request.query.trim().to_lowercase();
+        rows.retain(|row| {
+            [row.name.as_str(), &row.kind, &row.status]
+                .iter()
+                .any(|s| s.to_lowercase().contains(&query))
+        });
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        let total = rows.len();
+        let types = config_provider_types()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let presets = PROVIDER_PRESETS
+            .iter()
+            .filter(|p| p.provider_type != "codex")
+            .map(|p| ProviderPreset {
+                name: p.name.into(),
+                kind: p.provider_type.into(),
+                base_url: p.base_url.into(),
+            })
+            .collect();
+        Ok(serde_json::to_value(ProviderPage {
+            flow: request.flow,
+            scope,
+            revision,
+            query: request.query,
+            offset: request.offset,
+            rows: rows.into_iter().skip(request.offset).take(48).collect(),
+            total,
+            types,
+            presets,
+        })?)
+    })
+    .await?
+}
+
+pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Result<Value> {
+    let (hub, scope, _) = config_scope(service, &request.flow).await?;
+    anyhow::ensure!(scope == request.scope, "Configuration source changed");
+    tokio::task::spawn_blocking(move || {
+        let name = &request.name;
+        let result = match request.change {
+            ProviderChange::Remove => hub.remove_observed_provider(&request.revision, name),
+            ProviderChange::Save {
+                create,
+                provider_type,
+                enabled,
+                api_key,
+                api_key_env,
+                base_url,
+                api,
+                reasoning_format,
+                max_tokens,
+                max_tools,
+            } => {
+                let (revision, config) = hub.provider_definitions()?;
+                anyhow::ensure!(
+                    revision == request.revision,
+                    "Provider configuration changed. Reload the list."
+                );
+                let previous = config.providers.get(name.as_str());
+                anyhow::ensure!(
+                    create == previous.is_none(),
+                    "Provider registration changed. Reload the list."
+                );
+                anyhow::ensure!(
+                    config_provider_types().contains(&provider_type.as_str()),
+                    "Choose a supported provider type"
+                );
+                anyhow::ensure!(max_tokens != Some(0), "Output limit must be positive");
+                if let Some(value) = api_key_env.as_deref() {
+                    anyhow::ensure!(
+                        !value.is_empty()
+                            && !value.starts_with(|c: char| c.is_ascii_digit())
+                            && value
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                        "Enter an environment variable name"
+                    );
+                }
+                if let Some(endpoint) = base_url.as_deref().filter(|s| !s.is_empty()) {
+                    anyhow::ensure!(
+                        reqwest::Url::parse(endpoint).is_ok_and(|url| matches!(
+                            url.scheme(),
+                            "https" | "http"
+                        ) && url.host().is_some()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.query().is_none()
+                            && url.fragment().is_none()),
+                        "Enter an HTTP base URL without credentials, query or fragment"
+                    );
+                }
+                let previous_url = previous
+                    .and_then(|p| p.base_url.as_deref())
+                    .filter(|s| !s.is_empty());
+                let endpoint = base_url
+                    .as_deref()
+                    .or(previous_url)
+                    .filter(|s| !s.is_empty());
+                let saved_key = previous
+                    .and_then(|p| p.api_key.as_deref())
+                    .filter(|s| !s.is_empty());
+                anyhow::ensure!(
+                    api_key.is_some()
+                        || saved_key.is_none()
+                        || (previous_url == endpoint
+                            && previous.is_some_and(|p| p.kind == provider_type)),
+                    "Replace or clear the saved key before changing its destination"
+                );
+                anyhow::ensure!(
+                    api.is_none() || matches!(provider_type.as_str(), "openai" | "openai-compat"),
+                    "API selection is unavailable for this provider type"
+                );
+                let update = ProviderConfigUpdate {
+                    name,
+                    kind: &provider_type,
+                    enabled,
+                    api_key: api_key.as_deref().or(saved_key),
+                    api_key_env: api_key_env.as_deref(),
+                    base_url: endpoint,
+                    api: api
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()
+                        .map_err(|_| anyhow::anyhow!("Unknown API"))?,
+                    reasoning_format: reasoning_format
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()
+                        .map_err(|_| anyhow::anyhow!("Unknown reasoning format"))?,
+                    max_tokens,
+                    max_tools,
+                    prompt_cache_key: previous.and_then(|p| p.prompt_cache_key),
+                };
+                hub.save_observed_provider(&revision, create, update)
+            }
+        };
+        result.map_err(|e| match e {
+            ConfigError::Parse(_) => anyhow::anyhow!("Invalid config.toml"),
+            e => anyhow::Error::new(e),
+        })?;
+        Ok(serde_json::to_value(ModelDefinitionReceipt {
+            flow: request.flow,
+            scope,
+            observed_revision: request.revision,
+            name: request.name,
+        })?)
+    })
+    .await?
+}

@@ -8,6 +8,7 @@ export const commands = {
   mcp: ["MCP Servers", "Session"],
   storage: ["Project Storage", "Settings"],
   models: ["Manage Models", "Settings"],
+  providers: ["Manage Providers", "Settings"],
   aliases: ["Manage Aliases", "Settings"],
   sessions: ["Switch Session", "Navigation"],
   projects: ["Find a Project", "Navigation", "Ctrl L"],

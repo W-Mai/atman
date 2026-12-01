@@ -21,6 +21,7 @@ pub mod model_definitions;
 pub mod overview;
 pub mod preview;
 pub mod projects;
+pub mod providers;
 pub mod questions;
 pub mod responses;
 pub mod settings;

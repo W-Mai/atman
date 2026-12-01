@@ -13,16 +13,43 @@ pub enum DefinitionChange<'a> {
     DefaultModel(&'a str),
 }
 
-fn revision(doc: &toml_edit::DocumentMut) -> String {
+enum Catalog {
+    Models,
+    Providers,
+}
+
+fn revision(doc: &toml_edit::DocumentMut, catalog: Catalog) -> String {
     let mut definitions = toml_edit::DocumentMut::new();
-    for key in ["models", "alias"] {
+    let keys: &[&str] = match catalog {
+        Catalog::Models => &["models", "alias"],
+        Catalog::Providers => &["providers"],
+    };
+    for &key in keys {
         if let Some(item) = doc.get(key) {
             definitions.insert(key, item.clone());
         }
     }
-    blake3::hash(definitions.to_string().as_bytes())
-        .to_hex()
-        .to_string()
+    let text = definitions.to_string();
+    // A revision for secret-bearing registrations must not be an offline credential verifier.
+    static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(rand::random);
+    match catalog {
+        Catalog::Models => blake3::hash(text.as_bytes()),
+        Catalog::Providers => blake3::keyed_hash(&KEY, text.as_bytes()),
+    }
+    .to_hex()
+    .to_string()
+}
+
+pub(super) fn check_provider_revision(
+    doc: &toml_edit::DocumentMut,
+    expected: Option<&str>,
+) -> Result<(), ConfigError> {
+    if expected.is_some_and(|r| r != revision(doc, Catalog::Providers)) {
+        return Err(ConfigError::Invalid(
+            "Provider configuration changed. Reload the list.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn parse(
@@ -54,12 +81,20 @@ pub(super) fn parse(
 
 impl ConfigHub {
     pub fn model_definitions(&self) -> Result<(String, ProviderConfig), ConfigError> {
+        self.read_definitions(Catalog::Models)
+    }
+
+    pub fn provider_definitions(&self) -> Result<(String, ProviderConfig), ConfigError> {
+        self.read_definitions(Catalog::Providers)
+    }
+
+    fn read_definitions(&self, catalog: Catalog) -> Result<(String, ProviderConfig), ConfigError> {
         let text = self.read_config_toml()?;
         let document = text
             .parse()
             .map_err(|_| ConfigError::Invalid("Invalid config.toml".into()))?;
         Ok((
-            revision(&document),
+            revision(&document, catalog),
             parse(&text, &document)?.unwrap_or_default(),
         ))
     }
@@ -70,7 +105,7 @@ impl ConfigHub {
         change: DefinitionChange<'_>,
     ) -> Result<(), ConfigError> {
         self.update_config_toml(|doc| {
-            if expected.is_some_and(|r| r != revision(doc)) {
+            if expected.is_some_and(|r| r != revision(doc, Catalog::Models)) {
                 return Err(ConfigError::Invalid(
                     "Model definitions changed. Reload the catalog.".into(),
                 ));
@@ -151,6 +186,50 @@ impl ConfigHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_revision_fences_stale_secrets_and_preserves_unedited_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = ConfigHub::from_config_dir(dir.path());
+        std::fs::write(
+            hub.config_toml_path(),
+            "[providers.sample]\nkind='openai-compat'\napi_key='first'\nextra='retained'\n",
+        )
+        .unwrap();
+        let (old, _) = hub.provider_definitions().unwrap();
+        let update = ProviderConfigUpdate {
+            name: "sample",
+            kind: "openai-compat",
+            api_key: Some("second"),
+            api_key_env: None,
+            base_url: None,
+            api: None,
+            max_tokens: None,
+            max_tools: None,
+            reasoning_format: None,
+            prompt_cache_key: None,
+            enabled: true,
+        };
+        hub.upsert_provider(update).unwrap();
+        assert!(hub.remove_observed_provider(&old, "sample").is_err());
+        assert!(hub.save_observed_provider(&old, false, update).is_err());
+        let (revision, current) = hub.provider_definitions().unwrap();
+        assert_eq!(
+            current.providers["sample"].api_key.as_deref(),
+            Some("second")
+        );
+        hub.set_math_rendering_enabled(false).unwrap();
+        hub.save_observed_provider(
+            &revision,
+            false,
+            ProviderConfigUpdate {
+                enabled: false,
+                ..update
+            },
+        )
+        .unwrap();
+        assert!(hub.read_config_toml().unwrap().contains("retained"));
+    }
 
     #[test]
     fn catalog_revision_tracks_definitions_across_native_and_web_edits() {

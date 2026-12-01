@@ -9,6 +9,7 @@
     mcp: boolean;
     mcpBrowser: boolean;
     mcpConfig: boolean;
+    providers: boolean;
     definitions: boolean;
     modelTest: boolean;
     storage: boolean;
@@ -31,15 +32,21 @@
   import KnowledgeBrowser from "./KnowledgeBrowser.svelte";
   import FlowSuggestion from "./FlowSuggestion.svelte";
   import ProjectStorage from "./ProjectStorage.svelte";
+  import ProviderManager from "./ProviderManager.svelte";
   import ModelDefinitions from "./ModelDefinitions.svelte";
   import McpBrowser from "./McpBrowser.svelte";
   import AnswerText from "./AnswerText.svelte";
   import WorkMark from "./WorkMark.svelte";
   let { target }: { target: OperatorPanelsTarget } = $props();
   let dialog: HTMLDialogElement;
+  let providerManager = $state<ProviderManager>();
+  function close() {
+    if (mode === "providers" && providerManager) providerManager.leave(() => dialog.close());
+    else dialog.close();
+  }
   let field = $state<HTMLInputElement>();
   let observedHead = $state.raw<Dtos["HistoryHead"]>();
-  const titles = {suggest:"Suggest a reusable Flow", storage:"Project storage", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let servers = $derived(mcp?.servers.filter(row => (row.name.text + " " + row.state + " " + row.transport).toLowerCase().includes(query.trim().toLowerCase())) ?? []);
@@ -74,7 +81,7 @@
     visible = true;
     dialog.showModal();
     await tick();
-    if (next === "history") field?.focus(); else if (next !== "suggest" && next !== "storage" && next !== "models" && next !== "aliases" && next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
+    if (next === "history") field?.focus(); else if (next !== "suggest" && next !== "storage" && next !== "providers" && next !== "models" && next !== "aliases" && next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
   }
   async function load(command?: Dtos["FlowGoalEdit"]) {
     if (!target.current() || !dialog.open) return;
@@ -144,6 +151,7 @@
 
 {#if target.suggest}<button type="button" class="command-action" data-command="suggest" onclick={e => open("suggest", e.currentTarget)}>Suggest a reusable Flow</button>{/if}
 {#if target.storage}<button type="button" class="command-action" data-command="storage" onclick={e => open("storage", e.currentTarget)}>Project storage</button>{/if}
+{#if target.providers}<button type="button" class="command-action" data-command="providers" onclick={e => open("providers", e.currentTarget)}>Manage providers</button>{/if}
 {#if target.definitions}
   <button type="button" class="command-action" data-command="models" onclick={e => open("models", e.currentTarget)}>Manage models</button>
   <button type="button" class="command-action" data-command="aliases" onclick={e => open("aliases", e.currentTarget)}>Manage aliases</button>
@@ -152,9 +160,9 @@
 {#if target.mcp}<button type="button" class="command-action" data-command="mcp" onclick={e => open("mcp", e.currentTarget)}>MCP servers</button>{/if}
 {#if target.history}<button type="button" class="nav-action" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}>⌕</button>{/if}
 {#if target.goals}<button type="button" class="nav-action" data-command="goal" data-flow={target.flow.address.session_id + "/" + target.flow.address.instance_id} title="Manage goal (Ctrl Y)" aria-label="Manage goal" onclick={e => open("goal", e.currentTarget)}>◎</button>{/if}
-<dialog bind:this={dialog} aria-label={titles[mode]} onkeydown={navigate}
+<dialog bind:this={dialog} aria-label={titles[mode]} onkeydown={navigate} oncancel={event => {event.preventDefault(); close();}}
   onclose={() => { if (dialog.open) return; visible = false; cancel(); if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({preventScroll:true}); }}>
-  <header><strong>{titles[mode]}</strong><button aria-label="Close" onclick={() => dialog.close()}>×</button></header>
+  <header><strong>{titles[mode]}</strong><button aria-label="Close" onclick={close}>×</button></header>
   {#if mode === "history"}
     <form onsubmit={e => {e.preventDefault(); if (query.trim()) void load();}}>
       <input bind:this={field} aria-label="Search past messages" maxlength="512" bind:value={query} oninput={resetQuery} placeholder="Text or /pattern/" />
@@ -179,6 +187,8 @@
     {#if visible && observedHead}<FlowSuggestion flow={target.flow} head={observedHead} current={() => target.current() && observedHead?.branch === target.head.branch && observedHead.version === target.head.version} />{/if}
   {:else if mode === "storage"}
     {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
+  {:else if mode === "providers"}
+    {#if visible}<ProviderManager bind:this={providerManager} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "models" || mode === "aliases"}
     {#if visible}<ModelDefinitions testAvailable={target.modelTest} initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "memory"}

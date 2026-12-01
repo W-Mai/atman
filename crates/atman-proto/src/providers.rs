@@ -1,0 +1,94 @@
+//! Local operator provider registrations. Saved credentials never enter a catalog response.
+use crate::flows::FlowAddress;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderQuery {
+    pub flow: FlowAddress,
+    pub query: String,
+    pub offset: usize,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderPreset {
+    pub name: String,
+    pub kind: String,
+    pub base_url: String,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderOptions {
+    pub api_key_env: Option<String>,
+    pub has_key: bool,
+    pub base_url: Option<String>,
+    pub endpoint_hidden: bool,
+    pub api: Option<String>,
+    pub reasoning_format: Option<String>,
+    pub max_tokens: Option<u32>,
+    pub max_tools: Option<usize>,
+    pub enabled: bool,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderSource {
+    Environment,
+    SignIn,
+    Config,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderRow {
+    pub name: String,
+    pub source: ProviderSource,
+    pub kind: String,
+    pub status: String,
+    pub models: Option<usize>,
+    pub options: Option<ProviderOptions>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderPage {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub revision: String,
+    pub query: String,
+    pub offset: usize,
+    pub total: usize,
+    #[schema(max_items = 48)]
+    pub rows: Vec<ProviderRow>,
+    pub types: Vec<String>,
+    pub presets: Vec<ProviderPreset>,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProviderChange {
+    Save {
+        create: bool,
+        provider_type: String,
+        enabled: bool,
+        /// None keeps the observed key. The empty string explicitly clears it.
+        api_key: Option<String>,
+        api_key_env: Option<String>,
+        /// None retains the previous endpoint. The empty string uses the host default.
+        base_url: Option<String>,
+        api: Option<String>,
+        reasoning_format: Option<String>,
+        max_tokens: Option<u32>,
+        max_tools: Option<usize>,
+    },
+    Remove,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderEdit {
+    pub flow: FlowAddress,
+    pub scope: String,
+    pub revision: String,
+    pub name: String,
+    pub change: ProviderChange,
+}

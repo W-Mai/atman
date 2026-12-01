@@ -1689,7 +1689,31 @@ impl ConfigHub {
     }
 
     pub fn remove_provider(&self, name: &str) -> Result<(), ConfigError> {
-        crate::provider_lifecycle::remove_config_provider_for_hub(self, name)
+        crate::provider_lifecycle::remove_config_provider_for_hub(self, name, None)
+    }
+
+    /// Save a draft against the same provider definitions that supplied its masked fields.
+    pub fn save_observed_provider(
+        &self,
+        revision: &str,
+        create: bool,
+        update: ProviderConfigUpdate<'_>,
+    ) -> Result<(), ConfigError> {
+        let mode = if create {
+            ProviderConfigWriteMode::Create
+        } else {
+            ProviderConfigWriteMode::Update
+        };
+        crate::provider_lifecycle::mutate_config_provider_for_hub(
+            self,
+            update,
+            mode,
+            Some(revision),
+        )
+    }
+
+    pub fn remove_observed_provider(&self, revision: &str, name: &str) -> Result<(), ConfigError> {
+        crate::provider_lifecycle::remove_config_provider_for_hub(self, name, Some(revision))
     }
 
     #[cfg(test)]
@@ -1714,7 +1738,7 @@ impl ConfigHub {
         update: ProviderConfigUpdate<'_>,
         mode: ProviderConfigWriteMode,
     ) -> Result<crate::model_registry::ProviderEntry, ConfigError> {
-        self.write_provider_config_and_then(update, mode, |_| ())
+        self.write_provider_config_and_then(update, mode, None, |_| ())
             .map(|(entry, ())| entry)
     }
 
@@ -1722,10 +1746,12 @@ impl ConfigHub {
         &self,
         update: ProviderConfigUpdate<'_>,
         mode: ProviderConfigWriteMode,
+        expected: Option<&str>,
         after_commit: impl FnOnce(&crate::model_registry::ProviderEntry) -> T,
     ) -> Result<(crate::model_registry::ProviderEntry, T), ConfigError> {
         self.update_config_toml_and_then(
             |doc| {
+                model_definitions::check_provider_revision(doc, expected)?;
                 if doc.get("providers").is_none() {
                     doc.insert("providers", toml_edit::Item::Table(toml_edit::Table::new()));
                 }
@@ -1749,32 +1775,34 @@ impl ConfigHub {
                     }
                     _ => {}
                 }
+                let mut entry = providers
+                    .get(update.name)
+                    .cloned()
+                    .map(toml_edit::Item::into_table)
+                    .transpose()
+                    .map_err(|_| ConfigError::Invalid("provider is not a table".into()))?
+                    .unwrap_or_default();
+                // Native partial updates retain advanced options. Observed drafts supply their exact values.
+                let previous = (expected.is_none()).then_some(&entry);
                 let reasoning_format = match update.reasoning_format {
                     Some(value) => Some(value),
-                    None => providers
-                        .get(update.name)
-                        .and_then(toml_edit::Item::as_table)
-                        .and_then(|entry| entry.get("reasoning_format"))
+                    None => previous
+                        .and_then(|t| t.get("reasoning_format"))
                         .and_then(toml_edit::Item::as_str)
                         .map(str::parse)
                         .transpose()
                         .map_err(ConfigError::Invalid)?,
                 };
                 let prompt_cache_key = update.prompt_cache_key.or_else(|| {
-                    providers
-                        .get(update.name)
-                        .and_then(toml_edit::Item::as_table)
-                        .and_then(|entry| entry.get("prompt_cache_key"))
+                    previous
+                        .and_then(|t| t.get("prompt_cache_key"))
                         .and_then(toml_edit::Item::as_bool)
                 });
-                let previous = providers
-                    .get(update.name)
-                    .and_then(toml_edit::Item::as_table);
                 let api = match update.api {
-                    Some(api) => Some(api),
-                    None if !matches!(update.kind, "openai" | "openai-compat") => None,
+                    Some(value) => Some(value),
                     None => previous
-                        .and_then(|entry| entry.get("api"))
+                        .filter(|_| matches!(update.kind, "openai" | "openai-compat"))
+                        .and_then(|t| t.get("api"))
                         .and_then(toml_edit::Item::as_str)
                         .map(str::parse)
                         .transpose()
@@ -1782,11 +1810,22 @@ impl ConfigHub {
                 };
                 let max_tools = update.max_tools.or_else(|| {
                     previous
-                        .and_then(|entry| entry.get("max_tools"))
+                        .and_then(|t| t.get("max_tools"))
                         .and_then(toml_edit::Item::as_integer)
                         .and_then(|value| usize::try_from(value).ok())
                 });
-                let mut entry = toml_edit::Table::new();
+                for key in [
+                    "api_key",
+                    "api_key_env",
+                    "base_url",
+                    "api",
+                    "max_tokens",
+                    "max_tools",
+                    "reasoning_format",
+                    "prompt_cache_key",
+                ] {
+                    entry.remove(key);
+                }
                 entry.insert("kind", toml_edit::value(update.kind));
                 insert_nonempty(&mut entry, "api_key", update.api_key);
                 insert_nonempty(&mut entry, "api_key_env", update.api_key_env);
@@ -1871,10 +1910,12 @@ impl ConfigHub {
     pub(crate) fn remove_provider_config_and_then<T>(
         &self,
         name: &str,
+        expected: Option<&str>,
         after_commit: impl FnOnce() -> T,
     ) -> Result<T, ConfigError> {
         self.update_config_toml_and_then(
             |doc| {
+                model_definitions::check_provider_revision(doc, expected)?;
                 let models = table_entries(doc, "models")?;
                 let mut dependents = models
                     .into_iter()

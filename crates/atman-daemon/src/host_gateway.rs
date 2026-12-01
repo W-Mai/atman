@@ -241,6 +241,12 @@ fn target(method: Method, params: &Value) -> Option<Target> {
                 Some(v.flow.session_id.0)
             })
         }
+        Method::FlowProviders => {
+            parsed::<atman_proto::providers::ProviderQuery>(params, |v| Some(v.flow.session_id.0))
+        }
+        Method::FlowProviderEdit => {
+            parsed::<atman_proto::providers::ProviderEdit>(params, |v| Some(v.flow.session_id.0))
+        }
         Method::FlowModelDefinitions => parsed::<
             atman_proto::model_definitions::ModelDefinitionsQuery,
         >(params, |v| Some(v.flow.session_id.0)),
