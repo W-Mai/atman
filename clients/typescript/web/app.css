@@ -1083,3 +1083,6 @@ dialog::backdrop {
     display: none;
   }
 }
+
+/* Mermaid measures text in layout even though its isolated work surface is off screen. */
+.diagram-renderer { position: fixed; left: -200vw; top: 0; width: 960px; height: 600px; visibility: hidden; border: 0; pointer-events: none; }

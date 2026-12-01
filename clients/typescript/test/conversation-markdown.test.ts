@@ -17,3 +17,10 @@ test("formats an assistant answer without turning embedded content into active m
   expect(html).toContain('<figcaption><span>html</span>');
   expect(html).toContain('<span class="code-gutter" aria-hidden="true">1</span><code>&lt;img src=x&gt;\n</code>');
 });
+
+test("Mermaid inside a list keeps its original escaped source and a scoped expand control", () => {
+  const html = renderAnswer(["- Pipeline", "", "  ```mermaid", "  graph LR", "  A-->B", "  %% <img>", "  ```"].join("\n"));
+  expect(html).toContain('data-open-diagram');
+  expect(html).toContain('graph LR\nA--&gt;B\n%% &lt;img&gt;\n</code>');
+  expect(html).not.toMatch(/<(?:iframe|img|svg)\b/);
+});

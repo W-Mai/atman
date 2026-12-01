@@ -1,9 +1,46 @@
 <script lang="ts">
+  import { onDestroy, untrack } from "svelte";
+  import DiagramReader from "./DiagramReader.svelte";
+  import { DiagramPreviews } from "./diagram-previews.ts";
   import { renderAnswer } from "./conversation-markdown.ts";
   let { text }: { text: string } = $props();
   const html = $derived(renderAnswer(text));
 
-  async function copyCode(event: MouseEvent) {
+  let root: HTMLDivElement;
+  let dark = $state(false);
+  let opened = $state.raw<{source: string; trigger: HTMLButtonElement}>();
+  let previews = $state.raw<DiagramPreviews>();
+  const hasDiagram = $derived(html.includes(" data-open-diagram "));
+  $effect(() => {
+    if (!hasDiagram) return;
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const change = () => {dark = media.matches;};
+    change();
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  });
+  $effect(() => {
+    if (!html.includes(" data-open-diagram ")) { previews?.retain(new Set(), dark); opened = undefined; return; }
+    previews ??= new DiagramPreviews();
+    const stop = previews.observe(root, dark);
+    const selected = untrack(() => opened);
+    if (selected && ![...root.querySelectorAll(".answer-diagram pre code")].some(code => code.textContent === selected.source)) opened = undefined;
+    return stop;
+  });
+  onDestroy(() => previews?.retain(new Set(), dark));
+  function closeDiagram() {
+    const trigger = opened?.trigger;
+    opened = undefined;
+    if (trigger?.isConnected) trigger.focus({preventScroll:true});
+  }
+
+  async function blockAction(event: MouseEvent) {
+    const trigger = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-open-diagram]");
+    if (trigger) {
+      const source = trigger.closest("figure")?.querySelector("pre code")?.textContent;
+      if (source != null) opened = {source, trigger};
+      return;
+    }
     const button = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-copy-code]");
     const source = button && button.closest("figure")?.querySelector("pre code");
     if (!button || !source) return;
@@ -25,7 +62,8 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (delegates clicks from the generated native buttons) -->
-<div class="answer-text" onclick={copyCode}>{@html html}</div>
+<div class="answer-text" bind:this={root} onclick={blockAction}>{@html html}</div>
+{#if opened && previews}<DiagramReader {previews} source={opened.source} {dark} close={closeDiagram} />{/if}
 
 <style>
   .answer-text { white-space: normal; display: flow-root; overflow-wrap: anywhere; }
@@ -49,6 +87,10 @@
   .answer-text :global(.answer-code pre) { display: flex; align-items: start; gap: 2ch; margin: 0; line-height: 1.5; }
   .answer-text :global(.answer-code pre code) { font: inherit; }
   .answer-text :global(.code-gutter) { color: var(--muted); text-align: end; user-select: none; }
+  .answer-text :global(.answer-diagram pre), .answer-text :global(.diagram-preview) { max-height: 12lh; overflow: auto; }
+  .answer-text :global(.diagram-preview:not(:empty)) { padding: .5lh 2ch; }
+  .answer-text :global(.diagram-ready pre) { display: none; }
+  .answer-text :global(.diagram-preview img) { display: block; max-width: 100%; height: auto; }
   .answer-text :global(blockquote) { border-inline-start: 2px solid var(--line); padding-inline-start: 1.5ch; color: var(--muted); }
   .answer-text :global(hr) { border: 0; border-block-start: 1px solid var(--line); }
   .answer-text :global(table) { display: block; overflow: auto; border-collapse: collapse; }

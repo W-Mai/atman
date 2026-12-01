@@ -5,7 +5,7 @@ use axum::{Router, http::header, response::IntoResponse, routing::get};
 macro_rules! web_policy {
     ($extra:literal) => {
         concat!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
             $extra
         )
     };
@@ -99,6 +99,20 @@ fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
                 )
             }),
         )
+        .route(
+            "/assets/diagram.html",
+            get(|| async {
+                protected_asset("text/html; charset=utf-8",
+                    "sandbox allow-scripts; default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+                    r#"<!doctype html><html><head><meta charset="utf-8"><title>Diagram renderer</title><script defer src="/assets/mermaid.js"></script><script defer src="/assets/diagram.js"></script></head><body></body></html>"#)
+            }),
+        )
+        .route("/assets/mermaid.js", get(|| async {
+            asset("text/javascript; charset=utf-8", include_str!("preview_mermaid.min.js"))
+        }))
+        .route("/assets/diagram.js", get(|| async {
+            asset("text/javascript; charset=utf-8", include_str!("web_diagram.js"))
+        }))
         .route(
             "/assets/ATMAN-LOGO.png",
             get(|| async {
