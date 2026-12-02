@@ -166,6 +166,16 @@ async fn large_conversation_opens_and_pages_without_deferring_an_entire_page() {
 
 #[tokio::test]
 async fn catalog_isolates_oversized_records_without_blocking_adjacent_pages() {
+    giant_history_roundtrip(24 * 1024 * 1024).await;
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn catalog_opens_and_pages_a_record_beyond_the_typed_decode_limit() {
+    giant_history_roundtrip(72 * 1024 * 1024).await;
+}
+
+async fn giant_history_roundtrip(prefix_size: usize) {
     use crate::flow_runtime::catalog::{
         ConversationArtifactSources, ConversationRecordResult, SessionCatalog,
     };
@@ -176,7 +186,6 @@ async fn catalog_isolates_oversized_records_without_blocking_adjacent_pages() {
         &lease,
         Message::assistant_text(lease.turn.clone(), "Earlier"),
     );
-    let prefix_size = 24 * 1024 * 1024;
     let large = format!("{}\n\"结束🦀\"", "x".repeat(prefix_size));
     publish(
         &mut flow,
@@ -227,7 +236,15 @@ async fn catalog_isolates_oversized_records_without_blocking_adjacent_pages() {
             page.items[0].id,
             cache.clone(),
             |_| Ok(()),
-            |message| Ok(message.parts().next().unwrap().text[..8192].to_owned()),
+            |message| {
+                message
+                    .parts()
+                    .next()
+                    .unwrap()
+                    .text
+                    .window(0, 8192, None)
+                    .map(|(text, _)| text)
+            },
         )
         .await
         .unwrap();
@@ -243,7 +260,9 @@ async fn catalog_isolates_oversized_records_without_blocking_adjacent_pages() {
                 let mut parts = message.parts();
                 let part = parts.next().unwrap();
                 assert!(parts.next().is_none());
-                Ok(part.text[prefix_size..].to_owned())
+                part.text
+                    .window(prefix_size, 8192, None)
+                    .map(|(text, _)| text)
             },
         )
         .await

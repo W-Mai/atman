@@ -1,6 +1,11 @@
 //! Display strings from an original conversation message, without provider protocol state.
 
 use super::{Message, MessagePart, MessageRole};
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextKind {
@@ -80,34 +85,139 @@ pub struct DisplayText {
 
 struct OwnedTextPart {
     kind: TextKind,
-    text: Box<str>,
+    body: DisplayBody,
     tool_ordinal: Option<usize>,
+}
+
+enum DisplayBody {
+    Inline(Box<str>),
+    Stored(Arc<File>, FileSpan),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FileSpan {
+    pub(crate) start: u64,
+    pub(crate) len: usize,
+}
+
+pub struct RecordedTextPart<'a> {
+    pub kind: TextKind,
+    pub text: ReadableText<'a>,
+    pub tool_ordinal: Option<usize>,
+}
+
+pub struct ReadableText<'a>(TextSource<'a>);
+
+enum TextSource<'a> {
+    Inline(&'a str),
+    Stored(&'a File, FileSpan),
+}
+
+impl<'a> From<TextPart<'a>> for RecordedTextPart<'a> {
+    fn from(part: TextPart<'a>) -> Self {
+        Self {
+            kind: part.kind,
+            text: ReadableText(TextSource::Inline(part.text)),
+            tool_ordinal: part.tool_ordinal,
+        }
+    }
+}
+
+impl ReadableText<'_> {
+    pub fn window(
+        &self,
+        offset: usize,
+        limit: usize,
+        preview: Option<usize>,
+    ) -> io::Result<(String, bool)> {
+        let invalid_range =
+            || io::Error::new(io::ErrorKind::InvalidInput, "Invalid message text range");
+        let len = match self.0 {
+            TextSource::Inline(text) => text.len(),
+            TextSource::Stored(_, span) => span.len,
+        };
+        if offset > len || (offset != 0 && offset == len) {
+            return Err(invalid_range());
+        }
+        if let Some(ceiling) = preview.filter(|&ceiling| ceiling < len) {
+            let (text, _) = self.window(0, ceiling, None)?;
+            return ReadableText(TextSource::Inline(&text)).window(offset, limit, None);
+        }
+        let count = (len - offset).min(limit);
+        let text = match self.0 {
+            TextSource::Inline(text) => {
+                if !text.is_char_boundary(offset) {
+                    return Err(invalid_range());
+                }
+                let mut end = offset + count;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text[offset..end].to_owned()
+            }
+            TextSource::Stored(mut file, span) => {
+                file.seek(SeekFrom::Start(span.start + offset as u64))?;
+                let mut bytes = vec![0; count];
+                file.read_exact(&mut bytes)?;
+                match std::str::from_utf8(&bytes) {
+                    Ok(_) => {}
+                    Err(error) if error.error_len().is_none() && offset + count < len => {
+                        bytes.truncate(error.valid_up_to());
+                    }
+                    Err(_) => return Err(invalid_range()),
+                }
+                String::from_utf8(bytes).map_err(io::Error::other)?
+            }
+        };
+        let more = offset + text.len() < len;
+        Ok((text, more))
+    }
 }
 
 impl DisplayText {
     pub(crate) fn capture(message: &Message) -> Self {
+        Self::capture_with(message, |_| None)
+    }
+
+    pub(crate) fn capture_with(
+        message: &Message,
+        storage: impl Fn(&str) -> Option<(Arc<File>, FileSpan)>,
+    ) -> Self {
         Self {
             role: message.role,
             parts: parts(message)
                 .map(|part| OwnedTextPart {
                     kind: part.kind,
-                    text: part.text.into(),
+                    body: storage(part.text).map_or_else(
+                        || DisplayBody::Inline(part.text.into()),
+                        |(file, span)| DisplayBody::Stored(file, span),
+                    ),
                     tool_ordinal: part.tool_ordinal,
                 })
                 .collect(),
         }
     }
 
-    pub fn parts(&self) -> impl Iterator<Item = TextPart<'_>> {
-        self.parts.iter().map(|part| TextPart {
+    pub fn parts(&self) -> impl Iterator<Item = RecordedTextPart<'_>> {
+        self.parts.iter().map(|part| RecordedTextPart {
             kind: part.kind,
-            text: &part.text,
+            text: ReadableText(match &part.body {
+                DisplayBody::Inline(text) => TextSource::Inline(text),
+                DisplayBody::Stored(file, span) => TextSource::Stored(file, *span),
+            }),
             tool_ordinal: part.tool_ordinal,
         })
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
         self.parts.capacity() * std::mem::size_of::<OwnedTextPart>()
-            + self.parts.iter().map(|part| part.text.len()).sum::<usize>()
+            + self
+                .parts
+                .iter()
+                .map(|part| match &part.body {
+                    DisplayBody::Inline(text) => text.len(),
+                    DisplayBody::Stored(_, _) => 0,
+                })
+                .sum::<usize>()
     }
 }

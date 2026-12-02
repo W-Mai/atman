@@ -29,6 +29,7 @@ use verification::VerificationCache;
 
 const MAX_SOURCES: usize = 4;
 const MAX_SOURCE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CACHED_DISPLAY_STAGING: usize = 512 * 1024 * 1024;
 pub(super) const MAX_READERS: usize = 2;
 const BUDGET: OutputRangeBudget = OutputRangeBudget {
     max_verification_bytes: 8 * 1024 * 1024,
@@ -120,6 +121,7 @@ struct CachedSource {
     root: PathBuf,
     source: Box<PreparedConversationSource>,
     bytes: usize,
+    staged: usize,
 }
 
 impl ConversationArtifactSources {
@@ -160,7 +162,8 @@ impl ConversationArtifactSources {
             source.discard_message_text();
         }
         let bytes = source.retained_bytes();
-        if bytes > MAX_SOURCE_CACHE_BYTES {
+        let staged = source.staged_display_bytes();
+        if bytes > MAX_SOURCE_CACHE_BYTES || staged > MAX_CACHED_DISPLAY_STAGING {
             return;
         }
         let mut entries = self.entries.lock().unwrap();
@@ -170,17 +173,22 @@ impl ConversationArtifactSources {
                 || (entry.source.has_work_log_index() && !source.has_work_log_index())
         });
         let mut used = bytes + entries.iter().map(|entry| entry.bytes).sum::<usize>();
-        while entries.len() >= MAX_SOURCES || used > MAX_SOURCE_CACHE_BYTES {
-            used -= entries
-                .back()
-                .expect("over-capacity cache has an entry")
-                .bytes;
-            entries.pop_back();
+        let mut used_staging = staged + entries.iter().map(|entry| entry.staged).sum::<usize>();
+        while entries.len() >= MAX_SOURCES
+            || used > MAX_SOURCE_CACHE_BYTES
+            || used_staging > MAX_CACHED_DISPLAY_STAGING
+        {
+            let retired = entries
+                .pop_back()
+                .expect("over-capacity cache has an entry");
+            used -= retired.bytes;
+            used_staging -= retired.staged;
         }
         entries.push_front(CachedSource {
             root,
             source,
             bytes,
+            staged,
         });
     }
 }

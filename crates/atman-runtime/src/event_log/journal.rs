@@ -21,6 +21,7 @@ pub use inspection::{
     InspectionBudget, InspectionCapacity, InspectionCapacityKind, InspectionProgress,
     InspectionRetentionCapacity, InspectionStep, JournalInspectionReader,
 };
+pub(crate) use payload::JsonString;
 
 const FORMAT: &str = "atman-fact-journal";
 const VERSION: u32 = 1;

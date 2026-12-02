@@ -160,6 +160,64 @@ impl<T: DeserializeOwned> JournalInspectionReader<T> {
             },
         ))
     }
+
+    /// Project the complete, positioned frame at an explicit decode-work boundary.
+    /// The original receipt advances only after its full digest and projection pass.
+    #[cfg(any(unix, windows))]
+    pub(crate) fn project_complete_frame<R>(
+        &mut self,
+        maximum_positions: NonZeroUsize,
+        project: impl FnOnce(usize, &mut dyn io::BufRead) -> io::Result<R>,
+        apply: impl FnOnce(&CommitReceipt, R, JournalPrefix<'_>) -> io::Result<()>,
+    ) -> io::Result<Option<InspectionStep>> {
+        let scanner = &mut self.scanner;
+        if scanner.phase != Phase::Loading
+            || !scanner.header_complete
+            || !scanner.line_complete
+            || !scanner.line.is_empty()
+        {
+            return Err(invalid(
+                "journal projection requires a complete positioned frame",
+            ));
+        }
+        if let Some(capacity) = scanner.reserve_position(maximum_positions.get())? {
+            return Ok(Some(InspectionStep::RetentionCapacity(capacity)));
+        }
+        let result = (|| {
+            let length = scanner.line_bytes;
+            let sequence = scanner.next_sequence()?;
+            #[cfg(windows)]
+            let reopened = crate::platform::positioned_reader(&self.file)?;
+            #[cfg(windows)]
+            let file = &reopened;
+            #[cfg(unix)]
+            let file = &self.file;
+            let Some((receipt, projection)) = payload::project_canonical(
+                BufReader::new(positioned::Record::new(
+                    file,
+                    scanner.scanned.offset,
+                    length,
+                )),
+                scanner.id,
+                sequence,
+                Some(&scanner.scanned.digest),
+                None,
+                |input| project(length, input),
+            )?
+            else {
+                return Ok(None);
+            };
+            apply(&receipt, projection, scanner.prefix(&self.file))?;
+            scanner.decoded += length as u64;
+            scanner.install_receipt(receipt)?;
+            scanner.reset_frame();
+            Ok(Some(InspectionStep::Loading(scanner.progress())))
+        })();
+        if result.is_err() {
+            scanner.phase = Phase::Failed;
+        }
+        result
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -325,29 +383,8 @@ impl Scanner {
                     return Ok(ScanStep::Loading);
                 }
                 if self.header_complete {
-                    if self.scanned.batches.len() >= maximum_positions {
-                        return Ok(ScanStep::RetentionCapacity(InspectionRetentionCapacity {
-                            required_entries: self.scanned.batches.len().saturating_add(1),
-                            allowed_entries: maximum_positions,
-                            retained_bytes: index_bytes(
-                                &self.scanned.batches,
-                                self.scanned.batches.capacity(),
-                            ),
-                            progress: self.progress(),
-                        }));
-                    }
-                    if self.scanned.batches.len() == self.scanned.batches.capacity() {
-                        let target = self
-                            .scanned
-                            .batches
-                            .capacity()
-                            .saturating_mul(2)
-                            .max(4)
-                            .min(maximum_positions);
-                        self.scanned
-                            .batches
-                            .try_reserve_exact(target - self.scanned.batches.len())
-                            .map_err(io::Error::other)?;
+                    if let Some(capacity) = self.reserve_position(maximum_positions)? {
+                        return Ok(ScanStep::RetentionCapacity(capacity));
                     }
                 }
                 remaining -= length;
@@ -365,13 +402,7 @@ impl Scanner {
                     self.scanned.offset = length as u64;
                     self.header_complete = true;
                 }
-                if self.line.capacity() > payload::STREAM_FRAME_BYTES {
-                    self.line = Vec::new();
-                } else {
-                    self.line.clear();
-                }
-                self.line_bytes = 0;
-                self.line_complete = false;
+                self.reset_frame();
                 continue;
             }
             if self.start != self.end {
@@ -445,28 +476,68 @@ impl Scanner {
         }
     }
 
+    fn reserve_position(
+        &mut self,
+        maximum: usize,
+    ) -> io::Result<Option<InspectionRetentionCapacity>> {
+        let used = self.scanned.batches.len();
+        let allocated = self.scanned.batches.capacity();
+        if used >= maximum {
+            return Ok(Some(InspectionRetentionCapacity {
+                required_entries: used.saturating_add(1),
+                allowed_entries: maximum,
+                retained_bytes: index_bytes(&self.scanned.batches, allocated),
+                progress: self.progress(),
+            }));
+        }
+        if used == allocated {
+            let target = allocated.saturating_mul(2).max(4).min(maximum);
+            self.scanned
+                .batches
+                .try_reserve_exact(target - used)
+                .map_err(io::Error::other)?;
+        }
+        Ok(None)
+    }
+
+    fn reset_frame(&mut self) {
+        if self.line.capacity() > payload::STREAM_FRAME_BYTES {
+            self.line = Vec::new();
+        } else {
+            self.line.clear();
+        }
+        self.line_bytes = 0;
+        self.line_complete = false;
+    }
+
+    fn next_sequence(&self) -> io::Result<u64> {
+        self.scanned
+            .sequence
+            .checked_add(1)
+            .ok_or_else(|| invalid("journal sequence exhausted"))
+    }
+
+    fn prefix<'a>(&'a self, file: &'a File) -> JournalPrefix<'a> {
+        JournalPrefix {
+            file,
+            id: self.id,
+            batches: &self.scanned.batches,
+        }
+    }
+
     fn apply_batch<T: DeserializeOwned>(
         &mut self,
         file: &File,
         apply: &mut impl FnMut(CommitReceipt, Vec<T>, JournalPrefix<'_>) -> io::Result<()>,
     ) -> io::Result<()> {
-        let next = self
-            .scanned
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| invalid("journal sequence exhausted"))?;
-        let batch = self.decode_frame(file, next)?;
-        apply(
-            batch.receipt.clone(),
-            batch.facts,
-            JournalPrefix {
-                file,
-                id: self.id,
-                batches: &self.scanned.batches,
-            },
-        )?;
-        self.scanned.sequence = next;
-        self.scanned.digest = batch.receipt.digest;
+        let batch = self.decode_frame(file, self.next_sequence()?)?;
+        apply(batch.receipt.clone(), batch.facts, self.prefix(file))?;
+        self.install_receipt(batch.receipt)
+    }
+
+    fn install_receipt(&mut self, receipt: CommitReceipt) -> io::Result<()> {
+        self.scanned.sequence = receipt.sequence;
+        self.scanned.digest = receipt.digest;
         self.scanned.batches.push(BatchPosition {
             offset: self.scanned.offset,
             length: self.line_bytes,

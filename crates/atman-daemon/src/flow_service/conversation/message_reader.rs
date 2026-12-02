@@ -8,7 +8,7 @@ use atman_runtime::{
     flow_runtime::catalog::ConversationRecordResult,
     message::{
         Message,
-        display_text::{TextKind, TextPart, parts},
+        display_text::{RecordedTextPart, TextKind, TextPart, parts},
     },
 };
 use std::io;
@@ -86,22 +86,26 @@ pub(in crate::flow_service) fn display_parts(
 }
 
 fn project_part(part: TextPart<'_>, mode: TextMode) -> (ConversationTextKind, &str) {
+    let kind = text_kind(part.kind, mode);
+    let text = if kind == ConversationTextKind::ToolPreview {
+        &part.text[..floor_char_boundary(part.text, MAX_TOOL_PREVIEW_BYTES)]
+    } else {
+        part.text
+    };
+    (kind, text)
+}
+
+fn text_kind(kind: TextKind, mode: TextMode) -> ConversationTextKind {
     use ConversationTextKind as Kind;
-    let kind = match part.kind {
+    match kind {
         TextKind::Quote => Kind::Quote,
         TextKind::Text => Kind::Text,
         TextKind::Thinking => Kind::Thinking,
         TextKind::ToolCall => Kind::ToolCall,
-        TextKind::ToolOutput if mode == TextMode::Preview => {
-            return (
-                Kind::ToolPreview,
-                &part.text[..floor_char_boundary(part.text, MAX_TOOL_PREVIEW_BYTES)],
-            );
-        }
+        TextKind::ToolOutput if mode == TextMode::Preview => Kind::ToolPreview,
         TextKind::ToolOutput => Kind::ToolOutput,
         TextKind::Image => Kind::Image,
-    };
-    (kind, part.text)
+    }
 }
 
 pub(in crate::flow_service) fn slice(
@@ -109,39 +113,46 @@ pub(in crate::flow_service) fn slice(
     position: ConversationTextPosition,
     mode: TextMode,
 ) -> io::Result<TextPage> {
-    slice_parts(message.role, parts(message), position, mode)
+    slice_parts(
+        message.role,
+        parts(message).map(RecordedTextPart::from),
+        position,
+        mode,
+    )
 }
 
 fn slice_parts<'a>(
     role: MessageRole,
-    mut parts: impl Iterator<Item = TextPart<'a>>,
+    mut parts: impl Iterator<Item = RecordedTextPart<'a>>,
     position: ConversationTextPosition,
     mode: TextMode,
 ) -> io::Result<TextPage> {
     let bad_range = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid message text range");
-    let (kind, text) = if mode == TextMode::ToolPart {
-        let part = parts
-            .find(|part| part.tool_ordinal == Some(position.part))
-            .ok_or_else(bad_range)?;
-        (ConversationTextKind::ToolOutput, part.text)
+    let selected = if mode == TextMode::ToolPart {
+        Some(
+            parts
+                .find(|part| part.tool_ordinal == Some(position.part))
+                .ok_or_else(bad_range)?,
+        )
     } else {
-        match parts.nth(position.part) {
-            Some(part) => project_part(part, mode),
-            None if position == ConversationTextPosition::default() => {
-                (ConversationTextKind::Text, "")
-            }
-            None => return Err(bad_range()),
-        }
+        parts.nth(position.part)
     };
-    if !text.is_char_boundary(position.offset)
-        || (position.offset != 0 && position.offset == text.len())
-    {
-        return Err(bad_range());
-    }
-    let end = floor_char_boundary(text, position.offset.saturating_add(8192));
-    let next = if end < text.len() {
+    let (kind, text, has_more) = match selected {
+        Some(part) => {
+            let kind = text_kind(part.kind, mode);
+            let preview =
+                (kind == ConversationTextKind::ToolPreview).then_some(MAX_TOOL_PREVIEW_BYTES);
+            let (text, more) = part.text.window(position.offset, 8192, preview)?;
+            (kind, text, more)
+        }
+        None if position == ConversationTextPosition::default() => {
+            (ConversationTextKind::Text, String::new(), false)
+        }
+        None => return Err(bad_range()),
+    };
+    let next = if has_more {
         Some(ConversationTextPosition {
-            offset: end,
+            offset: position.offset + text.len(),
             ..position
         })
     } else if mode == TextMode::ToolPart {
@@ -158,7 +169,7 @@ fn slice_parts<'a>(
         MessageRole::Tool => ConversationRole::Tool,
         MessageRole::System => ConversationRole::System,
     };
-    Ok((role, kind, text[position.offset..end].to_owned(), next))
+    Ok((role, kind, text, next))
 }
 
 #[cfg(test)]

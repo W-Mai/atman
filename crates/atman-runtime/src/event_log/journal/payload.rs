@@ -34,7 +34,7 @@ pub(super) fn read_canonical<T: DeserializeOwned>(
     Ok(projected.map(|(receipt, facts)| CommittedBatch { receipt, facts }))
 }
 
-fn project_canonical<T>(
+pub(super) fn project_canonical<T>(
     mut source: impl BufRead,
     journal_id: Uuid,
     sequence: u64,
@@ -62,13 +62,9 @@ fn project_canonical<T>(
     let mut hash = Sha256::new();
     hash.update(sequence.to_be_bytes());
     hash.update(previous);
-    let mut payload = Payload {
-        source,
+    let mut payload = HashingPayload {
+        text: JsonString::new(source),
         hash,
-        escaped: [0; 4],
-        pending: 0..0,
-        utf8: Utf8::default(),
-        closed: false,
     };
     let result = project(&mut BufReader::new(&mut payload))?;
     // A projection is allowed to keep only a prefix. Verification must still
@@ -79,6 +75,7 @@ fn project_canonical<T>(
     // mistaken for an admitted record boundary.
     let mut trailer = Vec::new();
     payload
+        .text
         .source
         .take((DIGEST_FIELD.len() + DIGEST_BYTES + 5) as u64)
         .read_to_end(&mut trailer)?;
@@ -104,16 +101,41 @@ fn project_canonical<T>(
     )))
 }
 
-struct Payload<R> {
-    source: R,
+struct HashingPayload<R> {
+    text: JsonString<R>,
     hash: Sha256,
+}
+
+impl<R: BufRead> Read for HashingPayload<R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let count = self.text.read(output)?;
+        self.hash.update(&output[..count]);
+        Ok(count)
+    }
+}
+
+/// Decode the contents after an opening quote, consuming the closing quote.
+pub(crate) struct JsonString<R> {
+    source: R,
     escaped: [u8; 4],
     pending: std::ops::Range<usize>,
     utf8: Utf8,
     closed: bool,
 }
 
-impl<R: BufRead> Read for Payload<R> {
+impl<R> JsonString<R> {
+    pub(crate) fn new(source: R) -> Self {
+        Self {
+            source,
+            escaped: [0; 4],
+            pending: 0..0,
+            utf8: Utf8::default(),
+            closed: false,
+        }
+    }
+}
+
+impl<R: BufRead> Read for JsonString<R> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         if output.is_empty() || self.closed {
             return Ok(0);
@@ -157,7 +179,6 @@ impl<R: BufRead> Read for Payload<R> {
             }
         };
         self.utf8.check(&output[..count])?;
-        self.hash.update(&output[..count]);
         Ok(count)
     }
 }

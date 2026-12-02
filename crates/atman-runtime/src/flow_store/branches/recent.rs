@@ -11,6 +11,7 @@ use std::{
 use super::{inspection::BranchInspection, *};
 mod diff;
 mod fork;
+mod large;
 mod usage;
 mod workflow;
 use workflow::WorkflowCapture;
@@ -25,7 +26,7 @@ use crate::{
     event::{AtmanUuid, FlowRunId},
     event_log::journal::{
         InspectionBudget, InspectionCapacityKind, InspectionProgress, InspectionStep,
-        JournalInspectionReader, JournalReader, ReadStamp,
+        JournalInspectionReader, JournalPrefix, JournalReader, ReadStamp,
     },
     flow_store::{
         FlowFact, SessionInspection,
@@ -262,6 +263,7 @@ struct ColdPreparation {
     usage: Option<UsageCapture>,
     workflow: Option<WorkflowCapture>,
     fork: Option<fork::ForkHistory>,
+    large: HashMap<u64, large::Record>,
 }
 
 #[derive(Clone, Copy)]
@@ -518,6 +520,7 @@ impl SessionInspection {
                 usage: None,
                 workflow: None,
                 fork,
+                large: HashMap::new(),
             }),
         })
     }
@@ -561,9 +564,21 @@ impl RecentConversationPreparation {
         Ok(())
     }
 
-    pub fn step(
+    pub fn step(&mut self, budget: InspectionBudget) -> io::Result<ConversationPreparationStep> {
+        self.step_inner(budget, false)
+    }
+
+    pub(crate) fn step_catalog(
+        &mut self,
+        budget: InspectionBudget,
+    ) -> io::Result<ConversationPreparationStep> {
+        self.step_inner(budget, cfg!(any(unix, windows)))
+    }
+
+    fn step_inner(
         &mut self,
         mut budget: InspectionBudget,
+        project_large: bool,
     ) -> io::Result<ConversationPreparationStep> {
         let pending = self
             .pending
@@ -573,41 +588,71 @@ impl RecentConversationPreparation {
             self.pending.take();
             return Err(error);
         }
-        budget.max_record_bytes = budget
-            .max_record_bytes
-            .min(pending.limits.source_record_bytes);
         let limits = pending.limits;
+        if project_large {
+            budget.max_record_bytes = NonZeroUsize::new(large::MAX_FRAME_BYTES).unwrap();
+            budget.work_bytes = budget.work_bytes.min(limits.source_record_bytes);
+        } else {
+            budget.max_record_bytes = budget.max_record_bytes.min(limits.source_record_bytes);
+        }
+        let mut apply = |receipt: &CommitReceipt, facts: &[FlowFact], prefix: JournalPrefix<'_>| {
+            cancelled(&pending.control)?;
+            pending.markers.admit(facts, limits.markers.get())?;
+            let changes = facts
+                .iter()
+                .filter(|fact| matches!(fact, FlowFact::HistoryHeadChanged(_)))
+                .count();
+            let required = pending.branches.change_count().saturating_add(changes);
+            if required > limits.head_changes.get() {
+                return Err(io::Error::other(ConversationCapacity {
+                    kind: ConversationCapacityKind::BranchMetadata,
+                    required_at_least: required,
+                    allowed: limits.head_changes.get(),
+                    restart_required: true,
+                }));
+            }
+            pending.branches.apply(receipt, facts, &prefix)?;
+            if let Some(workflow) = &mut pending.workflow {
+                workflow.observe(receipt.sequence, facts);
+            }
+            if let Some(usage) = pending.usage.as_mut() {
+                usage.observe(receipt.sequence, facts);
+            }
+            pending.markers.apply(receipt, facts, limits.markers.get())
+        };
         let result = pending.scanner.step_with_prefix_retained(
             budget,
             limits.retained_positions,
-            |receipt, facts, prefix| {
-                cancelled(&pending.control)?;
-                pending.markers.admit(&facts, limits.markers.get())?;
-                let changes = facts
-                    .iter()
-                    .filter(|fact| matches!(fact, FlowFact::HistoryHeadChanged(_)))
-                    .count();
-                let required = pending.branches.change_count().saturating_add(changes);
-                if required > limits.head_changes.get() {
-                    return Err(io::Error::other(ConversationCapacity {
-                        kind: ConversationCapacityKind::BranchMetadata,
-                        required_at_least: required,
-                        allowed: limits.head_changes.get(),
-                        restart_required: true,
-                    }));
-                }
-                pending.branches.apply(&receipt, &facts, &prefix)?;
-                if let Some(workflow) = &mut pending.workflow {
-                    workflow.observe(receipt.sequence, &facts);
-                }
-                if let Some(usage) = pending.usage.as_mut() {
-                    usage.observe(receipt.sequence, &facts);
-                }
-                pending
-                    .markers
-                    .apply(&receipt, &facts, limits.markers.get())
-            },
+            |receipt, facts, prefix| apply(&receipt, &facts, prefix),
         );
+        #[cfg(any(unix, windows))]
+        let result = match result {
+            Ok(InspectionStep::Capacity(capacity))
+                if project_large
+                    && capacity.kind == InspectionCapacityKind::DecodeWork
+                    && capacity.required_bytes > limits.source_record_bytes.get() =>
+            {
+                pending
+                    .scanner
+                    .project_complete_frame(
+                        limits.retained_positions,
+                        |bytes, input| large::Record::project(bytes, input, &pending.control),
+                        |receipt, mut record, prefix| {
+                            apply(receipt, &record.facts, prefix)?;
+                            record.facts = super::super::images::resolve_owned(
+                                &pending.directory,
+                                record.facts,
+                            )?;
+                            pending.large.insert(receipt.sequence, record);
+                            Ok(())
+                        },
+                    )
+                    .and_then(|step| {
+                        step.ok_or_else(|| large::unsupported(capacity.required_bytes))
+                    })
+            }
+            result => result,
+        };
         match result {
             Err(error) => {
                 self.pending.take();
@@ -697,6 +742,7 @@ impl RecentConversationPreparation {
                         usage: pending.usage,
                         workflow: pending.workflow,
                         fork: pending.fork,
+                        large: pending.large,
                     },
                 )))
             }
@@ -724,6 +770,7 @@ pub struct PreparedConversationSource {
     limits: RecentConversationLimits,
     control: SourceCaptureControl,
     fork: Option<fork::ForkHistory>,
+    large: HashMap<u64, large::Record>,
 }
 
 #[derive(Clone, Debug)]
@@ -900,9 +947,16 @@ impl PreparedConversationSource {
         if item.message != 0 || item.record.item != 0 {
             return Err(missing_record());
         }
-        let facts = match self.read_visible_batch(item.record.commit)? {
-            Ok(facts) => facts,
-            Err(capacity) => return Ok(Err(capacity)),
+        let decoded;
+        let facts = if let Some(record) = self.large.get(&item.record.commit) {
+            self.validate_visible_record(item.record.commit)?;
+            record.facts.as_slice()
+        } else {
+            match self.read_visible_batch(item.record.commit)? {
+                Ok(facts) => decoded = facts,
+                Err(capacity) => return Ok(Err(capacity)),
+            }
+            decoded.as_slice()
         };
         let Some(FlowFact::MessagePublished(publication)) = facts.get(item.record.fact) else {
             return Err(missing_record());
@@ -948,6 +1002,18 @@ impl PreparedConversationSource {
         item: ConversationItemId,
         project: impl FnOnce(&crate::message::display_text::DisplayText) -> io::Result<T>,
     ) -> io::Result<Result<T, ConversationCapacity>> {
+        if let Some(record) = self.large.get(&item.record.commit) {
+            if item.record.item != 0 {
+                return Err(missing_record());
+            }
+            self.validate_visible_record(item.record.commit)?;
+            let message = record
+                .facts
+                .get(item.record.fact)
+                .and_then(|fact| fact.shared_messages().get(item.message))
+                .ok_or_else(missing_record)?;
+            return project(&record.text(message)).map(Ok);
+        }
         if !matches!(&self.message_text, Some((current, _)) if *current == item) {
             // Retire the previous projection before decoding another record.
             self.message_text = None;
@@ -981,11 +1047,18 @@ impl PreparedConversationSource {
         if item.record.item != 0 {
             return Err(missing_record());
         }
-        let facts = match self.read_visible_batch(item.record.commit)? {
-            Ok(facts) => facts,
-            Err(capacity) => return Ok(Err(capacity)),
+        let decoded;
+        let facts = if let Some(record) = self.large.get(&item.record.commit) {
+            self.validate_visible_record(item.record.commit)?;
+            record.facts.as_slice()
+        } else {
+            let batch = match self.read_visible_batch(item.record.commit)? {
+                Ok(facts) => facts,
+                Err(capacity) => return Ok(Err(capacity)),
+            };
+            decoded = super::super::images::resolve_owned(&self.directory, batch)?;
+            decoded.as_slice()
         };
-        let facts = super::super::images::resolve_owned(&self.directory, facts)?;
         let message = facts
             .get(item.record.fact)
             .and_then(|fact| fact.shared_messages().get(item.message))
@@ -997,16 +1070,21 @@ impl PreparedConversationSource {
         Ok(Ok(source.clone()))
     }
 
-    fn read_visible_batch(
-        &mut self,
-        sequence: u64,
-    ) -> io::Result<Result<Vec<FlowFact>, ConversationCapacity>> {
+    fn validate_visible_record(&self, sequence: u64) -> io::Result<()> {
         if sequence == 0
             || sequence > self.boundary.source.cursor.sequence
             || !self.visible(sequence)
         {
             return Err(missing_record());
         }
+        Ok(())
+    }
+
+    fn read_visible_batch(
+        &mut self,
+        sequence: u64,
+    ) -> io::Result<Result<Vec<FlowFact>, ConversationCapacity>> {
+        self.validate_visible_record(sequence)?;
         let receipt = self.reader.receipt_at(sequence)?;
         let bytes = self.reader.encoded_batch_bytes(&receipt)?;
         let allowed = self.limits.source_record_bytes.get();
@@ -1050,6 +1128,7 @@ impl PreparedConversationSource {
                     .as_ref()
                     .map_or(0, fork::ForkHistory::retained_bytes),
             )
+            .saturating_add(self.large.values().map(large::Record::retained_bytes).sum())
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -1058,6 +1137,10 @@ impl PreparedConversationSource {
                 .as_ref()
                 .map_or(0, |(_, text)| text.retained_bytes()),
         )
+    }
+
+    pub(crate) fn staged_display_bytes(&self) -> usize {
+        self.large.values().map(large::Record::staged_bytes).sum()
     }
 
     pub(crate) fn discard_message_text(&mut self) {
@@ -1260,6 +1343,7 @@ impl ConversationPagePreparation {
         }
         let receipt = &self.receipts[self.next - 1];
         let bytes = source.reader.encoded_batch_bytes(receipt)?;
+        let projected = source.large.get(&receipt.sequence);
         let record_limit = source
             .limits
             .source_record_bytes
@@ -1271,9 +1355,9 @@ impl ConversationPagePreparation {
         if isolated && !self.selected.is_empty() && self.before_checked {
             return self.finish(source);
         }
-        let capacity = if bytes > record_limit {
+        let capacity = if projected.is_none() && bytes > record_limit {
             Some((ConversationCapacityKind::SourceRecord, bytes, record_limit))
-        } else if bytes.saturating_mul(2) > budget.work_bytes.get() {
+        } else if projected.is_none() && bytes.saturating_mul(2) > budget.work_bytes.get() {
             Some((
                 ConversationCapacityKind::DecodeWork,
                 bytes.saturating_mul(2),
@@ -1299,9 +1383,15 @@ impl ConversationPagePreparation {
                 restart_required: false,
             }));
         }
-        let batch = source.reader.read_batch::<FlowFact>(receipt)?;
-        FlowFact::validate_batch(&batch.facts)?;
-        let facts = super::super::images::resolve_owned(&source.directory, batch.facts)?;
+        let decoded;
+        let facts = if let Some(record) = projected {
+            record.facts.as_slice()
+        } else {
+            let batch = source.reader.read_batch::<FlowFact>(receipt)?;
+            FlowFact::validate_batch(&batch.facts)?;
+            decoded = super::super::images::resolve_owned(&source.directory, batch.facts)?;
+            decoded.as_slice()
+        };
         cancelled(&self.control)?;
         cancelled(&source.control)?;
         self.source_bytes += bytes;
@@ -1340,12 +1430,17 @@ impl ConversationPagePreparation {
                     },
                     message: message_index,
                 };
-                let Some(body) = Self::take_body(
-                    message,
-                    source.limits.inline_bytes.get(),
-                    &mut self.inline_bytes,
-                )?
-                else {
+                let required = projected.map_or(0, |record| record.body_bytes(message));
+                let allowed = source.limits.inline_bytes.get();
+                let body = if required > 0 {
+                    (self.inline_bytes == 0).then_some(ConversationItemBody::Deferred {
+                        required_at_least: required,
+                        allowed,
+                    })
+                } else {
+                    Self::take_body(message, allowed, &mut self.inline_bytes)?
+                };
+                let Some(body) = body else {
                     self.extra_item = true;
                     break 'records;
                 };

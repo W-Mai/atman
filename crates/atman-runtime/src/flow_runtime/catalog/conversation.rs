@@ -228,7 +228,7 @@ impl SessionCatalog {
         let mut pending = prepared;
         loop {
             let result = read_step(permit, move || {
-                Ok(match pending.step(budget)? {
+                Ok(match pending.step_catalog(budget)? {
                     ConversationPreparationStep::Loading(_) => ControlFlow::Continue(pending),
                     ConversationPreparationStep::Capacity(value) => {
                         ControlFlow::Break(Err(restart_capacity(value)))
