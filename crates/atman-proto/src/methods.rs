@@ -166,6 +166,10 @@ methods! {
     QuestionModelCheck, QUESTION_MODEL_CHECK, "question.model_check", Query, Some("QuestionModelCheckRequest"), Some("QuestionModelCheckResponse");
     QuestionModelOptions, QUESTION_MODEL_OPTIONS, "question.model_options", Query, Some("QuestionModelOptionsRequest"), Some("QuestionModelOptionsResponse");
     FlowInbox, FLOW_INBOX, "flow.inbox", Query, Some("ReadFlowInboxRequest"), Some("ReadFlowInboxResponse");
+    FlowLinks, FLOW_LINKS, "flow.links", Query, Some("ReadLinks"), Some("LinksPage");
+    FlowWatchDirectory, FLOW_WATCH_DIRECTORY, "flow.watch_directory", Query, Some("ReadWatchDirectory"), Some("WatchDirectoryPage");
+    FlowWatchers, FLOW_WATCHERS, "flow.watchers", Query, Some("ReadFlowWatchers"), Some("FlowWatchersPage");
+    FlowCancelWatcher, FLOW_CANCEL_WATCHER, "flow.cancel_watcher", Command, Some("CancelWatcherRequest"), Some("CancelWatcherResponse");
     FlowInboxHistory, FLOW_INBOX_HISTORY, "flow.inbox_history", Query, Some("ReadInboxHistory"), Some("InboxHistoryView");
     FlowInboxEdit, FLOW_INBOX_EDIT, "flow.inbox_edit", Command, Some("EditFlowInboxRequest"), Some("EditFlowInboxResponse");
     FlowInteractions, FLOW_INTERACTIONS, "flow.interactions", Query, Some("ReadFlowInteractionsRequest"), Some("ReadFlowInteractionsResponse");

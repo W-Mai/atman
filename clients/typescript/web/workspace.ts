@@ -213,6 +213,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let storageSupported = false;
   let flowWorkspaceSupported = false;
   let inboxHistorySupported = false;
+  let linksSupported = false;
+  let watchersSupported = false;
+  let cancelWatcherSupported = false;
   let suggestSupported = false;
   let imagePaths = false;
   let nudges = false;
@@ -1908,6 +1911,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   function installConversation(flow: FlowClient, pane: HTMLElement, read: AbortController,
     notify: (text: string, loading?: boolean, failed?: boolean) => void, label: string, verified?: () => void,
     view?: Dtos["SessionView"], seed?: ConversationSeed): void {
+    const source = api;
+    if (!source) return;
     const key = flowKey(flow);
     const cached = views.get(key);
     views.delete(key);
@@ -1940,7 +1945,17 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, inboxHistory: inboxHistorySupported, suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
+      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, inboxHistory: inboxHistorySupported,
+        links: linksSupported, watchers: watchersSupported, cancelWatcher: cancelWatcherSupported,
+        flowAt: address => source.session(address.session_id).flow(address.instance_id),
+        navigateTo: (session, address) => {
+          if (source !== api || read.signal.aborted) return;
+          const destination = address && source.session(address.session_id).flow(address.instance_id);
+          if (destination && selected?.session_id === session) selectFlow(destination);
+          else void selectSession(session, false, destination);
+          void showConversationTarget(content);
+        },
+        suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -2253,6 +2268,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       flowWorkspaceSupported = available("flow.workspace");
       inboxHistorySupported = available("flow.inbox_history");
+      linksSupported = available("flow.links");
+      watchersSupported = available("flow.watchers") && available("flow.watch_directory");
+      cancelWatcherSupported = available("flow.cancel_watcher");
       modelTest = available("flow.model_test");
       providerTest = available("flow.provider_test");
       providerAccount = available("flow.provider_account");
@@ -2433,6 +2451,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     nudges = false;
     flowWorkspaceSupported = false;
     inboxHistorySupported = false;
+    linksSupported = watchersSupported = cancelWatcherSupported = false;
     coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);

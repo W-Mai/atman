@@ -247,6 +247,10 @@ async fn dispatch_with_routing(
         | Method::QuestionModelCheck
         | Method::QuestionModelOptions
         | Method::FlowInbox
+        | Method::FlowLinks
+        | Method::FlowWatchDirectory
+        | Method::FlowWatchers
+        | Method::FlowCancelWatcher
         | Method::FlowInboxHistory
         | Method::FlowInboxEdit
         | Method::FlowInputStatus

@@ -19,6 +19,11 @@
     storage: boolean;
     workspace: boolean;
     inboxHistory: boolean;
+    links: boolean;
+    watchers: boolean;
+    cancelWatcher: boolean;
+    flowAt: (address: Dtos["FlowAddress"]) => FlowClient;
+    navigateTo: (session: string, flow?: Dtos["FlowAddress"]) => void;
     suggest: boolean;
     head: Dtos["HistoryHead"];
     catalogChanged: () => void;
@@ -38,6 +43,8 @@
   import KnowledgeBrowser from "./KnowledgeBrowser.svelte";
   import FlowSuggestion from "./FlowSuggestion.svelte";
   import ProjectStorage from "./ProjectStorage.svelte";
+  import FlowLinks from "./FlowLinks.svelte";
+  import WatcherDirectory from "./WatcherDirectory.svelte";
   import InboxHistory from "./InboxHistory.svelte";
   import ProviderManager from "./ProviderManager.svelte";
   import ModelDefinitions from "./ModelDefinitions.svelte";
@@ -53,7 +60,7 @@
   }
   let field = $state<HTMLInputElement>();
   let observedHead = $state.raw<Dtos["HistoryHead"]>();
-  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", inbox:"Inbox History", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", inbox:"Inbox History", links:"Links", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let workspace = $state.raw<Dtos["WorkbenchWorkspace"] | null>();
@@ -89,7 +96,14 @@
     visible = true;
     dialog.showModal();
     await tick();
-    if (next === "history") field?.focus(); else if (next !== "suggest" && next !== "storage" && next !== "inbox" && next !== "providers" && next !== "models" && next !== "aliases" && next !== "memory" && (next !== "mcp" || !target.mcpBrowser)) await load();
+    if (next === "history") field?.focus();
+    else if (next === "goal" || next === "workspace" || (next === "mcp" && !target.mcpBrowser)) await load();
+  }
+
+  function navigateTo(session: string, flow?: Dtos["FlowAddress"]) {
+    if (!target.current()) return;
+    close();
+    target.navigateTo(session, flow);
   }
   async function load(command?: Dtos["FlowGoalEdit"]) {
     if (!target.current() || !dialog.open) return;
@@ -167,6 +181,8 @@
 {#if target.storage}<button type="button" class="command-action" data-command="storage" onclick={e => open("storage", e.currentTarget)}>Project storage</button>{/if}
 {#if target.workspace}<button type="button" class="command-action" data-command="workspace" onclick={e => open("workspace", e.currentTarget)}>Flow Workspace</button>{/if}
 {#if target.inboxHistory}<button type="button" class="command-action" data-command="inbox" onclick={e => open("inbox", e.currentTarget)}>Inbox History</button>{/if}
+{#if target.links}<button type="button" class="command-action" data-command="links" onclick={e => open("links", e.currentTarget)}>Links</button>{/if}
+{#if target.watchers}<button type="button" class="command-action" data-command="watchers" onclick={e => open("watchers", e.currentTarget)}>Watchers</button>{/if}
 {#if target.providers}<button type="button" class="command-action" data-command="providers" onclick={e => open("providers", e.currentTarget)}>Manage providers</button>{/if}
 {#if target.definitions}
   <button type="button" class="command-action" data-command="models" onclick={e => open("models", e.currentTarget)}>Manage models</button>
@@ -205,6 +221,10 @@
     {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "inbox"}
     {#if visible}<InboxHistory flow={target.flow} current={target.current}/>{/if}
+  {:else if mode === "links"}
+    {#if visible}<FlowLinks flow={target.flow} current={target.current} {navigateTo}/>{/if}
+  {:else if mode === "watchers"}
+    {#if visible}<WatcherDirectory flow={target.flow} current={target.current} flowAt={target.flowAt} cancelSupported={target.cancelWatcher} {navigateTo}/>{/if}
   {:else if mode === "workspace"}
     {#if workspace}
       <dl class="workspace-details">

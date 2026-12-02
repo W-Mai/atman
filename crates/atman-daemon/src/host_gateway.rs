@@ -483,6 +483,24 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowInbox => parsed::<atman_proto::inbox::ReadFlowInboxRequest>(params, |value| {
             Some(value.flow.session_id.0)
         }),
+        Method::FlowLinks => parsed::<atman_proto::directories::ReadLinks>(params, |value| {
+            Some(value.flow.session_id.0)
+        }),
+        Method::FlowWatchDirectory => {
+            parsed::<atman_proto::directories::ReadWatchDirectory>(params, |value| {
+                Some(value.flow.session_id.0)
+            })
+        }
+        Method::FlowWatchers => {
+            parsed::<atman_proto::directories::ReadFlowWatchers>(params, |value| {
+                Some(value.flow.session_id.0)
+            })
+        }
+        Method::FlowCancelWatcher => {
+            parsed::<atman_proto::directories::CancelWatcherRequest>(params, |value| {
+                Some(value.flow.session_id.0)
+            })
+        }
         Method::FlowInboxHistory => {
             parsed::<atman_proto::inbox::ReadInboxHistory>(params, |value| {
                 Some(value.flow.session_id.0)

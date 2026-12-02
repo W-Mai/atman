@@ -1,0 +1,163 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import type { Dtos, FlowClient } from "../src/index.ts";
+  import WorkMark from "./WorkMark.svelte";
+
+  let { flow, current, flowAt, cancelSupported, navigateTo }: {
+    flow: FlowClient;
+    current: () => boolean;
+    flowAt: (address: Dtos["FlowAddress"]) => FlowClient;
+    cancelSupported: boolean;
+    navigateTo: (session: string, flow?: Dtos["FlowAddress"]) => void;
+  } = $props();
+
+  let owner = $state.raw<FlowClient>();
+  let global = $state(false);
+  let activeOnly = $state(false);
+  let directory = $state.raw<Dtos["WatchDirectoryPage"]>();
+  let detail = $state.raw<Dtos["FlowWatchersPage"]>();
+  let busy = $state(false);
+  let problem = $state("");
+  let notice = $state("");
+  let confirm = $state<string>();
+  let cancelling = $state<string>();
+  let disposed = false;
+  let active: AbortController | undefined;
+  const visible = $derived(detail?.records.filter(row => !activeOnly || row.status === "active") ?? []);
+
+  async function read(before?: string, after?: Dtos["WatchDirectoryPosition"]) {
+    if (!current() || disposed) return;
+    active?.abort();
+    const request = active = new AbortController();
+    const target = owner ?? flow;
+    busy = true;
+    problem = "";
+    try {
+      if (global && owner === undefined) {
+        const result = await flow.watchDirectory(after, { signal: request.signal });
+        if (request !== active || !current()) return;
+        directory = after && directory ? {
+          ...result, inspected: directory.inspected + result.inspected,
+          owners: [...directory.owners, ...result.owners],
+          failures: [...directory.failures, ...result.failures],
+        } : result;
+      } else {
+        const result = await target.watchers(before, { signal: request.signal });
+        if (request !== active || !current()) return;
+        detail = before && detail ? { ...result, records: [...detail.records, ...result.records] } : result;
+      }
+    } catch (error) {
+      if (request === active && current()) problem = error instanceof Error ? error.message : "Could not read Watchers.";
+    } finally {
+      if (request === active) { active = undefined; busy = false; }
+    }
+  }
+
+  function select(showGlobal: boolean, chosen?: Dtos["FlowAddress"]) {
+    global = showGlobal;
+    owner = chosen ? flowAt(chosen) : undefined;
+    detail = undefined; confirm = undefined; notice = "";
+    void read();
+  }
+
+  async function cancel(row: Dtos["WatcherRow"]) {
+    if (row.status !== "active" || confirm !== row.id || cancelling || !current()) return;
+    const target = owner ?? flow;
+    cancelling = row.id;
+    notice = problem = "";
+    try {
+      await target.cancelWatcher(row.id);
+      if (!current() || disposed) return;
+      confirm = undefined;
+      notice = "Cancellation acknowledged.";
+      await read();
+    } catch (error) {
+      if (!disposed && current()) problem = error instanceof Error ? error.message : "Could not cancel watcher.";
+    } finally {
+      cancelling = undefined;
+    }
+  }
+
+  onMount(() => {
+    void read();
+    return () => { disposed = true; active?.abort(); active = undefined; };
+  });
+</script>
+
+<div class="toolbar" aria-label="Watchers scope">
+  <button type="button" aria-pressed={!global} disabled={!!cancelling} onclick={() => select(false)}>This Flow</button>
+  <button type="button" aria-pressed={global} disabled={!!cancelling} onclick={() => select(true)}>All Flows</button>
+  {#if !global || owner}
+    <button type="button" aria-pressed={activeOnly} onclick={() => activeOnly = !activeOnly}>Active only</button>
+  {/if}
+  <button type="button" disabled={busy || !!cancelling} onclick={() => read()}>Refresh</button>
+</div>
+
+{#if global && !owner}
+  {#if directory}
+    <ul aria-label="Watcher owners">
+      {#each directory.owners as entry}
+        <li>
+          <button type="button" onclick={() => select(true, entry.owner)}>
+            {entry.title} <span>{entry.owner.instance_id.slice(-8)} · {entry.active} active / {entry.total}</span>
+          </button>
+        </li>
+      {:else}
+        <li>{directory.next ? "No watchers found in this part of the directory." : "No watchers found."}</li>
+      {/each}
+    </ul>
+    {#if directory.next}<button type="button" disabled={busy} onclick={() => read(undefined, directory?.next ?? undefined)}>Scan more Flows</button>{/if}
+    {#each directory.failures as failure}<p class="muted">{failure}</p>{/each}
+  {/if}
+{:else if detail}
+  {#if owner}
+    {@const address = owner.address}
+    <div class="toolbar">
+      <button type="button" disabled={!!cancelling} onclick={() => select(true)}>← All watcher owners</button>
+      <button type="button" disabled={!!cancelling} onclick={() => navigateTo(address.session_id, address)}>Open {detail.title}</button>
+    </div>
+  {/if}
+  {#each visible as row (row.id)}
+    <details>
+      <summary>
+        <span>{row.source.kind === "flow" ? row.source.filter : row.source.handle}</span>
+        <span class="muted">{row.status.replaceAll("_", " ")} · {row.once ? "Once" : "Continuous"}</span>
+      </summary>
+      {#if row.source.kind === "flow"}
+        {@const address = row.source.source}
+        <p><button type="button" disabled={!!cancelling} onclick={() => navigateTo(address.session_id, address)}>Open source Flow {address.instance_id.slice(-8)}</button></p>
+      {:else}
+        <p>Pattern <code>{row.source.pattern}</code></p>
+      {/if}
+      <p>Registered <time datetime={row.registered_at}>{row.registered_at}</time>{#if row.expires_at} · Expires <time datetime={row.expires_at}>{row.expires_at}</time>{/if}</p>
+      <p>{row.matched} matched · {row.pending} pending · {row.input_committed} committed inputs · {row.cancelled} cancelled inputs</p>
+      {#if row.last_event}<p>Last event {row.last_event}</p>{/if}
+      {#if row.status === "active" && cancelSupported}
+        {#if confirm === row.id}
+          <p>Cancel this watcher? Accepted deliveries will remain in the Inbox.</p>
+          <button type="button" disabled={!!cancelling} onclick={() => cancel(row)}>{cancelling === row.id ? "Cancelling…" : "Confirm cancellation"}</button>
+          <button type="button" disabled={!!cancelling} onclick={() => confirm = undefined}>Keep watcher</button>
+        {:else}
+          <button type="button" disabled={!!cancelling} onclick={() => confirm = row.id}>Cancel watcher</button>
+        {/if}
+      {/if}
+    </details>
+  {:else}
+    <p>{activeOnly ? "No active watchers on this page." : "This Flow has no recorded watchers."}</p>
+  {/each}
+  {#if detail.next}<button type="button" disabled={busy || !!cancelling} onclick={() => read(detail?.next ?? undefined)}>Load older</button>{/if}
+{/if}
+{#if busy}<p role="status"><WorkMark running /> Reading Watchers…</p>{/if}
+{#if notice}<p role="status">{notice}</p>{/if}
+{#if problem}<p role="alert">{problem}</p>{/if}
+
+<style>
+  .toolbar { display: flex; flex-wrap: wrap; gap: 1ch; margin-bottom: .8lh; }
+  button[aria-pressed="true"] { color: var(--accent); }
+  ul { margin: 0; padding: 0; list-style: none; }
+  li, details { border-block-start: 1px solid var(--line); padding: .4lh 0; }
+  li span, .muted { color: var(--muted); }
+  summary { cursor: pointer; }
+  summary span + span { margin-inline-start: 1ch; }
+  p, summary, li { overflow-wrap: anywhere; }
+</style>

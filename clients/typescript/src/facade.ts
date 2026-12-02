@@ -1759,6 +1759,70 @@ const inboxPage = checked(methods["flow.inbox"], (request) => {
   source(lanes.length <= response.total && new Set(lanes).size === lanes.length, "Inbox order contains repeated or excess inputs");
 });
 
+const readLinks = checked(methods["flow.links"], request => {
+  flowSource(request.flow);
+  if (request.before != null) canonicalUuid(request.before);
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(request.global === result.global && result.inspected <= 8, "Links belongs to another view");
+  if (result.next != null) {
+    canonicalUuid(result.next);
+    source(request.global && (request.before == null || result.next < request.before), "Links did not advance the catalog cursor");
+  }
+  for (const link of result.links) {
+    canonicalUuid(link.id);
+    flowSource(link.source);
+    if (link.target.kind === "flow") flowSource(link.target.target);
+    if (link.target.kind === "session") canonicalUuid(link.target.target);
+  }
+});
+const watchDirectory = checked(methods["flow.watch_directory"], request => {
+  flowSource(request.flow);
+  if (request.after) checkWatchPosition(request.after);
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(result.inspected <= 8 && result.owners.length <= result.inspected, "Invalid Watchers directory bounds");
+  for (const entry of result.owners) {
+    flowSource(entry.owner);
+    ordinal(entry.active);
+    ordinal(entry.total);
+    source(entry.active <= entry.total, "Invalid watcher count");
+  }
+  if (result.next != null) {
+    checkWatchPosition(result.next);
+    const previous = request.after;
+    source(!previous || result.next.session_id < previous.session_id ||
+      (result.next.session_id === previous.session_id && result.next.before != null &&
+        (previous.before == null || result.next.before < previous.before)), "Watchers did not advance the directory cursor");
+  }
+});
+function checkWatchPosition(position: Dtos["WatchDirectoryPosition"]): void {
+  canonicalUuid(position.session_id);
+  if (position.before != null) canonicalUuid(position.before);
+}
+const readWatchers = checked(methods["flow.watchers"], request => {
+  flowSource(request.flow);
+  if (request.before != null) canonicalUuid(request.before);
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(result.records.length <= 24, "Invalid Watchers page bounds");
+  let previous = request.before;
+  for (const row of result.records) {
+    canonicalUuid(row.id);
+    source(previous == null || row.id < previous, "Watchers are outside the requested range");
+    previous = row.id;
+    if (row.source.kind === "flow") flowSource(row.source.source);
+  }
+  source(result.next == null || result.next === result.records.at(-1)?.id, "Invalid watcher continuation");
+});
+const cancelWatcher = checked(methods["flow.cancel_watcher"], request => {
+  flowSource(request.flow);
+  canonicalUuid(request.id);
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(result.id === request.id, "Cancellation belongs to another watcher");
+  durableCursor(result.receipt, request.flow);
+});
 const inboxHistory = checked(methods["flow.inbox_history"], request => {
   flowSource(request.flow);
   source(request.limit > 0 && request.limit <= 50, "Invalid Inbox History page limit");
@@ -2235,6 +2299,22 @@ export class FlowClient {
 
   async inbox(offset = 0, options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadFlowInboxResponse"]>> {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(inboxPage, { flow: this.#address, offset }, options) });
+  }
+
+  async links(global: boolean, before?: string, options: RequestOptions = {}): Promise<Dtos["LinksPage"]> {
+    return this.#transport.request(readLinks, { flow: this.#address, global, ...(before === undefined ? {} : { before }) }, options);
+  }
+
+  async watchDirectory(after?: Dtos["WatchDirectoryPosition"], options: RequestOptions = {}): Promise<Dtos["WatchDirectoryPage"]> {
+    return this.#transport.request(watchDirectory, { flow: this.#address, ...(after === undefined ? {} : { after }) }, options);
+  }
+
+  async watchers(before?: string, options: RequestOptions = {}): Promise<Dtos["FlowWatchersPage"]> {
+    return this.#transport.request(readWatchers, { flow: this.#address, ...(before === undefined ? {} : { before }) }, options);
+  }
+
+  async cancelWatcher(id: string, options: RequestOptions = {}): Promise<Dtos["CancelWatcherResponse"]> {
+    return this.#transport.request(cancelWatcher, { flow: this.#address, id }, options);
   }
 
   async inboxHistory(request: Omit<Dtos["ReadInboxHistory"], "flow">, options: RequestOptions = {}): Promise<FlowResult<Dtos["InboxHistoryView"]>> {

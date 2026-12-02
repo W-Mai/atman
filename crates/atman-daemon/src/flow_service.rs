@@ -37,6 +37,7 @@ pub(crate) use execution::launch_run;
 pub(crate) mod composer;
 pub(crate) mod controls;
 mod conversation;
+mod directories;
 pub(crate) mod fork;
 pub(crate) mod goal;
 pub(crate) mod historical;
@@ -246,6 +247,21 @@ pub(crate) async fn dispatch(
     }
     if let Request::Inbox(request) = request {
         return inbox::snapshot(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::Links(request) = request {
+        return directories::links(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::WatchDirectory(request) = request {
+        return directories::watch_directory(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::Watchers(request) = request {
+        return directories::watchers(&state, request)
             .await
             .map_err(wire::application_error);
     }
@@ -569,6 +585,10 @@ enum Request {
     QuestionModelOptions(atman_proto::questions::QuestionModelOptionsRequest),
     InputStatus(InputStatusRequest),
     Inbox(atman_proto::inbox::ReadFlowInboxRequest),
+    Links(atman_proto::directories::ReadLinks),
+    WatchDirectory(atman_proto::directories::ReadWatchDirectory),
+    Watchers(atman_proto::directories::ReadFlowWatchers),
+    CancelWatcher(atman_proto::directories::CancelWatcherRequest),
     InboxHistory(atman_proto::inbox::ReadInboxHistory),
     InboxEdit(atman_proto::inbox::EditFlowInboxRequest),
     Interactions(atman_proto::interactions::ReadFlowInteractionsRequest),
@@ -744,6 +764,10 @@ impl Request {
             Method::QuestionModelCheck => Self::QuestionModelCheck(decode(params)?),
             Method::QuestionModelOptions => Self::QuestionModelOptions(decode(params)?),
             Method::FlowInbox => Self::Inbox(decode(params)?),
+            Method::FlowLinks => Self::Links(decode(params)?),
+            Method::FlowWatchDirectory => Self::WatchDirectory(decode(params)?),
+            Method::FlowWatchers => Self::Watchers(decode(params)?),
+            Method::FlowCancelWatcher => Self::CancelWatcher(decode(params)?),
             Method::FlowInboxHistory => Self::InboxHistory(decode(params)?),
             Method::FlowInboxEdit => Self::InboxEdit(decode(params)?),
             Method::FlowInteractions => Self::Interactions(decode(params)?),
@@ -1198,6 +1222,31 @@ impl Request {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::Inbox(request) => (request.flow.session_id.0, Some(request.flow.instance_id)),
+            Self::Links(request) => {
+                if let Some(id) = request.before {
+                    controls::validate_identity(id)?;
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::WatchDirectory(request) => {
+                if let Some(cursor) = &request.after {
+                    controls::validate_identity(cursor.session_id)?;
+                    if let Some(id) = cursor.before {
+                        controls::validate_identity(id)?;
+                    }
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::Watchers(request) => {
+                if let Some(id) = request.before {
+                    controls::validate_identity(id)?;
+                }
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::CancelWatcher(request) => {
+                controls::validate_identity(request.id)?;
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::InboxHistory(request) => {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
@@ -1556,6 +1605,10 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::Inbox(_) | Request::InboxHistory(_) => {
             unreachable!("read-only inbox is dispatched without ownership")
         }
+        Request::Links(_) | Request::WatchDirectory(_) | Request::Watchers(_) => {
+            unreachable!("directory reads are dispatched without ownership")
+        }
+        Request::CancelWatcher(request) => directories::cancel(state, request).await,
         Request::InboxEdit(request) => service.edit_inbox(request).await,
         Request::Interactions(_) => unreachable!("pending interactions are read-only"),
         Request::InteractionReply(_)
