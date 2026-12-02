@@ -47,7 +47,8 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                                 .fork(schema::SessionForkCapabilities::new())
                                 .prompt(
                                     schema::PromptCapabilities::new()
-                                        .image(schema::PromptImageCapabilities::new()),
+                                        .image(schema::PromptImageCapabilities::new())
+                                        .audio(schema::PromptAudioCapabilities::new()),
                                 )
                                 .mcp(
                                     schema::McpCapabilities::new()
@@ -858,6 +859,15 @@ fn update_message(update: Update, replay: bool) -> Option<schema::SessionUpdate>
         Update::User { id, text } if replay => SessionUpdate::UserMessage(
             schema::UserMessage::new(id).content(vec![ContentBlock::from(text)]),
         ),
+        Update::Audio { id, source } if replay => {
+            SessionUpdate::UserMessageChunk(ContentChunk::new(
+                ContentBlock::Audio(schema::AudioContent::new(
+                    source.data(),
+                    source.format().mime_type(),
+                )),
+                id,
+            ))
+        }
         Update::Image {
             id,
             role,
@@ -970,6 +980,9 @@ fn content(
             schema::ContentBlock::Text(text) => prompt.text.push(text.text),
             schema::ContentBlock::Image(image) => {
                 prompt.image(image.mime_type.to_string(), image.data)
+            }
+            schema::ContentBlock::Audio(audio) => {
+                prompt.audio(audio.mime_type.as_ref(), audio.data)?
             }
             schema::ContentBlock::ResourceLink(link) => prompt.text.push(link.uri),
             _ => return Err(invalid("unsupported prompt content block")),

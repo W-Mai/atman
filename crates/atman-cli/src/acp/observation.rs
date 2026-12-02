@@ -127,6 +127,10 @@ pub(super) enum Update {
         text: String,
         replace: bool,
     },
+    Audio {
+        id: String,
+        source: atman_runtime::audio::AudioSource,
+    },
     Image {
         id: String,
         role: ImageRole,
@@ -361,7 +365,9 @@ impl Observation {
                     };
                     if self.replay.is_some() {
                         match &update {
-                            Update::User { id, .. } => self.last_replayed_user = Some(id.clone()),
+                            Update::User { id, .. } | Update::Audio { id, .. } => {
+                                self.last_replayed_user = Some(id.clone())
+                            }
                             Update::ForkCursor { anchor, .. }
                                 if self.last_replayed_user.as_ref() != Some(anchor) =>
                             {
@@ -829,7 +835,20 @@ impl Observation {
             .input_presentation()
             .map_or_else(|| visible_text(message), |input| input.model_text());
         if !text.is_empty() {
-            self.emit(Update::User { id, text });
+            self.emit(Update::User {
+                id: id.clone(),
+                text,
+            });
+        }
+        if self.replay.is_some() {
+            for part in &message.parts {
+                if let MessagePart::Audio { source } = part {
+                    self.emit(Update::Audio {
+                        id: id.clone(),
+                        source: source.clone(),
+                    });
+                }
+            }
         }
     }
 

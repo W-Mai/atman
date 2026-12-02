@@ -148,6 +148,7 @@ fn reference_parts(message: &Message) -> io::Result<(String, Vec<&ImageSource>)>
                 images.extend(record.body().images());
             }
             MessagePart::Image { source } => images.push(source),
+            MessagePart::Audio { .. } => text.push_str("[audio]\n"),
             MessagePart::Thinking { .. }
             | MessagePart::ResponsesState { .. }
             | MessagePart::InputPresentation { .. }

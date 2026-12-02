@@ -101,6 +101,7 @@ fn recovered_input(
         }
         | InboxPayload::UserSubmission { content, .. } => content,
         InboxPayload::Interjection { text } => UserContent {
+            audio: Vec::new(),
             text,
             images: vec![],
             presentation: None,
@@ -119,6 +120,16 @@ fn recovered_input(
 }
 
 impl RecoveredHistoryInput {
+    /// Composer draft recovery requires a surface able to keep every authored attachment.
+    pub fn require_text_and_image_composer(&self) -> io::Result<()> {
+        if !self.content.audio.is_empty() {
+            return Err(crate::flow_store::invalid(
+                "This input contains audio. Open it in the ACP session to replay the complete message.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Materialize owned attachments under a combined decoded byte budget.
     pub fn retained_images(&self, max_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
         let mut remaining = max_bytes;
@@ -196,6 +207,7 @@ mod tests {
         let image = crate::attachment_store::AttachmentStore::at(external.path()).import_base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7p8AAAAASUVORK5CYII=", Some("pixel.png")).unwrap();
         let image_bytes = crate::attachment_store::image_bytes(&image).unwrap();
         let content = UserContent {
+            audio: Vec::new(),
             text: "> quote\n\noriginal input".into(),
             images: vec![image],
             presentation: Some(crate::user_input::UserInputPresentation {
@@ -224,6 +236,7 @@ mod tests {
                                 content.clone()
                             } else {
                                 UserContent {
+                                    audio: Vec::new(),
                                     text: format!("input {index}"),
                                     images: vec![],
                                     presentation: None,

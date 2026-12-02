@@ -157,6 +157,7 @@ pub(super) async fn recover_input(
         head == request.applied_head,
         "Recovered input belongs to a different applied head"
     );
+    value.require_text_and_image_composer()?;
     // Bound the aggregate decoded attachment bytes and return no host paths or executable settings.
     let response = tokio::task::spawn_blocking(move || -> Result<_> {
         if !value.content.images.is_empty()

@@ -71,6 +71,7 @@ async fn queue(worker: &FlowWorker) -> Acceptance {
                     arguments: Default::default(),
                     invocation: Default::default(),
                     user: Some(crate::flow_store::inbox::UserContent {
+                        audio: Vec::new(),
                         text: "continue".into(),
                         images: vec![],
                         presentation: None,

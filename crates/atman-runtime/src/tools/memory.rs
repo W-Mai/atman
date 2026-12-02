@@ -560,6 +560,7 @@ fn visit_message_excerpt_segments(
             MessagePart::Text { text } => visit("\ntext: ") || visit(text),
             MessagePart::Thinking { .. } => visit("\n[thinking omitted]"),
             MessagePart::Image { .. } => visit("\n[image]"),
+            MessagePart::Audio { .. } => visit("\n[audio]"),
             MessagePart::ToolUse { name, intent, .. } => {
                 visit("\ntool_call: ")
                     || visit(name)

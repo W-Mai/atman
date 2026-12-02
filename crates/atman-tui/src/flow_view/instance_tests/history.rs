@@ -147,6 +147,7 @@ async fn authored_turn_actions_keep_admission_identity_through_revert_and_restor
             DeliveryMode::NextTurn,
             InboxPayload::UserSubmission {
                 content: UserContent {
+                    audio: Vec::new(),
                     text: "same text".into(),
                     images: vec![],
                     presentation: None,

@@ -339,9 +339,13 @@ fn build_user_parts(parts: &[MessagePart]) -> Result<Vec<ChatPart>, RuntimeError
             MessagePart::Text { text } if !text.is_empty() => {
                 out.push(ChatPart::Text { text: text.clone() })
             }
-            MessagePart::Image { source } => {
-                out.push(image_part(source)?);
-            }
+            MessagePart::Image { source } => out.push(image_part(source)?),
+            MessagePart::Audio { source } => out.push(ChatPart::InputAudio {
+                input_audio: ChatAudio {
+                    format: source.format(),
+                    data: source.clone(),
+                },
+            }),
             _ => {}
         }
     }
@@ -411,6 +415,10 @@ fn split_assistant_parts(
 impl Provider for OpenAiProvider {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn supports_audio_input(&self) -> bool {
+        true
     }
 
     fn capabilities(&self) -> crate::provider::ProviderCapabilities {
@@ -1004,6 +1012,21 @@ enum ChatContent {
 enum ChatPart {
     Text { text: String },
     ImageUrl { image_url: ImageUrl },
+    InputAudio { input_audio: ChatAudio },
+}
+
+#[derive(Serialize)]
+struct ChatAudio {
+    format: crate::audio::AudioFormat,
+    #[serde(serialize_with = "serialize_audio_data")]
+    data: crate::audio::AudioSource,
+}
+
+fn serialize_audio_data<S: serde::Serializer>(
+    source: &crate::audio::AudioSource,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(source.data())
 }
 
 #[derive(Serialize)]

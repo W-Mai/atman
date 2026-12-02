@@ -199,6 +199,7 @@ impl Attachment {
             worker,
             request,
             UserContent {
+                audio: Vec::new(),
                 text: submission.text,
                 images: submission.images,
                 presentation: submission.presentation,

@@ -866,6 +866,7 @@ async fn captured_startup_commands_run_once_without_replacing_the_default_entry(
                 scope: None,
                 payload: InboxPayload::UserSubmission {
                     content: atman_runtime::flow_store::inbox::UserContent {
+                        audio: Vec::new(),
                         text: "ordinary input".into(),
                         images: vec![],
                         presentation: None,
@@ -1028,6 +1029,7 @@ async fn waiting_entries_restore_without_input_and_start_hooks_with_the_first_re
                     scope: None,
                     payload: InboxPayload::UserSubmission {
                         content: atman_runtime::flow_store::inbox::UserContent {
+                            audio: Vec::new(),
                             text: text.into(),
                             images: vec![],
                             presentation: None,
@@ -1560,6 +1562,7 @@ async fn host_entry_launch_retains_scheduling_and_retries_do_not_resume_stopped_
         }),
     };
     let content = atman_runtime::flow_store::inbox::UserContent {
+        audio: Vec::new(),
         text: presentation.model_text(),
         images: vec![
             atman_runtime::attachment_store::AttachmentStore::at(std::path::Path::new(""))

@@ -235,6 +235,9 @@ pub enum MessagePart {
     Image {
         source: ImageSource,
     },
+    Audio {
+        source: crate::audio::AudioSource,
+    },
     ToolUse {
         id: String,
         name: String,

@@ -928,13 +928,14 @@ fn apply_message_to_workflow(
     }
 }
 
-pub(crate) fn message_image_names(msg: &Message) -> Vec<String> {
+pub(crate) fn message_attachment_names(msg: &Message) -> Vec<String> {
     msg.parts
         .iter()
         .filter_map(|part| match part {
             MessagePart::Image { source } => {
                 Some(atman_runtime::attachment_store::display_name(source))
             }
+            MessagePart::Audio { source } => Some(source.format().mime_type().into()),
             _ => None,
         })
         .collect()
@@ -974,7 +975,7 @@ pub(crate) fn flatten_message_with_sources(
                 msg.origin,
                 MessageOrigin::User | MessageOrigin::Interjection
             ) {
-                message_image_names(msg)
+                message_attachment_names(msg)
             } else {
                 Vec::new()
             };

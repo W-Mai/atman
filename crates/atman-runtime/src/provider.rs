@@ -595,6 +595,9 @@ pub(crate) fn bounded_utf8_prefix(value: &str, max_bytes: usize) -> &str {
 
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
+    fn supports_audio_input(&self) -> bool {
+        false
+    }
     /// Select a protocol variant from the same connection and credential snapshot.
     fn for_api(&self, _api: OpenAiApi) -> Option<Arc<dyn Provider>> {
         None

@@ -97,6 +97,8 @@ pub struct FlowEventRef {
 pub struct UserContent {
     pub text: String,
     pub images: Vec<ImageSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<crate::audio::AudioSource>,
     pub presentation: Option<UserInputPresentation>,
 }
 
@@ -223,6 +225,29 @@ impl DeliveryRequest {
     pub(crate) fn validate_source(&self) -> io::Result<()> {
         if let Some(scope) = &self.scope {
             scope.validate()?;
+        }
+        let authored = match &self.payload {
+            InboxPayload::UserSubmission { content, .. } => Some(content),
+            InboxPayload::Command { user, .. } | InboxPayload::Invocation { user, .. } => {
+                user.as_ref()
+            }
+            _ => None,
+        };
+        if let Some(content) = authored
+            && !content.audio.is_empty()
+        {
+            if self.delivery != DeliveryMode::NextTurn {
+                return Err(invalid("audio input requires next-turn delivery"));
+            }
+            if content
+                .audio
+                .iter()
+                .map(|source| source.bytes())
+                .sum::<usize>()
+                > crate::audio::MAX_PROMPT_AUDIO_BYTES
+            {
+                return Err(invalid("combined audio exceeds the prompt size limit"));
+            }
         }
         if let InboxPayload::Invocation { user, .. } = &self.payload {
             return if self.delivery == DeliveryMode::NextTurn

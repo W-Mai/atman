@@ -246,6 +246,7 @@ impl DeliveryRequest {
                 user.clone()
             }
             InboxPayload::Interjection { text } => Some(UserContent {
+                audio: Vec::new(),
                 text: text.clone(),
                 images: vec![],
                 presentation: None,
@@ -268,7 +269,9 @@ impl DeliveryRequest {
                 *user = Some(content.clone())
             }
             InboxPayload::Interjection { text }
-                if content.images.is_empty() && content.presentation.is_none() =>
+                if content.images.is_empty()
+                    && content.audio.is_empty()
+                    && content.presentation.is_none() =>
             {
                 *text = content.text.clone()
             }

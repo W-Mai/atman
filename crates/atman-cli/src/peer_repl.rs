@@ -989,7 +989,7 @@ impl Attachment {
                             ensure!(!argument.is_empty(), "insertion must not be empty");
                             InboxPayload::Interjection { text: argument.into() }
                         } else {
-                            let id = self.submit_user(worker, request_id, UserContent { text: original.into(), images: vec![], presentation: None }, BTreeMap::new(), expected_head).await?;
+                            let id = self.submit_user(worker, request_id, UserContent { text: original.into(), images: vec![], audio: vec![], presentation: None }, BTreeMap::new(), expected_head).await?;
                             return Ok(format!("Input accepted: {id}"));
                         }
                     }
@@ -1062,6 +1062,7 @@ impl TerminalView {
                 worker,
                 Uuid::now_v7(),
                 UserContent {
+                    audio: Vec::new(),
                     text: text.into(),
                     images: self.images.clone(),
                     presentation: None,

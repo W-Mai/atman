@@ -285,6 +285,7 @@ impl NativeClient {
                 let attachments =
                     atman_runtime::attachment_store::AttachmentStore::at(std::path::Path::new(""));
                 Ok::<_, ClientError>(atman_runtime::flow_store::inbox::UserContent {
+                    audio: Vec::new(),
                     text: user.text,
                     images: user
                         .images

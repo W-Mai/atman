@@ -65,6 +65,7 @@ fn submission(worker: &FlowWorker) -> DeliveryRequest {
         scope: None,
         payload: InboxPayload::UserSubmission {
             content: UserContent {
+                audio: Vec::new(),
                 text: "retained input".into(),
                 images: vec![],
                 presentation: None,

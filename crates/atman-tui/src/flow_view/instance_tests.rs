@@ -1075,6 +1075,7 @@ async fn native_views_share_committed_history_but_keep_disclosure_and_scoped_res
                     payload: if turn == 0 {
                         InboxPayload::UserSubmission {
                             content: atman_runtime::flow_store::inbox::UserContent {
+                                audio: Vec::new(),
                                 text: presentation.model_text(),
                                 images: vec![],
                                 presentation: Some(presentation.clone()),

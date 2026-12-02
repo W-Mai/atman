@@ -28,7 +28,7 @@ reqwest.workspace = true
 htmd.workspace = true
 command-group.workspace = true
 eventsource-stream.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 jsonschema = { version = "0.33", default-features = false }
 uuid.workspace = true

@@ -5163,6 +5163,7 @@ mod tests {
                         scope: None,
                         payload: InboxPayload::UserSubmission {
                             content: UserContent {
+                                audio: Vec::new(),
                                 text: text.into(),
                                 images: vec![],
                                 presentation: None,

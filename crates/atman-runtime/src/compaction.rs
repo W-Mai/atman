@@ -92,6 +92,10 @@ pub fn estimate_tokens_for_message(msg: &Message) -> u64 {
             MessagePart::Text { text } => text.len(),
             MessagePart::Thinking { thinking, .. } => thinking.len(),
             MessagePart::ToolResult { content, .. } => content.len(),
+            MessagePart::Audio { source } => {
+                fixed_tokens = fixed_tokens.saturating_add(source.bytes().div_ceil(128) as u64);
+                0
+            }
             MessagePart::Image { source } => {
                 fixed_tokens = fixed_tokens.saturating_add(estimate_image_tokens(source));
                 0
@@ -1207,9 +1211,8 @@ fn serialize_message_for_summary(msg: &Message) -> String {
                 let id_short: String = tool_use_id.chars().take(12).collect();
                 parts.push(format!("[tool_result {id_short}… {marker}: {truncated}]"));
             }
-            MessagePart::Image { .. } => {
-                parts.push("[image]".into());
-            }
+            MessagePart::Image { .. } => parts.push("[image]".into()),
+            MessagePart::Audio { .. } => parts.push("[audio]".into()),
         }
     }
     parts.join(" ")

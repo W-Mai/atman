@@ -28,13 +28,15 @@ async fn execute(
                 .await?
                 .map(Box::new),
         )),
-        Command::Recover { operation, input } => Ok(Response::Recovered(Box::new(
-            atman_tui::conversation_history::PreparedRecovery::prepare(
-                worker
-                    .operator_history_recovered_input(operator, operation, input, |_| Ok(()))
-                    .await?,
-            ),
-        ))),
+        Command::Recover { operation, input } => {
+            let recovered = worker
+                .operator_history_recovered_input(operator, operation, input, |_| Ok(()))
+                .await?;
+            recovered.require_text_and_image_composer()?;
+            Ok(Response::Recovered(Box::new(
+                atman_tui::conversation_history::PreparedRecovery::prepare(recovered),
+            )))
+        }
         Command::Branches { expected, offset } => {
             ensure!(
                 replies.history_head() == Some(&expected),

@@ -4003,7 +4003,7 @@ impl AppState {
                 self.push_item(OutputItem::Interjection {
                     text: message.text_concat(),
                     presentation,
-                    images: crate::history::message_image_names(&message),
+                    images: crate::history::message_attachment_names(&message),
                 });
             }
             StreamFrame::ThinkingChunk { text, run_id, .. } => {

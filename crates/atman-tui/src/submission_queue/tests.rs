@@ -48,6 +48,7 @@ fn item() -> QueueItem {
                     scope: None,
                     payload: InboxPayload::UserSubmission {
                         content: UserContent {
+                            audio: Vec::new(),
                             text: presentation.model_text(),
                             presentation: Some(presentation),
                             images: vec![ImageSource {

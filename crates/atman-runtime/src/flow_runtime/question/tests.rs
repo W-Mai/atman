@@ -198,6 +198,7 @@ impl Fixture {
 
 fn content(text: &str) -> UserContent {
     UserContent {
+        audio: Vec::new(),
         text: text.into(),
         images: vec![],
         presentation: None,

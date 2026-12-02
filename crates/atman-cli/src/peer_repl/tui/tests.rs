@@ -236,6 +236,7 @@ async fn shared_human_admission_retains_authored_receipts_across_source_change_a
     let raw = HumanInputRequest {
         request_id: Uuid::now_v7(),
         content: UserContent {
+            audio: Vec::new(),
             text: format!(
                 "x=y \"quoted\" https://code.example/?a=b\n @{}",
                 image.display()
@@ -250,6 +251,7 @@ async fn shared_human_admission_retains_authored_receipts_across_source_change_a
     let other = HumanInputRequest {
         request_id: Uuid::now_v7(),
         content: UserContent {
+            audio: Vec::new(),
             text: "a separate concurrent input".into(),
             images: vec![],
             presentation: None,
@@ -3403,6 +3405,7 @@ async fn native_tui_routes_input_ack_goal_and_forms_through_the_bound_flow() {
         expected: pending.revision,
         change: atman_runtime::flow_store::inbox::InboxChange::Replace {
             content: atman_runtime::flow_store::inbox::UserContent {
+                audio: Vec::new(),
                 text: "edited queued input".into(),
                 images: vec![],
                 presentation: None,
@@ -3540,6 +3543,7 @@ async fn native_tui_routes_input_ack_goal_and_forms_through_the_bound_flow() {
         }),
     };
     let content = UserContent {
+        audio: Vec::new(),
         text: presentation.model_text(),
         images: vec![],
         presentation: Some(presentation),
@@ -3567,6 +3571,7 @@ async fn native_tui_routes_input_ack_goal_and_forms_through_the_bound_flow() {
             .human_input_service(&worker)
             .prepare_payload(
                 UserContent {
+                    audio: Vec::new(),
                     text: "relative @./inline.png".into(),
                     images: vec![],
                     presentation: None
@@ -3615,6 +3620,7 @@ async fn native_tui_routes_input_ack_goal_and_forms_through_the_bound_flow() {
         .human_input_service(&worker)
         .prepare_payload(
             UserContent {
+                audio: Vec::new(),
                 text: text.clone(),
                 images: vec![],
                 presentation: Some(presentation),

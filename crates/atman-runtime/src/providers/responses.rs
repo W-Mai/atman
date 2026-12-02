@@ -812,6 +812,11 @@ fn build_user_content(parts: &[MessagePart]) -> Result<Option<InputContent>, Run
                     parts_out.push(ResponseInputContent::InputText { text: text.clone() });
                 }
             }
+            MessagePart::Audio { .. } => {
+                return Err(crate::audio::attachment(
+                    "this provider API does not support audio input",
+                ));
+            }
             MessagePart::Image { source } => {
                 parts_out.push(image_part(source)?);
             }

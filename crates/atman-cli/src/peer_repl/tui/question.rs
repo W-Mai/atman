@@ -518,6 +518,7 @@ async fn submit(
             ticket.request_id,
             USER,
             UserContent {
+                audio: Vec::new(),
                 text: submission.text,
                 images: submission.images,
                 presentation: submission.presentation,
@@ -560,6 +561,7 @@ async fn submit(
                     source: service.question.captured_source(),
                     user: USER,
                     content: UserContent {
+                        audio: Vec::new(),
                         text: submission.text,
                         images: submission.images,
                         presentation: submission.presentation,

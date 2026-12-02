@@ -521,6 +521,7 @@ mod tests {
             let mut commits = worker.subscribe_commits();
             let request = Uuid::now_v7();
             let input = UserContent {
+                audio: Vec::new(),
                 text: "new request".into(),
                 images: vec![],
                 presentation: None,

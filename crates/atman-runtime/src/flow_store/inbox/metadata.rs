@@ -26,13 +26,17 @@ impl InputKind {
         content: &UserContent,
         delivery: DeliveryMode,
     ) -> io::Result<()> {
-        if content.text.trim().is_empty() && content.images.is_empty() {
+        if content.text.trim().is_empty() && content.images.is_empty() && content.audio.is_empty() {
             return Err(invalid("user input requires text or an attachment"));
         }
         match self {
             Self::UserSubmission | Self::Command => Ok(()),
             Self::Invocation if delivery == DeliveryMode::NextTurn => Ok(()),
-            Self::Interjection if content.images.is_empty() && content.presentation.is_none() => {
+            Self::Interjection
+                if content.images.is_empty()
+                    && content.audio.is_empty()
+                    && content.presentation.is_none() =>
+            {
                 Ok(())
             }
             _ => Err(invalid("input does not support this content replacement")),
@@ -118,6 +122,7 @@ impl PreparedInput {
                 } => user,
                 InboxPayload::Interjection { text } => {
                     owned = UserContent {
+                        audio: Vec::new(),
                         text: text.clone(),
                         images: vec![],
                         presentation: None,

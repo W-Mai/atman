@@ -129,6 +129,7 @@ impl QueueItem {
                 user.clone()?
             }
             InboxPayload::Interjection { text } => UserContent {
+                audio: Vec::new(),
                 text: text.clone(),
                 images: vec![],
                 presentation: None,

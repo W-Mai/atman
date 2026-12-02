@@ -234,6 +234,21 @@ impl HumanInputService {
         local: bool,
     ) -> Result<Acceptance> {
         let authored = AuthoredInputFingerprint::for_request(&(self.worker.address(), request))?;
+        if !request.content.audio.is_empty() {
+            let preferences = self.worker.context().input_preferences();
+            let model = self
+                .executor
+                .providers
+                .models()
+                .model_call_config_for_input(
+                    super::controls::DEFAULT_INPUT_MODEL,
+                    preferences
+                        .as_ref()
+                        .and_then(|settings| settings.model.as_deref()),
+                );
+            let provider = self.executor.providers.resolve_call(&model)?;
+            crate::audio::validate_route(&model, provider.as_deref())?;
+        }
         let mut invocation = request.invocation.clone();
         // Host defaults belong to the admitted invocation, not to the authored retry identity.
         if !invocation.contains_key("effort")

@@ -789,6 +789,8 @@ fn next_prompt_attempt(retired: Uuid) -> Uuid {
 struct Prompt {
     text: Vec<String>,
     images: Vec<ImageSource>,
+    audio: Vec<atman_runtime::audio::AudioSource>,
+    audio_bytes: usize,
 }
 
 impl Prompt {
@@ -800,14 +802,25 @@ impl Prompt {
         });
     }
 
+    fn audio(&mut self, mime_type: &str, data: String) -> Result<(), Error> {
+        let source = atman_runtime::audio::AudioSource::new(mime_type, data).map_err(invalid)?;
+        self.audio_bytes += source.bytes();
+        if self.audio_bytes > atman_runtime::audio::MAX_PROMPT_AUDIO_BYTES {
+            return Err(invalid("combined audio exceeds the prompt size limit"));
+        }
+        self.audio.push(source);
+        Ok(())
+    }
+
     fn finish(self) -> Result<UserContent, Error> {
         let text = self.text.join("\n");
-        if text.trim().is_empty() && self.images.is_empty() {
+        if text.trim().is_empty() && self.images.is_empty() && self.audio.is_empty() {
             return Err(invalid("prompt content is empty"));
         }
         Ok(UserContent {
             text,
             images: self.images,
+            audio: self.audio,
             presentation: None,
         })
     }

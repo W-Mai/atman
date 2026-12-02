@@ -55,7 +55,9 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                         schema::AgentCapabilities::new()
                             .load_session(true)
                             .mcp_capabilities(schema::McpCapabilities::new().http(true))
-                            .prompt_capabilities(schema::PromptCapabilities::new().image(true))
+                            .prompt_capabilities(
+                                schema::PromptCapabilities::new().image(true).audio(true),
+                            )
                             .session_capabilities(
                                 schema::SessionCapabilities::new()
                                     .list(schema::SessionListCapabilities::new())
@@ -683,6 +685,13 @@ fn update_message(
         Update::User { id, text } if replay => SessionUpdate::UserMessageChunk(
             ContentChunk::new(ContentBlock::from(text)).message_id(schema::MessageId::new(id)),
         ),
+        Update::Audio { id, source } if replay => SessionUpdate::UserMessageChunk(
+            ContentChunk::new(ContentBlock::Audio(schema::AudioContent::new(
+                source.data(),
+                source.format().mime_type(),
+            )))
+            .message_id(schema::MessageId::new(id)),
+        ),
         Update::Image {
             role,
             mime_type,
@@ -769,6 +778,9 @@ fn content(
         match block {
             schema::ContentBlock::Text(text) => prompt.text.push(text.text),
             schema::ContentBlock::Image(image) => prompt.image(image.mime_type, image.data),
+            schema::ContentBlock::Audio(audio) => {
+                prompt.audio(audio.mime_type.as_ref(), audio.data)?
+            }
             schema::ContentBlock::ResourceLink(link) => prompt.text.push(link.uri),
             _ => return Err(invalid("unsupported prompt content block")),
         }

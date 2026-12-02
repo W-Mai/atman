@@ -55,6 +55,13 @@ pub fn context_message(
                 .cloned()
                 .map(|source| MessagePart::Image { source }),
         );
+        message.parts.extend(
+            content
+                .audio
+                .iter()
+                .cloned()
+                .map(|source| MessagePart::Audio { source }),
+        );
         return Ok(message);
     }
     if let InboxPayload::Invocation { arguments, .. } | InboxPayload::Command { arguments, .. } =

@@ -200,6 +200,7 @@ pub(crate) async fn run(file: &Path, program: &LinkedProgram, options: Options) 
                         invocation,
                         start: atman_runtime::flow_store::launch::EntryStart::Invoke {
                             user: Some(UserContent {
+                                audio: Vec::new(),
                                 text,
                                 images,
                                 presentation: None,

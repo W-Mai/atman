@@ -424,6 +424,7 @@ fn native_image_ownership_survives_source_loss_edits_checkpoints_and_replay() {
         "",
     );
     let content = UserContent {
+        audio: Vec::new(),
         text: "picture".into(),
         images: vec![source.clone()],
         presentation: None,
@@ -603,6 +604,7 @@ fn native_image_failure_never_accepts_or_changes_the_journal() {
     );
     request.payload = InboxPayload::UserSubmission {
         content: UserContent {
+            audio: Vec::new(),
             text: "picture".into(),
             images: vec![image],
             presentation: None,
@@ -3328,6 +3330,7 @@ async fn instance_inbox_enters_only_shared_general_calls_and_survives_recovery_w
         request.delivery = mode;
         if let Some(marker) = marker {
             let content = atman_runtime::flow_store::inbox::UserContent {
+                audio: Vec::new(),
                 text: text.into(),
                 images: vec![],
                 presentation: None,
@@ -3405,6 +3408,7 @@ async fn instance_inbox_enters_only_shared_general_calls_and_survives_recovery_w
         }
     }
     let image_content = atman_runtime::flow_store::inbox::UserContent {
+            audio: Vec::new(),
         text: "image-boundary".into(),
         images: vec![atman_runtime::message::ImageSource {
             media_type: "image/png".into(),
@@ -5735,6 +5739,7 @@ fn inbox_retry_identity_is_shared_by_edits_replay_and_deleted_delivery() {
     let mut flow = session.create_flow(description.clone()).unwrap();
     change(&mut flow, FlowTransition::Activated);
     let content = UserContent {
+        audio: Vec::new(),
         text: "original body".into(),
         images: vec![],
         presentation: None,
@@ -5769,6 +5774,7 @@ fn inbox_retry_identity_is_shared_by_edits_replay_and_deleted_delivery() {
         expected: accepted.receipt.clone(),
         change: InboxChange::Replace {
             content: UserContent {
+                audio: Vec::new(),
                 text: "replacement body".into(),
                 ..content
             },
@@ -5842,6 +5848,7 @@ fn inbox_body_reads_follow_replacements_independently_of_queue_revisions() {
                 expected: first.receipt,
                 change: InboxChange::Replace {
                     content: UserContent {
+                        audio: Vec::new(),
                         text: "edited body".repeat(4096),
                         images: vec![],
                         presentation: None,
@@ -5980,6 +5987,7 @@ fn inbox_edits_preserve_delivery_identity_order_and_receipts_across_recovery() {
         expected: moved.clone(),
         change: InboxChange::Replace {
             content: UserContent {
+                audio: Vec::new(),
                 text: "edited".into(),
                 images: vec![],
                 presentation: None,
@@ -6116,6 +6124,7 @@ fn inbox_edit_validation_preserves_configuration_and_rejects_replayed_mutations(
     );
     let sender = SenderIdentity::User(Uuid::new_v4());
     let original_content = UserContent {
+        audio: Vec::new(),
         text: "original".into(),
         images: vec![],
         presentation: None,
@@ -6137,6 +6146,7 @@ fn inbox_edit_validation_preserves_configuration_and_rejects_replayed_mutations(
         expected: accepted.receipt.clone(),
         change: InboxChange::Replace {
             content: UserContent {
+                audio: Vec::new(),
                 text: "changed".into(),
                 ..original_content.clone()
             },
@@ -6759,6 +6769,7 @@ fn delivery_identity_scope_and_authorization_reject_invalid_new_acceptance() {
     let mut impersonation = request.clone();
     impersonation.payload = InboxPayload::UserSubmission {
         content: atman_runtime::flow_store::inbox::UserContent {
+            audio: Vec::new(),
             text: "user authority".into(),
             images: Vec::new(),
             presentation: None,
@@ -6777,6 +6788,7 @@ fn delivery_identity_scope_and_authorization_reject_invalid_new_acceptance() {
         arguments: BTreeMap::new(),
         invocation: BTreeMap::new(),
         user: Some(atman_runtime::flow_store::inbox::UserContent {
+            audio: Vec::new(),
             text: "user authority".into(),
             images: vec![],
             presentation: None,
@@ -6847,6 +6859,7 @@ fn command_sources_require_user_authority_and_commit_the_selected_identity() {
         arguments: BTreeMap::new(),
         invocation: BTreeMap::new(),
         user: Some(atman_runtime::flow_store::inbox::UserContent {
+            audio: Vec::new(),
             text: "/main".into(),
             images: vec![],
             presentation: None,

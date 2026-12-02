@@ -430,6 +430,7 @@ fn unused_session_discard_requires_unchanged_complete_detached_initialization() 
                             scope: None,
                             payload: InboxPayload::UserSubmission {
                                 content: UserContent {
+                                    audio: Vec::new(),
                                     text: "keep this".into(),
                                     images: vec![],
                                     presentation: None,

@@ -495,6 +495,7 @@ pub(super) fn user_content(
                 .map(|image| attachments.import_base64(&image.data_base64, image.name.as_deref()))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(atman_runtime::flow_store::inbox::UserContent {
+                audio: Vec::new(),
                 text: input.text.clone(),
                 images,
                 presentation: None,

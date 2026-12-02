@@ -981,6 +981,7 @@ async fn cross_session_images_survive_source_session_removal_after_acceptance() 
         arguments: BTreeMap::new(),
         invocation: BTreeMap::new(),
         user: Some(UserContent {
+            audio: Vec::new(),
             text: "picture".into(),
             images: vec![image.clone()],
             presentation: None,
@@ -1079,6 +1080,7 @@ async fn deleted_receiver_retains_acceptance_without_payloads_and_rejects_new_de
                 expected: authored_acceptance.receipt.clone(),
                 change: atman_runtime::flow_store::inbox::InboxChange::Replace {
                     content: atman_runtime::flow_store::inbox::UserContent {
+                        audio: Vec::new(),
                         text: "edited private content".into(),
                         images: vec![],
                         presentation: None,
@@ -6056,6 +6058,7 @@ async fn consistent_views_bound_catch_up_and_preserve_cancelled_observation() {
         expected: entry.revision,
         change: atman_runtime::flow_store::inbox::InboxChange::Replace {
             content: atman_runtime::flow_store::inbox::UserContent {
+                audio: Vec::new(),
                 text: "Edited unread".into(),
                 images: vec![],
                 presentation: None,
@@ -9435,6 +9438,7 @@ async fn recorded_entry_binding_recovers_identity_and_intersects_host_authority_
     next.delivery = DeliveryMode::NextTurn;
     next.payload = InboxPayload::UserSubmission {
         content: atman_runtime::flow_store::inbox::UserContent {
+            audio: Vec::new(),
             text: "second".into(),
             images: vec![],
             presentation: Default::default(),

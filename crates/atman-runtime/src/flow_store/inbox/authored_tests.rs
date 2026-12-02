@@ -22,6 +22,7 @@ fn request(flow: &FlowStore) -> DeliveryRequest {
         scope: None,
         payload: InboxPayload::UserSubmission {
             content: UserContent {
+                audio: Vec::new(),
                 text: "prepared authored content".into(),
                 images: vec![],
                 presentation: None,
@@ -50,6 +51,7 @@ async fn authored_acceptance_keeps_original_receipt_across_prepare_edits_head_an
     alternate.sender = LocalOperator::LEGACY_RPC.sender();
     alternate.payload = InboxPayload::UserSubmission {
         content: UserContent {
+            audio: Vec::new(),
             text: "another prepared projection of the same authored request".into(),
             images: vec![],
             presentation: None,
@@ -92,6 +94,7 @@ async fn authored_acceptance_keeps_original_receipt_across_prepare_edits_head_an
             expected: accepted.receipt.clone(),
             change: InboxChange::Replace {
                 content: UserContent {
+                    audio: Vec::new(),
                     text: "edited pending content".into(),
                     images: vec![],
                     presentation: None,

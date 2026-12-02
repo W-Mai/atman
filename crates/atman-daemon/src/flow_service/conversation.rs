@@ -524,6 +524,9 @@ pub(super) fn project_item(
                         tool_result(content, is_error, call_key(&tool_use_id), artifact)
                     }
                     MessagePart::Image { .. } => ConversationPart::Image,
+                    MessagePart::Audio { source } => ConversationPart::Text {
+                        text: format!("[Audio · {}]", source.format().mime_type()),
+                    },
                     _ => continue,
                 };
                 append(part, Some(ordinal));

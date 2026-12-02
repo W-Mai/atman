@@ -4,6 +4,7 @@ pub mod approval;
 pub mod atman_host;
 pub mod atman_runtime;
 pub mod attachment_store;
+pub mod audio;
 pub mod auth_store;
 pub mod compaction;
 pub mod config_hub;

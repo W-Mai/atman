@@ -212,6 +212,11 @@ fn build_wire_message(
                     None
                 },
             },
+            MessagePart::Audio { .. } => {
+                return Err(crate::audio::attachment(
+                    "this provider API does not support audio input",
+                ));
+            }
             MessagePart::Image { source } => image_part(source)?,
             MessagePart::ToolUse {
                 id,

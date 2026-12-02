@@ -94,8 +94,8 @@ pub fn resolve_command(
         CommandArguments::Text(text) => (text, true),
         CommandArguments::Syntax(text) => (text, false),
     };
-    let message = crate::validate::invocation_message_parameter(flow)?
-        .or_else(|| (params.len() == 1).then(|| params[0].as_str()));
+    let authored_parameter = crate::validate::invocation_message_parameter(flow)?;
+    let message = authored_parameter.or_else(|| (params.len() == 1).then(|| params[0].as_str()));
     let named = rest_raw.split_whitespace().next().is_some_and(|first| {
         first
             .split_once('=')
@@ -104,7 +104,7 @@ pub fn resolve_command(
     let mut kv: Vec<(String, Value)> = Vec::new();
     // Routed messages are data. Explicit commands opt into named syntax only
     // through a declared leading key; punctuation elsewhere cannot select it.
-    if !rest_raw.is_empty()
+    if (routed_text && authored_parameter.is_some() || !rest_raw.is_empty())
         && (routed_text || !named)
         && let Some(message) = message
     {
@@ -370,6 +370,7 @@ mod tests {
             "flow review(limit: int = 2, input: string) -> string { contract { invocation { user_message: input } } return input }\n",
         ).unwrap();
         for text in [
+            "",
             "input=literal data a=b",
             "limit=not-an-option",
             "first\n  x=1\nlast",

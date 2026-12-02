@@ -56,6 +56,7 @@ fn head_bound_inbox_preserves_retry_identity_and_holds_old_input_across_restore(
         expected: accepted.receipt.clone(),
         change: InboxChange::Replace {
             content: UserContent {
+                audio: Vec::new(),
                 text: "edited question".into(),
                 images: vec![],
                 presentation: None,

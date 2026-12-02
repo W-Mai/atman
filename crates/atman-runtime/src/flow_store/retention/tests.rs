@@ -70,6 +70,7 @@ fn fixture() -> (tempfile::TempDir, SessionStore, FlowStore, TransientBudget) {
 
 fn content(text: &str) -> UserContent {
     UserContent {
+        audio: Vec::new(),
         text: text.into(),
         images: Vec::new(),
         presentation: None,

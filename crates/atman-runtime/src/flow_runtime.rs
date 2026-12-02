@@ -1393,6 +1393,7 @@ mod tests {
             expected: input.receipt,
             change: InboxChange::Replace {
                 content: UserContent {
+                    audio: Vec::new(),
                     text: "edited".into(),
                     images: vec![],
                     presentation: None,

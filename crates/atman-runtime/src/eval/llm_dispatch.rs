@@ -428,6 +428,15 @@ pub async fn dispatch_llm(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
             reason: format!("model `{model}` does not advertise image input support"),
         });
     }
+    if final_messages.iter().any(|message| {
+        message
+            .parts
+            .iter()
+            .any(|part| matches!(part, crate::message::MessagePart::Audio { .. }))
+    }) && let Err(error) = crate::audio::validate_route(&model_config, Some(provider.as_ref()))
+    {
+        return Value::Err(error);
+    }
     let requested_reasoning = args
         .reasoning
         .clone()

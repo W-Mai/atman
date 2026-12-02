@@ -196,6 +196,7 @@ async fn idle_context_append_rejects_pending_input_and_stale_boundaries() {
                 scope: None,
                 payload: InboxPayload::UserSubmission {
                     content: UserContent {
+                        audio: Vec::new(),
                         text: "queued".into(),
                         images: vec![],
                         presentation: None,
