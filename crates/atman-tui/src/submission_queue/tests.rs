@@ -14,6 +14,7 @@ fn item() -> QueueItem {
         instance_id: FlowInstanceId::now(),
     };
     let presentation = UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: "original".into(),
         quote: Some(QuoteSnapshot {
             text: "quoted context".into(),

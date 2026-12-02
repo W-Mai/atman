@@ -3833,6 +3833,7 @@ impl Session {
                     submission
                         .presentation
                         .or(Some(crate::user_input::UserInputPresentation {
+                            image_offsets: Vec::new(),
                             prompt: submission.text,
                             quote: None,
                         }));
@@ -3938,7 +3939,7 @@ impl Session {
             return Err(crate::submission_queue::SubmissionQueueError::EmptyText);
         }
         submission.text = if let Some(presentation) = submission.presentation.as_mut() {
-            presentation.prompt = text;
+            presentation.replace_prompt(text);
             presentation.model_text()
         } else {
             text
@@ -5912,6 +5913,7 @@ mod tests {
             )
             .unwrap();
         let presentation = crate::user_input::UserInputPresentation {
+            image_offsets: Vec::new(),
             prompt: "check this".into(),
             quote: Some(crate::user_input::QuoteSnapshot {
                 text: "selected line".into(),

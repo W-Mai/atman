@@ -7987,6 +7987,7 @@ mod tests {
         let items = app::FlowViewModel::from(vec![app::OutputItem::UserTurn {
             text: "你好呀".into(),
             presentation: None,
+            images: Vec::new(),
         }]);
         let mut cache = crate::output::LayoutCache::default();
         let metrics = cache.update_dirty(

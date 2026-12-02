@@ -1187,7 +1187,7 @@ pub(crate) fn handle_key(
                             app.pending_quote = None;
                         }
                         if !control_command && !app.has_running_workflow() {
-                            app.push_user_turn_with_presentation(line, presentation);
+                            app.push_user_turn_with_presentation(line, presentation, &images);
                         }
                     }
                 }

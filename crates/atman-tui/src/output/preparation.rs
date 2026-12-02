@@ -376,9 +376,16 @@ impl LayoutCache {
         // always leave the event thread, regardless of whether the source is streaming.
         let heavy = match item {
             OutputItem::AssistantMd { md, .. } => md.len() > 1024 || md.contains("```"),
-            OutputItem::UserTurn { text, presentation }
-            | OutputItem::Interjection { text, presentation } => {
-                text.len() > 1024 || presentation.is_some()
+            OutputItem::UserTurn {
+                text, presentation, ..
+            }
+            | OutputItem::Interjection {
+                text, presentation, ..
+            } => {
+                text.len() > 1024
+                    || presentation
+                        .as_ref()
+                        .is_some_and(|value| value.quote.is_some())
             }
             OutputItem::Thinking { text, .. } | OutputItem::SystemNote { text, .. } => {
                 text.len() > 1024 || text.contains("```")

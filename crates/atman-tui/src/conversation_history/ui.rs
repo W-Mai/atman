@@ -67,8 +67,12 @@ pub(crate) fn capture_turn(app: &AppState, index: usize) -> Option<CapturedTurn>
     let head = app.items.snapshot()?.status.history_head.clone()?;
     let source = app.items.source_selection()?;
     let text = match app.items.get(index)? {
-        OutputItem::UserTurn { text, presentation }
-        | OutputItem::Interjection { text, presentation } => presentation
+        OutputItem::UserTurn {
+            text, presentation, ..
+        }
+        | OutputItem::Interjection {
+            text, presentation, ..
+        } => presentation
             .as_ref()
             .map_or(text.as_str(), |value| value.prompt.as_str()),
         _ => return None,

@@ -1553,6 +1553,7 @@ async fn host_entry_launch_retains_scheduling_and_retries_do_not_resume_stopped_
     let mut input = initial(&entry, &entry.address);
     input.request.sender = SenderIdentity::User(Uuid::new_v4());
     let presentation = atman_runtime::user_input::UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: "human input, separate from entry arguments".into(),
         quote: Some(atman_runtime::user_input::QuoteSnapshot {
             text: "quoted text".into(),

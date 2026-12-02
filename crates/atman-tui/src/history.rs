@@ -928,6 +928,18 @@ fn apply_message_to_workflow(
     }
 }
 
+pub(crate) fn message_image_names(msg: &Message) -> Vec<String> {
+    msg.parts
+        .iter()
+        .filter_map(|part| match part {
+            MessagePart::Image { source } => {
+                Some(atman_runtime::attachment_store::display_name(source))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 pub(crate) fn flatten_message(
     msg: &Message,
     out: &mut Vec<OutputItem>,
@@ -958,12 +970,28 @@ pub(crate) fn flatten_message_with_sources(
     match msg.role {
         MessageRole::User => {
             let text = msg.text_concat();
-            if !text.trim().is_empty() {
+            let images = if matches!(
+                msg.origin,
+                MessageOrigin::User | MessageOrigin::Interjection
+            ) {
+                message_image_names(msg)
+            } else {
+                Vec::new()
+            };
+            if !text.trim().is_empty() || !images.is_empty() {
                 // Origin classifies transcript content; role is the model protocol role.
                 match msg.origin {
-                    MessageOrigin::User => out.push(OutputItem::UserTurn { text, presentation }),
+                    MessageOrigin::User => out.push(OutputItem::UserTurn {
+                        text,
+                        presentation,
+                        images,
+                    }),
                     MessageOrigin::Interjection => {
-                        out.push(OutputItem::Interjection { text, presentation });
+                        out.push(OutputItem::Interjection {
+                            text,
+                            presentation,
+                            images,
+                        });
                     }
                     MessageOrigin::Peer => {
                         let body = msg.parts.iter().find_map(|part| match part {

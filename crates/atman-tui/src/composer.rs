@@ -171,14 +171,16 @@ impl AppState {
         draft: &PreparedSubmission,
     ) -> Result<crate::TuiSubmission, String> {
         let content = draft.content();
-        let presentation = self.pending_quote.as_ref().map(|quote| {
-            atman_runtime::user_input::UserInputPresentation {
+        let presentation = (self.pending_quote.is_some() || !content.image_offsets.is_empty())
+            .then(|| atman_runtime::user_input::UserInputPresentation {
                 prompt: content.text.clone(),
-                quote: Some(atman_runtime::user_input::QuoteSnapshot {
-                    text: quote.to_string(),
+                quote: self.pending_quote.as_ref().map(|quote| {
+                    atman_runtime::user_input::QuoteSnapshot {
+                        text: quote.to_string(),
+                    }
                 }),
-            }
-        });
+                image_offsets: content.image_offsets.clone(),
+            });
         let mut submission = crate::TuiSubmission {
             text: presentation
                 .as_ref()

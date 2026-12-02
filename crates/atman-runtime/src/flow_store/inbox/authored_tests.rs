@@ -282,6 +282,7 @@ async fn narrow_operator_edits_preserve_authored_fields_and_reconcile_after_rest
         text: "Reference".into(),
     };
     let presentation = UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: "Original".into(),
         quote: Some(quote.clone()),
     };

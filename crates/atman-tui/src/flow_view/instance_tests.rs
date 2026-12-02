@@ -1053,6 +1053,7 @@ async fn native_views_share_committed_history_but_keep_disclosure_and_scoped_res
     let mut sequence = 0;
     let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
     let presentation = atman_runtime::user_input::UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: "hi".into(),
         quote: Some(atman_runtime::user_input::QuoteSnapshot {
             text: "selected text".into(),

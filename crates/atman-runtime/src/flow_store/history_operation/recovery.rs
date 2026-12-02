@@ -199,6 +199,7 @@ mod tests {
             text: "> quote\n\noriginal input".into(),
             images: vec![image],
             presentation: Some(crate::user_input::UserInputPresentation {
+                image_offsets: Vec::new(),
                 prompt: "original input".into(),
                 quote: Some(crate::user_input::QuoteSnapshot {
                     text: "quote".into(),

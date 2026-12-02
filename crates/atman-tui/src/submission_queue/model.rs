@@ -138,7 +138,7 @@ impl QueueItem {
         if let Some(text) = text {
             content.text = match &mut content.presentation {
                 Some(presentation) => {
-                    presentation.prompt = text;
+                    presentation.replace_prompt(text);
                     presentation.model_text()
                 }
                 None => text,

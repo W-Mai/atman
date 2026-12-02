@@ -430,10 +430,12 @@ pub enum OutputItem {
     UserTurn {
         text: String,
         presentation: Option<atman_runtime::user_input::UserInputPresentation>,
+        images: Vec<String>,
     },
     Interjection {
         text: String,
         presentation: Option<atman_runtime::user_input::UserInputPresentation>,
+        images: Vec<String>,
     },
     Thinking {
         text: String,
@@ -4001,6 +4003,7 @@ impl AppState {
                 self.push_item(OutputItem::Interjection {
                     text: message.text_concat(),
                     presentation,
+                    images: crate::history::message_image_names(&message),
                 });
             }
             StreamFrame::ThinkingChunk { text, run_id, .. } => {
@@ -5396,16 +5399,24 @@ impl AppState {
     }
 
     pub fn push_user_turn(&mut self, text: String) {
-        self.push_user_turn_with_presentation(text, None);
+        self.push_user_turn_with_presentation(text, None, &[]);
     }
 
     pub fn push_user_turn_with_presentation(
         &mut self,
         text: String,
         presentation: Option<atman_runtime::user_input::UserInputPresentation>,
+        images: &[atman_runtime::message::ImageSource],
     ) {
         self.close_current_workflow_panel(false, None);
-        self.push_item(OutputItem::UserTurn { text, presentation });
+        self.push_item(OutputItem::UserTurn {
+            text,
+            presentation,
+            images: images
+                .iter()
+                .map(atman_runtime::attachment_store::display_name)
+                .collect(),
+        });
         self.waiting_for_llm = true;
     }
 }
@@ -5497,6 +5508,7 @@ mod tests {
         app.push_item(OutputItem::UserTurn {
             text: "build it".into(),
             presentation: None,
+            images: Vec::new(),
         });
         app.push_item(OutputItem::Thinking {
             text: "checking the renderer".into(),
@@ -5557,6 +5569,7 @@ mod tests {
         app.push_item(OutputItem::UserTurn {
             text: "build it".into(),
             presentation: None,
+            images: Vec::new(),
         });
         app.push_item(OutputItem::Thinking {
             text: "checking the renderer".into(),
@@ -5613,6 +5626,7 @@ mod tests {
                 live.push_item(OutputItem::UserTurn {
                     text: "hi".into(),
                     presentation: None,
+                    images: Vec::new(),
                 });
             }
             let work = format!("work {index}");
@@ -5700,6 +5714,7 @@ mod tests {
                 OutputItem::UserTurn {
                     text: "work".into(),
                     presentation: None,
+                    images: Vec::new(),
                 },
                 OutputItem::Thinking {
                     text: "checking".into(),
@@ -5846,6 +5861,7 @@ mod tests {
             app.push_item(OutputItem::UserTurn {
                 text: "hello".into(),
                 presentation: None,
+                images: Vec::new(),
             });
             app.apply_stream_frame(StreamFrame::ThinkingChunk {
                 text: "checking context".into(),
@@ -5889,6 +5905,7 @@ mod tests {
             app.push_item(OutputItem::UserTurn {
                 text: "again".into(),
                 presentation: None,
+                images: Vec::new(),
             });
             let mut message = Message::assistant_text(
                 atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now(),
@@ -5910,6 +5927,7 @@ mod tests {
             OutputItem::UserTurn {
                 text: "build it".into(),
                 presentation: None,
+                images: Vec::new(),
             },
             OutputItem::Thinking {
                 text: "restored reasoning".into(),
@@ -5941,6 +5959,7 @@ mod tests {
         live.push_item(OutputItem::UserTurn {
             text: "build it".into(),
             presentation: None,
+            images: Vec::new(),
         });
         live.push_item(OutputItem::Thinking {
             text: "working".into(),
@@ -5970,6 +5989,7 @@ mod tests {
         let mut restored_items = vec![OutputItem::UserTurn {
             text: "build it".into(),
             presentation: None,
+            images: Vec::new(),
         }];
         restored_items.push(OutputItem::ToolDispatch {
             calls: (0..4)
@@ -6001,6 +6021,7 @@ mod tests {
             OutputItem::UserTurn {
                 text: "older turn".into(),
                 presentation: None,
+                images: Vec::new(),
             },
             OutputItem::Thinking {
                 text: "older work".into(),
@@ -6060,6 +6081,7 @@ mod tests {
         app.push_item(OutputItem::UserTurn {
             text: "finish it".into(),
             presentation: None,
+            images: Vec::new(),
         });
         app.push_item(OutputItem::Thinking {
             text: "work".into(),
@@ -6106,6 +6128,7 @@ mod tests {
         app.push_item(OutputItem::UserTurn {
             text: "finish it".into(),
             presentation: None,
+            images: Vec::new(),
         });
         app.push_item(OutputItem::Thinking {
             text: "work".into(),
@@ -6158,6 +6181,7 @@ mod tests {
         app.push_item(OutputItem::UserTurn {
             text: "finish it".into(),
             presentation: None,
+            images: Vec::new(),
         });
         app.push_item(OutputItem::Thinking {
             text: "work".into(),

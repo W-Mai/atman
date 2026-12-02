@@ -380,6 +380,7 @@ async fn routed_paste_submission_retains_authored_text_and_its_receipt() {
     assert!(text.contains(&pasted));
     assert!(!text.contains("[Pasted Text:"));
     let presentation = atman_runtime::user_input::UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: text.clone(),
         quote: Some(atman_runtime::user_input::QuoteSnapshot {
             text: "/not-a-command @/not-an-image.png x=y".into(),
@@ -3177,6 +3178,7 @@ async fn native_tui_routes_input_ack_goal_and_forms_through_the_bound_flow() {
         );
     }
     let presentation = atman_runtime::user_input::UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: "  :pause".into(),
         quote: Some(atman_runtime::user_input::QuoteSnapshot {
             text: "quoted @/not-a-file.png".into(),
@@ -3531,6 +3533,7 @@ async fn native_tui_routes_input_ack_goal_and_forms_through_the_bound_flow() {
     assert!(worker.snapshot().await.unwrap().pending.is_empty());
     assert_eq!(worker.context().pending_image_count(), 0);
     let presentation = atman_runtime::user_input::UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: format!("inspect\n  this @{}", image_path.display()),
         quote: Some(atman_runtime::user_input::QuoteSnapshot {
             text: "quoted @/not-an-attachment.png".into(),
@@ -3601,6 +3604,7 @@ async fn native_tui_routes_input_ack_goal_and_forms_through_the_bound_flow() {
     )
     .unwrap();
     let presentation = atman_runtime::user_input::UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: "/quoted authored".into(),
         quote: Some(atman_runtime::user_input::QuoteSnapshot {
             text: "/unrelated @/not-a-file.png".into(),

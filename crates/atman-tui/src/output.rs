@@ -1878,33 +1878,51 @@ impl LayoutCache {
             let mut lines = rendered.lines;
             lines.push(Line::from(Span::styled(String::new(), RESET)));
             (lines, Vec::new(), semantic, None)
-        } else if let OutputItem::UserTurn { text, presentation }
-        | OutputItem::Interjection { text, presentation } = item
+        } else if let OutputItem::UserTurn {
+            text,
+            presentation,
+            images,
+        }
+        | OutputItem::Interjection {
+            text,
+            presentation,
+            images,
+        } = item
         {
             let lines = render_user_turn(
                 text,
                 presentation.as_ref(),
+                images,
                 content_width,
                 matches!(item, OutputItem::Interjection { .. }),
             );
             let mut semantic = crate::selection::ItemSemanticSource::default();
             if retain_lines {
                 semantic = crate::selection::item_semantic_source(item, revision);
-                semantic.prose_atoms = if let Some(presentation) = presentation.as_ref() {
-                    presented_user_prose_atoms(
-                        presentation,
-                        usize::from(content_width),
-                        matches!(item, OutputItem::Interjection { .. }),
-                    )
-                } else {
-                    let mut atoms = user_turn_prose_atoms(text, usize::from(content_width));
-                    if matches!(item, OutputItem::Interjection { .. }) {
-                        for atom in &mut atoms {
-                            atom.row = atom.row.saturating_add(1);
-                        }
+                let fallback = (!images.is_empty() && presentation.is_none()).then(|| {
+                    atman_runtime::user_input::UserInputPresentation {
+                        prompt: text.clone(),
+                        quote: None,
+                        image_offsets: Vec::new(),
                     }
-                    atoms
-                };
+                });
+                semantic.prose_atoms =
+                    if let Some(presentation) = presentation.as_ref().or(fallback.as_ref()) {
+                        presented_user_prose_atoms(
+                            presentation,
+                            usize::from(content_width),
+                            matches!(item, OutputItem::Interjection { .. }),
+                            images.len(),
+                        )
+                    } else {
+                        let mut atoms = user_turn_prose_atoms(text, usize::from(content_width));
+                        if matches!(item, OutputItem::Interjection { .. }) {
+                            for atom in &mut atoms {
+                                atom.row = atom.row.saturating_add(1);
+                            }
+                        }
+                        atoms
+                    };
             }
             (lines, Vec::new(), semantic, None)
         } else {
@@ -2419,6 +2437,7 @@ fn presented_user_prose_atoms(
     presentation: &atman_runtime::user_input::UserInputPresentation,
     target: usize,
     inserted: bool,
+    image_count: usize,
 ) -> Vec<crate::selection::RelativeProseAtom> {
     let source = presentation.model_text();
     let mut source_cursor = 0usize;
@@ -2456,15 +2475,116 @@ fn presented_user_prose_atoms(
             append_rows(line, &prefix, &prefix, &mut row, false);
         }
     }
-    if !presentation.prompt.is_empty() {
-        if presentation.quote.is_some() {
-            row += 1;
-        }
+    if image_count != 0 {
+        row += image_count + 2 + usize::from(presentation.quote.is_some());
+        let prompt = ImagePrompt::new(
+            &presentation.prompt,
+            &presentation.image_offsets,
+            image_count,
+        );
+        atoms.extend(prompt.prose_atoms(&source, &presentation.prompt, target, row));
+    } else if !presentation.prompt.is_empty() {
+        row += usize::from(presentation.quote.is_some());
         let first = format!("{DOCUMENT_PAD}❯{DOCUMENT_PAD}");
         let continuation = " ".repeat(crate::width::width(&first));
         append_rows(&presentation.prompt, &first, &continuation, &mut row, true);
     }
     atoms
+}
+
+struct ImagePrompt {
+    display: String,
+    /// Visible byte ranges copied from the authored prompt and their original start offsets.
+    source_spans: Vec<(std::ops::Range<usize>, usize)>,
+}
+
+impl ImagePrompt {
+    fn new(prompt: &str, offsets: &[Option<usize>], count: usize) -> Self {
+        use std::fmt::Write;
+        let mut positions = (0..count)
+            .map(|index| {
+                let offset = offsets
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .filter(|&offset| prompt.is_char_boundary(offset))
+                    .unwrap_or(prompt.len());
+                (offset, index + 1)
+            })
+            .collect::<Vec<_>>();
+        positions.sort_unstable();
+        let mut projected = Self {
+            display: String::with_capacity(prompt.len()),
+            source_spans: Vec::new(),
+        };
+        let mut from = 0;
+        for (offset, number) in positions {
+            projected.append_text(prompt, from, offset);
+            if !projected.display.is_empty() && !projected.display.ends_with(char::is_whitespace) {
+                projected.display.push(' ');
+            }
+            let _ = write!(projected.display, "[image {number}]");
+            if prompt[offset..].starts_with(|c: char| !c.is_whitespace()) {
+                projected.display.push(' ');
+            }
+            from = offset;
+        }
+        projected.append_text(prompt, from, prompt.len());
+        projected
+    }
+
+    fn append_text(&mut self, prompt: &str, start: usize, end: usize) {
+        if start != end {
+            let visible_start = self.display.len();
+            self.display.push_str(&prompt[start..end]);
+            self.source_spans
+                .push((visible_start..self.display.len(), start));
+        }
+    }
+
+    fn prose_atoms(
+        &self,
+        source: &str,
+        prompt: &str,
+        target: usize,
+        first_row: usize,
+    ) -> Vec<crate::selection::RelativeProseAtom> {
+        let source_offset = source.len() - prompt.len();
+        let first = format!("{DOCUMENT_PAD}❯{DOCUMENT_PAD}");
+        let continuation = " ".repeat(crate::width::width(&first));
+        let mut atoms = Vec::new();
+        let mut cursor = 0;
+        for (row, padded) in wrap_with_history_action(&self.display, target, &first, &continuation)
+            .into_iter()
+            .enumerate()
+        {
+            let Some(start) = self.display[cursor..]
+                .find(&padded.body)
+                .map(|index| cursor + index)
+            else {
+                continue;
+            };
+            let end = start + padded.body.len();
+            for (span, source_start) in &self.source_spans {
+                let visible_start = span.start.max(start);
+                let visible_end = span.end.min(end);
+                if visible_start < visible_end {
+                    let original = source_offset + source_start + (visible_start - span.start);
+                    let column = crate::width::width(&padded.prefix)
+                        + crate::width::width(&self.display[start..visible_start]);
+                    atoms.extend(crate::selection::prose_atom_runs(
+                        u16::try_from(first_row + row).unwrap_or(u16::MAX),
+                        u16::try_from(column).unwrap_or(u16::MAX),
+                        &self.display[visible_start..visible_end],
+                        0,
+                        crate::width::graphemes(&source[..original]).count(),
+                    ));
+                }
+            }
+            cursor = end;
+        }
+        atoms
+    }
 }
 
 pub fn wrap_with_prefix(
@@ -3501,6 +3621,7 @@ fn render_system_note(text: &str, level: NoteLevel, panel_width: u16) -> Vec<Lin
 fn render_user_turn(
     text: &str,
     presentation: Option<&atman_runtime::user_input::UserInputPresentation>,
+    images: &[String],
     panel_width: u16,
     inserted: bool,
 ) -> Vec<Line<'static>> {
@@ -3511,66 +3632,76 @@ fn render_user_turn(
         .bg(bg)
         .add_modifier(Modifier::BOLD);
     let body_style = Style::default().bg(bg);
-    let action_style = Style::default().fg(t.subtle_fg.into()).bg(bg);
+    let detail_style = Style::default().fg(t.subtle_fg.into()).bg(bg);
     let target = panel_width.max(20) as usize;
     let blank = Line::from(Span::styled(" ".repeat(target), body_style));
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    lines.push(blank.clone());
+    let mut lines = vec![blank.clone()];
     if inserted {
         lines.push(Line::from(Span::styled(
             crate::width::pad_right(&format!("{DOCUMENT_PAD}inserted into current flow"), target),
-            Style::default().fg(t.subtle_fg.into()).bg(bg),
+            detail_style,
         )));
     }
-    let first = format!("{DOCUMENT_PAD}❯{DOCUMENT_PAD}");
-    let continuation = " ".repeat(crate::width::width(&first));
-    if let Some(presentation) = presentation
-        && let Some(quote) = presentation.quote.as_ref()
-    {
-        let quote_style = Style::default().fg(t.subtle_fg.into()).bg(bg);
+    let quote = presentation.and_then(|value| value.quote.as_ref());
+    let context_prefix = format!("{DOCUMENT_PAD}│ ");
+    if let Some(quote) = quote {
         let quote_header = format!(
-            "{DOCUMENT_PAD}│ QUOTED · {} lines",
+            "{context_prefix}QUOTED · {} lines",
             quote.text.lines().count()
         );
         lines.push(Line::from(Span::styled(
             crate::width::pad_right(&quote_header, target),
-            quote_style,
+            detail_style,
         )));
         for quote_line in quote.text.lines() {
-            let prefix = format!("{DOCUMENT_PAD}│ ");
-            for row in wrap_with_prefix(quote_line, target, &prefix, &prefix) {
+            for row in wrap_with_prefix(quote_line, target, &context_prefix, &context_prefix) {
                 lines.push(line_with_right_pad(
                     &row.prefix,
                     &row.body,
                     target,
-                    quote_style,
-                    quote_style,
+                    detail_style,
+                    detail_style,
                 ));
             }
         }
-        if !presentation.prompt.is_empty() {
+    }
+    let prompt = presentation.map_or(text, |value| value.prompt.as_str());
+    let projected = (!images.is_empty()).then(|| {
+        if quote.is_some() {
             lines.push(blank.clone());
-            for (index, row) in
-                wrap_with_history_action(&presentation.prompt, target, &first, &continuation)
-                    .into_iter()
-                    .enumerate()
-            {
-                lines.push(if index == 0 {
-                    line_with_history_action(
-                        &row.prefix,
-                        &row.body,
-                        target,
-                        prompt_style,
-                        body_style,
-                        action_style,
-                    )
-                } else {
-                    line_with_right_pad(&row.prefix, &row.body, target, prompt_style, body_style)
-                });
-            }
         }
-    } else {
-        let body = presentation.map_or(text, |value| value.prompt.as_str());
+        let heading = format!("{context_prefix}IMAGES · {}", images.len());
+        lines.push(Line::from(Span::styled(
+            crate::width::pad_right(&heading, target),
+            detail_style,
+        )));
+        for (index, name) in images.iter().enumerate() {
+            let label = format!("{context_prefix}[image {}] ", index + 1);
+            let name = name.replace(char::is_control, "�");
+            let name =
+                crate::width::truncate(&name, target.saturating_sub(crate::width::width(&label)));
+            lines.push(line_with_right_pad(
+                &label,
+                &name,
+                target,
+                prompt_style,
+                detail_style,
+            ));
+        }
+        ImagePrompt::new(
+            prompt,
+            presentation.map_or(&[], |value| value.image_offsets.as_slice()),
+            images.len(),
+        )
+    });
+
+    let body = projected.as_ref().map_or(prompt, |prompt| &prompt.display);
+    if quote.is_none() || !body.is_empty() {
+        if quote.is_some() || !images.is_empty() {
+            lines.push(blank.clone());
+        }
+        let first = format!("{DOCUMENT_PAD}❯{DOCUMENT_PAD}");
+        let continuation = " ".repeat(crate::width::width(&first));
         for (index, row) in wrap_with_history_action(body, target, &first, &continuation)
             .into_iter()
             .enumerate()
@@ -3582,7 +3713,7 @@ fn render_user_turn(
                     target,
                     prompt_style,
                     body_style,
-                    action_style,
+                    detail_style,
                 )
             } else {
                 line_with_right_pad(&row.prefix, &row.body, target, prompt_style, body_style)
@@ -3617,26 +3748,39 @@ fn line_with_history_action(
 }
 
 pub fn history_action_row_offset(item: &OutputItem, panel_width: u16) -> Option<usize> {
-    let (text, presentation, inserted) = match item {
-        OutputItem::UserTurn { text, presentation } => {
-            (text.as_str(), presentation.as_ref(), false)
-        }
-        OutputItem::Interjection { text, presentation } => {
-            (text.as_str(), presentation.as_ref(), true)
-        }
+    let (text, presentation, images, inserted) = match item {
+        OutputItem::UserTurn {
+            text,
+            presentation,
+            images,
+        } => (text.as_str(), presentation.as_ref(), images, false),
+        OutputItem::Interjection {
+            text,
+            presentation,
+            images,
+        } => (text.as_str(), presentation.as_ref(), images, true),
         _ => return None,
     };
-    render_user_turn(text, presentation, panel_width, inserted)
+    render_user_turn(text, presentation, images, panel_width, inserted)
         .iter()
         .position(|line| line.spans.iter().any(|span| span.content.contains('↶')))
 }
 
 pub fn render_item(item: &OutputItem, ctx: &RenderCtx<'_>) -> Vec<Line<'static>> {
     let mut lines = match item {
-        OutputItem::UserTurn { text, presentation }
-        | OutputItem::Interjection { text, presentation } => render_user_turn(
+        OutputItem::UserTurn {
+            text,
+            presentation,
+            images,
+        }
+        | OutputItem::Interjection {
+            text,
+            presentation,
+            images,
+        } => render_user_turn(
             text,
             presentation.as_ref(),
+            images,
             ctx.panel_width,
             matches!(item, OutputItem::Interjection { .. }),
         ),
@@ -9468,6 +9612,7 @@ mod tests {
         items.push(OutputItem::UserTurn {
             text: "background request".into(),
             presentation: None,
+            images: Vec::new(),
         });
         items.push(OutputItem::AssistantMd {
             md: "Finished".into(),
@@ -9856,6 +10001,7 @@ mod tests {
             OutputItem::UserTurn {
                 text: "build it".into(),
                 presentation: None,
+                images: Vec::new(),
             },
             OutputItem::Thinking {
                 text: "hidden reasoning".into(),
@@ -11591,7 +11737,7 @@ mod tests {
 
     #[test]
     fn user_turn_renders_padded_history_actions_after_content() {
-        let lines = render_user_turn("keep this boundary", None, 40, false);
+        let lines = render_user_turn("keep this boundary", None, &[], 40, false);
         let actions = plain_line(lines.get(lines.len().saturating_sub(2)).unwrap());
         assert!(actions.contains("↶"));
         assert!(!actions.contains("⑂"));
@@ -11601,7 +11747,7 @@ mod tests {
 
     #[test]
     fn inline_history_action_does_not_truncate_a_long_first_line() {
-        let lines = render_user_turn(&"中文内容".repeat(40), None, 40, false);
+        let lines = render_user_turn(&"中文内容".repeat(40), None, &[], 40, false);
         let first_user_line = plain_line(&lines[1]);
         assert!(first_user_line.contains('↶'));
         assert!(!first_user_line.contains("..."));
@@ -11611,14 +11757,15 @@ mod tests {
     #[test]
     fn quoted_user_geometry_tracks_quote_and_prompt_source() {
         let presentation = atman_runtime::user_input::UserInputPresentation {
+            image_offsets: Vec::new(),
             prompt: "check".into(),
             quote: Some(atman_runtime::user_input::QuoteSnapshot {
                 text: "汉字\nsecond".into(),
             }),
         };
         let source = presentation.model_text();
-        let rows = render_user_turn(&source, Some(&presentation), 40, false);
-        let atoms = presented_user_prose_atoms(&presentation, 40, false);
+        let rows = render_user_turn(&source, Some(&presentation), &[], 40, false);
+        let atoms = presented_user_prose_atoms(&presentation, 40, false, 0);
         assert!(plain_line(&rows[1]).contains("QUOTED · 2 lines"));
         assert!(plain_line(&rows[2]).contains("汉字"));
         assert!(plain_line(&rows[4]).trim().is_empty());
@@ -11630,6 +11777,96 @@ mod tests {
                 .iter()
                 .any(|atom| { atom.row == 5 && atom.event_graphemes.start == prompt_grapheme })
         );
+    }
+
+    #[tokio::test]
+    async fn image_references_survive_submission_and_render_with_the_original_prompt() {
+        use atman_runtime::message::{ImageData, ImageSource, Message, MessagePart};
+
+        let mut app = crate::app::AppState::new("images".into(), None);
+        let directory = tempfile::tempdir().unwrap();
+        app.settings =
+            atman_runtime::config_hub::ConfigHub::from_config_dir(directory.path().join("config"))
+                .into();
+        app.settings.ready().await;
+        app.pending_quote = Some("previous answer".into());
+        let mut editor = crate::input::InputEditor::default();
+        let image = ImageSource {
+            media_type: "image/png".into(),
+            data: ImageData::Path {
+                path: "diagram.png".into(),
+            },
+            detail: Default::default(),
+        };
+        editor.insert_str("比较");
+        editor.attach_image(image.clone());
+        editor.insert_str("和说明");
+        let sent = app
+            .prepare_composer_submission(&editor.prepare_submission())
+            .unwrap();
+        assert_eq!(sent.text, "> previous answer\n\n比较 和说明");
+        let mut message = Message::user_text(atman_rt::TurnId::now(), sent.text);
+        message.parts.push(MessagePart::InputPresentation {
+            presentation: sent.presentation.unwrap(),
+        });
+        message.parts.extend(
+            sent.images
+                .into_iter()
+                .map(|source| MessagePart::Image { source }),
+        );
+        let restored: Message =
+            serde_json::from_slice(&serde_json::to_vec(&message).unwrap()).unwrap();
+        let mut output = Vec::new();
+        crate::history::flatten_message(&restored, &mut output, &Default::default());
+        let [
+            OutputItem::UserTurn {
+                text,
+                presentation: Some(presentation),
+                images,
+            },
+        ] = output.as_slice()
+        else {
+            panic!("expected one user turn carrying its image");
+        };
+        let rows = render_user_turn(text, Some(presentation), images, 64, false);
+        let action_row = history_action_row_offset(&output[0], 64).unwrap();
+        let body = plain_line(&rows[action_row]);
+        assert!(body.contains("比较 [image 1] 和说明"));
+        assert!(
+            rows[..action_row]
+                .iter()
+                .any(|line| plain_line(line).contains("│ [image 1] diagram.png"))
+        );
+        let marker_start = body.find("[image 1]").unwrap();
+        let marker_cols = crate::width::width(&body[..marker_start]);
+        let atoms = presented_user_prose_atoms(presentation, 64, false, images.len());
+        assert!(
+            atoms
+                .iter()
+                .any(|atom| atom.row as usize == action_row
+                    && atom.cols.start as usize > marker_cols)
+        );
+        assert!(
+            atoms
+                .iter()
+                .filter(|atom| atom.row as usize == action_row)
+                .all(|atom| {
+                    atom.cols.end as usize <= marker_cols
+                        || atom.cols.start as usize >= marker_cols + "[image 1]".len()
+                })
+        );
+
+        let mut old = Message::user_text(atman_rt::TurnId::now(), "");
+        old.parts.push(MessagePart::Image { source: image });
+        let mut output = Vec::new();
+        crate::history::flatten_message(&old, &mut output, &Default::default());
+        assert_eq!(output.len(), 1);
+        let row = history_action_row_offset(&output[0], 64).unwrap();
+        let ctx = RenderCtx {
+            panel_width: 64,
+            ..RenderCtx::empty()
+        };
+        assert!(plain_line(&render_item(&output[0], &ctx)[row]).contains("[image 1]"));
     }
 
     #[test]
@@ -11699,7 +11936,7 @@ mod tests {
     #[test]
     fn user_turn_wraps_long_line_to_panel_width() {
         let text = "aaaaa bbbbb ccccc ddddd eeeee fffff ggggg hhhhh iiiii jjjjj kkkkk";
-        let lines = render_user_turn(text, None, 30, false);
+        let lines = render_user_turn(text, None, &[], 30, false);
         assert!(lines.len() > 3, "should wrap into multiple rows");
         for (i, line) in lines.iter().enumerate() {
             let w = crate::width::width(plain_line(line).as_str());
@@ -11963,7 +12200,7 @@ mod tests {
     fn user_turn_wraps_cjk_long_line() {
         let text =
             "读取文件内容并做分析的一个非常长的中文标题名称这样会超过宽度必须换行才行测试一下";
-        let lines = render_user_turn(text, None, 30, false);
+        let lines = render_user_turn(text, None, &[], 30, false);
         assert!(lines.len() > 3, "CJK long line should wrap");
         for (i, line) in lines.iter().enumerate() {
             let w = crate::width::width(plain_line(line).as_str());
@@ -11974,7 +12211,7 @@ mod tests {
     #[test]
     fn user_turn_preserves_explicit_newlines() {
         let text = "line one\nline two\nline three";
-        let lines = render_user_turn(text, None, 60, false);
+        let lines = render_user_turn(text, None, &[], 60, false);
         let count = lines
             .iter()
             .map(plain_line)
@@ -12221,6 +12458,7 @@ mod tests {
             OutputItem::UserTurn {
                 text: "hi".into(),
                 presentation: None,
+                images: Vec::new(),
             },
             OutputItem::AssistantMd {
                 md: "one line".into(),
@@ -12434,7 +12672,7 @@ mod tests {
     #[test]
     fn user_turn_reserves_history_action_and_right_padding() {
         let text = "short\ncontinued";
-        let lines = render_user_turn(text, None, 40, false);
+        let lines = render_user_turn(text, None, &[], 40, false);
         let body_line = lines
             .iter()
             .find(|l| l.spans.iter().any(|s| s.content.as_ref().contains("short")))
@@ -12530,6 +12768,7 @@ mod tests {
             OutputItem::UserTurn {
                 text: "hi".into(),
                 presentation: None,
+                images: Vec::new(),
             },
             OutputItem::Divider,
         ];
@@ -12543,6 +12782,7 @@ mod tests {
             OutputItem::UserTurn {
                 text: "hi".into(),
                 presentation: None,
+                images: Vec::new(),
             },
             OutputItem::Divider,
         ];

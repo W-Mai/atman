@@ -69,6 +69,7 @@ pub(super) fn authored_content(input: SubmittedUserContent) -> Result<UserConten
     let mut content = execution::user_content(Some(&user))?.expect("provided user content");
     if let Some(quote) = input.quote {
         let presentation = UserInputPresentation {
+            image_offsets: Vec::new(),
             prompt: content.text,
             quote: Some(QuoteSnapshot { text: quote }),
         };

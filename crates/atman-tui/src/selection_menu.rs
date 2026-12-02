@@ -171,6 +171,7 @@ fn html_escape(text: &str) -> String {
 
 pub fn quote_text(text: &str) -> String {
     atman_runtime::user_input::UserInputPresentation {
+        image_offsets: Vec::new(),
         prompt: String::new(),
         quote: Some(atman_runtime::user_input::QuoteSnapshot {
             text: text.to_owned(),

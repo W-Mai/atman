@@ -1410,8 +1410,12 @@ pub fn item_semantic_source(
     use crate::app::OutputItem;
 
     match item {
-        OutputItem::UserTurn { text, presentation }
-        | OutputItem::Interjection { text, presentation } => {
+        OutputItem::UserTurn {
+            text, presentation, ..
+        }
+        | OutputItem::Interjection {
+            text, presentation, ..
+        } => {
             let source = presentation
                 .as_ref()
                 .map_or_else(|| text.clone(), |value| value.model_text());
@@ -1651,6 +1655,7 @@ mod tests {
                 crate::app::OutputItem::UserTurn {
                     text: "hello".into(),
                     presentation: None,
+                    images: Vec::new(),
                 },
             )],
         };
@@ -1885,6 +1890,7 @@ mod tests {
         crate::app::OutputItem::UserTurn {
             text: text.to_owned(),
             presentation: None,
+            images: Vec::new(),
         }
     }
 

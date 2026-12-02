@@ -513,8 +513,11 @@ impl PayloadPreparation {
         local: bool,
     ) -> Result<InboxPayload> {
         if local {
-            let (text, paths) =
-                extract_presented_at_paths(&content.text, &mut content.presentation);
+            let (text, paths) = extract_presented_at_paths(
+                &content.text,
+                &mut content.presentation,
+                content.images.len(),
+            );
             content.text = text;
             for path in paths {
                 content.images.push(import_user_image(
@@ -680,31 +683,60 @@ pub fn import_user_image(
 fn extract_presented_at_paths(
     text: &str,
     presentation: &mut Option<UserInputPresentation>,
+    image_count: usize,
 ) -> (String, Vec<std::path::PathBuf>) {
     let prompt = presentation.as_ref().map_or(text, |value| &value.prompt);
-    let (prompt, paths) = extract_at_paths(prompt);
-    let text = match presentation.as_mut() {
-        Some(value) => {
-            value.prompt = prompt;
-            value.model_text()
-        }
-        None => prompt,
-    };
-    (text, paths)
+    let mut image_offsets = presentation
+        .as_ref()
+        .map_or_else(Vec::new, |value| value.image_offsets.clone());
+    image_offsets.resize(image_count, None);
+    let (prompt, paths) = extract_at_paths(prompt, &mut image_offsets);
+    if paths.is_empty() {
+        return (
+            presentation
+                .as_ref()
+                .map_or(prompt, UserInputPresentation::model_text),
+            paths,
+        );
+    }
+    let presentation = presentation.get_or_insert_with(|| UserInputPresentation {
+        prompt: String::new(),
+        quote: None,
+        image_offsets: Vec::new(),
+    });
+    presentation.prompt = prompt;
+    presentation.image_offsets = image_offsets;
+    (presentation.model_text(), paths)
 }
 
-fn extract_at_paths(line: &str) -> (String, Vec<std::path::PathBuf>) {
+fn extract_at_paths(
+    line: &str,
+    image_offsets: &mut Vec<Option<usize>>,
+) -> (String, Vec<std::path::PathBuf>) {
     let mut text = String::with_capacity(line.len());
     let mut attachments = Vec::new();
     let mut end = 0;
     for (range, path) in super::inline_image_paths(line) {
         text.push_str(&line[end..range.start]);
         attachments.push(std::path::PathBuf::from(path.as_ref()));
+        let start = text.len();
+        let removed_end = start + range.len();
+        for offset in image_offsets
+            .iter_mut()
+            .flatten()
+            .filter(|offset| **offset >= start)
+        {
+            *offset = start + offset.saturating_sub(removed_end);
+        }
+        image_offsets.push(Some(start));
         end = range.end;
     }
     text.push_str(&line[end..]);
     if !attachments.is_empty() {
         text.truncate(text.trim_end().len());
+        for offset in image_offsets.iter_mut().flatten() {
+            *offset = (*offset).min(text.len());
+        }
     }
     (text, attachments)
 }
@@ -716,8 +748,9 @@ mod tests {
     #[test]
     fn inline_image_paths_preserve_unrelated_prompt_formatting() {
         let token = super::super::image_path_token("photos/两 张.png");
+        let extract = |text: &str| extract_at_paths(text, &mut Vec::new());
         assert_eq!(
-            extract_at_paths(&format!("look {token} and @./old.png")),
+            extract(&format!("look {token} and @./old.png")),
             (
                 "look  and".into(),
                 vec!["./photos/两 张.png".into(), "./old.png".into()]
@@ -728,14 +761,26 @@ mod tests {
             "中文  spaces\tand @symbol",
             "  /echo text",
         ] {
-            assert_eq!(extract_at_paths(text), (text.to_owned(), vec![]));
+            assert_eq!(extract(text), (text.to_owned(), vec![]));
         }
         assert_eq!(
-            extract_at_paths("first\n  second @./image.png\n  third @../other.png"),
+            extract("first\n  second @./image.png\n  third @../other.png"),
             (
                 "first\n  second \n  third".into(),
                 vec!["./image.png".into(), "../other.png".into()]
             )
+        );
+        let mut presentation = Some(UserInputPresentation {
+            prompt: "look @./first.png then here".into(),
+            quote: None,
+            image_offsets: vec![Some("look @./first.png then ".len())],
+        });
+        let (text, paths) = extract_presented_at_paths("", &mut presentation, 1);
+        assert_eq!(paths, vec![std::path::PathBuf::from("./first.png")]);
+        assert_eq!(text, "look  then here");
+        assert_eq!(
+            presentation.unwrap().image_offsets,
+            vec![Some("look  then ".len()), Some("look ".len())],
         );
     }
 }

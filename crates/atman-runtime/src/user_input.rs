@@ -29,9 +29,19 @@ pub struct UserInputPresentation {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<QuoteSnapshot>,
+    /// Byte offsets in the authored prompt, indexed by the attached image order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_offsets: Vec<Option<usize>>,
 }
 
 impl UserInputPresentation {
+    pub fn replace_prompt(&mut self, prompt: String) {
+        if self.prompt != prompt {
+            self.image_offsets.clear();
+            self.prompt = prompt;
+        }
+    }
+
     pub fn model_text(&self) -> String {
         let Some(quote) = &self.quote else {
             return self.prompt.clone();
@@ -59,6 +69,7 @@ mod tests {
     #[test]
     fn quote_only_and_multiline_model_text() {
         let presentation = UserInputPresentation {
+            image_offsets: Vec::new(),
             prompt: String::new(),
             quote: Some(QuoteSnapshot {
                 text: "one\n\ntwo".into(),

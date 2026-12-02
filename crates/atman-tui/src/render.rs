@@ -1352,6 +1352,7 @@ mod quote_tests {
             crate::app::OutputItem::UserTurn {
                 text: "history boundary".into(),
                 presentation: None,
+                images: Vec::new(),
             },
             crate::app::OutputItem::AssistantMd {
                 md: "answer".into(),

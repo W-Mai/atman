@@ -673,6 +673,7 @@ mod tests {
         use crate::provider::LlmRequest;
         use crate::user_input::{QuoteSnapshot, UserInputPresentation};
         let presentation = UserInputPresentation {
+            image_offsets: Vec::new(),
             prompt: "Explain this".into(),
             quote: Some(QuoteSnapshot {
                 text: "selected text".into(),

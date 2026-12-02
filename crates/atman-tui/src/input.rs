@@ -366,6 +366,7 @@ impl PendingImageRef {
 pub struct EditorSubmission {
     pub text: String,
     pub images: Vec<atman_runtime::message::ImageSource>,
+    pub(crate) image_offsets: Vec<Option<usize>>,
 }
 
 /// An immutable submission captured without consuming the draft. Its acknowledgement cannot clear later edits or another editor.
@@ -726,7 +727,7 @@ impl InputEditor {
 
     /// Resolve text placeholders without consuming the composer or its attachments.
     pub fn submission_text(&self) -> String {
-        expand_submission_text(self.buf.clone(), &self.pending_images, &self.pending_pastes)
+        expand_submission_text(self.buf.clone(), &self.pending_images, &self.pending_pastes).0
     }
 
     pub fn submit_with_images(&mut self) -> Option<EditorSubmission> {
@@ -740,17 +741,20 @@ impl InputEditor {
     }
 
     pub fn prepare_submission(&self) -> PreparedSubmission {
+        let (text, image_offsets) =
+            expand_submission_text(self.buf.clone(), &self.pending_images, &self.pending_pastes);
         PreparedSubmission {
             owner: self.owner.clone(),
             revision: self.revision,
             content: EditorSubmission {
-                text: self.submission_text(),
+                text,
                 images: self
                     .pending_images
                     .iter()
                     .filter(|image| self.buf.contains(&image.marker))
                     .filter_map(|image| image.source().cloned())
                     .collect(),
+                image_offsets,
             },
             preparing_images: self
                 .pending_images
@@ -1099,21 +1103,35 @@ fn expand_submission_text(
     mut text: String,
     images: &[PendingImageRef],
     pastes: &[PastedEntry],
-) -> String {
+) -> (String, Vec<Option<usize>>) {
+    let mut image_offsets: Vec<Option<usize>> = Vec::new();
     for image in images {
-        remove_marker_text(&mut text, &image.marker);
+        if let Some((start, end)) = marker_removal_range(&text, &image.marker) {
+            for offset in image_offsets.iter_mut().flatten() {
+                if *offset >= start {
+                    *offset = start + offset.saturating_sub(end);
+                }
+            }
+            text.drain(start..end);
+            if image.source().is_some() {
+                image_offsets.push(Some(start));
+            }
+        }
     }
     for paste in pastes {
-        text = text.replacen(&paste.placeholder, &paste.content, 1);
+        if let Some(start) = text.find(&paste.placeholder) {
+            let end = start + paste.placeholder.len();
+            for offset in image_offsets
+                .iter_mut()
+                .flatten()
+                .filter(|offset| **offset >= end)
+            {
+                *offset = start + paste.content.len() + (*offset - end);
+            }
+            text.replace_range(start..end, &paste.content);
+        }
     }
-    text
-}
-
-fn remove_marker_text(text: &mut String, marker: &str) {
-    let Some((remove_start, end)) = marker_removal_range(text, marker) else {
-        return;
-    };
-    text.drain(remove_start..end);
+    (text, image_offsets)
 }
 
 fn marker_removal_range(text: &str, marker: &str) -> Option<(usize, usize)> {
