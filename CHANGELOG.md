@@ -6,6 +6,11 @@ All notable changes to atman are documented in this file.
 
 ## [Unreleased]
 
+## [1.25.1] — 2026-12-02
+
+- Fix Linux musl builds while preserving the mount boundary checks used for workspace browsing.
+- This release includes the local ACP v1 and v2 agent, TUI Session status animations, Web Workbench updates, and paired mobile features detailed in the 1.25.0 entry below.
+
 ## [1.25.0] — 2026-12-02
 
 ### ACP, TUI, and CLI
