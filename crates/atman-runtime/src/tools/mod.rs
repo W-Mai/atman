@@ -6,6 +6,7 @@ pub mod agent_ctrl;
 pub mod anchor;
 pub mod anchor_fs;
 pub mod bash_bg;
+pub(crate) mod capability;
 pub mod context;
 pub mod dispatch;
 pub mod final_answer;
@@ -57,6 +58,9 @@ pub fn register_tier_zero_with_rules(reg: &ToolRegistry, rule_fetch: memory_stub
     reg.register(Arc::new(anchor::AnchorUndo));
     reg.register(Arc::new(fs::FsRead));
     reg.register(Arc::new(image::ImageRead));
+    for name in capability::NAMES {
+        reg.register(Arc::new(capability::Capability(name)));
+    }
     reg.register(Arc::new(mcp::McpStatus));
     reg.register(Arc::new(mcp::McpTools));
     reg.register(Arc::new(mcp::McpAwait));

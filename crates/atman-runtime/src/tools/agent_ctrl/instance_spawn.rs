@@ -258,6 +258,7 @@ fn executor(parent: &ToolCtx) -> Result<crate::Executor, RuntimeError> {
     context.call_intent = None;
     context.tool_use_id = None;
     context.model_tool_exposures = None;
+    context.model_tool_catalog = None;
     context.model_mcp_scope = None;
     context.invocation_env = Default::default();
     context.flow_registry = None;

@@ -170,6 +170,7 @@ pub struct ToolCtx {
     pub tool_use_id: Option<String>,
     pub(crate) model_tool_exposures: Option<ToolExposureRegistry>,
     pub(crate) model_mcp_scope: Option<McpToolScope>,
+    pub(crate) model_tool_catalog: Option<Arc<crate::tools::capability::ToolCatalog>>,
     pub(crate) invocation_env: crate::invocation_env::InvocationEnv,
     pub watch_rules: Option<crate::streaming::WatchRules>,
     /// Called when memory.recent_turns is invoked, with the count of returned messages.
@@ -188,7 +189,13 @@ pub(crate) struct ToolExposureRegistry {
 
 struct PendingToolExposure {
     remaining: usize,
-    authorization: Result<McpToolScope, ToolExposureError>,
+    authorization: Result<ToolRequestAuthorization, ToolExposureError>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ToolRequestAuthorization {
+    pub mcp: Option<McpToolScope>,
+    pub catalog: Option<Arc<crate::tools::capability::ToolCatalog>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,12 +276,34 @@ impl ToolExposureRegistry {
         self.register_response_with_mcp_scope(flow_run_id, message, exposed_names, scope);
     }
 
+    #[cfg(test)]
     pub(crate) fn register_response_with_mcp_scope<I, S>(
         &self,
         flow_run_id: Option<&crate::event::FlowRunId>,
         message: &crate::message::Message,
         exposed_names: I,
         scope: McpToolScope,
+    ) where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.register_scoped_response(
+            flow_run_id,
+            message,
+            exposed_names,
+            ToolRequestAuthorization {
+                mcp: Some(scope),
+                catalog: None,
+            },
+        );
+    }
+
+    pub(crate) fn register_scoped_response<I, S>(
+        &self,
+        flow_run_id: Option<&crate::event::FlowRunId>,
+        message: &crate::message::Message,
+        exposed_names: I,
+        authorization: ToolRequestAuthorization,
     ) where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -301,10 +330,10 @@ impl ToolExposureRegistry {
             } else if !exposed_names.contains(name) {
                 Err(ToolExposureError::NotExposed {
                     exposed_names: Arc::clone(&exposed_names),
-                    scope: scope.clone(),
+                    scope: authorization.mcp.clone().unwrap_or_default(),
                 })
             } else {
-                Ok(scope.clone())
+                Ok(authorization.clone())
             };
             pending
                 .entry(ToolExposureKey {
@@ -336,12 +365,23 @@ impl ToolExposureRegistry {
             .is_ok()
     }
 
+    #[cfg(test)]
     pub(crate) fn claim_with_mcp_scope(
         &self,
         flow_run_id: Option<&crate::event::FlowRunId>,
         tool_use_id: &str,
         tool_name: &str,
     ) -> Result<McpToolScope, ToolExposureError> {
+        self.claim_authorization(flow_run_id, tool_use_id, tool_name)
+            .map(|authorization| authorization.mcp.unwrap_or_default())
+    }
+
+    pub(crate) fn claim_authorization(
+        &self,
+        flow_run_id: Option<&crate::event::FlowRunId>,
+        tool_use_id: &str,
+        tool_name: &str,
+    ) -> Result<ToolRequestAuthorization, ToolExposureError> {
         let key = ToolExposureKey {
             flow_run_id: flow_run_id.cloned(),
             tool_use_id: tool_use_id.to_string(),
@@ -1147,7 +1187,7 @@ pub fn tool_spec(tool: &dyn Tool) -> ToolSpec {
     }
 }
 
-fn canonicalize_json_object_keys(value: &mut serde_json::Value) {
+pub(crate) fn canonicalize_json_object_keys(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(object) => {
             let mut entries: Vec<_> = std::mem::take(object).into_iter().collect();
@@ -1256,7 +1296,39 @@ pub struct ToolRegistry {
     tools: Arc<std::sync::RwLock<Arc<RegisteredTools>>>,
 }
 
-pub(crate) type RegisteredTools = HashMap<String, Arc<dyn Tool>>;
+#[derive(Clone)]
+pub(crate) struct RegisteredTools {
+    tools: HashMap<String, Arc<dyn Tool>>,
+    revision: uuid::Uuid,
+}
+
+impl Default for RegisteredTools {
+    fn default() -> Self {
+        Self {
+            tools: HashMap::new(),
+            revision: uuid::Uuid::now_v7(),
+        }
+    }
+}
+
+impl RegisteredTools {
+    pub(crate) fn revision(&self) -> uuid::Uuid {
+        self.revision
+    }
+
+    fn edited(&mut self) -> &mut HashMap<String, Arc<dyn Tool>> {
+        self.revision = uuid::Uuid::now_v7();
+        &mut self.tools
+    }
+}
+
+impl std::ops::Deref for RegisteredTools {
+    type Target = HashMap<String, Arc<dyn Tool>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tools
+    }
+}
 
 impl ToolRegistry {
     pub fn new() -> Self {
@@ -1269,7 +1341,9 @@ impl ToolRegistry {
             "tool name `{}` is reserved for an evaluator intrinsic",
             tool.name()
         );
-        Arc::make_mut(&mut self.tools.write().unwrap()).insert(tool.name().to_string(), tool);
+        Arc::make_mut(&mut self.tools.write().unwrap())
+            .edited()
+            .insert(tool.name().to_string(), tool);
     }
 
     /// Register a function-backed tool through the same policy and dispatch path as `Tool`.
@@ -1291,7 +1365,7 @@ impl ToolRegistry {
             return Err(RegisterError::ReservedName(name));
         }
         let mut tools = self.tools.write().unwrap();
-        let _ = Arc::make_mut(&mut tools).insert(
+        let _ = Arc::make_mut(&mut tools).edited().insert(
             name,
             std::sync::Arc::new(FunctionTool {
                 definition,
@@ -1336,7 +1410,7 @@ impl ToolRegistry {
             "replacement tools must belong to namespace `{prefix}`"
         );
         let mut tools_guard = self.tools.write().unwrap();
-        let registry = Arc::make_mut(&mut tools_guard);
+        let registry = Arc::make_mut(&mut tools_guard).edited();
         registry.retain(|name, _| !name.starts_with(prefix));
         for tool in tools {
             registry.insert(tool.name().to_string(), tool);
@@ -1351,17 +1425,28 @@ impl ToolRegistry {
                 .all(|prefix| prefix.starts_with(root_prefix)),
             "retained namespaces must belong to root `{root_prefix}`"
         );
-        Arc::make_mut(&mut self.tools.write().unwrap()).retain(|name, _| {
+        let retained = |name: &str| {
             !name.starts_with(root_prefix)
                 || retained_prefixes
                     .iter()
                     .any(|prefix| name.starts_with(prefix))
-        });
+        };
+        let mut edition = self.tools.write().unwrap();
+        if edition.keys().any(|name| !retained(name)) {
+            Arc::make_mut(&mut edition)
+                .edited()
+                .retain(|name, _| retained(name));
+        }
     }
 
     /// Remove all tools whose name starts with `prefix` (e.g. `"mcp."`).
     pub fn unregister_prefix(&self, prefix: &str) {
-        Arc::make_mut(&mut self.tools.write().unwrap()).retain(|k, _| !k.starts_with(prefix));
+        let mut edition = self.tools.write().unwrap();
+        if edition.keys().any(|name| name.starts_with(prefix)) {
+            Arc::make_mut(&mut edition)
+                .edited()
+                .retain(|name, _| !name.starts_with(prefix));
+        }
     }
 }
 

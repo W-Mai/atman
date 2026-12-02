@@ -108,11 +108,13 @@ impl StatusSource {
 }
 
 pub async fn await_requested_tools(args: &ToolArgs, ctx: &ToolCtx) -> Result<(), RuntimeError> {
-    let Some(Value::List(items)) = args.named("tools") else {
-        return Ok(());
-    };
-    let selectors = items
-        .iter()
+    let selectors = ["tools", "deferred_tools"]
+        .into_iter()
+        .filter_map(|name| match args.named(name) {
+            Some(Value::List(items)) => Some(items),
+            _ => None,
+        })
+        .flatten()
         .filter_map(|item| match item {
             Value::Str(selector) if selector.starts_with("mcp.") => Some(selector.clone()),
             _ => None,

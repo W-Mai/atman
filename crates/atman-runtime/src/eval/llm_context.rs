@@ -271,6 +271,7 @@ mod tests {
             fallback_value: None,
             tool_specs: Vec::new(),
             mcp_scope: Default::default(),
+            deferred_catalog: None,
             reasoning: None,
             call_purpose: crate::context_plan::ContextCallPurpose::General,
             stall_timeout_secs: 0,

@@ -21,6 +21,7 @@ pub struct LlmNodeArgs {
     pub fallback_value: Option<crate::value::Value>,
     pub tool_specs: Vec<crate::tool::ToolSpec>,
     pub(crate) mcp_scope: crate::tool::McpToolScope,
+    pub(crate) deferred_catalog: Option<std::sync::Arc<crate::tools::capability::ToolCatalog>>,
     pub reasoning: Option<crate::provider::ReasoningSelection>,
     pub call_purpose: crate::context_plan::ContextCallPurpose,
     pub stall_timeout_secs: u64,
@@ -44,8 +45,11 @@ pub fn parse_llm_args_from_toolargs(
     let mut context_latest = None;
     let mut record_response = true;
     let mut return_response = false;
+    let registered_tools = tools.snapshot();
     let mut tool_specs: Vec<crate::tool::ToolSpec> = Vec::new();
-    let mut mcp_scope = crate::tool::McpToolScope::default();
+    let mut deferred = None;
+    let mut native_selectors: &[Value] = &[];
+    let mut deferred_selectors: &[Value] = &[];
     let mut reasoning: Option<crate::provider::ReasoningSelection> = None;
     let mut reasoning_arg: Option<&'static str> = None;
     let mut legacy_thinking: Option<bool> = None;
@@ -145,11 +149,26 @@ pub fn parse_llm_args_from_toolargs(
                         });
                     }
                 };
-                match resolve_tool_specs_from_values(items, tools) {
-                    Ok(specs) => tool_specs = specs,
-                    Err(msg) => return Err(RuntimeError::ToolFailed(msg)),
-                }
-                mcp_scope = mcp_scope_from_values(items);
+                tool_specs = resolve_tools(items, &registered_tools, false)
+                    .map_err(RuntimeError::ToolFailed)?
+                    .iter()
+                    .map(|tool| crate::tool::tool_spec(tool.as_ref()))
+                    .collect();
+                native_selectors = items;
+                continue;
+            }
+            "deferred_tools" => {
+                let Value::List(selectors) = v else {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "list of deferred tool references".into(),
+                        actual: v.kind_name().into(),
+                    });
+                };
+                deferred = Some(
+                    resolve_tools(selectors, &registered_tools, true)
+                        .map_err(RuntimeError::ToolFailed)?,
+                );
+                deferred_selectors = selectors;
                 continue;
             }
             "context" => {
@@ -343,6 +362,27 @@ pub fn parse_llm_args_from_toolargs(
         }
     }
 
+    let deferred_catalog = if let Some(mut selected) = deferred {
+        use crate::tools::capability::{NAMES, ToolCatalog};
+        selected.retain(|tool| !tool_specs.iter().any(|spec| spec.name == tool.name()));
+        for name in NAMES {
+            if !tool_specs.iter().any(|spec| spec.name == name) {
+                let tool = registered_tools.get(name).ok_or_else(|| {
+                    RuntimeError::ToolFailed(format!(
+                        "llm.deferred_tools requires the registered {name} tool"
+                    ))
+                })?;
+                tool_specs.push(crate::tool::tool_spec(tool.as_ref()));
+            }
+        }
+        Some(std::sync::Arc::new(ToolCatalog::capture(
+            &registered_tools,
+            selected,
+        )?))
+    } else {
+        None
+    };
+
     Ok(LlmNodeArgs {
         model,
         prompt,
@@ -360,7 +400,8 @@ pub fn parse_llm_args_from_toolargs(
         return_response,
         fallback_value,
         tool_specs,
-        mcp_scope,
+        mcp_scope: mcp_scope_from_values(native_selectors.iter().chain(deferred_selectors)),
+        deferred_catalog,
         reasoning: reasoning.or_else(|| {
             legacy_thinking.map(|enabled| {
                 if enabled {
@@ -377,7 +418,9 @@ pub fn parse_llm_args_from_toolargs(
     })
 }
 
-fn mcp_scope_from_values(values: &[Value]) -> crate::tool::McpToolScope {
+fn mcp_scope_from_values<'a>(
+    values: impl IntoIterator<Item = &'a Value>,
+) -> crate::tool::McpToolScope {
     let mut broker = false;
     let mut selectors = std::collections::BTreeSet::new();
     for value in values {
@@ -417,42 +460,55 @@ pub fn resolve_tool_specs_from_values(
     values: &[Value],
     tools: &crate::tool::ToolRegistry,
 ) -> Result<Vec<crate::tool::ToolSpec>, String> {
-    let tools = tools.snapshot();
+    Ok(resolve_tools(values, &tools.snapshot(), false)?
+        .iter()
+        .map(|tool| crate::tool::tool_spec(tool.as_ref()))
+        .collect())
+}
+
+fn resolve_tools(
+    values: &[Value],
+    tools: &crate::tool::RegisteredTools,
+    deferred: bool,
+) -> Result<Vec<std::sync::Arc<dyn crate::tool::Tool>>, String> {
     let mut out = Vec::with_capacity(values.len());
     let mut seen = std::collections::HashSet::new();
     for item in values {
-        match item {
-            Value::Str(name) => {
-                if let Some(prefix) = wildcard_prefix_value(name) {
-                    let mut matches: Vec<_> = tools
-                        .iter()
-                        .filter(|(tool_name, _)| {
-                            tool_name.starts_with(&prefix)
-                                && !(prefix == "mcp."
-                                    && crate::tools::mcp::CONTROL_TOOL_NAMES
-                                        .contains(&tool_name.as_str()))
-                        })
-                        .collect();
-                    matches.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-                    for (tool_name, tool) in matches {
-                        if seen.insert(tool_name.as_str()) {
-                            out.push(crate::tool::tool_spec(tool.as_ref()));
+        let Value::Str(name) = item else {
+            return Err(format!(
+                "llm tool selector: expected a string name or \"ns.*\", got {:?}",
+                item.kind_name()
+            ));
+        };
+        if let Some(prefix) = wildcard_prefix_value(name) {
+            let mut matches: Vec<_> = tools
+                .iter()
+                .filter(|(tool_name, _)| {
+                    tool_name.starts_with(&prefix)
+                        && if deferred {
+                            crate::tools::capability::can_defer(tool_name)
+                        } else {
+                            prefix != "mcp."
+                                || !crate::tools::mcp::CONTROL_TOOL_NAMES
+                                    .contains(&tool_name.as_str())
                         }
-                    }
-                    continue;
-                }
-                let tool = tools
-                    .get(name)
-                    .ok_or_else(|| format!("llm.tools: unknown tool `{name}`"))?;
-                if seen.insert(name.as_str()) {
-                    out.push(crate::tool::tool_spec(tool.as_ref()));
+                })
+                .collect();
+            matches.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+            for (tool_name, tool) in matches {
+                if seen.insert(tool_name.as_str()) {
+                    out.push(tool.clone());
                 }
             }
-            other => {
-                return Err(format!(
-                    "llm.tools: item is not a tool reference (want a string name or \"ns.*\" wildcard), got {:?}",
-                    other.kind_name()
-                ));
+        } else {
+            let tool = tools
+                .get(name)
+                .ok_or_else(|| format!("llm.tools: unknown tool `{name}`"))?;
+            if deferred && !crate::tools::capability::can_defer(name) {
+                return Err(format!("llm.deferred_tools: `{name}` must stay native"));
+            }
+            if seen.insert(name.as_str()) {
+                out.push(tool.clone());
             }
         }
     }

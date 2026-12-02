@@ -173,6 +173,7 @@ struct PreparedCall {
     invocation_ctx: ToolCtx,
     claims: crate::tool_schedule::SchedulingClaims,
     plane: crate::tool::InvocationPlane,
+    deferred: bool,
 }
 
 fn exposure_error_message(
@@ -284,14 +285,15 @@ fn prepare_dispatch(
             });
             continue;
         }
-        let model_mcp_scope = match ctx.model_tool_exposures.as_ref() {
-            Some(exposures) => exposures
-                .claim_with_mcp_scope(ctx.flow_run_id.as_ref(), &id, &name)
-                .map(Some),
-            None => Ok(ctx.model_mcp_scope.clone()),
+        let request_authority = match ctx.model_tool_exposures.as_ref() {
+            Some(exposures) => exposures.claim_authorization(ctx.flow_run_id.as_ref(), &id, &name),
+            None => Ok(crate::tool::ToolRequestAuthorization {
+                mcp: ctx.model_mcp_scope.clone(),
+                catalog: None,
+            }),
         };
-        let model_mcp_scope = match model_mcp_scope {
-            Ok(scope) => scope,
+        let request_authority = match request_authority {
+            Ok(authorization) => authorization,
             Err(error) => {
                 emit_tool_node(ctx, &id, &name, &input, call_intent.as_ref());
                 prepared.push(PreparedEntry::Failed {
@@ -357,13 +359,20 @@ fn prepare_dispatch(
             }
         };
         let mut request_ctx = ctx.clone();
-        request_ctx.model_mcp_scope = model_mcp_scope;
-        let (name, tool, named) = if name == "mcp.call" {
+        request_ctx.model_mcp_scope = request_authority.mcp;
+        request_ctx.model_tool_catalog = request_authority.catalog;
+        let deferred = name == super::capability::CALL;
+        let (name, tool, named) = if name == "mcp.call" || deferred {
             let args = ToolArgs {
                 positional: Vec::new(),
                 named,
             };
-            match crate::tools::mcp::resolve_registered_call(&args, &request_ctx) {
+            let resolved = if deferred {
+                super::capability::resolve_call(&args, &request_ctx)
+            } else {
+                super::mcp::resolve_registered_call(&args, &request_ctx)
+            };
+            match resolved {
                 Ok((tool, args)) => (tool.name().to_string(), tool, args.named),
                 Err(error) => {
                     emit_tool_node(ctx, &id, &name, &input, call_intent.as_ref());
@@ -452,6 +461,7 @@ fn prepare_dispatch(
             invocation_ctx,
             claims,
             plane,
+            deferred,
         })));
     }
     Ok(prepared)
@@ -568,7 +578,15 @@ type GateFuture = futures::future::BoxFuture<'static, (usize, Result<ToolCtx, St
 type ToolExecution = (ToolResult, Option<OutputRegistrationCapture>);
 type ExecutionFuture = futures::future::BoxFuture<'static, (usize, ToolExecution)>;
 
-async fn execute_tool(tool: &dyn Tool, arguments: ToolArgs, mut ctx: ToolCtx) -> ToolExecution {
+async fn execute_tool(
+    tool: &std::sync::Arc<dyn Tool>,
+    arguments: ToolArgs,
+    mut ctx: ToolCtx,
+    deferred: bool,
+) -> ToolExecution {
+    if deferred && let Err(error) = super::capability::validate_current(tool, &ctx) {
+        return (Err(error), None);
+    }
     let registrations = ctx
         .output_store
         .as_deref()
@@ -596,12 +614,13 @@ fn gate_future(index: usize, call: &PreparedCall) -> GateFuture {
 fn execution_future(index: usize, call: &PreparedCall, call_ctx: ToolCtx) -> ExecutionFuture {
     let call_args = call.call_args.clone();
     let tool = std::sync::Arc::clone(&call.tool);
+    let deferred = call.deferred;
     Box::pin(async move {
         let _operation = match call_ctx.enter_goal_operation(tool.as_ref()).await {
             Ok(operation) => operation,
             Err(error) => return (index, (Err(error), None)),
         };
-        let result = execute_tool(tool.as_ref(), call_args, call_ctx).await;
+        let result = execute_tool(&tool, call_args, call_ctx, deferred).await;
         (index, result)
     })
 }
@@ -807,7 +826,7 @@ async fn run_permission_control_epoch(
         return true;
     }
 
-    let result = execute_tool(call.tool.as_ref(), call.call_args.clone(), call_ctx).await;
+    let result = execute_tool(&call.tool, call.call_args.clone(), call_ctx, call.deferred).await;
     out_slots[call.index] = Some(finish_dispatch_outcome(ctx, &call, result));
     ctx.cancel.is_cancelled()
 }
@@ -1258,6 +1277,141 @@ mod tests {
                 Ok(args.named("value").unwrap().clone())
             })
         }
+    }
+
+    #[tokio::test]
+    async fn deferred_capability_validates_request_scope_version_and_original_leaf_permit() {
+        use crate::message::{Message, MessageOrigin, MessagePart, MessageRole, ToolCallIntent};
+        use crate::tool::{ToolExposureRegistry, ToolRegistry, ToolRequestAuthorization};
+        use crate::tools::capability::{CALL, Capability, DESCRIBE, NAMES, SEARCH};
+        use serde_json::{Value as Json, json};
+        use std::sync::Arc;
+
+        async fn model_call(
+            ctx: &ToolCtx,
+            request: &crate::eval::llm_args::LlmNodeArgs,
+            name: &str,
+            input: Json,
+        ) -> (String, bool) {
+            let id = uuid::Uuid::now_v7().to_string();
+            let reply = Message {
+                role: MessageRole::Assistant,
+                parts: vec![MessagePart::ToolUse {
+                    id: id.clone(),
+                    name: name.into(),
+                    input,
+                    intent: ToolCallIntent::new("Apply the authorized change"),
+                }],
+                turn_id: crate::event::TurnId::now(),
+                origin: MessageOrigin::User,
+            };
+            ctx.model_tool_exposures
+                .as_ref()
+                .unwrap()
+                .register_scoped_response(
+                    ctx.flow_run_id.as_ref(),
+                    &reply,
+                    request.tool_specs.iter().map(|spec| &spec.name),
+                    ToolRequestAuthorization {
+                        mcp: Some(request.mcp_scope.clone()),
+                        catalog: request.deferred_catalog.clone(),
+                    },
+                );
+            let uses = ExtractToolUses
+                .call(
+                    ToolArgs {
+                        positional: vec![Value::Host(AtmanPayload::Message(reply))],
+                        named: Vec::new(),
+                    },
+                    ctx,
+                )
+                .await
+                .unwrap();
+            let Value::List(result) = DispatchAll
+                .call(
+                    ToolArgs {
+                        positional: vec![uses],
+                        named: Vec::new(),
+                    },
+                    ctx,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("dispatch result")
+            };
+            let Value::Host(AtmanPayload::Message(message)) = &result[0] else {
+                panic!("tool result")
+            };
+            let MessagePart::ToolResult {
+                content,
+                is_error,
+                tool_use_id,
+            } = &message.parts[0]
+            else {
+                panic!("tool message")
+            };
+            assert_eq!(*tool_use_id, id);
+            (content.clone(), *is_error)
+        }
+
+        let registry = Arc::new(ToolRegistry::new());
+        for name in NAMES {
+            registry.register(Arc::new(Capability(name)));
+        }
+        let leaf = "mcp.docs.mutate";
+        registry.register(Arc::new(McpTargetProbe(leaf)));
+        registry.register(Arc::new(McpTargetProbe("mcp.secret.mutate")));
+        let mut ctx = authorized_ctx(registry.clone());
+        ctx.model_tool_exposures = Some(ToolExposureRegistry::default());
+        let parameters = crate::value::Value::from_json(json!(["mcp.docs.*"]));
+        let read_request = || {
+            crate::eval::llm_args::parse_llm_args_from_toolargs(
+                &ToolArgs {
+                    positional: Vec::new(),
+                    named: vec![("deferred_tools".into(), parameters.clone())],
+                },
+                &registry,
+            )
+            .unwrap()
+        };
+        let request = read_request();
+        assert_eq!(
+            request
+                .tool_specs
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<Vec<_>>(),
+            NAMES
+        );
+
+        let (page, failed) =
+            model_call(&ctx, &request, SEARCH, json!({"query":"mutate","limit":1})).await;
+        assert!(!failed, "{page}");
+        let page: Json = serde_json::from_str(&page).unwrap();
+        assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+        let target = &page["entries"][0]["ref"];
+        assert_eq!(target["name"], leaf);
+        let (body, failed) = model_call(&ctx, &request, DESCRIBE, json!({"ref": target})).await;
+        assert!(!failed, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Json>(&body).unwrap()["tool"]["input_schema"]["required"][0],
+            "value"
+        );
+
+        let call = json!({"ref": target, "input": {"value":7}});
+        assert_eq!(
+            model_call(&ctx, &request, CALL, call.clone()).await,
+            ("7".into(), false)
+        );
+        assert!(
+            model_call(&ctx, &request, "mcp.secret.mutate", json!({"value":7}))
+                .await
+                .1
+        );
+        registry.register(Arc::new(McpTargetProbe(leaf)));
+        assert!(model_call(&ctx, &request, CALL, call.clone()).await.1);
+        assert!(model_call(&ctx, &read_request(), CALL, call).await.1);
     }
 
     #[tokio::test]

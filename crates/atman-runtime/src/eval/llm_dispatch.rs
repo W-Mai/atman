@@ -132,7 +132,7 @@ pub async fn dispatch_llm(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
         && tool_specs.len() > limit
     {
         return Value::Err(RuntimeError::ToolFailed(format!(
-            "invalid request: model `{model}` on provider `{}` has {} tools, exceeding the configured API limit of {limit}; use mcp.tools and mcp.call for MCP discovery and calls, or narrow the explicit tool selectors",
+            "invalid request: model `{model}` on provider `{}` has {} tools, exceeding the configured API limit of {limit}; move suitable tools to deferred_tools, or narrow the explicit tool selectors",
             provider.name(),
             tool_specs.len(),
         )));
@@ -802,11 +802,14 @@ pub async fn dispatch_llm(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
             match outcome {
                 Ok(am) => {
                     if let Some(exposures) = ctx.model_tool_exposures.as_ref() {
-                        exposures.register_response_with_mcp_scope(
+                        exposures.register_scoped_response(
                             ctx.flow_run_id.as_ref(),
                             &am.message,
                             tool_specs.iter().map(|tool| tool.name.as_str()),
-                            args.mcp_scope.clone(),
+                            crate::tool::ToolRequestAuthorization {
+                                mcp: Some(args.mcp_scope.clone()),
+                                catalog: args.deferred_catalog.clone(),
+                            },
                         );
                     }
                     if last_err.is_some() {

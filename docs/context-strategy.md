@@ -70,6 +70,13 @@ Flow contexts also receive `runtime.clock`: the runtime host's local date, time,
 
 The stable system template retains the agent identity, voice, durable work contract, and general tool-use workflow. Because this prefix is stable across calls, its length affects cold-start input and the context window but does not invalidate later cache prefixes. Context state, retrieved rules, confessions, and changing capabilities stay in append-only records instead of rewriting the template. The template has no working-directory placeholder. Each persistent Flow obtains its workspace record from its bound execution context; isolated legacy history segments use their effective tool workspace.
 
+## Deferred tools
+
+`llm.call(tools: ["fs.read"], deferred_tools: ["git.*", "mcp.docs.*"])` keeps explicitly named native tools in the provider request and exposes `capability.search`, `capability.describe`, and `capability.call` for the selected deferred tools. Search accepts a query, a page limit from 1 to 50, and the cursor from a previous page of the same query. Describe returns the input schema for a returned ref. A call uses that ref, the matching input object, and `_atman_intent`.
+
+Refs belong to the captured tool registry edition and the request’s selection. A later model call can reuse a ref while it exposes the same edition and selection. Tool changes require a fresh search. Deferred calls pass through the same execution lane, validation, permissions, and approval as each leaf tool. The managed primary agent reserves frequent tools for native calls and places its remaining tools in the catalog.
+
+
 ## Message selection
 
 Native hosts can capture a bounded reference with `RuntimeHost::capture_reference`; model-facing callers use the same path through `FlowClient` with a live `ReadContext` grant. Capture selects one committed source position and checkpoint, bounds metadata, messages and retained artifacts separately, and performs payload reads on the shared read workers. Only an already opened source owner is eligible. The returned snapshot owns its readable image and registered-output content independently of subsequent source deletion, reports omissions explicitly, and contains no running tools or inherited control state. It is a reference at a commit boundary, not a complete-turn fork or an instruction to execute the source conversation.

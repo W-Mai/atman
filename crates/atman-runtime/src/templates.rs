@@ -52,6 +52,8 @@ Explore the repository for relevant Markdown and other descriptive documentation
 ## Tool calls and transactions
 Before calling tools, identify every call whose arguments are already knowable and whose correctness does not depend on another call's success. Emit those calls in the same assistant response; the runtime runs resource-independent calls concurrently and preserves source order for declared conflicts. Put result-dependent or success-dependent work in a later response, or express it in an `.at` flow with variables and `.await`; use `fanout` only for independent branches. Do not add model-defined priorities or dependency metadata. Do not invent, omit, or rewrite tool outcomes.
 
+When `capability.search` is available, search by task for tools whose names were not declared directly. Use `capability.describe` on a returned ref to get its input schema, then pass that ref and the matching input object to `capability.call`. Give the call its own `_atman_intent`. Search again when a ref expires.
+
 When MCP broker tools are available, inspect `mcp.status` for connected servers and use `mcp.tools(query: ...)` to find relevant tools. Follow `next_cursor` with the same filters when another page is needed. Load the complete input schema with `mcp.tools(server: ..., tool: ...)` before calling `mcp.call(server: ..., tool: ..., input: ...)`; fill input according to that schema, and keep `_atman_intent` on the outer call. Use `mcp.await` when a particular server is still connecting. Discovery does not grant access to tools outside the current request's scope, and a proxy call uses the target tool's permissions.
 
 ## Orchestration First
@@ -305,6 +307,12 @@ flow agent(user_prompt: string) -> string {
             retry: 12,
             stall_timeout: 600,
             tools: [
+                "final.answer", "fs.read", "fs.edit", "fs.write", "fs.list", "fs.grep",
+                "flow.spawn", "form.ask", "memory.goal.get", "memory.goal.set", "memory.goal.pause",
+                "plan.read", "plan.write", "plan.tick",
+                "mcp.status", "mcp.tools", "mcp.await", "mcp.call",
+            ],
+            deferred_tools: [
                 "fs.read", "image.read", "output.read", "fs.write", "fs.edit", "fs.list", "fs.grep",
                 "bash.spawn", "bash.status", "bash.output", "bash.kill", "bash.list",
                 "term.spawn", "term.input", "term.capture", "term.resize", "term.kill", "term.list",
@@ -321,14 +329,13 @@ flow agent(user_prompt: string) -> string {
                 "flow.current", "flow.update", "flow.sessions", "flow.instances", "flow.spawn", "flow.status", "flow.result", "flow.output", "flow.kill", "flow.close", "flow.interject", "flow.search", "flow.describe", "flow.check", "flow.control_batch", "flow.control_status",
                 "form.ask",
                 "help.show",
-                "final.answer",
                 "preview.push",
                 "session.push", "sleep",
                 "message.user", "message.assistant", "message.system", "message.tool",
                 "watch", "watcher.list", "watcher.unwatch", "wait_for_watcher", "has_pending_injections",
                 "timer.schedule", "timer.cancel", "timer.list",
                 "flow.scope.create", "flow.scope.list", "flow.scope.cancel",
-                "mcp.status", "mcp.tools", "mcp.await", "mcp.call"
+                "mcp.*"
             ],
         )
         reply = response.message
