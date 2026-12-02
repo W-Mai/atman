@@ -121,8 +121,9 @@
           const result = await completePaths(query, request.signal);
           if (!result || !currentQuery()) return;
           if (result.unavailable) lookupNotice = workspaceBrowseError[result.unavailable];
-          const parent = query.slice(0, query.lastIndexOf("/") + 1);
-          const base = /^(\.\.?\/|\/)/.test(parent) ? parent : "./" + parent;
+          const normalized = query.replaceAll("\\", "/");
+          const parent = normalized.slice(0, normalized.lastIndexOf("/") + 1);
+          const base = /^(\.\.?\/|\/|[a-z]:\/)/i.test(parent) ? parent : "./" + parent;
           completions = result.entries.map(({name, directory}) => {
             const path = base + name;
             const token = "@" + path + (directory ? "/" : "");

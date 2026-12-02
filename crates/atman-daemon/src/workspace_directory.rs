@@ -14,6 +14,64 @@ use serde_json::Value;
 
 use crate::DaemonState;
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn config_dir(
+    state: &DaemonState,
+) -> Result<std::path::PathBuf, atman_proto::projects::WorkspaceBrowseFailure> {
+    let launcher = state.launcher();
+    let config = launcher
+        .as_ref()
+        .and_then(|launcher| launcher.config_dir.as_deref());
+    crate::bootstrap::resolve_config_hub(config)
+        .map(|hub| hub.config_dir().to_owned())
+        .map_err(|_| atman_proto::projects::WorkspaceBrowseFailure::InvalidPolicy)
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) async fn complete_paths(
+    state: &DaemonState,
+    base: Option<std::path::PathBuf>,
+    prefix: String,
+    include_files: bool,
+) -> Result<Vec<(String, bool)>, atman_proto::projects::WorkspaceBrowseFailure> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let result = reader(state)?
+        .path_completions(base, prefix, include_files)
+        .await;
+    #[cfg(windows)]
+    let result = atman_runtime::project_catalog::workspace_windows::path_completions(
+        config_dir(state)?,
+        state.data_dir().to_owned(),
+        base,
+        prefix,
+        include_files,
+    )
+    .await;
+    result.map_err(failure)
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn failure(error: BrowseError) -> atman_proto::projects::WorkspaceBrowseFailure {
+    use atman_proto::projects::WorkspaceBrowseFailure;
+
+    match error {
+        BrowseError::Busy => WorkspaceBrowseFailure::Busy,
+        BrowseError::InvalidPolicy => WorkspaceBrowseFailure::InvalidPolicy,
+        BrowseError::UnknownRoot => WorkspaceBrowseFailure::UnknownRoot,
+        BrowseError::Unavailable | BrowseError::ReadOnlyRoot => {
+            WorkspaceBrowseFailure::DirectoryUnavailable
+        }
+        BrowseError::Changed => WorkspaceBrowseFailure::DirectoryChanged,
+        BrowseError::TooLarge => WorkspaceBrowseFailure::DirectoryTooLarge,
+        BrowseError::Unsupported => WorkspaceBrowseFailure::Unsupported,
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use atman_runtime::project_catalog::workspace::BrowseError;
+#[cfg(windows)]
+use atman_runtime::project_catalog::workspace_windows::BrowseError;
+
 pub(crate) fn parse_roots(params: Value) -> Result<ListWorkspaceRootsRequest, JsonRpcError> {
     serde_json::from_value(params)
         .map_err(|_| JsonRpcError::invalid_params("Invalid workspace roots query"))
@@ -147,4 +205,4 @@ fn unsupported(operation_id: uuid::Uuid) -> WorkspaceOpenResponse {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use local::{FolderReceipts, failure, reader};
+pub(crate) use local::{FolderReceipts, reader};

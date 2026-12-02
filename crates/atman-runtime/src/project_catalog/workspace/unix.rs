@@ -13,6 +13,7 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
+use super::workspace_policy::image_name;
 use super::{BrowseError, DirectoryTrail, MAX_SCANNED, valid_name};
 
 const FLAGS: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_RDONLY;
@@ -268,18 +269,8 @@ pub(super) fn entries(
         }
         if let Some(kind) = child_kind(directory, name, device) {
             let folder = kind == libc::S_IFDIR;
-            let file = prefix.is_some()
-                && kind == libc::S_IFREG
-                && (include_files
-                    || Path::new(text)
-                        .extension()
-                        .and_then(OsStr::to_str)
-                        .is_some_and(|ext| {
-                            matches!(
-                                ext.to_ascii_lowercase().as_str(),
-                                "png" | "jpg" | "jpeg" | "gif" | "webp"
-                            )
-                        }));
+            let file =
+                prefix.is_some() && kind == libc::S_IFREG && (include_files || image_name(text));
             if folder || file {
                 names.push((text.to_owned(), folder));
             }

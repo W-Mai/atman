@@ -16,41 +16,13 @@ use crate::flow_store::profile::ProfileStore;
 
 mod unix;
 
-const POLICY_BYTES: u64 = 32 * 1024;
-const MAX_ROOTS: usize = 16;
-const MAX_SCANNED: usize = 4096;
-static DIRECTORY_READER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-
-#[derive(Debug)]
-pub enum BrowseError {
-    Busy,
-    InvalidPolicy,
-    UnknownRoot,
-    Unavailable,
-    Changed,
-    TooLarge,
-    Unsupported,
-    ReadOnlyRoot,
-}
+use super::workspace_policy::{
+    self, Config, DIRECTORY_READER, MAX_SCANNED, POLICY_BYTES, Root, valid_name,
+};
+pub use super::workspace_policy::{BrowseError, root_id, valid_path};
 
 type Result<T> = std::result::Result<T, BrowseError>;
 type DirectoryTrail = Vec<(u64, u64)>;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    #[serde(default)]
-    roots: BTreeMap<String, Root>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Root {
-    path: PathBuf,
-    label: String,
-    #[serde(default)]
-    allow_open: bool,
-}
 
 pub struct ObservedFolders {
     pub boundary: DirectoryBoundary,
@@ -251,26 +223,14 @@ impl WorkspaceReader {
         if bytes.len() as u64 > POLICY_BYTES || changed(&before, &after) {
             return Err(BrowseError::InvalidPolicy);
         }
-        let config: Config = toml::from_str(&bytes).map_err(|_| BrowseError::InvalidPolicy)?;
-        if config.roots.len() > MAX_ROOTS {
-            return Err(BrowseError::InvalidPolicy);
-        }
+        let config = workspace_policy::parse(&bytes)?;
         let private = self.private_paths();
-        for (id, root) in &config.roots {
-            if !root_id(id)
-                || root.label.trim().is_empty()
-                || root.label.len() > 128
-                || root.label.chars().any(char::is_control)
-                || !root.path.is_absolute()
-                || root.path.parent().is_none()
-                || root.path.as_os_str().len() > 4096
-                || root.path.components().any(|c| c == Component::ParentDir)
-                || private
-                    .iter()
-                    .any(|path| root.path.starts_with(path) || path.starts_with(&root.path))
-            {
-                return Err(BrowseError::InvalidPolicy);
-            }
+        if config.roots.values().any(|root| {
+            private
+                .iter()
+                .any(|path| root.path.starts_with(path) || path.starts_with(&root.path))
+        }) {
+            return Err(BrowseError::InvalidPolicy);
         }
         let mut revision = blake3::Hasher::new();
         stamp(&mut revision, &before);
@@ -409,52 +369,6 @@ impl WorkspaceReader {
         }
         Ok(())
     }
-}
-
-pub fn root_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 48
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-}
-
-pub fn valid_path(parts: &[String]) -> bool {
-    parts.len() <= 32
-        && parts.iter().all(|part| valid_name(part))
-        && parts.iter().map(|name| name.len() + 1).sum::<usize>() <= 4096
-}
-
-fn valid_name(name: &str) -> bool {
-    if name.is_empty()
-        || name.len() > 255
-        || name.starts_with('.')
-        || name == "~"
-        || name.ends_with([' ', '.'])
-        || name.chars().any(|ch| {
-            ch.is_control() || matches!(ch, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
-        })
-    {
-        return false;
-    }
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    !matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) && !stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|suffix| {
-            matches!(
-                suffix,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
 }
 
 fn stamp(hasher: &mut blake3::Hasher, metadata: &Metadata) {

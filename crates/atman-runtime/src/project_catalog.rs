@@ -15,6 +15,10 @@ use crate::session_meta::{SessionMeta, fingerprint_from_root};
 pub mod sessions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod workspace;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod workspace_policy;
+#[cfg(windows)]
+pub mod workspace_windows;
 
 const CATALOG_FILENAME: &str = "project-catalog.json";
 const LOCK_FILENAME: &str = ".project-catalog.lock";

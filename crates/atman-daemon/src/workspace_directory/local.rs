@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 use crate::DaemonState;
 
+use super::{config_dir, failure};
+
 mod open;
 pub(super) use open::{open, status};
 
@@ -102,30 +104,10 @@ impl FolderReceipts {
 }
 
 pub(crate) fn reader(state: &DaemonState) -> Result<WorkspaceReader, WorkspaceBrowseFailure> {
-    let launcher = state.launcher();
-    let config_dir = launcher
-        .as_ref()
-        .and_then(|launcher| launcher.config_dir.as_deref());
-    let config = crate::bootstrap::resolve_config_hub(config_dir)
-        .map_err(|_| WorkspaceBrowseFailure::InvalidPolicy)?;
     Ok(WorkspaceReader::new(
-        config.config_dir().to_owned(),
+        config_dir(state)?,
         state.data_dir().to_owned(),
     ))
-}
-
-pub(crate) fn failure(error: BrowseError) -> WorkspaceBrowseFailure {
-    match error {
-        BrowseError::Busy => WorkspaceBrowseFailure::Busy,
-        BrowseError::InvalidPolicy => WorkspaceBrowseFailure::InvalidPolicy,
-        BrowseError::UnknownRoot => WorkspaceBrowseFailure::UnknownRoot,
-        BrowseError::Unavailable | BrowseError::ReadOnlyRoot => {
-            WorkspaceBrowseFailure::DirectoryUnavailable
-        }
-        BrowseError::Changed => WorkspaceBrowseFailure::DirectoryChanged,
-        BrowseError::TooLarge => WorkspaceBrowseFailure::DirectoryTooLarge,
-        BrowseError::Unsupported => WorkspaceBrowseFailure::Unsupported,
-    }
 }
 
 pub(super) async fn roots(state: &DaemonState) -> WorkspaceRootsResponse {

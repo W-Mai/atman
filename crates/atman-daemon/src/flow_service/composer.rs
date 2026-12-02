@@ -25,7 +25,7 @@ pub(super) async fn path_completions(
     include_files: bool,
 ) -> anyhow::Result<Value> {
     use atman_proto::projects::WorkspaceBrowseFailure;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let result = {
         let service = state
             .session_service
@@ -37,18 +37,13 @@ pub(super) async fn path_completions(
         let project = worker.project().await?;
         let base = atman_runtime::user_input::image_path_base(record.as_ref(), project.as_ref())
             .map(ToOwned::to_owned);
-        match crate::workspace_directory::reader(state) {
-            Ok(reader) => {
-                let shutdown = state.shutdown_signal();
-                tokio::select! {
-                    _ = shutdown.cancelled() => Err(WorkspaceBrowseFailure::DirectoryUnavailable),
-                    result = reader.path_completions(base, request.prefix.clone(), include_files) => result.map_err(crate::workspace_directory::failure),
-                }
-            }
-            Err(error) => Err(error),
+        let shutdown = state.shutdown_signal();
+        tokio::select! {
+            _ = shutdown.cancelled() => Err(WorkspaceBrowseFailure::DirectoryUnavailable),
+            result = crate::workspace_directory::complete_paths(state, base, request.prefix.clone(), include_files) => result,
         }
     };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let result: Result<Vec<(String, bool)>, _> = {
         let _ = (state, include_files);
         Err(WorkspaceBrowseFailure::Unsupported)
