@@ -421,29 +421,74 @@ fn directory_record_offsets_cannot_alias_another_name_or_leave_the_buffer() {
 #[cfg(test)]
 #[test]
 fn completes_drive_paths_and_rejects_escape_from_the_configured_root() {
-    use std::fs;
-    let config = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let workspace = tempfile::tempdir().unwrap();
-    let sub = workspace.path().join("sub");
-    fs::create_dir(&sub).unwrap();
+    use std::{
+        fs,
+        process::{Command, Stdio},
+    };
+
+    let fixture = tempfile::tempdir().unwrap();
+    let config = fixture.path().join("config");
+    let data = fixture.path().join("data");
+    let workspace = fixture.path().join("workspace");
+    let outside = fixture.path().join("outside");
+    let sub = workspace.join("sub");
+    for directory in [&config, &data, &outside, &sub] {
+        fs::create_dir_all(directory).unwrap();
+    }
     fs::write(sub.join("Note.txt"), "text").unwrap();
     fs::write(sub.join("Notice.png"), "test").unwrap();
     fs::write(sub.join(".notes"), "hidden").unwrap();
-    let policy = format!(
-        "[roots.main]\nlabel = \"Work\"\npath = {}\n",
-        serde_json::to_string(workspace.path()).unwrap()
+    fs::write(outside.join("private-image.png"), "outside").unwrap();
+
+    let mut command = Command::new("cmd.exe");
+    command
+        .args(["/d", "/c", "mklink", "/j", "workspace\\linked", "outside"])
+        .current_dir(fixture.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let junction = crate::platform::with_process_creation(|| command.spawn())
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert!(
+        junction.status.success(),
+        "cannot create directory junction: {} {}",
+        String::from_utf8_lossy(&junction.stdout),
+        String::from_utf8_lossy(&junction.stderr)
     );
-    fs::write(config.path().join("workspace-roots.toml"), policy).unwrap();
-    let complete = |prefix: &str, files| {
-        complete(
-            config.path(),
-            data.path(),
-            Some(workspace.path()),
-            prefix,
-            files,
-            &CancellationToken::new(),
+    let link = workspace.join("linked");
+    assert_ne!(
+        fs::symlink_metadata(&link).unwrap().file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT,
+        0
+    );
+    assert_eq!(
+        fs::read(link.join("private-image.png")).unwrap(),
+        b"outside"
+    );
+
+    let write_policy = |root: &Path| {
+        fs::write(
+            config.join("workspace-roots.toml"),
+            format!(
+                "[roots.main]\nlabel = \"Work\"\npath = {}\n",
+                serde_json::to_string(root).unwrap()
+            ),
         )
+        .unwrap();
+    };
+    write_policy(&workspace);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let complete = |prefix: &str, files| {
+        runtime.block_on(path_completions(
+            config.clone(),
+            data.clone(),
+            Some(workspace.clone()),
+            prefix.into(),
+            files,
+        ))
     };
     assert_eq!(
         complete("sub\\no", false).unwrap(),
@@ -451,12 +496,28 @@ fn completes_drive_paths_and_rejects_escape_from_the_configured_root() {
     );
     assert_eq!(complete("sub/no", true).unwrap().len(), 2);
     assert!(complete("sub\\..\\no", true).is_err());
-    let outside = format!("{}/", data.path().display());
     assert!(matches!(
-        complete(&outside, true),
+        complete(&format!("{}\\", outside.display()), true),
         Err(BrowseError::UnknownRoot)
     ));
-    if std::os::windows::fs::symlink_dir(data.path(), workspace.path().join("linked")).is_ok() {
-        assert!(complete("linked\\", true).is_err());
-    }
+    assert!(complete("li", true).unwrap().is_empty());
+    assert!(matches!(
+        complete("linked\\private", false),
+        Err(BrowseError::Unavailable)
+    ));
+    write_policy(&link);
+    assert!(matches!(
+        complete(&format!("{}\\private", link.display()), true),
+        Err(BrowseError::Unavailable)
+    ));
+    write_policy(fixture.path());
+    assert!(matches!(
+        complete("", true),
+        Err(BrowseError::InvalidPolicy)
+    ));
+    fs::remove_dir(&link).unwrap();
+    assert_eq!(
+        fs::read(outside.join("private-image.png")).unwrap(),
+        b"outside"
+    );
 }

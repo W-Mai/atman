@@ -20,6 +20,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Test native workspace file discovery
+        if: ${{ !cancelled() }}
+        run: cargo test -p atman-runtime --lib --locked project_catalog::workspace_windows
       - name: Test native paste delivery
         if: ${{ !cancelled() }}
         run: |
