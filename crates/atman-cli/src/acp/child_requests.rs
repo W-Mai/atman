@@ -19,11 +19,12 @@ use super::{
 
 type ApprovalReply = Result<(PendingApproval, ApprovalChoice), Error>;
 type FormReply = Result<Option<Map<String, Value>>, Error>;
+type FormRequest = dyn Fn(String, Value) -> BoxFuture<'static, FormReply> + Send + Sync;
 
 pub(super) struct ChildRequests {
     approve:
         Box<dyn Fn(String, PendingApproval) -> BoxFuture<'static, ApprovalReply> + Send + Sync>,
-    form: Option<Box<dyn Fn(String, Value) -> BoxFuture<'static, FormReply> + Send + Sync>>,
+    form: Option<Box<FormRequest>>,
 }
 
 impl ChildRequests {

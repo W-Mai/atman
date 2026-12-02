@@ -13,10 +13,9 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
-use super::{BrowseError, MAX_SCANNED, valid_name};
+use super::{BrowseError, DirectoryTrail, MAX_SCANNED, valid_name};
 
 const FLAGS: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_RDONLY;
-type DirectoryTrail = Vec<(u64, u64)>;
 
 pub(super) fn walk(root: &Path, parts: &[String]) -> io::Result<(File, DirectoryTrail)> {
     walk_path(root, parts, false)

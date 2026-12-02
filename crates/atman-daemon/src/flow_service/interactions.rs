@@ -94,7 +94,8 @@ fn read(
         host_generation: state.daemon_generation().to_owned(),
         forms,
         compact: compact.flatten(),
-        manual_compact: operator.then(|| manual_receipt(context.compaction.manual.snapshot())),
+        manual_compact: operator
+            .then(|| Box::new(manual_receipt(context.compaction.manual.snapshot()))),
         omitted,
     }
 }

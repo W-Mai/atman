@@ -7,7 +7,7 @@ use super::*;
 
 pub(super) fn bounded(mut value: String, bytes: usize) -> String {
     if value.len() > bytes {
-        value.truncate(value.floor_char_boundary(bytes));
+        value.truncate(floor_char_boundary(&value, bytes));
         value.push('…');
     }
     value

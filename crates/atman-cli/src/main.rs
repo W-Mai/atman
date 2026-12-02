@@ -1910,15 +1910,15 @@ fn resolve_smart_model(
 }
 
 fn tui_mode_requested() -> bool {
-    if let Ok(v) = std::env::var("ATMAN_NO_TUI") {
-        if matches!(v.as_str(), "1" | "true" | "yes" | "on") {
-            return false;
-        }
+    if let Ok(v) = std::env::var("ATMAN_NO_TUI")
+        && matches!(v.as_str(), "1" | "true" | "yes" | "on")
+    {
+        return false;
     }
-    if let Ok(v) = std::env::var("ATMAN_TUI") {
-        if matches!(v.as_str(), "0" | "false" | "no" | "off") {
-            return false;
-        }
+    if let Ok(v) = std::env::var("ATMAN_TUI")
+        && matches!(v.as_str(), "0" | "false" | "no" | "off")
+    {
+        return false;
     }
     std::env::var("ATMAN_REPL_NON_INTERACTIVE").is_err()
 }
@@ -4797,13 +4797,13 @@ fn resolve_session_prefix(root: &std::path::Path, sid: &str) -> Result<String> {
         .map(|id| id.to_string())
         .filter(|id| id.starts_with(sid))
         .collect();
-    if sessions.exists() {
-        if let Ok(entries) = std::fs::read_dir(&sessions) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(sid) {
-                    matches.push(name);
-                }
+    if sessions.exists()
+        && let Ok(entries) = std::fs::read_dir(&sessions)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(sid) {
+                matches.push(name);
             }
         }
     }

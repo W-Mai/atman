@@ -588,7 +588,7 @@ async fn attach_view(
                     terminal_binding.lifetime.clone(),
                     None,
                     |event| match event {
-                        TerminalEvent::Update(update) => send(&connection, &session_id, update),
+                        TerminalEvent::Update(update) => send(&connection, &session_id, *update),
                         TerminalEvent::BackgroundChanged => {
                             terminal_binding.foreground.with_activity(|activity| {
                                 send(
@@ -635,7 +635,7 @@ fn observe_child_terminals(
                     .terminals
                     .observe(lifetime, Some(route.owner.clone()), |event| match event {
                         TerminalEvent::Update(update) => {
-                            directory.with_current(&id, &route, || send(&connection, &id, update))
+                            directory.with_current(&id, &route, || send(&connection, &id, *update))
                         }
                         TerminalEvent::BackgroundChanged => {
                             directory.with_current(&id, &route, || {

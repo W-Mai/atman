@@ -2,7 +2,7 @@ use super::*;
 use crate::model_registry::ProviderConfig;
 
 pub enum DefinitionChange<'a> {
-    SaveModel(ModelConfigUpdate<'a>),
+    SaveModel(Box<ModelConfigUpdate<'a>>),
     RemoveModel(&'a str),
     SaveAlias {
         old_alias: Option<&'a str>,
@@ -113,7 +113,7 @@ impl ConfigHub {
             match change {
                 DefinitionChange::SaveModel(update) => {
                     validate_model_name(doc, update.old_name, update.name)?;
-                    crate::model_registry::apply_model_config_update(doc, update)
+                    crate::model_registry::apply_model_config_update(doc, *update)
                         .map_err(|error| ConfigError::Invalid(error.to_string()))
                 }
                 DefinitionChange::RemoveModel(name) => {

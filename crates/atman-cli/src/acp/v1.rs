@@ -466,14 +466,14 @@ async fn attach_view(
 ) -> Result<Arc<Binding>, Error> {
     let session_id = schema::SessionId::new(binding.session.id.to_string());
     if let Some(capabilities) = state.editor_capabilities.lock().unwrap().as_ref() {
-        binding
-            .session
-            .set_editor_resources(super::editor_resources::ResourceBridge::new(
+        binding.session.set_editor_resources(
+            super::editor_resources::ResourceBridge::for_capabilities(
                 connection.clone(),
                 session_id.clone(),
                 binding.session.cwd.clone(),
                 capabilities,
-            ));
+            ),
+        );
     }
     let approval_connection = connection.clone();
     let approval_session = session_id.clone();

@@ -33,7 +33,7 @@ use atman_runtime::{
     projection::flow::FlowRecordId,
 };
 
-use super::{address, core_address, events, wire};
+use super::{address, core_address, events, floor_char_boundary, wire};
 use crate::DaemonState;
 
 mod message_reader;
@@ -352,10 +352,7 @@ fn tool_result(
     call_key: Option<String>,
     artifact: Option<ConversationArtifact>,
 ) -> ConversationPart {
-    let mut end = content.len().min(MAX_TOOL_PREVIEW_BYTES);
-    while !content.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = floor_char_boundary(&content, MAX_TOOL_PREVIEW_BYTES);
     let preview_truncated = end < content.len();
     let recorded_bytes = (preview_truncated && artifact.is_none()).then_some(content.len());
     content.truncate(end);

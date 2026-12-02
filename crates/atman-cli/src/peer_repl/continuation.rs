@@ -25,10 +25,10 @@ impl scopes::Scopes {
         configuration: Option<ConfigHub>,
     ) -> Result<FlowRef> {
         // The original source need not remain readable once its continuation has committed.
-        if let ViewAddress::Legacy { session, owner } = &address {
-            if let Some(flow) = self.existing_continuation(*session, owner).await? {
-                return Ok(flow);
-            }
+        if let ViewAddress::Legacy { session, owner } = &address
+            && let Some(flow) = self.existing_continuation(*session, owner).await?
+        {
+            return Ok(flow);
         }
         let source = match address {
             ViewAddress::QuestionDraft { .. } => {
@@ -47,13 +47,12 @@ impl scopes::Scopes {
             history.source.owner != LegacyFlowKey::Unassigned,
             "unassigned historical records cannot seed an executable conversation"
         );
-        if !history.verify_source {
-            if let Some(flow) = self
+        if !history.verify_source
+            && let Some(flow) = self
                 .existing_continuation(history.source.session_id, &history.source.owner)
                 .await?
-            {
-                return Ok(flow);
-            }
+        {
+            return Ok(flow);
         }
         let config = configuration.map(Ok).unwrap_or_else(ConfigHub::global)?;
         let seed = scopes::SessionSeed {

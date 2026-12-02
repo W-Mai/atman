@@ -304,10 +304,10 @@ pub(crate) async fn run(root: &Path, requested_id: Option<Uuid>) -> Result<()> {
         background::drive(&scopes, diagnostics).await?;
     }
     scopes.background.finish().await?;
-    if let Some(server) = scopes.rpc.get() {
-        if let Err(error) = server.shutdown().await {
-            atman_runtime::notify!(warn, "Local RPC shutdown failed: {error:#}");
-        }
+    if let Some(server) = scopes.rpc.get()
+        && let Err(error) = server.shutdown().await
+    {
+        atman_runtime::notify!(warn, "Local RPC shutdown failed: {error:#}");
     }
     // Errors and explicit exit release ownership without closing persistent instances.
     let shutdown = host.shutdown().await;
@@ -424,30 +424,29 @@ fn print_archive(archive: &ArchiveTranscript) -> Result<()> {
     let mut printer = None;
     crate::render_note(&mut printer, "Historical flow · original preserved".into());
     for entry in &archive.entries {
-        if let TranscriptEntry::Message { message, .. } = entry {
-            if message.is_visible_assistant_reply()
-                || (message.role == MessageRole::User && message.origin == MessageOrigin::User)
-            {
-                // Historical text must not execute terminal control sequences.
-                crate::emit(
-                    &mut printer,
-                    format!(
-                        "{:?}: {}\n",
-                        message.role,
-                        message
-                            .text_concat()
-                            .chars()
-                            .flat_map(|c| {
-                                if c.is_control() && c != '\n' && c != '\t' {
-                                    c.escape_default().collect::<Vec<_>>()
-                                } else {
-                                    vec![c]
-                                }
-                            })
-                            .collect::<String>()
-                    ),
-                );
-            }
+        if let TranscriptEntry::Message { message, .. } = entry
+            && (message.is_visible_assistant_reply()
+                || (message.role == MessageRole::User && message.origin == MessageOrigin::User))
+        {
+            // Historical text must not execute terminal control sequences.
+            crate::emit(
+                &mut printer,
+                format!(
+                    "{:?}: {}\n",
+                    message.role,
+                    message
+                        .text_concat()
+                        .chars()
+                        .flat_map(|c| {
+                            if c.is_control() && c != '\n' && c != '\t' {
+                                c.escape_default().collect::<Vec<_>>()
+                            } else {
+                                vec![c]
+                            }
+                        })
+                        .collect::<String>()
+                ),
+            );
         }
     }
     for record in &archive.unparsed {

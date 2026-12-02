@@ -34,6 +34,7 @@ pub enum BrowseError {
 }
 
 type Result<T> = std::result::Result<T, BrowseError>;
+type DirectoryTrail = Vec<(u64, u64)>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +69,7 @@ pub struct DirectoryBoundary {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DirectoryGrant {
     policy: [u8; 32],
-    trail: Vec<(u64, u64)>,
+    trail: DirectoryTrail,
 }
 
 #[derive(Clone)]
@@ -313,7 +314,7 @@ impl WorkspaceReader {
         profile: Uuid,
         policy: [u8; 32],
         read: impl FnOnce(&std::fs::File) -> Result<T>,
-    ) -> Result<(T, Vec<(u64, u64)>, Metadata)> {
+    ) -> Result<(T, DirectoryTrail, Metadata)> {
         if !valid_path(parts) {
             return Err(BrowseError::Unavailable);
         }

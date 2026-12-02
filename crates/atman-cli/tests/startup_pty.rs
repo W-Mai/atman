@@ -1190,10 +1190,10 @@ impl Drop for NativeTerminal {
         #[cfg(unix)]
         self.reader_stop
             .store(true, std::sync::atomic::Ordering::Release);
-        if cfg!(unix) || self.eof {
-            if let Some(reader) = self.reader.take() {
-                let _ = reader.join();
-            }
+        if (cfg!(unix) || self.eof)
+            && let Some(reader) = self.reader.take()
+        {
+            let _ = reader.join();
         }
         self.master.take();
     }

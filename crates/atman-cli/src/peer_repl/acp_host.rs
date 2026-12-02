@@ -293,10 +293,7 @@ impl Host {
                     Err(error)
                         if error
                             .downcast_ref::<io::Error>()
-                            .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
-                    {
-                        ()
-                    }
+                            .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) => {}
                     Err(error) => return Err(error),
                 }
             }

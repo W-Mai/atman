@@ -69,9 +69,7 @@ pub(super) async fn browse(
             let mut add = |name: &str, description: Option<&str>, detail: &str| {
                 let desc = description.unwrap_or_default();
                 if (matches(name) || matches(desc) || matches(detail)) && admitted() {
-                    let clip = |v: &str, max: usize| {
-                        v[..v.floor_char_boundary(max.min(v.len()))].to_owned()
-                    };
+                    let clip = |v: &str, max: usize| v[..floor_char_boundary(v, max)].to_owned();
                     entries.push(McpCatalogEntry {
                         name: clip(name, 512),
                         description: clip(desc, 1024),

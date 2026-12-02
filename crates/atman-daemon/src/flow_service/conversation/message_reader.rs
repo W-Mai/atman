@@ -94,7 +94,7 @@ pub(in crate::flow_service) fn display_parts(
             }
             MessagePart::ToolResult { content, .. } => (
                 Kind::ToolPreview,
-                &content[..content.floor_char_boundary(content.len().min(MAX_TOOL_PREVIEW_BYTES))],
+                &content[..floor_char_boundary(content, MAX_TOOL_PREVIEW_BYTES)],
             ),
             MessagePart::Image { .. } => (Kind::Image, ""),
             _ => return None,
@@ -129,7 +129,7 @@ pub(in crate::flow_service) fn slice(
     {
         return Err(bad_range());
     }
-    let end = text.floor_char_boundary(position.offset.saturating_add(8192).min(text.len()));
+    let end = floor_char_boundary(text, position.offset.saturating_add(8192));
     let next = if end < text.len() {
         Some(ConversationTextPosition {
             offset: end,

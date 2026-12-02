@@ -1712,7 +1712,7 @@ impl ConfigHub {
     }
 
     pub fn upsert_model(&self, update: ModelConfigUpdate<'_>) -> Result<(), ConfigError> {
-        self.edit_model_definitions(None, DefinitionChange::SaveModel(update))
+        self.edit_model_definitions(None, DefinitionChange::SaveModel(Box::new(update)))
     }
 
     pub fn remove_model(&self, name: &str) -> Result<(), ConfigError> {

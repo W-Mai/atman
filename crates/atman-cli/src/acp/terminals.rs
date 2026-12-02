@@ -27,8 +27,14 @@ const EXISTING_OUTPUT_TAIL: u64 = 64 * 1024;
 static DEFAULT_REDACTOR: OnceLock<Redactor> = OnceLock::new();
 
 pub(super) enum TerminalEvent {
-    Update(schema::SessionUpdate),
+    Update(Box<schema::SessionUpdate>),
     BackgroundChanged,
+}
+
+impl TerminalEvent {
+    fn update(update: schema::SessionUpdate) -> Self {
+        Self::Update(Box::new(update))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -297,7 +303,7 @@ impl Terminals {
                     Ok(TaskEvent::StatusChanged { id, kind: TaskKind::Terminal, new: TaskStatus::Killing, .. }) => {
                         let announced = self.announced.lock().unwrap();
                         if let Some((handle, _)) = announced.active.iter().find(|(_, task)| **task == id) {
-                            emit(TerminalEvent::Update(schema::SessionUpdate::TerminalUpdate(
+                            emit(TerminalEvent::update(schema::SessionUpdate::TerminalUpdate(
                                 schema::TerminalUpdate::new(handle.as_str()).capabilities(MaybeUndefined::Null),
                             )))?;
                         }
@@ -315,20 +321,20 @@ impl Terminals {
                 Some((id, event)) = output.recv() => match event {
                     RawTermEvent::Size { rows, cols } => {
                         if let (Some(rows), Some(cols)) = (NonZeroU16::new(rows), NonZeroU16::new(cols)) {
-                            emit(TerminalEvent::Update(schema::SessionUpdate::TerminalUpdate(
+                            emit(TerminalEvent::update(schema::SessionUpdate::TerminalUpdate(
                                 schema::TerminalUpdate::new(id).size(schema::TerminalSize::new(cols, rows)),
                             )))?;
                         }
                     }
                     RawTermEvent::Bytes(bytes) => {
-                        emit(TerminalEvent::Update(schema::SessionUpdate::TerminalOutputChunk(
+                        emit(TerminalEvent::update(schema::SessionUpdate::TerminalOutputChunk(
                             schema::TerminalOutputChunk::new(id, STANDARD.encode(bytes)),
                         )))?;
                     }
                     RawTermEvent::Exited(exit) => {
                         let ended = {
                             let mut announced = self.announced.lock().unwrap();
-                            emit(TerminalEvent::Update(schema::SessionUpdate::TerminalUpdate(
+                            emit(TerminalEvent::update(schema::SessionUpdate::TerminalUpdate(
                                 schema::TerminalUpdate::new(id.clone())
                                     .capabilities(MaybeUndefined::Null)
                                     .exit_status(schema::TerminalExitStatus::new()
@@ -383,7 +389,7 @@ impl Terminals {
                     .active
                     .insert(task.source_handle.clone(), task.id.clone());
             }
-            emit(TerminalEvent::Update(
+            emit(TerminalEvent::update(
                 schema::SessionUpdate::TerminalUpdate(update),
             ))?;
             if let Some(origin) = entry.origin() {
@@ -394,7 +400,7 @@ impl Terminals {
                 let links = announced.tools.entry(tool.clone()).or_default();
                 links.terminals.push(id.clone());
                 if links.announced {
-                    emit(TerminalEvent::Update(link_update(&tool, &id)))?;
+                    emit(TerminalEvent::update(link_update(&tool, &id)))?;
                 }
             }
         }

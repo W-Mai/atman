@@ -879,7 +879,7 @@ impl Observation {
         let request = ConversationImageRequest {
             source: SourceSelection {
                 flow: view.flow().clone(),
-                branch: view.head().branch.clone(),
+                branch: view.head().branch,
                 cursor: view.through().require_durable()?.clone(),
             },
             head: view.head().clone(),

@@ -254,7 +254,7 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
     if request.summary_only {
         return Reply::Ready {
             locator: Box::new(request.locator),
-            summary: metrics,
+            summary: Box::new(metrics),
             supports_inspection: Some(true),
             supports_summary_only: Some(true),
             inspector: None,
@@ -357,7 +357,7 @@ fn project(graph: &WorkflowProjection, request: ReadConversationWorkflowRequest)
         offset: request.offset,
         rows,
         total,
-        summary: metrics,
+        summary: Box::new(metrics),
         supports_inspection: Some(true),
         supports_summary_only: Some(true),
         inspector,

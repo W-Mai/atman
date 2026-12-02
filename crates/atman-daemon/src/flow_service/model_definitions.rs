@@ -106,7 +106,7 @@ pub(super) async fn edit(service: &SessionService, request: ModelDefinitionEdit)
                     .transpose()
                     .map_err(anyhow::Error::msg)?;
                 (
-                    DefinitionChange::SaveModel(ModelConfigUpdate {
+                    DefinitionChange::SaveModel(Box::new(ModelConfigUpdate {
                         old_name: original.as_deref().map(identity).transpose()?,
                         name: identity(name)?,
                         model: identity(if model.is_empty() { name } else { model })?,
@@ -118,7 +118,7 @@ pub(super) async fn edit(service: &SessionService, request: ModelDefinitionEdit)
                         reasoning,
                         capabilities: None,
                         image_detail: None,
-                    }),
+                    })),
                     name,
                 )
             }

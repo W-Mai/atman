@@ -128,7 +128,7 @@ pub struct ConversationWorkflowSummary {
 pub enum ReadConversationWorkflowResponse {
     Ready {
         locator: Box<ConversationUsageLocator>,
-        summary: ConversationWorkflowSummary,
+        summary: Box<ConversationWorkflowSummary>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supports_inspection: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

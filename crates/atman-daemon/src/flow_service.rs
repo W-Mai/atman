@@ -64,6 +64,14 @@ mod wire;
 
 pub(crate) use human::submit_device_input;
 
+fn floor_char_boundary(text: &str, limit: usize) -> usize {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 // Transport authentication identifies this operator; callers cannot supply sender provenance.
 pub(crate) const OPERATOR: Uuid = Uuid::from_bytes(*b"atman-operator!!");
 const CONTROL_OPERATOR: Uuid = Uuid::from_bytes(*b"atman-local-user");

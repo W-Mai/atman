@@ -29,7 +29,7 @@ pub enum ReadFlowInteractionsResponse {
         compact: Option<FlowCompactReview>,
         /// Latest manual operation on this context, available to the local operator.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        manual_compact: Option<ManualCompactReceipt>,
+        manual_compact: Option<Box<ManualCompactReceipt>>,
         omitted: bool,
     },
     Unavailable {

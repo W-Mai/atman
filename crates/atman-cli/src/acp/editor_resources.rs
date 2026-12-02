@@ -24,7 +24,7 @@ pub(super) struct ResourceBridge {
 }
 
 impl ResourceBridge {
-    pub fn new(
+    pub fn for_capabilities(
         editor: ConnectionTo<Client>,
         session: schema::SessionId,
         cwd: PathBuf,

@@ -99,18 +99,16 @@ pub(super) async fn drive(
     loop {
         host_operations.borrow_and_update();
         let rpc = scopes.rpc.get();
-        if returned.as_ref().is_some_and(JoinHandle::is_finished) {
-            if let Some(task) = returned.take() {
-                if let Err(error) = task.await?
-                    && error.kind() != std::io::ErrorKind::NotConnected
-                {
-                    atman_runtime::notify!(
-                        warn,
-                        location = Log,
-                        "Session handoff remains pending: {error}"
-                    );
-                }
-            }
+        if returned.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(task) = returned.take()
+            && let Err(error) = task.await?
+            && error.kind() != std::io::ErrorKind::NotConnected
+        {
+            atman_runtime::notify!(
+                warn,
+                location = Log,
+                "Session handoff remains pending: {error}"
+            );
         }
         if returned.is_none()
             && (!scopes.host.sessions().is_empty()
