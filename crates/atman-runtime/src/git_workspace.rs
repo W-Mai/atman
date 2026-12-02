@@ -217,6 +217,28 @@ pub struct WorkspaceManager {
     registry_lock_path: PathBuf,
 }
 
+fn validate_external_storage(root: &Path) -> Result<(), WorkspaceError> {
+    for relative in [
+        ".atman",
+        ".atman/worktrees",
+        ".atman/workspaces.json",
+        ".atman/workspaces.lock",
+    ] {
+        let path = root.join(relative);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || path.canonicalize()? != path => {
+                return Err(WorkspaceError::Invalid(
+                    "bare workspace storage contains a redirected path".into(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 impl WorkspaceManager {
     pub(crate) fn locate(cwd: &Path, external_root: Option<&Path>) -> Result<Self, WorkspaceError> {
         Self::resolve(cwd, external_root).map(|(manager, _, _)| manager)
@@ -278,26 +300,7 @@ impl WorkspaceManager {
                     WorkspaceError::Invalid("bare repositories require external_root".into())
                 })?
                 .canonicalize()?;
-            for path in [
-                ".atman",
-                ".atman/worktrees",
-                ".atman/workspaces.json",
-                ".atman/workspaces.lock",
-            ] {
-                let path = root.join(path);
-                match fs::symlink_metadata(&path) {
-                    Ok(metadata)
-                        if metadata.file_type().is_symlink() || path.canonicalize()? != path =>
-                    {
-                        return Err(WorkspaceError::Invalid(
-                            "bare workspace storage contains a redirected path".into(),
-                        ));
-                    }
-                    Ok(_) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
+            validate_external_storage(&root)?;
             root
         } else {
             repository_root.clone()

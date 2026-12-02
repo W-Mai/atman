@@ -64,7 +64,7 @@ pub(super) async fn directory(
             }
         }
         Some(WorktreeScanCursor::Sessions { before }) => {
-            session_locations(&catalog, Some(before), &mut page).await?;
+            session_locations(state, &catalog, Some(before), &mut page).await?;
         }
         selected => {
             let before = match selected {
@@ -86,18 +86,20 @@ pub(super) async fn directory(
                         let source = WorktreeSource::Project {
                             fingerprint: row.fingerprint,
                         };
-                        page.locations
-                            .push(Registry::project(source, row.display_name, row.root).view());
+                        match Registry::project(state, source, row.display_name, row.root).await {
+                            Ok(location) => page.locations.push(location.view()),
+                            Err(error) => page.errors.push(error.to_string()),
+                        }
                     }
                     if rows.next().is_some() {
                         page.next = last.map(|before| WorktreeScanCursor::Projects { before });
                     } else {
-                        session_locations(&catalog, None, &mut page).await?;
+                        session_locations(state, &catalog, None, &mut page).await?;
                     }
                 }
                 Err(error) => {
                     page.errors.push(format!("Project catalog: {error}"));
-                    session_locations(&catalog, None, &mut page).await?;
+                    session_locations(state, &catalog, None, &mut page).await?;
                 }
             }
         }
@@ -106,6 +108,7 @@ pub(super) async fn directory(
 }
 
 async fn session_locations(
+    state: &DaemonState,
     catalog: &SessionCatalog,
     before: Option<uuid::Uuid>,
     page: &mut WorktreeDirectoryPage,
@@ -119,9 +122,17 @@ async fn session_locations(
             let source = WorktreeSource::Session {
                 session_id: row.session_id,
             };
-            page.locations.push(
-                Registry::project(source, row.title.unwrap_or_else(|| title(&root)), root).view(),
-            );
+            match Registry::project(
+                state,
+                source,
+                row.title.unwrap_or_else(|| title(&root)),
+                root,
+            )
+            .await
+            {
+                Ok(location) => page.locations.push(location.view()),
+                Err(error) => page.errors.push(error.to_string()),
+            }
         }
     }
     page.next = Some(result.next.map_or(
@@ -142,13 +153,29 @@ struct Registry {
 }
 
 impl Registry {
-    fn project(source: WorktreeSource, title: String, root: PathBuf) -> Self {
-        Self {
-            source,
-            title,
-            storage: root.clone(),
-            repository: root,
-        }
+    async fn project(
+        state: &DaemonState,
+        source: WorktreeSource,
+        title: String,
+        root: PathBuf,
+    ) -> Result<Self> {
+        let config_dir = state
+            .launcher()
+            .and_then(|launcher| launcher.config_dir.clone());
+        tokio::task::spawn_blocking(move || {
+            let config = crate::bootstrap::resolve_config_hub(config_dir.as_deref())?;
+            let storage =
+                atman_runtime::flow_workspace::configured_bare_workspace_root(&config, &root)
+                    .with_context(|| format!("Read worktree storage for {}", root.display()))?
+                    .unwrap_or_else(|| root.clone());
+            Ok(Self {
+                source,
+                title,
+                storage,
+                repository: root,
+            })
+        })
+        .await?
     }
 
     fn bound(source: WorktreeSource, title: String, request: WorkspaceRequest) -> Result<Self> {
@@ -199,7 +226,7 @@ async fn resolve(state: &DaemonState, source: WorktreeSource) -> Result<Registry
                 .into_iter()
                 .find(|project| &project.fingerprint == fingerprint)
                 .context("Project is no longer registered")?;
-            Ok(Registry::project(source, row.display_name, row.root))
+            Registry::project(state, source, row.display_name, row.root).await
         }
         WorktreeSource::Session { session_id } => {
             let row = overview::catalog(state)
@@ -207,11 +234,13 @@ async fn resolve(state: &DaemonState, source: WorktreeSource) -> Result<Registry
                 .await?
                 .summary;
             let root = row.project_root.context("Session has no project root")?;
-            Ok(Registry::project(
+            Registry::project(
+                state,
                 source,
                 row.title.unwrap_or_else(|| title(&root)),
                 root,
-            ))
+            )
+            .await
         }
         WorktreeSource::Flow { flow } => {
             let receipt = overview::catalog(state)

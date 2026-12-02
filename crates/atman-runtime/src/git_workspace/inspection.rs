@@ -139,6 +139,9 @@ impl WorkspaceManager {
         }
         let repository_root = canonicalize(repository_root);
         let storage_root = canonicalize(storage_root);
+        if storage_root != repository_root {
+            super::validate_external_storage(&storage_root)?;
+        }
         Ok(Self {
             repository_root: repository_root.clone(),
             managed_root: storage_root.join(".atman/worktrees"),

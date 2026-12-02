@@ -223,15 +223,49 @@ fn git(cwd: &Path, args: &[&str]) {
 
 #[tokio::test]
 async fn worktree_panel_refuses_stale_removal_and_applies_observed_retention() {
+    worktree_registry_review(false).await;
+}
+
+#[tokio::test]
+async fn worktree_panel_uses_configured_bare_storage_for_project_and_session() {
+    worktree_registry_review(true).await;
+}
+
+async fn worktree_registry_review(bare: bool) {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("repository");
-    std::fs::create_dir(&root).unwrap();
-    init_repo(&root);
-    let data = temp.path().join("data");
+    let fixture = temp.path().canonicalize().unwrap();
+    let checkout = fixture.join("repository");
+    std::fs::create_dir(&checkout).unwrap();
+    init_repo(&checkout);
+    let data = fixture.join("data");
+    let config = fixture.join("config");
+    std::fs::create_dir(&config).unwrap();
+    let (root, external) = if bare {
+        let root = fixture.join("repository.git");
+        git(
+            &fixture,
+            &["clone", "--bare", "repository", "repository.git"],
+        );
+        let external = fixture.join("managed");
+        std::fs::create_dir(&external).unwrap();
+        std::fs::write(
+            config.join("config.toml"),
+            format!(
+                "[workspace.bare_roots]\n{} = {}\n",
+                serde_json::to_string(&root).unwrap(),
+                serde_json::to_string(&external).unwrap(),
+            ),
+        )
+        .unwrap();
+        (root, Some(external))
+    } else {
+        (checkout, None)
+    };
+    let storage = external.as_deref().unwrap_or(&root);
     let project = atman_runtime::project_catalog::ProjectCatalogStore::new(&data)
         .register(&root, chrono::Utc::now())
         .unwrap();
-    let workspace = WorkspaceManager::at(&root, None)
+    let workspace = WorkspaceManager::at(&root, external.as_deref())
         .unwrap()
         .create(
             "web-review",
@@ -243,18 +277,61 @@ async fn worktree_panel_refuses_stale_removal_and_applies_observed_retention() {
         )
         .unwrap();
     let state = Arc::new(DaemonState::new(data));
-    let flow = json!({"session_id": uuid::Uuid::now_v7(), "instance_id": uuid::Uuid::now_v7()});
+    state.set_launcher(Arc::new(
+        RunLauncher::new(root.clone(), Some(config), None).unwrap(),
+    ));
+    let session = uuid::Uuid::now_v7();
+    let opened = rpc(
+        &state,
+        methods::SESSION_CREATE,
+        json!({
+            "session_id": session, "project_root": root, "title": "Worktree review",
+        }),
+    )
+    .await;
+    let flow = rpc(
+        &state,
+        methods::SESSION_BOOTSTRAP,
+        json!({
+            "session_id": session, "expected_catalog": opened["catalog"],
+        }),
+    )
+    .await["flow"]
+        .clone();
     let source = json!({"kind": "project", "fingerprint": project.fingerprint});
+    let session_source = json!({"kind":"session", "session_id": session});
     let directory = rpc(&state, methods::WORKTREE_DIRECTORY, json!({"flow": flow})).await;
     assert_eq!(directory["locations"][0]["source"], source);
+    assert!(
+        directory["errors"].as_array().unwrap().is_empty(),
+        "{directory}"
+    );
+    for target in [&source, &session_source] {
+        let location = directory["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|location| &location["source"] == target)
+            .unwrap();
+        assert_eq!(location["repository"], root.display().to_string());
+        assert_eq!(location["storage"], storage.display().to_string());
+    }
     let request = json!({"flow": flow, "source": source});
     let page = rpc(&state, methods::WORKTREE_REGISTRY, request.clone()).await;
-    let observation = &page["entries"][0]["observed"];
+    assert_eq!(page["entries"][0]["id"], workspace.id);
+    let session_page = rpc(
+        &state,
+        methods::WORKTREE_REGISTRY,
+        json!({"flow":flow, "source":session_source}),
+    )
+    .await;
+    assert_eq!(page["entries"], session_page["entries"]);
+    let observation = &session_page["entries"][0]["observed"];
     let marked = rpc(
         &state,
         methods::WORKTREE_CHANGE,
         json!({
-            "flow": flow, "source": source, "id": workspace.id, "observed": observation,
+            "flow": flow, "source": session_source, "id": workspace.id, "observed": observation,
             "change": {"kind":"retain", "retained":true}
         }),
     )
@@ -262,7 +339,7 @@ async fn worktree_panel_refuses_stale_removal_and_applies_observed_retention() {
     assert_eq!(marked["retained"], true);
     let page = rpc(&state, methods::WORKTREE_REGISTRY, request).await;
     std::fs::write(workspace.worktree_path.join("uncommitted.txt"), "keep").unwrap();
-    let remove = dispatch(state, JsonRpcRequest::new(1, methods::WORKTREE_CHANGE, json!({
+    let remove = dispatch(state.clone(), JsonRpcRequest::new(1, methods::WORKTREE_CHANGE, json!({
         "flow": flow, "source": source, "id": workspace.id, "observed": page["entries"][0]["observed"],
         "change": {"kind":"release", "force":true}
     }))).await;
@@ -271,4 +348,29 @@ async fn worktree_panel_refuses_stale_removal_and_applies_observed_retention() {
         std::fs::read_to_string(workspace.worktree_path.join("uncommitted.txt")).unwrap(),
         "keep"
     );
+    #[cfg(unix)]
+    if bare {
+        let registry = storage.join(".atman/workspaces.json");
+        let redirected = fixture.join("redirected.json");
+        std::fs::rename(&registry, &redirected).unwrap();
+        std::os::unix::fs::symlink(&redirected, &registry).unwrap();
+        let read = dispatch(
+            state.clone(),
+            JsonRpcRequest::new(
+                1,
+                methods::WORKTREE_REGISTRY,
+                json!({
+                    "flow": flow, "source":source,
+                }),
+            ),
+        )
+        .await;
+        assert!(
+            read.error
+                .is_some_and(|error| error.message.contains("redirected path"))
+        );
+        std::fs::remove_file(&registry).unwrap();
+        std::fs::rename(&redirected, &registry).unwrap();
+    }
+    state.shutdown().await.unwrap();
 }

@@ -288,7 +288,7 @@ The policies are:
 
 For managed children, Git, filesystem, Bash, terminal, and other process-backed tools use the worktree as their default working directory. This binding is local to the child execution context and never changes the parent flow's or process's working directory. Runtime-generated session and child-flow identities own the workspace; caller-supplied owner fields are not trusted.
 
-Give each bare repository its own existing workspace directory outside the repository. In the host's `config.toml`, add a `[workspace.bare_roots]` table that maps the absolute repository path to the absolute storage path. The host uses that directory for managed child checkouts and the workspace registry. Unmapped bare repositories cannot allocate a managed workspace. After a daemon restart, workspaces with active leases from an older daemon generation are marked `orphaned` for inspection. Orphan pruning is an explicit, dry-run-first operation.
+Give each bare repository its own existing workspace directory outside the repository. In the host's `config.toml`, add a `[workspace.bare_roots]` table that maps the absolute repository path to the absolute storage path. The host uses that directory for managed child checkouts and the workspace registry. The Web Worktrees panel opens this registry from its Project and Session rows. Unmapped bare repositories cannot allocate a managed workspace. After a daemon restart, workspaces with active leases from an older daemon generation are marked `orphaned` for inspection. Orphan pruning is an explicit, dry-run-first operation.
 
 ```toml
 [workspace.bare_roots]
