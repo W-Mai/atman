@@ -192,7 +192,7 @@ pub struct FlowUserContent {
 }
 
 /// An exact intervention was rejected before the owner accepted any input.
-pub const COURSE_CORRECTION_REJECTED: i32 = -32003;
+pub const INTERVENTION_REJECTED: i32 = -32003;
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct LaunchFlowRequest {

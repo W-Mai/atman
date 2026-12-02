@@ -244,6 +244,17 @@ impl HumanInputService {
         local: bool,
     ) -> Result<Acceptance> {
         let authored = AuthoredInputFingerprint::for_request(&(self.worker.address(), request))?;
+        if request.delivery == DeliveryMode::Redirect {
+            return Ok(self
+                .worker
+                .submit_redirect(operator, request.clone(), authored, move |request| {
+                    match authorization {
+                        Some(authorize) => authorize(&request.recipient),
+                        None => Ok(()),
+                    }
+                })
+                .await?);
+        }
         let correction_lease = if request.delivery == DeliveryMode::CourseCorrect {
             if request.content.text.trim().is_empty()
                 || !request.content.images.is_empty()

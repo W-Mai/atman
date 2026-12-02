@@ -568,7 +568,8 @@ impl ReferencePlan {
                         } => {
                             messages.extend(content);
                         }
-                        InputContent::WaitingContinuation { .. } => {}
+                        InputContent::WaitingContinuation { .. }
+                        | InputContent::Redirect { .. } => {}
                     },
                     FlowFact::ContextCheckpoint(record) => messages.extend(record.messages),
                     FlowFact::Activated(record) => messages.extend(record.input.inherited_context),

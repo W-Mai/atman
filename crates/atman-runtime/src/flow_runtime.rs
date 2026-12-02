@@ -26,6 +26,7 @@ mod process_watch;
 pub mod question;
 pub use process_watch::ProcessWatchSource;
 mod quiescence;
+pub(crate) mod redirect;
 pub mod reply;
 pub mod resources;
 pub mod scheduler;

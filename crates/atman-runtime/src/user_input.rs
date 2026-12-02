@@ -6,6 +6,7 @@ pub mod preference_authority;
 pub mod preferences;
 mod submission;
 
+pub use crate::flow_runtime::redirect::RedirectRejection;
 pub use command::{
     CommandArguments, ResolvedCommand, decode_flow_argument, resolve_command, resolve_slash_command,
 };

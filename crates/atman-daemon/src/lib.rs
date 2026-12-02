@@ -230,6 +230,7 @@ async fn dispatch_with_routing(
         | Method::FlowSubmit
         | Method::FlowNudge
         | Method::FlowCourseCorrect
+        | Method::FlowRedirect
         | Method::QuestionStart
         | Method::QuestionStatus
         | Method::QuestionTranscript

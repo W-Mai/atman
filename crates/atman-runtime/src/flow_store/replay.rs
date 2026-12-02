@@ -261,6 +261,7 @@ impl FlowReplay {
                     if !state.accepts_input() || &envelope.request.recipient != address {
                         return Err(invalid("acceptance fact targets an unavailable flow"));
                     }
+                    envelope.request.validate_redirect_turn(state)?;
                     let prepared = inbox.validate(&envelope)?;
                     if let Err(error) = continuation::validate_request(
                         &envelope.request,

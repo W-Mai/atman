@@ -252,6 +252,10 @@ pub trait StatementHost: Send + Sync {
         node_id: &str,
         parent_node_id: Option<&str>,
     ) -> Preflight<Self::Error>;
+    /// An embedding may have durable control to apply before a new statement starts.
+    fn preflight_host_control(&self) -> Option<HostFuture<'_, Result<(), Self::Error>>> {
+        None
+    }
     fn node_start(
         &mut self,
         stmt: &Stmt,
@@ -431,6 +435,11 @@ impl<H: StatementHost> Engine<H> {
                             .finish(&StatementOutcome::Continue, Some(&preview));
                         return StatementOutcome::Err(error);
                     }
+                }
+                if let Some(control) = self.host.preflight_host_control()
+                    && let Err(error) = control.await
+                {
+                    return StatementOutcome::Err(error);
                 }
                 let scope = ScopeExit::new(self.host.node_start(stmt, &node_id, parent_node_id));
                 let (outcome, preview) = match stmt {

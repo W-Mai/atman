@@ -580,7 +580,8 @@ impl Observation {
                     let messages = match &input.content {
                         InputContent::Context { messages }
                         | InputContent::InvocationInput { messages, .. } => messages.as_slice(),
-                        InputContent::WaitingContinuation { .. } => &[],
+                        InputContent::WaitingContinuation { .. }
+                        | InputContent::Redirect { .. } => &[],
                     };
                     for (index, message) in messages.iter().enumerate() {
                         let matched = (input.message_ids.len() == messages.len())

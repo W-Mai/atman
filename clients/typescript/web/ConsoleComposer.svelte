@@ -103,10 +103,10 @@
     if (view.canPrefillInterjections && prefix.startsWith("!")) {
       completedPrefix = prefix;
       completions = interjections.filter(token => token.startsWith(prefix.toLowerCase()) && (token !== "!nudge" || view.canNudge)
-        && (token !== "!course-correct" || view.canCourseCorrect))
+        && (token !== "!course-correct" || view.canCourseCorrect) && (token !== "!redirect" || view.canRedirect))
         .map(token => ({token, label: token === "!nudge" ? "Insert at the next model boundary" :
           token === "!course-correct" ? "Restart the active model request with a correction" :
-            token === "!stop" ? "Stop the focused turn" : "Send as message text"}));
+            token === "!redirect" ? "Switch the active turn to another Flow entry" : "Stop the focused turn"}));
       return;
     }
     const kind = remoteCompletion(prefix);
@@ -220,7 +220,7 @@
     binding = identity;
     if (next.attachments?.quote !== view.attachments?.quote) quoteExpanded = false;
     if (!next.editable || next.text !== draft.text || (view.canPrefillInterjections && !next.canPrefillInterjections) ||
-      (view.canNudge && !next.canNudge) || (view.canCourseCorrect && !next.canCourseCorrect) || (view.canCompleteCommands && !next.canCompleteCommands) ||
+      (view.canNudge && !next.canNudge) || (view.canCourseCorrect && !next.canCourseCorrect) || (view.canRedirect && !next.canRedirect) || (view.canCompleteCommands && !next.canCompleteCommands) ||
       (view.canCompletePaths && !next.canCompletePaths)) closeCompletions();
     draft.sync(next.text);
     displayed = draft.shown;
@@ -236,7 +236,7 @@
     if (!current(event) || event.isComposing || composing || event.keyCode === 229) return;
     if (!editor || !view.editable || event.metaKey) return;
     const key = event.key.toLowerCase();
-    if (view.canPrefillInterjections && (key !== "g" || view.canNudge) && (key !== "b" || view.canCourseCorrect) && event.ctrlKey && !event.altKey && !event.shiftKey && prefillKeys[key]) {
+    if (view.canPrefillInterjections && (key !== "g" || view.canNudge) && (key !== "b" || view.canCourseCorrect) && (key !== "r" || view.canRedirect) && event.ctrlKey && !event.altKey && !event.shiftKey && prefillKeys[key]) {
       event.preventDefault();
       const prefix = prefillKeys[key] + " ";
       if (event.repeat || draft.text.startsWith(prefix)) return;

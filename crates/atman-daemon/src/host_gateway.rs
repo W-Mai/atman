@@ -387,7 +387,10 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowInvoke => {
             parsed::<InvokeFlowRequest>(params, |value| Some(value.flow.session_id.0))
         }
-        Method::FlowSubmit | Method::FlowNudge | Method::FlowCourseCorrect => {
+        Method::FlowSubmit
+        | Method::FlowNudge
+        | Method::FlowCourseCorrect
+        | Method::FlowRedirect => {
             parsed::<SubmitFlowRequest>(params, |value| Some(value.flow.session_id.0))
         }
         Method::QuestionStart => {

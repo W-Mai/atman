@@ -90,9 +90,11 @@ impl QueueItem {
                     DeliveryMode::NextTurn => "next",
                     DeliveryMode::AtBoundary => "insert",
                     DeliveryMode::CourseCorrect => "correct",
+                    DeliveryMode::Redirect => "redirect",
                 }
             }
             Self::Instance { entry, .. } => match entry.envelope.request.payload {
+                InboxPayload::Redirect { .. } => "redirect",
                 InboxPayload::Watcher { .. } | InboxPayload::ProcessEvent { .. } => "watch",
                 InboxPayload::FlowEvent { .. } | InboxPayload::Interjection { .. } => "peer",
                 InboxPayload::Timer { .. } => "timer",

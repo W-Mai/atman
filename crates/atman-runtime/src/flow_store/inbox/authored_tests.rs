@@ -32,6 +32,77 @@ fn request(flow: &FlowStore) -> DeliveryRequest {
     }
 }
 
+#[test]
+fn redirect_only_applies_to_its_original_turn_and_replays_its_final_disposition() {
+    let (directory, mut flow, lease) = fixture();
+    let mut redirect = request(&flow);
+    redirect.delivery = DeliveryMode::Redirect;
+    redirect.payload = InboxPayload::Redirect {
+        lease: lease.clone(),
+        target: "review".into(),
+    };
+    let fingerprint = AuthoredInputFingerprint::for_request(&redirect).unwrap();
+    let accepted = flow
+        .accept_authored_input(LocalOperator::NATIVE, redirect.clone(), fingerprint, |_| {
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        flow.reserve_context_input(&lease, |_| true)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        flow.apply_redirect(&lease).unwrap().as_deref(),
+        Some("review")
+    );
+    assert_eq!(flow.apply_redirect(&lease).unwrap(), None);
+
+    redirect.request_id = Uuid::new_v4();
+    let next_fingerprint = AuthoredInputFingerprint::for_request(&redirect).unwrap();
+    let pending = flow
+        .accept_authored_input(
+            LocalOperator::NATIVE,
+            redirect.clone(),
+            next_fingerprint,
+            |_| Ok(()),
+        )
+        .unwrap();
+    let address = flow.state().address().clone();
+    flow.finish_turn(
+        lease.clone(),
+        InvocationResult::Unobserved(TurnOutcome::Completed),
+    )
+    .unwrap();
+    drop(flow);
+
+    let runtime = RuntimeStore::open(directory.path()).unwrap();
+    let mut reopened = runtime
+        .open_session(address.session_id.0)
+        .unwrap()
+        .open_flow(&address.instance_id)
+        .unwrap();
+    assert!(matches!(
+        reopened
+            .inbox_entry(accepted.message_id)
+            .unwrap()
+            .unwrap()
+            .acceptance
+            .disposition,
+        InboxDisposition::InputCommitted { .. }
+    ));
+    assert!(matches!(
+        reopened
+            .inbox_entry(pending.message_id)
+            .unwrap()
+            .unwrap()
+            .acceptance
+            .disposition,
+        InboxDisposition::Cancelled { .. }
+    ));
+    assert!(reopened.pending_inputs().next().is_none());
+}
+
 #[tokio::test]
 async fn authored_acceptance_keeps_original_receipt_across_prepare_edits_head_and_reopen() {
     let (directory, mut flow, lease) = fixture();

@@ -145,7 +145,8 @@ impl ConversationPlan {
                         | InputContent::InvocationInput {
                             messages: content, ..
                         } => messages.extend(content),
-                        InputContent::WaitingContinuation { .. } => {}
+                        InputContent::WaitingContinuation { .. }
+                        | InputContent::Redirect { .. } => {}
                     },
                     FlowFact::MessagePublished(record) if record.context_run.is_none() => {
                         messages.push(record.message);

@@ -10,6 +10,10 @@ pub enum InputKind {
     Invocation,
     UserSubmission,
     Interjection,
+    Redirect {
+        lease: TurnLease<AtmanUuid>,
+        target: String,
+    },
     GoalResume {
         goal: super::super::goal::GoalVersion,
     },
@@ -171,6 +175,10 @@ impl From<&InboxPayload> for InputKind {
             InboxPayload::Invocation { .. } => InputKind::Invocation,
             InboxPayload::UserSubmission { .. } => InputKind::UserSubmission,
             InboxPayload::Interjection { .. } => InputKind::Interjection,
+            InboxPayload::Redirect { lease, target } => InputKind::Redirect {
+                lease: lease.clone(),
+                target: target.clone(),
+            },
             InboxPayload::GoalResume { goal, .. } => InputKind::GoalResume { goal: goal.clone() },
             InboxPayload::GoalContinuation { source, goal, .. } => InputKind::GoalContinuation {
                 source: source.clone(),

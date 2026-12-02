@@ -46,24 +46,32 @@ impl FlowWorker {
         .await
     }
 
-    /// Observe only the current lease and the original pending input at its selected history head.
-    pub(crate) async fn wait_for_course_correction(
+    /// Observe the next applicable intervention for the current lease. The caller still owns the safe point.
+    pub(crate) async fn wait_for_model_intervention(
         &self,
         lease: atman_rt::TurnLease<AtmanUuid>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Option<DeliveryMode>> {
         let mut commits = self.subscribe_commits();
         loop {
             commits.borrow_and_update();
             let expected = lease.clone();
-            let (active, correction) = self.request(move |store| {
+            let (active, intervention) = self.request(move |store| {
                 let active = matches!(store.state().state(), atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active))
                     if active.lease == expected && matches!(active.phase, atman_rt::TurnPhase::Running | atman_rt::TurnPhase::Waiting(_)));
-                let correction = active && store.state().can_receive_at_boundary(&expected).map_err(invalid)?
-                    && store.pending_inputs_at_head().any(|input| input.request.delivery == DeliveryMode::CourseCorrect);
-                Ok((active, correction))
+                let mut intervention = None;
+                if active && store.state().can_receive_at_boundary(&expected).map_err(invalid)? {
+                    for input in store.pending_inputs_at_head() {
+                        match input.request.delivery {
+                            DeliveryMode::Redirect => { intervention = Some(DeliveryMode::Redirect); break; }
+                            DeliveryMode::CourseCorrect => intervention = Some(DeliveryMode::CourseCorrect),
+                            _ => {}
+                        }
+                    }
+                }
+                Ok((active, intervention))
             }).await?;
-            if !active || correction {
-                return Ok(correction);
+            if !active || intervention.is_some() {
+                return Ok(intervention);
             }
             commits.changed().await.map_err(io::Error::other)?;
         }

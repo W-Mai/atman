@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::RuntimeError;
 use crate::event::{EventSink, FlowRunId, NodeEvent, TurnId};
+use crate::flow_store::inbox::DeliveryMode;
 use crate::provider::{AssistantMessage, CallTiming, LlmRequest, Provider};
 use crate::session::Session;
 use crate::stream::StreamFrame;
@@ -277,19 +278,9 @@ impl<'a> StreamingLlmStream<'a> {
         let mut state = StreamMonitor::new(&self.base);
         let mut events_closed = false;
         let binding = self.correction;
-        let correction = async move {
-            match binding {
-                Some(binding) => {
-                    binding
-                        .worker
-                        .wait_for_course_correction(binding.lease.clone())
-                        .await
-                }
-                None => std::future::pending().await,
-            }
-        };
-        tokio::pin!(correction);
-        let mut observe_correction = binding.is_some();
+        let intervention = observe_intervention(binding);
+        tokio::pin!(intervention);
+        let mut observe_interventions = binding.is_some();
         let final_result = loop {
             tokio::select! {
                 biased;
@@ -297,14 +288,23 @@ impl<'a> StreamingLlmStream<'a> {
                     cancel.cancel();
                     break Err(RuntimeError::Cancelled("flow cancelled by user".into()));
                 }
-                result = &mut correction, if observe_correction => {
+                result = &mut intervention, if observe_interventions => {
                     match result {
-                        Ok(true) => {
+                        Ok(Some(DeliveryMode::CourseCorrect)) => {
                             self.base.emit_partial_call(state.watch.tokens_seen());
                             break Err(RuntimeError::CourseCorrected);
                         }
-                        Ok(false) => observe_correction = false,
-                        Err(error) => break Err(RuntimeError::ToolFailed(format!("course correction observation failed: {error}"))),
+                        Ok(Some(DeliveryMode::Redirect)) => {
+                            let binding = binding.expect("invocation intervention requires its owner");
+                            let applied = binding.worker.apply_pending_redirect(binding.lease.clone()).await;
+                            match applied.map(|target| target.or_else(|| binding.worker.applied_redirect(&binding.lease))) {
+                                Ok(Some(target)) => break Err(RuntimeError::Redirect(target)),
+                                Ok(None) => intervention.set(observe_intervention(Some(binding))),
+                                Err(error) => break Err(RuntimeError::ToolFailed(format!("redirect application failed: {error}"))),
+                            }
+                        }
+                        Ok(_) => observe_interventions = false,
+                        Err(error) => break Err(RuntimeError::ToolFailed(format!("intervention observation failed: {error}"))),
                     }
                 }
                 _ = async {
@@ -484,6 +484,20 @@ impl<'a> StreamingLlmStream<'a> {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             entry.complete_output();
         }
+    }
+}
+
+async fn observe_intervention(
+    binding: Option<&crate::flow_runtime::InstancePublication>,
+) -> std::io::Result<Option<DeliveryMode>> {
+    match binding {
+        Some(binding) => {
+            binding
+                .worker
+                .wait_for_model_intervention(binding.lease.clone())
+                .await
+        }
+        None => Ok(None),
     }
 }
 

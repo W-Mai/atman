@@ -193,6 +193,45 @@ impl FlowStore {
             }))
     }
 
+    pub(crate) fn apply_redirect(
+        &mut self,
+        lease: &TurnLease<AtmanUuid>,
+    ) -> io::Result<Option<String>> {
+        if !self.state.can_receive_at_boundary(lease).unwrap_or(false) {
+            return Ok(None);
+        }
+        let Some((id, target)) =
+            self.inbox
+                .candidates(None)
+                .find_map(|input| match &input.request.payload {
+                    super::inbox::InputKind::Redirect {
+                        lease: source,
+                        target,
+                    } if source == lease => Some((input.id, target.clone())),
+                    _ => None,
+                })
+        else {
+            return Ok(None);
+        };
+        let batch = self
+            .inbox
+            .reserve(|input| input.id == id)
+            .ok_or_else(|| invalid("accepted redirect is unavailable"))?;
+        let reservation = InputReservation {
+            lease: lease.clone(),
+            revision: self.state.revision(),
+            target: InputTarget::Redirect,
+            batch,
+        };
+        self.commit_input(
+            &reservation,
+            InputContent::Redirect {
+                entry: target.clone(),
+            },
+        )?;
+        Ok(Some(target))
+    }
+
     /// Reserve while idle; the candidate turn does not exist until its actual input is committed.
     pub fn reserve_invocation_input(
         &mut self,
@@ -204,7 +243,11 @@ impl FlowStore {
             return Ok(None);
         }
         let lease = self.state.clone().begin_turn(turn, run).map_err(invalid)?;
-        let selected = self.selected_inputs(None, |_| true, eligible)?;
+        let selected = self.selected_inputs(
+            None,
+            |input| input.request.delivery != super::inbox::DeliveryMode::Redirect,
+            eligible,
+        )?;
         Ok(self
             .inbox
             .reserve(|input| selected.contains(&input.id))

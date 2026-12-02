@@ -495,6 +495,13 @@ pub trait VmDelegate: Clone + Send + Sync {
         Preflight::Continue
     }
 
+    fn preflight_host_control<'a>(
+        &'a self,
+        _context: &'a VmContext,
+    ) -> Option<HostFuture<'a, Result<(), Self::Error>>> {
+        None
+    }
+
     fn call_error(&self, error: VmCallError) -> Self::Error {
         Self::Error::type_mismatch("valid Atman call", error.to_string())
     }
@@ -1047,6 +1054,10 @@ impl<H: VmDelegate> StatementHost for DelegateAdapter<H> {
     type ExprHost = Self;
     type NodeScope = DelegateExecutionScope<H>;
     type IterationScope = DelegateExecutionScope<H>;
+
+    fn preflight_host_control(&self) -> Option<HostFuture<'_, Result<(), Self::Error>>> {
+        self.delegate.preflight_host_control(&self.context)
+    }
 
     fn preflight(
         &mut self,
@@ -1667,6 +1678,10 @@ impl<H: VmHost> StatementHost for VmStatementHost<H> {
     type ExprHost = VmExpressionHost<H>;
     type NodeScope = H::NodeScope;
     type IterationScope = H::IterationScope;
+
+    fn preflight_host_control(&self) -> Option<HostFuture<'_, Result<(), Self::Error>>> {
+        self.host.preflight_host_control()
+    }
 
     fn preflight(
         &mut self,

@@ -939,6 +939,7 @@ async fn dispatch_llm_attempt(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
                     if matches!(
                         e,
                         RuntimeError::Cancelled(_)
+                            | RuntimeError::Redirect(_)
                             | RuntimeError::L2Restart { .. }
                             | RuntimeError::CourseCorrected
                             | RuntimeError::Aborted(_)

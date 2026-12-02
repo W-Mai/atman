@@ -238,6 +238,7 @@ fn payload(
         | P::Watcher { .. }
         | P::ProcessEvent { .. }
         | P::Timer { .. }
+        | P::Redirect { .. }
         | P::Internal { .. } => Ok(()),
     }
 }
@@ -272,7 +273,8 @@ fn visit(
                 | super::inbox::InputContent::InvocationInput {
                     messages: items, ..
                 } => messages(items, visit)?,
-                super::inbox::InputContent::WaitingContinuation { .. } => {}
+                super::inbox::InputContent::WaitingContinuation { .. }
+                | super::inbox::InputContent::Redirect { .. } => {}
             },
             FlowFact::MessagePublished(record) => {
                 messages(std::slice::from_mut(&mut record.message), visit)?

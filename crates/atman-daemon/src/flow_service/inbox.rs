@@ -53,6 +53,7 @@ fn delivery(value: DeliveryMode) -> FlowInboxDelivery {
         DeliveryMode::NextTurn => FlowInboxDelivery::NextTurn,
         DeliveryMode::AtBoundary => FlowInboxDelivery::AtBoundary,
         DeliveryMode::CourseCorrect => FlowInboxDelivery::CourseCorrect,
+        DeliveryMode::Redirect => FlowInboxDelivery::Redirect,
     }
 }
 
@@ -165,6 +166,7 @@ fn history_row(item: &InboxHistoryItem) -> InboxHistoryRow {
             user.as_ref().map_or("", |user| user.text.as_str()),
         ),
         InboxPayload::Interjection { text } => ("Interjection", text.as_str()),
+        InboxPayload::Redirect { target, .. } => ("Redirect", target.as_str()),
         InboxPayload::GoalContinuation { text, .. } => ("Goal continuation", text.as_str()),
         InboxPayload::GoalResume { objective, .. } => ("Goal resume", objective.as_str()),
         InboxPayload::FormReply { .. } => ("Form reply", ""),
@@ -322,6 +324,9 @@ impl SessionService {
                     FlowInboxDelivery::NextTurn => DeliveryMode::NextTurn,
                     FlowInboxDelivery::AtBoundary => DeliveryMode::AtBoundary,
                     FlowInboxDelivery::CourseCorrect => DeliveryMode::CourseCorrect,
+                    FlowInboxDelivery::Redirect => {
+                        anyhow::bail!("redirect requires a newly authored intervention")
+                    }
                 })
             }
             FlowInboxChange::Move {

@@ -70,6 +70,7 @@ fn kind(payload: &InboxPayload) -> &str {
         InboxPayload::GoalContinuation { .. } => "Goal continuation",
         InboxPayload::UserSubmission { .. } => "User input",
         InboxPayload::Interjection { .. } => "Interjection",
+        InboxPayload::Redirect { .. } => "Redirect",
         InboxPayload::FormReply { .. } => "Form reply",
         InboxPayload::FlowEvent { .. } => "Flow event",
         InboxPayload::Watcher { .. } => "Watcher",
@@ -185,6 +186,7 @@ fn detail_text(page: &InboxHistoryPage, item: &InboxHistoryItem) -> Vec<String> 
             match request.delivery {
                 DeliveryMode::AtBoundary => "Next compatible model call",
                 DeliveryMode::CourseCorrect => "Course correction",
+                DeliveryMode::Redirect => "Redirect",
                 DeliveryMode::NextTurn => "Next turn",
             }
         ),

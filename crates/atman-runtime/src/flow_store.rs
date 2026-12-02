@@ -814,7 +814,9 @@ impl FlowFact {
             [Self::InputCommitted(input)]
                 if matches!(
                     input.content,
-                    InputContent::Context { .. } | InputContent::WaitingContinuation { .. }
+                    InputContent::Context { .. }
+                        | InputContent::WaitingContinuation { .. }
+                        | InputContent::Redirect { .. }
                 ) =>
             {
                 Ok(())
@@ -2738,9 +2740,14 @@ impl FlowStore {
             return Err(invalid("flow does not accept new input"));
         }
         request.validate_source()?;
-        if request.delivery == inbox::DeliveryMode::CourseCorrect && authored.is_none() {
+        request.validate_redirect_turn(&self.state)?;
+        if matches!(
+            request.delivery,
+            inbox::DeliveryMode::CourseCorrect | inbox::DeliveryMode::Redirect
+        ) && authored.is_none()
+        {
             return Err(invalid(
-                "course correction requires the original authored input path",
+                "intervention requires the original authored input path",
             ));
         }
         continuation::validate_request(&request, &self.state, self.goals.current())?;

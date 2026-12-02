@@ -12,6 +12,7 @@ pub struct InstanceResources {
     pub(super) observers: super::process_watch::ProcessObservers,
     pub(super) lifetime: CancellationToken,
     pub(super) executions: TaskTracker,
+    pub(super) redirects: super::redirect::RedirectControl,
     tasks: TaskRegistry,
     background: Arc<BgRegistry>,
     terminals: Arc<TermRegistry>,
@@ -25,6 +26,7 @@ impl Default for InstanceResources {
             observers: Default::default(),
             lifetime: lifetime.clone(),
             executions: TaskTracker::new(),
+            redirects: Default::default(),
             background: Arc::new(
                 BgRegistry::new()
                     .with_task_registry(tasks.clone())

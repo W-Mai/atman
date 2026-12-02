@@ -98,6 +98,7 @@ pub enum FlowInboxDelivery {
     NextTurn,
     AtBoundary,
     CourseCorrect,
+    Redirect,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

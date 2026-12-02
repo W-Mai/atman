@@ -201,12 +201,14 @@ impl Attachment {
             .unwrap_or((authored.trim(), ""));
         let delivery = if command.eq_ignore_ascii_case("!course-correct") {
             DeliveryMode::CourseCorrect
+        } else if command.eq_ignore_ascii_case("!redirect") {
+            DeliveryMode::Redirect
         } else if command.eq_ignore_ascii_case("!nudge") {
             DeliveryMode::AtBoundary
         } else {
             DeliveryMode::NextTurn
         };
-        if delivery.at_model_boundary() {
+        if delivery.at_model_boundary() || delivery == DeliveryMode::Redirect {
             anyhow::ensure!(
                 !body.trim().is_empty()
                     || (delivery == DeliveryMode::AtBoundary

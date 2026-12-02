@@ -580,7 +580,9 @@ fn shared_input_messages(input: &inbox::CommittedInput) -> &[Message] {
     match &input.content {
         inbox::InputContent::Context { messages }
         | inbox::InputContent::InvocationInput { messages, .. } => messages,
-        inbox::InputContent::WaitingContinuation { .. } => &[],
+        inbox::InputContent::WaitingContinuation { .. } | inbox::InputContent::Redirect { .. } => {
+            &[]
+        }
     }
 }
 

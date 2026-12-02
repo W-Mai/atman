@@ -528,37 +528,71 @@ impl Executor {
             ));
         }
         let flows = program.flatten_flows();
+        let _redirect_scope = invocation
+            .instance
+            .as_ref()
+            .and_then(|binding| {
+                binding
+                    .storage
+                    .as_ref()
+                    .map(|worker| worker.expose_redirect_entries(binding.lease.clone(), program))
+            })
+            .transpose()
+            .map_err(|error| RuntimeError::ToolFailed(error.to_string()))?;
         let outcome = atman_rt::run_redirects(
             flow_name.to_string(),
             args,
-            5,
+            crate::flow_runtime::redirect::MAX_LINKED_RUNS,
             |current, current_args| {
                 let run_id = next_run_id.take();
                 let flows = &flows;
                 async move {
+                    if invocation
+                        .instance
+                        .as_ref()
+                        .is_some_and(|binding| binding.cancellation.is_cancelled())
+                    {
+                        return Err(RuntimeError::Cancelled(
+                            "instance turn was cancelled".into(),
+                        ));
+                    }
                     let id = program
                         .entry_flow(&current)
                         .ok_or_else(|| RuntimeError::UndefinedTool(format!("flow `{current}`")))?;
                     let flow = program
                         .flow(&id)
                         .ok_or_else(|| RuntimeError::UndefinedTool(format!("flow `{current}`")))?;
-                    self.run_flow(
-                        flow,
-                        current_args,
-                        flows,
-                        invocation,
-                        run_id,
-                        FlowSource {
-                            context_cleanup,
-                            linked_program: Some(program),
-                            module: Some(id.module),
-                            dir: program
-                                .source_dir(&id)
-                                .map(std::path::Path::to_path_buf)
-                                .or_else(|| self.source_dir.clone()),
-                        },
-                    )
-                    .await
+                    let outcome = self
+                        .run_flow(
+                            flow,
+                            current_args,
+                            flows,
+                            invocation,
+                            run_id,
+                            FlowSource {
+                                context_cleanup,
+                                linked_program: Some(program),
+                                module: Some(id.module),
+                                dir: program
+                                    .source_dir(&id)
+                                    .map(std::path::Path::to_path_buf)
+                                    .or_else(|| self.source_dir.clone()),
+                            },
+                        )
+                        .await;
+                    if let Some(binding) = &invocation.instance
+                        && let Some(target) = binding
+                            .storage
+                            .as_ref()
+                            .and_then(|worker| worker.take_applied_redirect(&binding.lease))
+                    {
+                        return Err(if binding.cancellation.is_cancelled() {
+                            RuntimeError::Cancelled("instance turn was cancelled".into())
+                        } else {
+                            RuntimeError::Redirect(target)
+                        });
+                    }
+                    outcome
                 }
             },
             |error| match error {

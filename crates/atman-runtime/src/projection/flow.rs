@@ -58,7 +58,7 @@ impl From<CommittedInput> for ConversationInput {
             InputContent::Context { messages } | InputContent::InvocationInput { messages, .. } => {
                 messages
             }
-            InputContent::WaitingContinuation { .. } => Vec::new(),
+            InputContent::WaitingContinuation { .. } | InputContent::Redirect { .. } => Vec::new(),
         };
         Self {
             lease: input.lease,
@@ -145,7 +145,7 @@ impl AuthoredTurnInputs {
         }
         match committed.content {
             InputContent::InvocationInput { .. } | InputContent::Context { .. } => authored,
-            InputContent::WaitingContinuation { .. } => None,
+            InputContent::WaitingContinuation { .. } | InputContent::Redirect { .. } => None,
         }
     }
 
@@ -510,7 +510,7 @@ fn present_peer_inputs(
             InputContent::Context { messages } | InputContent::InvocationInput { messages, .. } => {
                 messages
             }
-            InputContent::WaitingContinuation { .. } => continue,
+            InputContent::WaitingContinuation { .. } | InputContent::Redirect { .. } => continue,
         };
         // Accepted identities recover display provenance for older messages without parsing prompt text or changing stored/model context.
         if let Some(message) = messages.iter_mut().find(|message| {

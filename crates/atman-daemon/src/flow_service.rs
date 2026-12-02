@@ -779,6 +779,7 @@ impl Request {
             Method::FlowSubmit => Self::Submit(decode(params)?, DeliveryMode::NextTurn),
             Method::FlowNudge => Self::Submit(decode(params)?, DeliveryMode::AtBoundary),
             Method::FlowCourseCorrect => Self::Submit(decode(params)?, DeliveryMode::CourseCorrect),
+            Method::FlowRedirect => Self::Submit(decode(params)?, DeliveryMode::Redirect),
             Method::QuestionStart => Self::QuestionStart(decode(params)?),
             Method::QuestionStatus => Self::QuestionStatus(decode(params)?),
             Method::QuestionTranscript => Self::QuestionTranscript(decode(params)?),

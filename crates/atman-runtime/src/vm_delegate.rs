@@ -564,7 +564,10 @@ impl VmDelegate for AtmanVmDelegate {
         Box::pin(async move {
             if let Some(lifecycle) = guard.lifecycle {
                 let status = FlowStatus::from(atman_rt::classify_outcome(outcome, |error| {
-                    matches!(error, RuntimeError::Cancelled(_))
+                    matches!(
+                        error,
+                        RuntimeError::Cancelled(_) | RuntimeError::Redirect(_)
+                    )
                 }));
                 lifecycle
                     .finish_async(status, !matches!(outcome, FlowOutcome::Err(_)))
@@ -582,7 +585,10 @@ impl VmDelegate for AtmanVmDelegate {
     ) {
         if let Some(lifecycle) = guard.lifecycle {
             let status = FlowStatus::from(atman_rt::classify_outcome(outcome, |error| {
-                matches!(error, RuntimeError::Cancelled(_))
+                matches!(
+                    error,
+                    RuntimeError::Cancelled(_) | RuntimeError::Redirect(_)
+                )
             }));
             lifecycle.finish(status, !matches!(outcome, FlowOutcome::Err(_)));
         }
@@ -604,6 +610,19 @@ impl VmDelegate for AtmanVmDelegate {
             .flow_cancel
             .is_cancelled()
             .then(|| RuntimeError::Cancelled("flow cancelled by user".into()))
+            .or_else(|| {
+                if matches!(
+                    self.binding.tool_ctx.history_segment,
+                    HistorySegment::Spawned
+                ) {
+                    return None;
+                }
+                let binding = self.binding.tool_ctx.instance_publication.as_ref()?;
+                binding
+                    .worker
+                    .applied_redirect(&binding.lease)
+                    .map(RuntimeError::Redirect)
+            })
     }
 
     fn cancelled<'a>(&'a self, _context: &'a VmContext) -> HostFuture<'a, RuntimeError> {
@@ -653,6 +672,37 @@ impl VmDelegate for AtmanVmDelegate {
             },
             _ => Preflight::Continue,
         }
+    }
+
+    fn preflight_host_control<'a>(
+        &'a self,
+        _context: &'a VmContext,
+    ) -> Option<HostFuture<'a, Result<(), RuntimeError>>> {
+        let binding = self.binding.tool_ctx.instance_publication.as_ref()?;
+        if !binding.worker.has_pending_redirect()
+            || matches!(
+                self.binding.tool_ctx.history_segment,
+                HistorySegment::Spawned
+            )
+        {
+            return None;
+        }
+        Some(Box::pin(async move {
+            match binding
+                .worker
+                .apply_pending_redirect(binding.lease.clone())
+                .await
+            {
+                Ok(None) => match binding.worker.applied_redirect(&binding.lease) {
+                    Some(target) => Err(RuntimeError::Redirect(target)),
+                    None => Ok(()),
+                },
+                Ok(Some(target)) => Err(RuntimeError::Redirect(target)),
+                Err(error) => Err(RuntimeError::ToolFailed(format!(
+                    "redirect application failed: {error}"
+                ))),
+            }
+        }))
     }
 
     fn call_error(&self, error: VmCallError) -> RuntimeError {
@@ -715,7 +765,10 @@ impl VmDelegate for AtmanVmDelegate {
     }
 
     fn error_status(&self, error: &RuntimeError) -> VmStatus {
-        if matches!(error, RuntimeError::Cancelled(_)) {
+        if matches!(
+            error,
+            RuntimeError::Cancelled(_) | RuntimeError::Redirect(_)
+        ) {
             VmStatus::Cancelled
         } else {
             VmStatus::Err

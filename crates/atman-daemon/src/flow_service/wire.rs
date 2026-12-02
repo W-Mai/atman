@@ -40,7 +40,7 @@ pub(super) fn application_error(error: anyhow::Error) -> atman_proto::JsonRpcErr
         })
     });
     let Some(conflict) = conflict else {
-        use atman_runtime::user_input::CourseCorrectionRejection;
+        use atman_runtime::user_input::{CourseCorrectionRejection, RedirectRejection};
         if let Some(rejection) = error.chain().find_map(|cause| {
             cause
                 .downcast_ref::<CourseCorrectionRejection>()
@@ -50,10 +50,18 @@ pub(super) fn application_error(error: anyhow::Error) -> atman_proto::JsonRpcErr
                         .get_ref()?
                         .downcast_ref::<CourseCorrectionRejection>()
                 })
+                .map(ToString::to_string)
+                .or_else(|| {
+                    cause
+                        .downcast_ref::<std::io::Error>()?
+                        .get_ref()?
+                        .downcast_ref::<RedirectRejection>()
+                        .map(ToString::to_string)
+                })
         }) {
             return atman_proto::JsonRpcError {
-                code: atman_proto::flows::COURSE_CORRECTION_REJECTED,
-                message: rejection.to_string(),
+                code: atman_proto::flows::INTERVENTION_REJECTED,
+                message: rejection,
                 data: None,
             };
         }

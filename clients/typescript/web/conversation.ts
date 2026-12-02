@@ -55,6 +55,7 @@ export type ConsoleSnapshot = Readonly<{
   canPrefillInterjections?: boolean;
   canNudge?: boolean;
   canCourseCorrect?: boolean;
+  canRedirect?: boolean;
   canAskQuestion?: boolean;
   inbox?: InboxView;
   attachments?: DraftAttachments;
@@ -132,6 +133,7 @@ type ConversationOptions = {
   commandCompletions?: boolean;
   nudges?: boolean;
   courseCorrections?: boolean;
+  redirects?: boolean;
   artifacts?: boolean;
   images?: boolean;
   messagePages?: boolean;
@@ -674,6 +676,7 @@ export function showConversation(
       canPrefillInterjections: verified && !options.deviceInput,
       canNudge: verified && !!options.nudges && !options.deviceInput,
       canCourseCorrect: verified && !!options.courseCorrections && !options.deviceInput,
+      canRedirect: verified && !!options.redirects && !options.deviceInput,
       canCompleteCommands: verified && !!options.commandCompletions,
       canAskQuestion: verified && options.askQuestion !== undefined,
       ...(queue === undefined ? {} : { inbox: queue }),
@@ -1237,15 +1240,21 @@ export function showConversation(
     };
     const text = original.text;
     if (text === undefined) return;
-    const nudge = options.deviceInput ? null : /^\s*!nudge(?:\s([\s\S]*))?$/iu.exec(text);
-    const correction = options.deviceInput ? null : /^\s*!course-correct(?:\s([\s\S]*))?$/iu.exec(text);
-    if (correction && (!options.courseCorrections || !correction[1]?.trim() || original.attachments?.images?.length)) {
+    const directive = options.deviceInput ? null : /^\s*!(nudge|course-correct|redirect)(?:\s([\s\S]*))?$/iu.exec(text);
+    const command = directive?.[1]?.toLowerCase();
+    const body = directive?.[2] ?? "";
+    if (command === "redirect" && (!options.redirects || !/^\S+$/u.test(body.trim()) || original.attachments?.quote || original.attachments?.images?.length)) {
+      owner.feedback = !options.redirects ? "Flow redirect is unavailable on this host." : "Enter one Flow entry name without attachments.";
+      syncComposer();
+      return;
+    }
+    if (command === "course-correct" && (!options.courseCorrections || !body.trim() || original.attachments?.images?.length)) {
       owner.feedback = !options.courseCorrections ? "Course correction is unavailable on this host." :
         original.attachments?.images?.length ? "Course correction accepts text and a quote. Remove the images to send it." : "Enter the course correction text.";
       syncComposer();
       return;
     }
-    if (nudge && !nudge[1]?.trim() && !original.attachments?.quote && !original.attachments?.images?.length) {
+    if (command === "nudge" && !body.trim() && !original.attachments?.quote && !original.attachments?.images?.length) {
       owner.feedback = "Enter a message to nudge this Flow.";
       syncComposer();
       return;
@@ -1277,17 +1286,18 @@ export function showConversation(
       const request = {
         request_id: original.request_id,
         expected_head: original.head,
-        user: { text: nudge ? nudge[1] ?? "" : correction ? correction[1] ?? "" : text, ...original.attachments },
+        user: { text: directive ? body : text, ...original.attachments },
       };
-      if (nudge) await flow.nudge(request);
-      else if (correction) await flow.courseCorrect(request);
+      if (command === "nudge") await flow.nudge(request);
+      else if (command === "course-correct") await flow.courseCorrect(request);
+      else if (command === "redirect") await flow.redirect(request);
       else await flow.submit(request);
       accept(owner, original);
     } catch (error) {
       const oversized = options.deviceInput && error instanceof ClientError && error.status === 413;
       const rejected = oversized ||
         (error instanceof ClientError && error.outcome === "not_sent") ||
-        (error instanceof RemoteError && (error.code === -32002 || (correction !== null && error.code === -32003)));
+        (error instanceof RemoteError && (error.code === -32002 || (directive !== null && error.code === -32003)));
       if (!retry && rejected && owner.pending === original) {
         delete owner.pending;
         owner.persist?.();

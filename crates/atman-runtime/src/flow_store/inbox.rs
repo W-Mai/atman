@@ -84,6 +84,7 @@ pub enum DeliveryMode {
     NextTurn,
     /// A user correction can replace an in-flight task-facing provider request.
     CourseCorrect,
+    Redirect,
 }
 
 impl DeliveryMode {
@@ -144,6 +145,10 @@ pub enum InboxPayload {
     Interjection {
         text: String,
     },
+    Redirect {
+        lease: TurnLease<AtmanUuid>,
+        target: String,
+    },
     /// A host-validated answer to a prior form; never a permission grant.
     FormReply {
         answer: crate::form::DeferredFormAnswer,
@@ -198,6 +203,15 @@ pub struct DeliveryRequest {
 }
 
 impl DeliveryRequest {
+    pub(super) fn validate_redirect_turn(&self, state: &FlowInstance<AtmanUuid>) -> io::Result<()> {
+        if let InboxPayload::Redirect { lease, .. } = &self.payload
+            && !matches!(state.state(), atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active))
+                if &active.lease == lease && matches!(active.phase, atman_rt::TurnPhase::Running | atman_rt::TurnPhase::Waiting(_)))
+        {
+            return Err(invalid("redirect must target the active invocation"));
+        }
+        Ok(())
+    }
     pub(in crate::flow_store) fn validate_authored_input(&self) -> io::Result<()> {
         if !matches!(self.sender, SenderIdentity::User(_))
             || self.scope.is_some()
@@ -208,6 +222,7 @@ impl DeliveryRequest {
                 InboxPayload::UserSubmission { .. }
                     | InboxPayload::Command { user: Some(_), .. }
                     | InboxPayload::Invocation { user: Some(_), .. }
+                    | InboxPayload::Redirect { .. }
             )
         {
             return Err(invalid(
@@ -233,6 +248,22 @@ impl DeliveryRequest {
     pub(crate) fn validate_source(&self) -> io::Result<()> {
         if let Some(scope) = &self.scope {
             scope.validate()?;
+        }
+        if self.delivery == DeliveryMode::Redirect
+            || matches!(self.payload, InboxPayload::Redirect { .. })
+        {
+            return if self.delivery == DeliveryMode::Redirect
+                && matches!(&self.sender, SenderIdentity::User(_))
+                && self.scope.is_none()
+                && self.correlation.is_none()
+                && self.cause.is_none()
+                && matches!(&self.payload, InboxPayload::Redirect { lease, target }
+                    if lease.flow == self.recipient && !target.is_empty() && target.len() <= 128)
+            {
+                Ok(())
+            } else {
+                Err(invalid("invalid authored Flow redirect"))
+            };
         }
         let authored = match &self.payload {
             InboxPayload::UserSubmission { content, .. } => Some(content),
@@ -387,6 +418,7 @@ pub enum InputTarget {
     Context,
     InvocationInput,
     WaitingContinuation { correlation: Uuid },
+    Redirect,
 }
 
 /// Exact host-prepared input, persisted before it is exposed to an invocation.
@@ -407,13 +439,16 @@ pub enum InputContent {
         correlation: Uuid,
         value: Value,
     },
+    Redirect {
+        entry: String,
+    },
 }
 
 impl InputContent {
     pub(crate) fn messages(&self) -> &[Message] {
         match self {
             Self::Context { messages } | Self::InvocationInput { messages, .. } => messages,
-            Self::WaitingContinuation { .. } => &[],
+            Self::WaitingContinuation { .. } | Self::Redirect { .. } => &[],
         }
     }
 
@@ -424,6 +459,7 @@ impl InputContent {
             Self::WaitingContinuation { correlation, .. } => InputTarget::WaitingContinuation {
                 correlation: *correlation,
             },
+            Self::Redirect { .. } => InputTarget::Redirect,
         }
     }
 
@@ -433,7 +469,7 @@ impl InputContent {
                 return Err(invalid("context input requires actual messages"));
             }
             Self::Context { messages } | Self::InvocationInput { messages, .. } => messages,
-            Self::WaitingContinuation { .. } => return Ok(()),
+            Self::WaitingContinuation { .. } | Self::Redirect { .. } => return Ok(()),
         };
         if messages.iter().any(|message| message.turn_id != lease.turn) {
             return Err(invalid("input message belongs to another turn"));
@@ -762,6 +798,11 @@ impl Inbox {
         }
         self.invalidate();
         self.waiters.state_changed(state, receipt);
+        self.cancel_matching(receipt, |envelope| {
+            matches!(&envelope.request.payload, InputKind::Redirect { lease, .. }
+                if !matches!(state.state(), atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active))
+                    if &active.lease == lease && matches!(active.phase, atman_rt::TurnPhase::Running | atman_rt::TurnPhase::Waiting(_))))
+        });
         if matches!(
             state.state(),
             atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Interrupted { .. })
@@ -863,6 +904,22 @@ impl Inbox {
                 && !envelope.request.delivery.at_model_boundary()
             {
                 return Err(invalid("next-turn input cannot enter an active turn"));
+            }
+            match (&input.content, &envelope.request.payload) {
+                (
+                    InputContent::Redirect { entry },
+                    InputKind::Redirect {
+                        lease,
+                        target: selected,
+                    },
+                ) if input.message_ids.len() == 1 && &input.lease == lease && entry == selected => {
+                }
+                (InputContent::Redirect { .. }, _) | (_, InputKind::Redirect { .. }) => {
+                    return Err(invalid(
+                        "redirect input must match its accepted target and lease",
+                    ));
+                }
+                _ => {}
             }
         }
         if let InputContent::InvocationInput { command, .. } = &input.content
