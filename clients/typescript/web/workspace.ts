@@ -2362,6 +2362,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       if (forkSupported) fork.bind({ flow: (address) => source.flow(address), scope: draftScope, signal: connection.signal });
       if (activitySupported) activity.connect(draftScope, negotiated.methods["flow.control"]?.revision === 1);
       presentFlowHub({ mountSessions: mountHubSessions, signal: connection.signal,
+        composeControls: ["flow.control_batch", "flow.execution"].every(available),
         ...(["flow.control_history", "flow.control_status"].every(available) ? { controls: source } : {}) });
       credential.input.value = "";
       connectionState.textContent = "Connected";

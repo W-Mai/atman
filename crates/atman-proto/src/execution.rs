@@ -66,6 +66,9 @@ pub struct FlowExecutionResponse {
     /// Detached facts do not imply a running process.
     pub loaded: bool,
     pub paused: bool,
+    /// Exact pause identities are visible on the local operator surface only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_keys: Option<Vec<Uuid>>,
     pub phase: FlowExecutionPhase,
     pub interruption: Option<FlowInterruption>,
     pub allowed_actions: Vec<FlowControl>,

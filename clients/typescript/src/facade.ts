@@ -362,6 +362,11 @@ const execution = checked(methods["flow.execution"], (request) => {
 }, (request, result) => {
   sameFlow(request.flow, result.flow);
   const observed = durableCursor(result.cursor, request.flow);
+  if (result.pause_keys != null) {
+    const keys = new Set(result.pause_keys.map(canonicalUuid));
+    source(keys.size === result.pause_keys.length && result.paused === (keys.size > 0),
+      "Execution status contains invalid pause identities");
+  }
   source(request.request_id == null ? result.request_id == null :
     result.request_id != null && sameId(request.request_id, result.request_id),
   "Execution status belongs to another control request");
@@ -2839,6 +2844,39 @@ export class AtmanClient {
     source(page.batches.length <= request.limit && page.batches.length <= page.total &&
       (page.next == null || (page.batches.length === request.limit && page.next === page.batches.at(-1)?.id)), "Invalid control history page");
     return page;
+  }
+
+  async submitControlBatch(request: Dtos["ControlFlowBatchRequest"], options: RequestOptions = {}): Promise<Dtos["FlowControlBatchRecord"]> {
+    canonicalUuid(request.request_id);
+    const targets = new Set<string>();
+    const ids = new Set<string>();
+    source(request.commands.length > 0, "Select at least one Flow");
+    for (const command of request.commands) {
+      const flow = flowSource(command.flow);
+      const id = canonicalUuid(command.request_id);
+      const target = `${flow.session_id}/${flow.instance_id}`;
+      source(!targets.has(target) && !ids.has(id), "Control batch contains a duplicate target or request");
+      source((command.action === "release_pause") === (command.pause_key != null),
+        "Release pause requires an exact pause identity");
+      if (command.pause_key != null) canonicalUuid(command.pause_key);
+      targets.add(target);
+      ids.add(id);
+    }
+    const batch = await this.#transport.request(methods["flow.control_batch"], request, options);
+    const sender = batch.sender.identity;
+    source(sameId(request.request_id, batch.id) && batch.sender.kind === "user" && typeof sender === "string" &&
+      batch.items.length === request.commands.length, "Control receipt differs from the reviewed batch");
+    journalCursor(batch.submitted, batch.submitted.journal_id);
+    batch.items.forEach(({ request: recorded }, index) => {
+      const original = request.commands[index]!;
+      sameFlow(original.flow, recorded.target);
+      source(sameId(original.request_id, recorded.id) && original.action === recorded.action &&
+        original.expected_revision === recorded.expected_revision && recorded.sender.kind === "user" &&
+        typeof recorded.sender.identity === "string" && sameId(sender, recorded.sender.identity) &&
+        (original.pause_key == null || sameId(original.pause_key, recorded.pause_key)),
+      "Control receipt differs from the reviewed command");
+    });
+    return batch;
   }
 
   async controlBatch(id: string, options: RequestOptions = {}): Promise<Dtos["FlowControlBatchRecord"]> {

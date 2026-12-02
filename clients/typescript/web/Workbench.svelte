@@ -339,7 +339,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The independent scroll region must support keyboard scrolling.) -->
     <div bind:this={content} class="content" role="region" aria-labelledby="workbench-transcript" tabindex="0" class:map-transcript-hidden={mapOpen} inert={mapOpen}></div>
     <div class="map-workspace" id="flow-map-workspace" hidden={!mapOpen}>
-      {#if mapOpen}<FlowHub bind:this={hub} connection={hubConnection} {map} pending={mapBlocked} />{/if}
+      {#if hubConnection || mapOpen}<FlowHub bind:this={hub} connection={hubConnection} {map} pending={mapBlocked} open={mapOpen} />{/if}
     </div>
     <div class="flow-window-layer" hidden={mapOpen} inert={mapOpen}></div>
     <div bind:this={status} class="status-line" role="status"></div>

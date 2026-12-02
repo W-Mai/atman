@@ -60,7 +60,7 @@ pub(super) async fn execution_control(
         .get()
         .map_or(super::CONTROL_OPERATOR, |service| service.control_operator);
     Ok(serde_json::to_value(
-        execution_control_for(state, request, operator).await?,
+        execution_control_for(state, request, operator, true).await?,
     )?)
 }
 
@@ -68,6 +68,7 @@ pub(crate) async fn execution_control_for(
     state: &DaemonState,
     request: atman_proto::execution::FlowExecutionRequest,
     operator: uuid::Uuid,
+    include_pause_keys: bool,
 ) -> Result<atman_proto::execution::FlowExecutionResponse> {
     use atman_proto::{execution::*, flows::FlowControl};
     use atman_rt::{InstanceActivity, InstanceState, Interruption, TurnPhase};
@@ -132,6 +133,14 @@ pub(crate) async fn execution_control_for(
         revision: observed.execution.revision(),
         loaded: observed.loaded,
         paused: !observed.execution.pauses().is_empty(),
+        pause_keys: include_pause_keys.then(|| {
+            observed
+                .execution
+                .pauses()
+                .iter()
+                .map(|key| key.0)
+                .collect()
+        }),
         phase,
         interruption,
         allowed_actions,

@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { AtmanClient, Dtos } from "../src/index.ts";
+  import ControlBatch, { controlLabels } from "./ControlBatch.svelte";
+  import type { FlowMapView } from "./flow-map.ts";
 
-  let { source, signal }: { source: AtmanClient; signal: AbortSignal } = $props();
+  let { source, signal, map, compose }: { source: AtmanClient; signal: AbortSignal;
+    map: FlowMapView | undefined; compose: boolean } = $props();
   let batches = $state.raw<Dtos["FlowControlHistoryPage"]["batches"]>([]);
   let next = $state<string>();
   let id = $state<string>();
@@ -11,10 +14,23 @@
   let pending = $state(false);
   let detailHeading: HTMLHeadingElement | undefined = $state();
   let read: AbortController | undefined;
-  const actionTitle: Record<string, string> = {
-    pause: "Pause", resume: "Resume", cancel_turn: "Stop turn", recover: "Recover",
-    close: "Close", release_pause: "Release pause",
-  };
+  let editing = $state(false);
+  let beginButton: HTMLButtonElement | undefined = $state();
+
+  async function accepted(batch: Dtos["FlowControlBatchRecord"]) {
+    editing = false;
+    id = batch.id;
+    detail = batch;
+    await tick();
+    detailHeading?.focus();
+  }
+
+  async function cancel() {
+    editing = false;
+    await tick();
+    beginButton?.focus();
+    void load();
+  }
 
   function begin() {
     read?.abort();
@@ -66,6 +82,8 @@
     read?.abort();
     id = detail = failure = undefined;
     pending = false;
+    const known = batches.some(batch => batch.id === previous);
+    if (!known) await load();
     await tick();
     [...(list?.querySelectorAll<HTMLButtonElement>("[data-batch]") ?? [])]
       .find(row => row.dataset.batch === previous)?.focus();
@@ -75,9 +93,13 @@
 </script>
 
 <section class="control-history" aria-label="Control History" aria-busy={pending || undefined}>
+  {#if editing}
+    <ControlBatch {source} {signal} {map} onAccepted={accepted} onCancel={cancel} />
+  {:else}
   <header>
     {#if id}<button type="button" onclick={back}>Back</button>{/if}
     {#if id}<h2 tabindex="-1" bind:this={detailHeading}>{id}</h2>{/if}
+    {#if !id && compose}<button type="button" bind:this={beginButton} onclick={() => { editing = true; }}>New batch</button>{/if}
     <button type="button" disabled={pending} onclick={() => id ? open(id) : load()}>Refresh</button>
   </header>
   {#if failure}<p role="alert">{failure}</p>{/if}
@@ -87,7 +109,7 @@
         {#each detail.items as item (item.request.id)}
           {@const state = item.history.at(-1)?.progress}
           <li class="target">
-            <strong>{actionTitle[item.request.action] ?? item.request.action}</strong>
+            <strong>{controlLabels[item.request.action]}</strong>
             <span data-state={state?.state}>{state?.state ?? "pending"}</span>
             <code>{item.request.target.session_id} / {item.request.target.instance_id}</code>
             {#if state?.state === "failed"}<p>{state.reason}</p>{/if}
@@ -111,6 +133,7 @@
         {#if next}<button type="button" disabled={pending} onclick={() => load(next)}>Load more</button>{/if}
       {:else if !failure}<p role="status">{pending ? "Loading control history…" : "No control batches"}</p>{/if}
     </section>
+  {/if}
   {/if}
 </section>
 

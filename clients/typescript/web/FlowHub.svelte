@@ -4,6 +4,7 @@
   export type FlowHubConnection = {
     mountSessions: (container: HTMLElement, search: HTMLInputElement) => () => void;
     controls?: AtmanClient;
+    composeControls?: boolean;
     signal: AbortSignal;
   };
 </script>
@@ -14,17 +15,18 @@
   import FlowMap from "./FlowMap.svelte";
   import type { FlowMapView } from "./flow-map.ts";
 
-  let { connection, map, pending }:
-    { connection: FlowHubConnection | undefined; map: FlowMapView | undefined; pending: boolean } = $props();
+  let { connection, map, pending, open }:
+    { connection: FlowHubConnection | undefined; map: FlowMapView | undefined; pending: boolean; open: boolean } = $props();
 
   let requested = $state<"flows" | "sessions" | "controls">();
+  let showHistory = $state(false);
   const page = $derived(requested ?? (map ? "flows" : "sessions"));
   let root: HTMLElement | undefined = $state();
   let directory: HTMLElement | undefined = $state();
   let search: HTMLInputElement | undefined = $state();
 
   $effect(() => {
-    if (page === "sessions" && connection && directory && search) return connection.mountSessions(directory, search);
+    if (open && page === "sessions" && connection && directory && search) return connection.mountSessions(directory, search);
   });
 
   export async function focus() {
@@ -35,6 +37,7 @@
 
   function show(next: NonNullable<typeof requested>) {
     requested = next;
+    if (next === "controls") showHistory = true;
     if (next === "flows") map?.refresh();
   }
 </script>
@@ -50,12 +53,17 @@
       <input type="search" maxlength="256" aria-label="Search Projects and Sessions" placeholder="Find a Project or Session…" bind:this={search} />
       <div bind:this={directory} class="hub-sessions"></div>
     </div>
-  {:else if page === "controls" && connection?.controls}
-    {#key connection}<ControlHistory source={connection.controls} signal={connection.signal} />{/key}
-  {:else if map}
+  {:else if open && page === "flows" && map}
     <FlowMap {...map} {pending} />
-  {:else}
+  {:else if open && page !== "controls"}
     <p role="status" class="map-unavailable">{pending ? "Loading Flows…" : "Select a Session to see its Flow Map."}</p>
+  {/if}
+  {#if showHistory && connection?.controls}
+    <div class="hub-controls" hidden={page !== "controls"}>
+      {#key connection}
+        <ControlHistory source={connection.controls} signal={connection.signal} {map} compose={connection.composeControls === true} />
+      {/key}
+    </div>
   {/if}
 </section>
 
@@ -67,5 +75,7 @@
   .hub-directory { display: grid; grid-template-rows: auto minmax(0, 1fr); padding: .6rem 1rem 0; gap: .4rem; }
   .hub-directory input { min-inline-size: 0; inline-size: min(24rem, 100%); }
   .hub-sessions { overflow: auto; padding-block-end: 1rem; }
+  .hub-controls { min-block-size: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+  .hub-controls[hidden] { display: none; }
   .map-unavailable { color: var(--muted); margin: 1rem; }
 </style>

@@ -427,9 +427,13 @@ async fn route(
             result.map_err(crate::permission_error)
         }
         DeviceRequest::Execution(request) => {
-            let result =
-                flow_service::catalog::execution_control_for(&state, request, authority.device_id)
-                    .await;
+            let result = flow_service::catalog::execution_control_for(
+                &state,
+                request,
+                authority.device_id,
+                false,
+            )
+            .await;
             let scope = check(authority, data, session, required).await?;
             result
                 .and_then(|mut value| {
