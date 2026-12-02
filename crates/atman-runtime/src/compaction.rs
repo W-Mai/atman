@@ -1,12 +1,14 @@
 pub mod manual;
 
 use crate::message::{Message, MessagePart, MessageRole};
+use std::borrow::Cow;
 
 pub const KEEP_RECENT_MESSAGES: usize = 10;
 pub const KEEP_RECENT_USER_TURNS: usize = 5;
 const KEEP_RECENT_TOKEN_FRACTION: f64 = 0.05;
 const COMPACTION_SAFETY_MARGIN_MIN: u64 = 2_000;
 const COMPACTION_SAFETY_MARGIN_MAX_RATIO: f64 = 0.05;
+const COMPACT_TOOL_EXCERPT_BYTES: usize = 1024;
 
 /// Result of a completed compaction attempt. Applied values describe committed state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +258,82 @@ pub fn filter_orphan_tool_messages(messages: &mut Vec<Message>) {
     crate::message::retain_complete_tool_pairs(messages);
 }
 
+/// Trim old results only when every call in the batch has a unique, later result.
+fn elide_old_tool_outputs(messages: &[Message]) -> (Cow<'_, [Message]>, usize) {
+    use std::collections::HashMap;
+
+    let end = messages
+        .len()
+        .saturating_sub(KEEP_RECENT_MESSAGES)
+        .min(find_kth_recent_user(messages, KEEP_RECENT_USER_TURNS));
+    let old = &messages[..align_compact_end_to_tool_transactions(messages, end)];
+    let mut calls = HashMap::new();
+    let mut results = HashMap::new();
+    for (row, message) in old.iter().enumerate() {
+        for (part, value) in message.parts.iter().enumerate() {
+            match value {
+                MessagePart::ToolUse { id, .. } => {
+                    *calls
+                        .entry((&message.turn_id, id.as_str()))
+                        .or_insert(0usize) += 1;
+                }
+                MessagePart::ToolResult { tool_use_id, .. } => {
+                    results
+                        .entry((&message.turn_id, tool_use_id.as_str()))
+                        .and_modify(|position| *position = None)
+                        .or_insert(Some((row, part)));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut closed = Vec::new();
+    for (row, message) in old.iter().enumerate() {
+        let batch = message.parts.iter().filter_map(|part| match part {
+            MessagePart::ToolUse { id, .. } => Some((&message.turn_id, id.as_str())),
+            _ => None,
+        });
+        if let Some(positions) = batch
+            .map(|call| {
+                let position = results.get(&call).copied().flatten()?;
+                (calls.get(&call) == Some(&1) && position.0 > row).then_some(position)
+            })
+            .collect::<Option<Vec<_>>>()
+        {
+            closed.extend(positions);
+        }
+    }
+    let mut projected = Cow::Borrowed(messages);
+    let mut elided = 0;
+    for (row, part) in closed {
+        if let MessagePart::ToolResult { content, .. } = &messages[row].parts[part]
+            && content.len() > COMPACT_TOOL_EXCERPT_BYTES * 2
+        {
+            let mut end = COMPACT_TOOL_EXCERPT_BYTES;
+            while !content.is_char_boundary(end) {
+                end -= 1;
+            }
+            let note = match crate::tools::tool_output::reference_identity(content) {
+                Some((id, bytes)) => format!(
+                    "[Output truncated: total_bytes={bytes}, output_id={id}. Continue with output.read(output_id: {id}).]"
+                ),
+                None => format!(
+                    "[Older tool output shortened from {} bytes. The original remains in the recorded conversation.]",
+                    content.len()
+                ),
+            };
+            let excerpt = format!("{}\n\n{note}", &content[..end]);
+            let MessagePart::ToolResult { content, .. } = &mut projected.to_mut()[row].parts[part]
+            else {
+                unreachable!("projection retains the original result position");
+            };
+            *content = excerpt;
+            elided += 1;
+        }
+    }
+    (projected, elided)
+}
+
 pub fn find_compact_summaries(messages: &[Message]) -> Vec<CompactSummary> {
     let mut out = Vec::new();
     for (idx, msg) in messages.iter().enumerate() {
@@ -448,6 +526,25 @@ async fn compact_locked(
     if !forced && !session.approval_cooldown_ok_for_compact() {
         return Ok(CompactOutcome::Unchanged);
     }
+    let (projected, elided) = elide_old_tool_outputs(&msgs);
+    if elided > 0
+        && !forced
+        && !session.compact_review_mode().should_review(false)
+        && estimate_tokens_for_messages(&projected) <= target
+    {
+        return match session
+            .commit_rewritten_window(&msgs, projected.into_owned(), window_tokens, elided)
+            .await
+        {
+            Ok(Some(result)) => Ok(CompactOutcome::Applied(result)),
+            Ok(None) => Ok(CompactOutcome::Unchanged),
+            Err(error) => {
+                let reason = format!("context checkpoint failed: {error}");
+                session.emit_compact_warning(model, current, trigger, info.context_budget, &reason);
+                Err(crate::RuntimeError::ToolFailed(reason))
+            }
+        };
+    }
     let Some(range) = find_compact_range(&msgs, target) else {
         let (replacement, rewritten_count) =
             build_budgeted_turn_rewrite(&msgs, target, model, providers).await;
@@ -508,7 +605,7 @@ async fn compact_locked(
                 compacted_count: range.end - range.start,
             });
     };
-    let mut filtered: Vec<Message> = msgs[range.start..range.end].to_vec();
+    let mut filtered = projected[range.start..range.end].to_vec();
     filter_orphan_tool_messages(&mut filtered);
     let (anchor, new_messages) = extract_anchor(&filtered)
         .map(|(anchor, remaining)| (Some(anchor), remaining.to_vec()))
@@ -1217,9 +1314,13 @@ pub async fn maybe_auto_compact_handle_locked(
         return None;
     }
 
+    let (projected, elided) = elide_old_tool_outputs(&snapshot);
     let (replacement, summary, compacted_start, compacted_end, compacted_count, must_fit_target) =
-        if let Some(range) = find_compact_range(&snapshot, target) {
-            let mut filtered = snapshot[range.start..range.end].to_vec();
+        if elided > 0 && estimate_tokens_for_messages(&projected) <= target {
+            let summary = format!("[atman: shortened {elided} older tool outputs]");
+            (projected.into_owned(), summary, 0, 0, elided, true)
+        } else if let Some(range) = find_compact_range(&snapshot, target) {
+            let mut filtered = projected[range.start..range.end].to_vec();
             filter_orphan_tool_messages(&mut filtered);
             let (anchor, new_messages) = extract_anchor(&filtered)
                 .map(|(anchor, remaining)| (Some(anchor), remaining.to_vec()))
@@ -1230,14 +1331,12 @@ pub async fn maybe_auto_compact_handle_locked(
             let replacement =
                 build_budgeted_replacement(&snapshot, &range, &summary, target, model, providers)
                     .await;
-            let compacted_end = range.end.saturating_sub(1);
-            let compacted_count = range.end - range.start;
             (
                 replacement,
                 summary,
                 range.start,
-                compacted_end,
-                compacted_count,
+                range.end.saturating_sub(1),
+                range.end - range.start,
                 false,
             )
         } else {
@@ -2361,6 +2460,69 @@ mod tests {
             turn_id: TurnId::now(),
             origin: MessageOrigin::User,
         }
+    }
+
+    #[tokio::test]
+    async fn old_closed_tool_batch_can_compact_without_a_summary_provider() {
+        let models = std::sync::Arc::new(crate::model_registry::ModelRegistry::new());
+        models.register_model_entries(vec![(
+            "model-without-provider".into(),
+            crate::model_registry::ModelEntry {
+                model: "model-without-provider".into(),
+                context_budget: Some(40_000),
+                ..Default::default()
+            },
+        )]);
+        let providers = crate::provider::ProviderRegistry::with_models(models);
+        let calls = assistant_with_tool_uses(&["closed"]);
+        let input = format!(
+            "{}\n\n[Output truncated: total_bytes=2000000, output_id=out_{:032x}.]",
+            "🦀".repeat(300_000),
+            7
+        );
+        let mut output = tool_result("closed", &input, true);
+        output.turn_id = calls.turn_id.clone();
+        let pending = assistant_with_tool_uses(&["one", "two"]);
+        let mut partial = tool_result("one", &"a".repeat(4096), false);
+        partial.turn_id = pending.turn_id.clone();
+        let mut messages = vec![
+            user("start"),
+            calls.clone(),
+            output,
+            pending,
+            partial.clone(),
+        ];
+        messages.extend((0..6).flat_map(|_| [user("recent"), assistant("reply")]));
+        let handle = std::sync::Arc::new(std::sync::Mutex::new(messages.clone()));
+        let result = maybe_auto_compact_handle_locked(
+            &handle,
+            "model-without-provider",
+            &providers,
+            CompactionBudgetContext::default(),
+            true,
+        )
+        .await
+        .expect("closed result elision should fit without a model request");
+        let rewritten = result.checkpoint_messages;
+        assert_eq!(rewritten[1], calls);
+        assert_eq!(rewritten[4], partial);
+        assert_eq!(rewritten[5..], messages[5..]);
+        let [
+            MessagePart::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            },
+        ] = rewritten[2].parts.as_slice()
+        else {
+            panic!("expected the original result part");
+        };
+        assert_eq!(tool_use_id, "closed");
+        assert!(*is_error && content.len() < 1500);
+        assert_eq!(
+            crate::tools::tool_output::reference_identity(content),
+            Some((format!("out_{:032x}", 7), 2_000_000))
+        );
     }
 
     fn thinking(text: &str) -> Message {
