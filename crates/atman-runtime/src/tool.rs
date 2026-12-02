@@ -1253,8 +1253,10 @@ pub struct ToolSpec {
 
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
-    tools: std::sync::Arc<std::sync::RwLock<HashMap<String, std::sync::Arc<dyn Tool>>>>,
+    tools: Arc<std::sync::RwLock<Arc<RegisteredTools>>>,
 }
+
+pub(crate) type RegisteredTools = HashMap<String, Arc<dyn Tool>>;
 
 impl ToolRegistry {
     pub fn new() -> Self {
@@ -1267,10 +1269,7 @@ impl ToolRegistry {
             "tool name `{}` is reserved for an evaluator intrinsic",
             tool.name()
         );
-        self.tools
-            .write()
-            .unwrap()
-            .insert(tool.name().to_string(), tool);
+        Arc::make_mut(&mut self.tools.write().unwrap()).insert(tool.name().to_string(), tool);
     }
 
     /// Register a function-backed tool through the same policy and dispatch path as `Tool`.
@@ -1292,7 +1291,7 @@ impl ToolRegistry {
             return Err(RegisterError::ReservedName(name));
         }
         let mut tools = self.tools.write().unwrap();
-        let _ = tools.insert(
+        let _ = Arc::make_mut(&mut tools).insert(
             name,
             std::sync::Arc::new(FunctionTool {
                 definition,
@@ -1324,6 +1323,11 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// Capture one registry edition for a complete request, including wildcard expansion.
+    pub(crate) fn snapshot(&self) -> Arc<RegisteredTools> {
+        Arc::clone(&self.tools.read().unwrap())
+    }
+
     /// Replace one qualified tool namespace while holding a single write lock.
     pub fn replace_namespace(&self, prefix: &str, tools: Vec<std::sync::Arc<dyn Tool>>) {
         assert!(!prefix.is_empty(), "tool namespace prefix cannot be empty");
@@ -1331,7 +1335,8 @@ impl ToolRegistry {
             tools.iter().all(|tool| tool.name().starts_with(prefix)),
             "replacement tools must belong to namespace `{prefix}`"
         );
-        let mut registry = self.tools.write().unwrap();
+        let mut tools_guard = self.tools.write().unwrap();
+        let registry = Arc::make_mut(&mut tools_guard);
         registry.retain(|name, _| !name.starts_with(prefix));
         for tool in tools {
             registry.insert(tool.name().to_string(), tool);
@@ -1346,7 +1351,7 @@ impl ToolRegistry {
                 .all(|prefix| prefix.starts_with(root_prefix)),
             "retained namespaces must belong to root `{root_prefix}`"
         );
-        self.tools.write().unwrap().retain(|name, _| {
+        Arc::make_mut(&mut self.tools.write().unwrap()).retain(|name, _| {
             !name.starts_with(root_prefix)
                 || retained_prefixes
                     .iter()
@@ -1356,10 +1361,7 @@ impl ToolRegistry {
 
     /// Remove all tools whose name starts with `prefix` (e.g. `"mcp."`).
     pub fn unregister_prefix(&self, prefix: &str) {
-        self.tools
-            .write()
-            .unwrap()
-            .retain(|k, _| !k.starts_with(prefix));
+        Arc::make_mut(&mut self.tools.write().unwrap()).retain(|k, _| !k.starts_with(prefix));
     }
 }
 
@@ -1388,6 +1390,7 @@ mod tests {
         let registry = ToolRegistry::new();
         registry.register(std::sync::Arc::new(NamedTool("mcp.alpha.old")));
         registry.register(std::sync::Arc::new(NamedTool("mcp.beta.keep")));
+        let in_flight = registry.snapshot();
 
         registry.replace_namespace(
             "mcp.alpha.",
@@ -1397,6 +1400,8 @@ mod tests {
         assert!(!registry.has("mcp.alpha.old"));
         assert!(registry.has("mcp.alpha.new"));
         assert!(registry.has("mcp.beta.keep"));
+        assert!(in_flight.contains_key("mcp.alpha.old"));
+        assert!(!in_flight.contains_key("mcp.alpha.new"));
     }
 
     #[test]

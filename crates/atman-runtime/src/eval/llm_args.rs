@@ -417,6 +417,7 @@ pub fn resolve_tool_specs_from_values(
     values: &[Value],
     tools: &crate::tool::ToolRegistry,
 ) -> Result<Vec<crate::tool::ToolSpec>, String> {
+    let tools = tools.snapshot();
     let mut out = Vec::with_capacity(values.len());
     let mut seen = std::collections::HashSet::new();
     for item in values {
@@ -424,20 +425,17 @@ pub fn resolve_tool_specs_from_values(
             Value::Str(name) => {
                 if let Some(prefix) = wildcard_prefix_value(name) {
                     let mut matches: Vec<_> = tools
-                        .names()
-                        .into_iter()
-                        .filter(|tool_name| {
+                        .iter()
+                        .filter(|(tool_name, _)| {
                             tool_name.starts_with(&prefix)
                                 && !(prefix == "mcp."
                                     && crate::tools::mcp::CONTROL_TOOL_NAMES
                                         .contains(&tool_name.as_str()))
                         })
                         .collect();
-                    matches.sort_unstable();
-                    for tool_name in matches {
-                        if seen.insert(tool_name.clone())
-                            && let Some(tool) = tools.get(&tool_name)
-                        {
+                    matches.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+                    for (tool_name, tool) in matches {
+                        if seen.insert(tool_name.as_str()) {
                             out.push(crate::tool::tool_spec(tool.as_ref()));
                         }
                     }
@@ -446,7 +444,7 @@ pub fn resolve_tool_specs_from_values(
                 let tool = tools
                     .get(name)
                     .ok_or_else(|| format!("llm.tools: unknown tool `{name}`"))?;
-                if seen.insert(name.clone()) {
+                if seen.insert(name.as_str()) {
                     out.push(crate::tool::tool_spec(tool.as_ref()));
                 }
             }
