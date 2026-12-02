@@ -10,6 +10,52 @@ fn budget(work: usize, batches: usize, record: usize) -> InspectionBudget {
     }
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn large_incomplete_read_only_frames_keep_the_exact_extent_without_a_body_buffer() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("events.jsonl");
+    let id = Uuid::new_v4();
+    let mut writer = Journal::create(&path, id).unwrap();
+    let committed = writer.commit(&["before incomplete tail"]).unwrap();
+    let prefix = std::fs::metadata(&path).unwrap().len();
+    let tail_bytes = payload::STREAM_FRAME_BYTES + 3 * READ_CHUNK;
+    let mut append = OpenOptions::new().append(true).open(&path).unwrap();
+    io::copy(&mut io::repeat(b'x').take(tail_bytes as u64), &mut append).unwrap();
+    drop(append);
+
+    let mut observer = JournalInspectionReader::<String>::open(&path, id).unwrap();
+    let limits = budget(READ_CHUNK, 2, tail_bytes);
+    loop {
+        let read = observer.progress().read_bytes;
+        let step = observer
+            .step(limits, |receipt, facts| {
+                assert_eq!(receipt, committed);
+                assert_eq!(facts, ["before incomplete tail"]);
+                Ok(())
+            })
+            .unwrap();
+        assert!(observer.progress().read_bytes - read <= READ_CHUNK as u64);
+        if observer.scanner.line_bytes >= payload::STREAM_FRAME_BYTES {
+            assert_eq!(observer.scanner.line.capacity(), 0);
+        }
+        match step {
+            InspectionStep::Done(done) => {
+                assert_eq!(done.cursor, Some(committed));
+                assert_eq!(done.valid_bytes, prefix);
+                assert_eq!(done.trailing_bytes, tail_bytes as u64);
+                break;
+            }
+            InspectionStep::Loading(_) => {}
+            other => panic!("unexpected inspection step: {other:?}"),
+        }
+    }
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        prefix + tail_bytes as u64
+    );
+}
+
 #[test]
 fn bounded_steps_keep_the_original_prefix_receipts_and_captured_source() {
     let directory = tempfile::tempdir().unwrap();

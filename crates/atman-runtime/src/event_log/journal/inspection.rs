@@ -85,7 +85,8 @@ pub struct JournalInspectionReader<T> {
 impl<T: DeserializeOwned> JournalInspectionReader<T> {
     pub fn open(path: &Path, expected_id: Uuid) -> io::Result<Self> {
         let mut file = File::open(path)?;
-        let scanner = Scanner::new(&mut file, expected_id)?;
+        let mut scanner = Scanner::new(&mut file, expected_id)?;
+        scanner.positioned_frames = cfg!(any(unix, windows));
         Ok(Self {
             file,
             scanner,
@@ -186,6 +187,9 @@ pub(super) struct Scanner {
     start: usize,
     end: usize,
     line: Vec<u8>,
+    line_bytes: usize,
+    line_complete: bool,
+    positioned_frames: bool,
     header_complete: bool,
     phase: Phase,
 }
@@ -205,11 +209,15 @@ impl Scanner {
                 offset: 0,
                 batches: Vec::new(),
                 tail: None,
+                trailing_bytes: 0,
             },
             input: [0; READ_CHUNK],
             start: 0,
             end: 0,
             line: Vec::new(),
+            line_bytes: 0,
+            line_complete: false,
+            positioned_frames: false,
             header_complete: false,
             phase: Phase::Loading,
         })
@@ -281,32 +289,30 @@ impl Scanner {
         let mut batches = 0;
         let record_limit = budget.max_record_bytes.get();
         loop {
-            if self.line.len() > record_limit {
+            if self.line_bytes > record_limit {
                 return Ok(self.capacity(
                     InspectionCapacityKind::RecordBytes,
-                    self.line.len(),
+                    self.line_bytes,
                     record_limit,
-                    self.line.ends_with(b"\n"),
+                    self.line_complete,
                 ));
             }
-            if self.start == self.end
-                && self.consumed == self.captured
-                && !self.line.ends_with(b"\n")
-            {
+            if self.start == self.end && self.consumed == self.captured && !self.line_complete {
                 if !self.header_complete {
                     return Err(invalid("incomplete journal header"));
                 }
                 if !self.line.is_empty() {
                     self.scanned.tail = Some(std::mem::take(&mut self.line));
                 }
+                self.scanned.trailing_bytes = self.line_bytes as u64;
                 self.phase = Phase::Done;
                 return Ok(ScanStep::Done);
             }
             if batches == budget.max_batches.get() {
                 return Ok(ScanStep::Loading);
             }
-            if self.line.ends_with(b"\n") {
-                let length = self.line.len();
+            if self.line_complete {
+                let length = self.line_bytes;
                 if length > budget.work_bytes.get() {
                     return Ok(self.capacity(
                         InspectionCapacityKind::DecodeWork,
@@ -359,15 +365,17 @@ impl Scanner {
                     self.scanned.offset = length as u64;
                     self.header_complete = true;
                 }
-                if self.line.capacity() > 16 * 1024 * 1024 {
+                if self.line.capacity() > payload::STREAM_FRAME_BYTES {
                     self.line = Vec::new();
                 } else {
                     self.line.clear();
                 }
+                self.line_bytes = 0;
+                self.line_complete = false;
                 continue;
             }
             if self.start != self.end {
-                if self.line.len() == record_limit {
+                if self.line_bytes == record_limit {
                     return Ok(self.capacity(
                         InspectionCapacityKind::RecordBytes,
                         record_limit.saturating_add(1),
@@ -380,17 +388,33 @@ impl Scanner {
                     .iter()
                     .position(|&byte| byte == b'\n')
                     .map_or(available.len(), |index| index + 1)
-                    .min(record_limit - self.line.len());
-                let needed = self.line.len() + length;
-                if needed > self.line.capacity() {
-                    let capacity = needed
-                        .max(self.line.capacity().saturating_mul(2))
-                        .min(record_limit);
-                    self.line
-                        .try_reserve_exact(capacity - self.line.len())
-                        .map_err(io::Error::other)?;
+                    .min(record_limit - self.line_bytes);
+                let needed = self.line_bytes + length;
+                if self.header_complete
+                    && self.positioned_frames
+                    && needed >= payload::STREAM_FRAME_BYTES
+                {
+                    // Continue finding the original end under the scan budget.
+                    // The retained handle supplies exactly this range for decoding.
+                    self.line = Vec::new();
+                } else {
+                    let buffer_limit = if self.header_complete && self.positioned_frames {
+                        record_limit.min(payload::STREAM_FRAME_BYTES)
+                    } else {
+                        record_limit
+                    };
+                    if needed > self.line.capacity() {
+                        let capacity = needed
+                            .max(self.line.capacity().saturating_mul(2))
+                            .min(buffer_limit);
+                        self.line
+                            .try_reserve_exact(capacity - self.line.len())
+                            .map_err(io::Error::other)?;
+                    }
+                    self.line.extend_from_slice(&available[..length]);
                 }
-                self.line.extend_from_slice(&available[..length]);
+                self.line_bytes = needed;
+                self.line_complete = available[length - 1] == b'\n';
                 self.start += length;
                 continue;
             }
@@ -402,7 +426,7 @@ impl Scanner {
             let length = remaining
                 .min(READ_CHUNK)
                 .min(source_remaining)
-                .min((record_limit - self.line.len()).saturating_add(1));
+                .min((record_limit - self.line_bytes).saturating_add(1));
             let read = match file.read(&mut self.input[..length]) {
                 Ok(0) => {
                     return Err(io::Error::new(
@@ -431,8 +455,7 @@ impl Scanner {
             .sequence
             .checked_add(1)
             .ok_or_else(|| invalid("journal sequence exhausted"))?;
-        let batch =
-            decode_checked_batch(&self.line, self.id, next, Some(&self.scanned.digest), None)?;
+        let batch = self.decode_frame(file, next)?;
         apply(
             batch.receipt.clone(),
             batch.facts,
@@ -446,15 +469,45 @@ impl Scanner {
         self.scanned.digest = batch.receipt.digest;
         self.scanned.batches.push(BatchPosition {
             offset: self.scanned.offset,
-            length: self.line.len(),
+            length: self.line_bytes,
             digest: self.scanned.digest.clone(),
         });
         self.scanned.offset = self
             .scanned
             .offset
-            .checked_add(self.line.len() as u64)
+            .checked_add(self.line_bytes as u64)
             .ok_or_else(|| invalid("journal offset exhausted"))?;
         Ok(())
+    }
+
+    fn decode_frame<T: DeserializeOwned>(
+        &self,
+        file: &File,
+        sequence: u64,
+    ) -> io::Result<CommittedBatch<T>> {
+        #[cfg(any(unix, windows))]
+        if self.line.is_empty() {
+            #[cfg(windows)]
+            let reopened = crate::platform::positioned_reader(file)?;
+            #[cfg(windows)]
+            let file = &reopened;
+            return decode_positioned(
+                || positioned::Record::new(file, self.scanned.offset, self.line_bytes),
+                self.line_bytes,
+                self.id,
+                sequence,
+                Some(&self.scanned.digest),
+                None,
+            );
+        }
+        let _ = file;
+        decode_checked_batch(
+            &self.line,
+            self.id,
+            sequence,
+            Some(&self.scanned.digest),
+            None,
+        )
     }
 
     pub(super) fn finish(self) -> io::Result<ScannedJournal> {

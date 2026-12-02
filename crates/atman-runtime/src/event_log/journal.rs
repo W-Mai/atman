@@ -285,22 +285,9 @@ fn read_positioned<T: DeserializeOwned>(
 ) -> io::Result<CommittedBatch<T>> {
     #[cfg(any(unix, windows))]
     {
-        let read = || positioned::Record::new(file, position.offset, position.length);
-        if position.length >= payload::STREAM_FRAME_BYTES
-            && let Some(batch) = payload::read_canonical(
-                BufReader::new(read()),
-                receipt.journal_id,
-                receipt.sequence,
-                None,
-                Some(&receipt.digest),
-            )?
-        {
-            return Ok(batch);
-        }
-        let mut bytes = vec![0; position.length];
-        read().read_exact(&mut bytes)?;
-        decode_checked_batch(
-            &bytes,
+        decode_positioned(
+            || positioned::Record::new(file, position.offset, position.length),
+            position.length,
             receipt.journal_id,
             receipt.sequence,
             None,
@@ -315,6 +302,26 @@ fn read_positioned<T: DeserializeOwned>(
             "positioned journal reads are unavailable on this platform",
         ))
     }
+}
+
+#[cfg(any(unix, windows))]
+fn decode_positioned<T: DeserializeOwned, R: Read>(
+    source: impl Fn() -> R,
+    length: usize,
+    id: Uuid,
+    sequence: u64,
+    previous: Option<&str>,
+    digest: Option<&str>,
+) -> io::Result<CommittedBatch<T>> {
+    if length >= payload::STREAM_FRAME_BYTES
+        && let Some(batch) =
+            payload::read_canonical(BufReader::new(source()), id, sequence, previous, digest)?
+    {
+        return Ok(batch);
+    }
+    let mut bytes = vec![0; length];
+    source().read_exact(&mut bytes)?;
+    decode_checked_batch(&bytes, id, sequence, previous, digest)
 }
 
 impl JournalReader {
@@ -451,6 +458,7 @@ struct ScannedJournal {
     offset: u64,
     batches: Vec<BatchPosition>,
     tail: Option<Vec<u8>>,
+    trailing_bytes: u64,
 }
 
 impl ScannedJournal {
@@ -462,7 +470,7 @@ impl ScannedJournal {
                 digest: self.digest.clone(),
             }),
             valid_bytes: self.offset,
-            trailing_bytes: self.tail.as_ref().map_or(0, |tail| tail.len() as u64),
+            trailing_bytes: self.trailing_bytes,
         }
     }
 }
@@ -692,6 +700,7 @@ impl Journal {
             offset,
             batches,
             tail,
+            ..
         } = scan_with_prefix(&mut file, expected_id, &mut apply)?;
         let recovered = complete_replay(&mut file, path, offset, tail)?;
         Ok((
@@ -790,6 +799,7 @@ impl Journal {
             offset,
             batches,
             tail,
+            ..
         } = scan(&mut self.file, self.id, &mut apply)?;
         if self.sequence > 0 {
             receipt_index(
