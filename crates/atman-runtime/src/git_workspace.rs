@@ -120,6 +120,8 @@ pub enum WorkspaceError {
     Io(#[from] std::io::Error),
     #[error("workspace registry: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("bare repositories require external_root")]
+    ExternalRootRequired,
     #[error("invalid workspace: {0}")]
     Invalid(String),
 }
@@ -217,6 +219,19 @@ pub struct WorkspaceManager {
     registry_lock_path: PathBuf,
 }
 
+pub(crate) fn repository_location(cwd: &Path) -> Result<(PathBuf, bool), WorkspaceError> {
+    let git_common = git_output(cwd, &["rev-parse", "--git-common-dir"])?;
+    let common = canonicalize_from(cwd, Path::new(git_common.trim()));
+    // The working tree's own bare flag describes the checkout, not its common repository.
+    let bare = git_output(
+        &common,
+        &["--git-dir=.", "rev-parse", "--is-bare-repository"],
+    )?
+    .trim()
+        == "true";
+    Ok((common, bare))
+}
+
 fn validate_external_storage(root: &Path) -> Result<(), WorkspaceError> {
     for relative in [
         ".atman",
@@ -271,19 +286,7 @@ impl WorkspaceManager {
         cwd: &Path,
         external_root: Option<&Path>,
     ) -> Result<(Self, PathBuf, bool), WorkspaceError> {
-        let git_common = git_output(cwd, &["rev-parse", "--git-common-dir"])?;
-        let common = canonicalize_from(cwd, Path::new(git_common.trim()));
-        // A checkout linked to a bare repository reports itself as non-bare.
-        let is_bare = if external_root.is_some() {
-            git_output(
-                &common,
-                &["--git-dir=.", "rev-parse", "--is-bare-repository"],
-            )?
-        } else {
-            git_output(cwd, &["rev-parse", "--is-bare-repository"])?
-        }
-        .trim()
-            == "true";
+        let (common, is_bare) = repository_location(cwd)?;
         let repository_root = if is_bare {
             common.clone()
         } else {
@@ -296,9 +299,7 @@ impl WorkspaceManager {
         };
         let storage_root = if is_bare {
             let root = external_root
-                .ok_or_else(|| {
-                    WorkspaceError::Invalid("bare repositories require external_root".into())
-                })?
+                .ok_or(WorkspaceError::ExternalRootRequired)?
                 .canonicalize()?;
             validate_external_storage(&root)?;
             root

@@ -137,18 +137,17 @@ fn reconcile_workspaces_at(
     daemon_generation: &str,
     external_root: Option<&Path>,
 ) -> Result<Vec<atman_runtime::git_workspace::WorkspaceRecord>> {
-    let repository = match atman_runtime::git::discover_repository(project_root) {
-        Ok(repository) => repository,
+    use atman_runtime::git_workspace::{WorkspaceError, WorkspaceManager};
+
+    match atman_runtime::git::discover_repository(project_root) {
+        Ok(_) => {}
         Err(atman_runtime::git::GitError::NotARepo(_)) => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
-    };
-    if repository.bare && external_root.is_none() {
-        return Ok(Vec::new());
     }
-    let Some(manager) =
-        atman_runtime::git_workspace::WorkspaceManager::open_existing(project_root, external_root)?
-    else {
-        return Ok(Vec::new());
+    let manager = match WorkspaceManager::open_existing(project_root, external_root) {
+        Ok(Some(manager)) => manager,
+        Ok(None) | Err(WorkspaceError::ExternalRootRequired) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
     Ok(manager.reconcile_generation(daemon_generation)?)
 }

@@ -13,7 +13,7 @@ use crate::flow_store::{
 use crate::git::GitCli;
 use crate::git_workspace::{
     WorkspaceBinding, WorkspaceError, WorkspaceFinalizeOutcome, WorkspaceManager, WorkspacePolicy,
-    WorkspaceState,
+    WorkspaceState, repository_location,
 };
 
 /// Read the operator's mapping from a bare Git repository to its dedicated storage directory.
@@ -21,6 +21,14 @@ pub fn configured_bare_workspace_root(
     config: &crate::config_hub::ConfigHub,
     directory: &Path,
 ) -> anyhow::Result<Option<PathBuf>> {
+    Ok(configured_bare_workspace(config, directory)?.map(|(_, root)| root))
+}
+
+/// Resolve the canonical bare repository and the operator's external storage.
+pub fn configured_bare_workspace(
+    config: &crate::config_hub::ConfigHub,
+    directory: &Path,
+) -> anyhow::Result<Option<(PathBuf, PathBuf)>> {
     #[derive(Default, Deserialize)]
     struct Workspace {
         #[serde(default)]
@@ -38,11 +46,15 @@ pub fn configured_bare_workspace_root(
     if roots.is_empty() {
         return Ok(None);
     }
-    let repository = match crate::git::discover_repository(directory) {
-        Ok(repository) if repository.bare => repository.git_dir,
-        Ok(_) | Err(crate::git::GitError::NotARepo(_)) => return Ok(None),
+    match crate::git::discover_repository(directory) {
+        Ok(_) => {}
+        Err(crate::git::GitError::NotARepo(_)) => return Ok(None),
         Err(error) => return Err(error.into()),
-    };
+    }
+    let (repository, bare) = repository_location(directory)?;
+    if !bare {
+        return Ok(None);
+    }
     let mut selected = None;
     for (configured_repo, root) in &roots {
         ensure!(
@@ -71,7 +83,7 @@ pub fn configured_bare_workspace_root(
     }) {
         bail!("each bare repository requires a separate workspace root");
     }
-    Ok(Some(root))
+    Ok(Some((repository, root)))
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +142,18 @@ impl FlowWorkspaceService {
             &base_oid,
         )?;
         Ok(Some(record.binding()))
+    }
+
+    pub(crate) fn external_root_for(&self, cwd: &Path) -> Result<Option<&Path>, WorkspaceError> {
+        let Some(root) = self.external_root.as_deref() else {
+            return Ok(None);
+        };
+        let (requested, bare) = repository_location(cwd)?;
+        if !bare {
+            return Ok(None);
+        }
+        let (original, original_is_bare) = repository_location(&self.repository_cwd)?;
+        Ok((original_is_bare && original == requested).then_some(root))
     }
 
     /// Prepare immutable allocation metadata without creating a worktree or registry record.

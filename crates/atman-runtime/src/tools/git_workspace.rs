@@ -46,12 +46,18 @@ struct ManagerPaths {
 }
 
 fn manager_paths(args: &ToolArgs, ctx: &ToolCtx) -> Result<ManagerPaths, RuntimeError> {
-    Ok(ManagerPaths {
-        cwd: cwd(args, ctx)?,
-        external_root: optional_string(args, "external_root")
-            .map(|root| ctx.resolve_path(std::path::Path::new(root)))
-            .transpose()?,
-    })
+    let cwd = cwd(args, ctx)?;
+    let external = match optional_string(args, "external_root") {
+        Some(root) => Some(std::path::Path::new(root)),
+        None => match &ctx.flow_workspace_service {
+            Some(service) => service
+                .external_root_for(&cwd)
+                .map_err(|error| failure("git.workspace", error))?,
+            None => None,
+        },
+    };
+    let external_root = external.map(|root| ctx.resolve_path(root)).transpose()?;
+    Ok(ManagerPaths { cwd, external_root })
 }
 
 fn manager(paths: &ManagerPaths) -> Result<WorkspaceManager, RuntimeError> {
@@ -151,9 +157,9 @@ macro_rules! basic_tool {
                 };
                 if mutates {
                     provenance = provenance.with_risk(crate::trust::RiskKind::RepositoryMutation);
-                    if let Some(root) = paths.external_root {
-                        provenance = provenance.with_extra_target(ctx, &root)?;
-                    }
+                }
+                if let Some(root) = paths.external_root {
+                    provenance = provenance.with_extra_target(ctx, &root)?;
                 }
                 Ok(provenance)
             }
@@ -426,5 +432,107 @@ mod tests {
                 .join("storage/.atman/workspaces.json")
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn bare_tools_share_the_configured_registry_with_linked_checkouts() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let seed = root.join("seed");
+        let bare = root.join("project.git");
+        let storage = root.join("storage");
+        std::fs::create_dir(&seed).unwrap();
+        std::fs::create_dir(&storage).unwrap();
+        init_repo(&seed);
+        git(&root, &["clone", "-q", "--bare", "seed", "project.git"]);
+        git(&root, &["clone", "-q", "--bare", "seed", "other.git"]);
+        let service = std::sync::Arc::new(
+            crate::flow_workspace::FlowWorkspaceService::new(
+                &bare,
+                Some(storage.clone()),
+                "generation",
+            )
+            .unwrap(),
+        );
+        let allowed = crate::fs_access::FsAccessPolicy::workspace_write(root.clone());
+        let ctx = managed_ctx(&bare)
+            .with_fs_access(allowed.clone())
+            .with_flow_workspace_service(service.clone());
+        let create = |id: &str| ToolArgs {
+            named: vec![("id".into(), Value::Str(id.into()))],
+            ..ToolArgs::default()
+        };
+        let provenance = GitWorkspaceCreate
+            .invocation_provenance(&create("configured"), &ctx)
+            .unwrap();
+        assert!(
+            provenance
+                .authorized_targets()
+                .any(|target| target == storage)
+        );
+        GitWorkspaceCreate
+            .call(create("configured"), &ctx)
+            .await
+            .unwrap();
+        let checkout = storage.join(".atman/worktrees/configured");
+        assert!(checkout.join("README.md").is_file());
+        let linked = managed_ctx(&checkout)
+            .with_fs_access(allowed)
+            .with_flow_workspace_service(service.clone());
+        let rows = GitWorkspaceList
+            .call(ToolArgs::default(), &linked)
+            .await
+            .unwrap();
+        assert!(matches!(rows, Value::List(rows) if rows.len() == 1));
+        assert!(matches!(
+            WorkspaceManager::open_existing(&checkout, None),
+            Err(WorkspaceError::ExternalRootRequired)
+        ));
+        assert!(!root.join(".atman").exists());
+
+        let other = ToolArgs {
+            named: vec![(
+                "cwd".into(),
+                Value::Str(root.join("other.git").display().to_string()),
+            )],
+            ..ToolArgs::default()
+        };
+        assert!(
+            GitWorkspaceList
+                .call(other, &ctx)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("require external_root")
+        );
+        use crate::permission::{
+            ExecutionBoundary, InvocationAuthorization, PermissionRequestId, ResourceProvenance,
+        };
+        let restricted = managed_ctx(&bare)
+            .with_fs_access(crate::fs_access::FsAccessPolicy {
+                mode: crate::fs_access::FsAccessMode::ReadOnly,
+                workspace: Some(bare.clone()),
+            })
+            .with_flow_workspace_service(service);
+        let repository_only = ResourceProvenance::for_ctx(&restricted)
+            .with_cwd(&restricted, None)
+            .unwrap();
+        let restricted = restricted.authorized_for(InvocationAuthorization::new(
+            PermissionRequestId::now(),
+            "repository-only",
+            GitWorkspaceCreate.name(),
+            repository_only,
+            ExecutionBoundary::Direct,
+        ));
+        let error = GitWorkspaceCreate
+            .call(create("needs-permit"), &restricted)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("central authorization does not cover this target")
+        );
+        assert!(!storage.join(".atman/worktrees/needs-permit").exists());
     }
 }

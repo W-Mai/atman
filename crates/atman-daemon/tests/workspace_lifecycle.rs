@@ -262,9 +262,8 @@ async fn worktree_registry_review(bare: bool) {
         (checkout, None)
     };
     let storage = external.as_deref().unwrap_or(&root);
-    let project = atman_runtime::project_catalog::ProjectCatalogStore::new(&data)
-        .register(&root, chrono::Utc::now())
-        .unwrap();
+    let projects = atman_runtime::project_catalog::ProjectCatalogStore::new(&data);
+    let project = projects.register(&root, chrono::Utc::now()).unwrap();
     let workspace = WorkspaceManager::at(&root, external.as_deref())
         .unwrap()
         .create(
@@ -276,6 +275,12 @@ async fn worktree_registry_review(bare: bool) {
             None,
         )
         .unwrap();
+    let session_root = if bare {
+        &workspace.worktree_path
+    } else {
+        &root
+    };
+    let linked_project = bare.then(|| projects.register(session_root, chrono::Utc::now()).unwrap());
     let state = Arc::new(DaemonState::new(data));
     state.set_launcher(Arc::new(
         RunLauncher::new(root.clone(), Some(config), None).unwrap(),
@@ -285,7 +290,7 @@ async fn worktree_registry_review(bare: bool) {
         &state,
         methods::SESSION_CREATE,
         json!({
-            "session_id": session, "project_root": root, "title": "Worktree review",
+            "session_id": session, "project_root": session_root, "title": "Worktree review",
         }),
     )
     .await;
@@ -301,12 +306,16 @@ async fn worktree_registry_review(bare: bool) {
     let source = json!({"kind": "project", "fingerprint": project.fingerprint});
     let session_source = json!({"kind":"session", "session_id": session});
     let directory = rpc(&state, methods::WORKTREE_DIRECTORY, json!({"flow": flow})).await;
-    assert_eq!(directory["locations"][0]["source"], source);
     assert!(
         directory["errors"].as_array().unwrap().is_empty(),
         "{directory}"
     );
-    for target in [&source, &session_source] {
+    let linked_source =
+        linked_project.map(|project| json!({"kind":"project", "fingerprint": project.fingerprint}));
+    for target in [&source, &session_source]
+        .into_iter()
+        .chain(linked_source.iter())
+    {
         let location = directory["locations"]
             .as_array()
             .unwrap()
@@ -326,6 +335,15 @@ async fn worktree_registry_review(bare: bool) {
     )
     .await;
     assert_eq!(page["entries"], session_page["entries"]);
+    if let Some(source) = linked_source {
+        let linked = rpc(
+            &state,
+            methods::WORKTREE_REGISTRY,
+            json!({"flow":flow, "source":source}),
+        )
+        .await;
+        assert_eq!(page["entries"], linked["entries"]);
+    }
     let observation = &session_page["entries"][0]["observed"];
     let marked = rpc(
         &state,

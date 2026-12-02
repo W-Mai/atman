@@ -164,15 +164,15 @@ impl Registry {
             .and_then(|launcher| launcher.config_dir.clone());
         tokio::task::spawn_blocking(move || {
             let config = crate::bootstrap::resolve_config_hub(config_dir.as_deref())?;
-            let storage =
-                atman_runtime::flow_workspace::configured_bare_workspace_root(&config, &root)
+            let (repository, storage) =
+                atman_runtime::flow_workspace::configured_bare_workspace(&config, &root)
                     .with_context(|| format!("Read worktree storage for {}", root.display()))?
-                    .unwrap_or_else(|| root.clone());
+                    .unwrap_or_else(|| (root.clone(), root));
             Ok(Self {
                 source,
                 title,
                 storage,
-                repository: root,
+                repository,
             })
         })
         .await?
