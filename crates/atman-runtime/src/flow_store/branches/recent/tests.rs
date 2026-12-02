@@ -220,23 +220,63 @@ async fn catalog_isolates_oversized_records_without_blocking_adjacent_pages() {
         .unwrap()
         .unwrap();
     assert!(texts(&earlier).iter().any(|text| text == "Earlier"));
-    let suffix = catalog
-        .read_conversation_message(
+    let start = catalog
+        .read_conversation_text(
             &page.boundary.source,
             &page.boundary.observed_head,
             page.items[0].id,
-            cache,
+            cache.clone(),
+            |_| Ok(()),
+            |message| Ok(message.parts().next().unwrap().text[..8192].to_owned()),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(start, ConversationRecordResult::Ready(text) if text == "x".repeat(8192)));
+    let suffix = catalog
+        .read_conversation_text(
+            &page.boundary.source,
+            &page.boundary.observed_head,
+            page.items[0].id,
+            cache.clone(),
             |_| Ok(()),
             move |message| {
-                let [crate::message::MessagePart::Text { text }] = message.parts.as_slice() else {
-                    return Err(io::Error::other("expected one text part"));
-                };
-                Ok(text[prefix_size..].to_owned())
+                let mut parts = message.parts();
+                let part = parts.next().unwrap();
+                assert!(parts.next().is_none());
+                Ok(part.text[prefix_size..].to_owned())
             },
         )
         .await
         .unwrap();
     assert!(matches!(suffix, ConversationRecordResult::Ready(text) if text == "\n\"结束🦀\""));
+
+    let path = flow.dir().unwrap().join("events.jsonl");
+    let mut encoded = String::new();
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    file.read_to_string(&mut encoded).unwrap();
+    let offset = encoded.find("结束").unwrap();
+    file.seek(SeekFrom::Start(offset as u64)).unwrap();
+    file.write_all("开始".as_bytes()).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    file.sync_all().unwrap();
+    let tampered = catalog
+        .read_conversation_text(
+            &page.boundary.source,
+            &page.boundary.observed_head,
+            page.items[0].id,
+            cache,
+            |_| Ok(()),
+            |_| Ok(()),
+        )
+        .await;
+    assert!(!matches!(tampered, Ok(ConversationRecordResult::Ready(()))));
 }
 
 #[tokio::test]

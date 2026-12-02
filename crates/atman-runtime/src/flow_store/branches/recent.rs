@@ -691,6 +691,7 @@ impl RecentConversationPreparation {
                         directory: pending.directory,
                         stamp: pending.stamp,
                         captured_bytes,
+                        message_text: None,
                         limits: pending.limits,
                         control: pending.control,
                         usage: pending.usage,
@@ -703,7 +704,7 @@ impl RecentConversationPreparation {
     }
 }
 
-/// Retains only the original reader, compact metadata and validated branch selection.
+/// Retains the original reader, validated branch selection and one bounded display-text projection.
 pub struct PreparedConversationSource {
     usage: Option<UsageCapture>,
     workflow: Option<WorkflowCapture>,
@@ -716,6 +717,10 @@ pub struct PreparedConversationSource {
     directory: PathBuf,
     stamp: Option<ReadStamp>,
     captured_bytes: u64,
+    message_text: Option<(
+        ConversationItemId,
+        crate::message::display_text::DisplayText,
+    )>,
     limits: RecentConversationLimits,
     control: SourceCaptureControl,
     fork: Option<fork::ForkHistory>,
@@ -938,6 +943,29 @@ impl PreparedConversationSource {
         project(message).map(Ok)
     }
 
+    pub(crate) fn project_message_text<T>(
+        &mut self,
+        item: ConversationItemId,
+        project: impl FnOnce(&crate::message::display_text::DisplayText) -> io::Result<T>,
+    ) -> io::Result<Result<T, ConversationCapacity>> {
+        if !matches!(&self.message_text, Some((current, _)) if *current == item) {
+            // Retire the previous projection before decoding another record.
+            self.message_text = None;
+            let text = match self.project_message(item, |message| {
+                Ok(crate::message::display_text::DisplayText::capture(message))
+            })? {
+                Ok(text) => text,
+                Err(capacity) => return Ok(Err(capacity)),
+            };
+            self.message_text = Some((item, text));
+        }
+        let (_, text) = self
+            .message_text
+            .as_ref()
+            .expect("selected text was installed");
+        project(text).map(Ok)
+    }
+
     pub(crate) fn read_image_record(
         &mut self,
         item: ConversationItemId,
@@ -1022,6 +1050,18 @@ impl PreparedConversationSource {
                     .as_ref()
                     .map_or(0, fork::ForkHistory::retained_bytes),
             )
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.retained_metadata_bytes().saturating_add(
+            self.message_text
+                .as_ref()
+                .map_or(0, |(_, text)| text.retained_bytes()),
+        )
+    }
+
+    pub(crate) fn discard_message_text(&mut self) {
+        self.message_text = None;
     }
 
     fn inherited(&self) -> Option<&fork::ForkHistory> {

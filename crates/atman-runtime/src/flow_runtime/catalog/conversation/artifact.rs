@@ -155,8 +155,11 @@ impl ConversationArtifactSources {
         entries.remove(index).map(|entry| entry.source)
     }
 
-    pub(super) fn retain(&self, root: PathBuf, source: Box<PreparedConversationSource>) {
-        let bytes = source.retained_metadata_bytes();
+    pub(super) fn retain(&self, root: PathBuf, mut source: Box<PreparedConversationSource>) {
+        if source.retained_bytes() > MAX_SOURCE_CACHE_BYTES {
+            source.discard_message_text();
+        }
+        let bytes = source.retained_bytes();
         if bytes > MAX_SOURCE_CACHE_BYTES {
             return;
         }

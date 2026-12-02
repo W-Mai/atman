@@ -9,6 +9,24 @@ pub enum ConversationRecordResult<T> {
 }
 
 impl SessionCatalog {
+    /// Reuse display text for the same source and item while the original journal stamp matches.
+    pub async fn read_conversation_text<T: Send + 'static>(
+        &self,
+        selection: &SourceSelection,
+        head: &HistoryHead,
+        item: ConversationItemId,
+        cache: Arc<ConversationArtifactSources>,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+        project: impl FnOnce(&crate::message::display_text::DisplayText) -> io::Result<T>
+        + Send
+        + 'static,
+    ) -> io::Result<ConversationRecordResult<T>> {
+        self.read_conversation_record(selection, head, cache, authorize, move |source| {
+            source.project_message_text(item, project)
+        })
+        .await
+    }
+
     pub async fn read_conversation_message<T: Send + 'static>(
         &self,
         selection: &SourceSelection,

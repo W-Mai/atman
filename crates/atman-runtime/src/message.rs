@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::TurnId;
 
+pub mod display_text;
+
 pub const TOOL_CALL_INTENT_FIELD: &str = "_atman_intent";
 pub const TOOL_CALL_INTENT_MAX_CHARS: usize = 120;
 

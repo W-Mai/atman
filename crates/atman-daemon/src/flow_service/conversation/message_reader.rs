@@ -4,7 +4,13 @@ use atman_proto::conversation::{
     ConversationTextKind, ConversationTextPosition, ReadConversationMessageRequest,
     ReadConversationMessageResponse as Reply,
 };
-use atman_runtime::{flow_runtime::catalog::ConversationRecordResult, message::Message};
+use atman_runtime::{
+    flow_runtime::catalog::ConversationRecordResult,
+    message::{
+        Message,
+        display_text::{TextKind, TextPart, parts},
+    },
+};
 use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,13 +41,13 @@ pub(in crate::flow_service) async fn message(
     let position = request.position;
     let catalog = SessionCatalog::new(None, Some(state.data_dir().to_path_buf()));
     let result = catalog
-        .read_conversation_message(
+        .read_conversation_text(
             &core_source(&locator.source),
             &wire::core_head(locator.head.clone()),
             core_item(locator.item),
             state.conversation_artifacts.clone(),
             |_| Ok(()),
-            move |message| slice(message, position, mode),
+            move |message| slice_parts(message.role, message.parts(), position, mode),
         )
         .await;
     let reply = match result {
@@ -76,31 +82,26 @@ pub(in crate::flow_service) fn display_parts(
     message: &Message,
     mode: TextMode,
 ) -> impl Iterator<Item = (ConversationTextKind, &str)> {
+    parts(message).map(move |part| project_part(part, mode))
+}
+
+fn project_part(part: TextPart<'_>, mode: TextMode) -> (ConversationTextKind, &str) {
     use ConversationTextKind as Kind;
-    let authored = message.input_presentation();
-    let quote = authored
-        .and_then(|p| p.quote.as_ref())
-        .map(|q| (Kind::Quote, q.text.as_str()));
-    let prompt = authored.map(|p| (Kind::Text, p.prompt.as_str()));
-    let parts = message.parts.iter().filter_map(move |part| {
-        Some(match part {
-            MessagePart::Text { text } if authored.is_none() => (Kind::Text, text.as_str()),
-            MessagePart::CompactSummary { summary, .. } => (Kind::Text, summary.as_str()),
-            MessagePart::PeerInput { text, .. } => (Kind::Text, text.as_str()),
-            MessagePart::Thinking { thinking, .. } => (Kind::Thinking, thinking.as_str()),
-            MessagePart::ToolUse { name, .. } => (Kind::ToolCall, name.as_str()),
-            MessagePart::ToolResult { content, .. } if mode == TextMode::Recorded => {
-                (Kind::ToolOutput, content.as_str())
-            }
-            MessagePart::ToolResult { content, .. } => (
+    let kind = match part.kind {
+        TextKind::Quote => Kind::Quote,
+        TextKind::Text => Kind::Text,
+        TextKind::Thinking => Kind::Thinking,
+        TextKind::ToolCall => Kind::ToolCall,
+        TextKind::ToolOutput if mode == TextMode::Preview => {
+            return (
                 Kind::ToolPreview,
-                &content[..floor_char_boundary(content, MAX_TOOL_PREVIEW_BYTES)],
-            ),
-            MessagePart::Image { .. } => (Kind::Image, ""),
-            _ => return None,
-        })
-    });
-    quote.into_iter().chain(prompt).chain(parts)
+                &part.text[..floor_char_boundary(part.text, MAX_TOOL_PREVIEW_BYTES)],
+            );
+        }
+        TextKind::ToolOutput => Kind::ToolOutput,
+        TextKind::Image => Kind::Image,
+    };
+    (kind, part.text)
 }
 
 pub(in crate::flow_service) fn slice(
@@ -108,16 +109,24 @@ pub(in crate::flow_service) fn slice(
     position: ConversationTextPosition,
     mode: TextMode,
 ) -> io::Result<TextPage> {
-    let mut parts = display_parts(message, mode);
+    slice_parts(message.role, parts(message), position, mode)
+}
+
+fn slice_parts<'a>(
+    role: MessageRole,
+    mut parts: impl Iterator<Item = TextPart<'a>>,
+    position: ConversationTextPosition,
+    mode: TextMode,
+) -> io::Result<TextPage> {
     let bad_range = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid message text range");
     let (kind, text) = if mode == TextMode::ToolPart {
-        let Some(MessagePart::ToolResult { content, .. }) = message.parts.get(position.part) else {
-            return Err(bad_range());
-        };
-        (ConversationTextKind::ToolOutput, content.as_str())
+        let part = parts
+            .find(|part| part.tool_ordinal == Some(position.part))
+            .ok_or_else(bad_range)?;
+        (ConversationTextKind::ToolOutput, part.text)
     } else {
         match parts.nth(position.part) {
-            Some(part) => part,
+            Some(part) => project_part(part, mode),
             None if position == ConversationTextPosition::default() => {
                 (ConversationTextKind::Text, "")
             }
@@ -143,7 +152,7 @@ pub(in crate::flow_service) fn slice(
             offset: 0,
         })
     };
-    let role = match message.role {
+    let role = match role {
         MessageRole::User => ConversationRole::User,
         MessageRole::Assistant => ConversationRole::Assistant,
         MessageRole::Tool => ConversationRole::Tool,
