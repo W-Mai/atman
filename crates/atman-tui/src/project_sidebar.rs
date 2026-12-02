@@ -1,7 +1,9 @@
 //! Global project navigation. All disk operations belong to the bound host.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
+use atman_rt::{Interruption, TurnOutcome};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
     Frame,
@@ -27,9 +29,43 @@ struct OpenSession {
     project_root: Option<String>,
     title: Option<String>,
     preview: Option<String>,
-    completion: Option<atman_runtime::flow_runtime::live::PreviewCompletion>,
-    unread: Option<atman_rt::TurnOutcome>,
     pin_when_resolved: bool,
+}
+
+#[derive(Default)]
+struct SessionStatus {
+    running: bool,
+    waiting: bool,
+    unread: Option<TurnOutcome>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionMarker {
+    Running,
+    Waiting,
+    Finished(TurnOutcome),
+    Current,
+    Open,
+}
+
+impl SessionMarker {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Running => "Running · Enter to open",
+            Self::Waiting => "Waiting for your answer · Enter to open",
+            Self::Finished(TurnOutcome::Completed) => "Completed · unread · Enter to open",
+            Self::Finished(TurnOutcome::Interrupted(Interruption::Cancelled)) => {
+                "Cancelled · unread · Enter to open"
+            }
+            Self::Finished(TurnOutcome::Interrupted(_)) => "Failed · unread · Enter to open",
+            Self::Current | Self::Open => "Open · Enter to focus",
+        }
+    }
+}
+
+fn running_highlight(elapsed: Duration) -> f64 {
+    let phase = (elapsed.as_secs_f64() % 1.8) / 1.8;
+    (1.0 - (std::f64::consts::TAU * phase).cos()) * 0.5
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +158,8 @@ pub(crate) struct ProjectSidebar {
     undo: Option<String>,
     error: Option<String>,
     opened: Vec<OpenSession>,
+    session_status: HashMap<Uuid, SessionStatus>,
+    animation_started: Instant,
     memberships: HashMap<Uuid, Option<String>>,
     auto_pins: Vec<String>,
     close_requests: VecDeque<SessionTarget>,
@@ -154,6 +192,8 @@ impl Default for ProjectSidebar {
             undo: None,
             error: None,
             opened: vec![],
+            session_status: HashMap::new(),
+            animation_started: Instant::now(),
             memberships: HashMap::new(),
             auto_pins: vec![],
             close_requests: VecDeque::new(),
@@ -213,8 +253,6 @@ impl ProjectSidebar {
                     project_root: handle.project_root.clone(),
                     title: None,
                     preview: None,
-                    completion: None,
-                    unread: None,
                     pin_when_resolved: true,
                 });
                 self.opened.len() - 1
@@ -222,7 +260,6 @@ impl ProjectSidebar {
         let session = &mut self.opened[index];
         if session.flow != binding.flow {
             session.preview = None;
-            session.completion = None;
         }
         session.flow = binding.flow.clone();
         session.project_root = handle.project_root.clone();
@@ -235,9 +272,12 @@ impl ProjectSidebar {
             if !snapshot.text.is_empty() {
                 session.preview = Some(snapshot.text);
             }
-            session.completion = snapshot.completion;
         }
-        session.unread = None;
+        if let SessionTarget::Persistent(id) = target
+            && let Some(status) = self.session_status.get_mut(&id)
+        {
+            status.unread = None;
+        }
         self.resolve_opened();
     }
 
@@ -259,16 +299,42 @@ impl ProjectSidebar {
         if let Some(title) = title {
             session.title = title;
         }
-        if session.completion != snapshot.completion {
-            session.unread = snapshot
-                .completion
-                .as_ref()
-                .map(|completion| completion.outcome);
-            session.completion = snapshot.completion;
+    }
+
+    pub(crate) fn observe_status(
+        &mut self,
+        id: Uuid,
+        (running, waiting, outcome): (bool, bool, Option<TurnOutcome>),
+    ) {
+        let status = self.session_status.entry(id).or_default();
+        if running && !status.running {
+            status.unread = None;
         }
-        if snapshot.active.is_some() {
-            session.unread = None;
+        status.running = running;
+        status.waiting = waiting;
+        if let Some(outcome) = outcome {
+            status.unread = Some(outcome);
         }
+    }
+
+    fn session_marker(&self, target: &SessionTarget, current: bool) -> Option<SessionMarker> {
+        if let SessionTarget::Persistent(id) = target
+            && let Some(status) = self.session_status.get(id)
+        {
+            if status.waiting {
+                return Some(SessionMarker::Waiting);
+            }
+            if status.running {
+                return Some(SessionMarker::Running);
+            }
+            if let Some(outcome) = status.unread {
+                return Some(SessionMarker::Finished(outcome));
+            }
+        }
+        if current {
+            return Some(SessionMarker::Current);
+        }
+        self.open_flow(target).map(|_| SessionMarker::Open)
     }
 
     fn resolve_opened(&mut self) {
@@ -384,7 +450,13 @@ impl ProjectSidebar {
     }
 
     pub(crate) fn has_active_animation(&self) -> bool {
-        !self.area.is_empty() && (self.has_pending() || self.indexed_pending)
+        self.visible
+            && !self.area.is_empty()
+            && (self.has_pending()
+                || self.indexed_pending
+                || self.hits.iter().any(|(_, row)| {
+                    matches!(&row.action, Action::Session(_, target) if self.session_marker(target, false) == Some(SessionMarker::Running))
+                }))
     }
 
     pub fn creation_finished(&mut self, id: Uuid, error: Option<String>) -> bool {
@@ -730,6 +802,7 @@ impl ProjectSidebar {
             return;
         }
         let t = crate::theme::theme();
+        let highlight = running_highlight(self.animation_started.elapsed());
         frame.render_widget(Clear, self.area);
         frame.render_widget(
             crate::surface::block(crate::surface::Role::ProjectRail),
@@ -804,28 +877,34 @@ impl ProjectSidebar {
             } else {
                 style
             };
-            let opened = if let Action::Session(_, target) = &row.action {
-                self.opened
-                    .iter()
-                    .find(|session| session.flow.session_target() == *target)
-            } else {
-                None
-            };
-            let marker = opened
-                .and_then(|session| session.unread)
-                .map(|outcome| match outcome {
-                    atman_rt::TurnOutcome::Completed => *t.project_completed_fg,
-                    atman_rt::TurnOutcome::Interrupted(atman_rt::Interruption::Cancelled) => {
-                        *t.warn
-                    }
-                    atman_rt::TurnOutcome::Interrupted(_) => *t.error,
-                })
-                .or_else(|| current_session.then_some(*t.accent))
-                .or_else(|| opened.map(|_| t.accent.lerp(t.work_bg, 0.65)));
-            if let Some(marker) = marker {
+            if let Action::Session(_, target) = &row.action
+                && let Some(marker) = self.session_marker(target, current_session)
+            {
                 for y in rect.y..rect.bottom() {
+                    let row = y - rect.y;
+                    let color = match marker {
+                        SessionMarker::Running => {
+                            let position =
+                                f64::from(row) / f64::from(rect.height.saturating_sub(1).max(1));
+                            t.accent
+                                .lerp(t.work_bg, 0.68 * (position - highlight).abs())
+                        }
+                        SessionMarker::Waiting => *t.warn,
+                        SessionMarker::Finished(TurnOutcome::Completed) => *t.project_completed_fg,
+                        SessionMarker::Finished(TurnOutcome::Interrupted(
+                            Interruption::Cancelled,
+                        )) => *t.warn,
+                        SessionMarker::Finished(TurnOutcome::Interrupted(_)) => *t.error,
+                        SessionMarker::Current => *t.accent,
+                        SessionMarker::Open => t.accent.lerp(t.work_bg, 0.65),
+                    };
+                    let symbol = if marker == SessionMarker::Waiting && row == 1 {
+                        "?"
+                    } else {
+                        "▌"
+                    };
                     frame.render_widget(
-                        Paragraph::new("▌").style(Style::default().fg(marker).bg(bg)),
+                        Paragraph::new(symbol).style(Style::default().fg(color).bg(bg)),
                         Rect::new(rect.x, y, 1, 1),
                     );
                 }
@@ -922,7 +1001,7 @@ impl ProjectSidebar {
                 if !matches!(target, SessionTarget::Indexed(_)) {
                     actions.push(Action::Panel(id.clone(), target.clone()));
                 }
-                if opened.is_some() {
+                if self.open_flow(target).is_some() {
                     actions.push(Action::Close(id.clone(), target.clone()));
                 }
                 for (index, action) in actions.iter().enumerate() {
@@ -971,23 +1050,9 @@ impl ProjectSidebar {
                 .or(self.selected.as_ref().filter(|_| self.focused))
                 .map_or("", |action| {
                     if let Action::Session(_, target) = action
-                        && let Some(outcome) = self
-                            .opened
-                            .iter()
-                            .find(|session| session.flow.session_target() == *target)
-                            .and_then(|session| session.unread)
+                        && let Some(marker) = self.session_marker(target, current == Some(target))
                     {
-                        return match outcome {
-                            atman_rt::TurnOutcome::Completed => {
-                                "Completed · unread · Enter to open"
-                            }
-                            atman_rt::TurnOutcome::Interrupted(
-                                atman_rt::Interruption::Cancelled,
-                            ) => "Cancelled · unread · Enter to open",
-                            atman_rt::TurnOutcome::Interrupted(_) => {
-                                "Failed · unread · Enter to open"
-                            }
-                        };
+                        return marker.hint();
                     }
                     action.hint()
                 })
@@ -1479,8 +1544,8 @@ mod tests {
     }
 
     #[test]
-    fn live_overlays_are_source_bound_and_completion_baselines_do_not_alert_on_restore() {
-        use atman_runtime::flow_runtime::live::{PreviewCompletion, PreviewSnapshot};
+    fn live_preview_remains_bound_to_the_focused_flow() {
+        use atman_runtime::flow_runtime::live::PreviewSnapshot;
         let mut sidebar = ProjectSidebar::default();
         let handle = session_handle(Uuid::now_v7(), "/missing/a");
         let flow = handle
@@ -1493,43 +1558,130 @@ mod tests {
             .instance()
             .unwrap()
             .clone();
-        let lease = atman_rt::TurnLease {
-            flow: flow.clone(),
-            epoch: 1,
-            turn: atman_rt::TurnId::now(),
-            run: atman_rt::RunId::now(),
-        };
         let mut snapshot = PreviewSnapshot {
             flow,
             text: "Initial output".into(),
             active: None,
-            completion: Some(PreviewCompletion {
-                lease,
-                outcome: atman_rt::TurnOutcome::Completed,
-            }),
+            completion: None,
         };
         sidebar.focused(&handle, Some(snapshot.clone()));
-        assert!(sidebar.opened[0].unread.is_none());
         snapshot.text = "Latest streamed output".into();
-        snapshot.completion.as_mut().unwrap().lease.epoch += 1;
         sidebar.observe(snapshot.clone(), None);
-        assert_eq!(
-            sidebar.opened[0].unread,
-            Some(atman_rt::TurnOutcome::Completed)
-        );
-        let mut wrong = snapshot.clone();
-        wrong.flow.instance_id = atman_runtime::flow_store::FlowInstanceId::now();
-        wrong.text = "Other flow".into();
-        sidebar.observe(wrong, None);
+        snapshot.flow.instance_id = atman_runtime::flow_store::FlowInstanceId::now();
+        snapshot.text = "Other flow".into();
+        sidebar.observe(snapshot, None);
         assert_eq!(
             sidebar.opened[0].preview.as_deref(),
             Some("Latest streamed output")
         );
-        sidebar.focused(&handle, Some(snapshot.clone()));
-        assert!(sidebar.opened[0].unread.is_none());
-        snapshot.active = Some(snapshot.completion.as_ref().unwrap().lease.clone());
-        sidebar.observe(snapshot, None);
-        assert!(sidebar.opened[0].unread.is_none());
+    }
+
+    #[test]
+    fn session_status_drives_the_visible_rail() {
+        let mut sidebar = ProjectSidebar::default();
+        sidebar.directory.projects = vec![project("a", "Alpha")];
+        let id = Uuid::now_v7();
+        let handle = session_handle(id, "/missing/a");
+        let target = SessionTarget::Persistent(id);
+        let canvas = Rect::new(0, 0, 140, 45);
+        sidebar.focused(&handle, None);
+        assert_eq!(
+            sidebar.session_marker(&target, false),
+            Some(SessionMarker::Open)
+        );
+
+        sidebar.observe_status(id, (true, false, None));
+        assert!(!sidebar.has_active_animation());
+        sidebar.layout(canvas);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 45)).unwrap();
+        terminal
+            .draw(|frame| sidebar.render(frame, None, 0))
+            .unwrap();
+        assert!(sidebar.has_active_animation());
+
+        sidebar.observe_status(id, (true, true, None));
+        assert_eq!(
+            sidebar.session_marker(&target, false),
+            Some(SessionMarker::Waiting)
+        );
+        assert!(!sidebar.has_active_animation());
+        terminal
+            .draw(|frame| sidebar.render(frame, None, 0))
+            .unwrap();
+        let (rect, _) = sidebar
+            .hits
+            .iter()
+            .find(|(_, row)| matches!(&row.action, Action::Session(_, shown) if shown == &target))
+            .unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(rect.x, rect.y + 1)].symbol(),
+            "?"
+        );
+
+        sidebar.observe_status(id, (true, false, None));
+        assert!(sidebar.has_active_animation());
+        sidebar.hide();
+        assert!(!sidebar.has_active_animation());
+
+        for outcome in [
+            TurnOutcome::Completed,
+            TurnOutcome::Interrupted(Interruption::Failed),
+            TurnOutcome::Interrupted(Interruption::Cancelled),
+        ] {
+            sidebar.observe_status(id, (false, false, Some(outcome)));
+            assert_eq!(
+                sidebar.session_marker(&target, false),
+                Some(SessionMarker::Finished(outcome))
+            );
+        }
+        sidebar.focused(&handle, None);
+        assert_eq!(
+            sidebar.session_marker(&target, false),
+            Some(SessionMarker::Open)
+        );
+
+        let positions =
+            [0, 450, 900, 1350, 1800].map(|ms| running_highlight(Duration::from_millis(ms)));
+        assert!(positions[0] < positions[1] && positions[1] < positions[2]);
+        assert!(positions[2] > positions[3] && positions[3] > positions[4]);
+    }
+
+    #[test]
+    fn observing_questions_does_not_register_a_form_presenter() {
+        use atman_runtime::form::{
+            CompositeForm, FormKind, FormQuestion, FormSubmission, PendingForm,
+        };
+
+        let session = atman_runtime::Session::open_ephemeral();
+        let registry = session.forms();
+        let inbox = session.deferred_form_inbox();
+        let mut status = registry.observe_pending(inbox.clone());
+        let kind = FormKind::Confirm {
+            prompt: "Continue?".into(),
+        };
+        let form = PendingForm {
+            form_id: "form".into(),
+            run_id: atman_rt::RunId::now(),
+            tool_use_id: "tool".into(),
+            form: CompositeForm {
+                questions: vec![FormQuestion {
+                    id: "question".into(),
+                    kind: kind.clone(),
+                }],
+            },
+            kind,
+            emitted_at: chrono::Utc::now(),
+        };
+        let mut rejected = registry.request_with_inbox(form.clone(), inbox.clone());
+        assert_eq!(rejected.try_recv().unwrap(), FormSubmission::Rejected);
+        assert!(!status.has_pending());
+
+        let _presenter = registry.subscribe();
+        let _answer = registry.request_with_inbox(form, inbox);
+        assert!(status.has_pending());
+        registry.cancel("form");
+        assert!(!status.has_pending());
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::control::{FlowPlacement, ViewAddress, ViewBinding};
 
 mod question;
 mod question_actions;
+mod session_activity;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct ViewKey {
@@ -364,6 +365,7 @@ pub(super) struct Workspace {
     motion: DockMotion,
     sidebar: std::sync::Arc<std::sync::Mutex<crate::project_sidebar::ProjectSidebar>>,
     previews: HashMap<uuid::Uuid, PreviewObserver>,
+    session_activity: HashMap<uuid::Uuid, session_activity::SessionActivity>,
     focus_history: Vec<ViewKey>,
     geometry: Option<Geometry>,
     background_start: usize,
@@ -392,20 +394,37 @@ impl Workspace {
         }
         let mut output = handle.live_output.as_ref().map(|reader| reader.subscribe());
         let snapshot = output.as_mut().map(|reader| reader.preview_snapshot());
-        self.sidebar.lock().unwrap().focused(handle, snapshot);
         if let Some(binding) = handle.control_tx.as_ref().and_then(|tx| tx.binding()) {
+            let session = binding.flow.session_id();
+            if let Some((owner, directory)) = &handle.project_session
+                && binding.flow.instance().is_some()
+                && session == owner.id()
+            {
+                let activity = self.session_activity.entry(session).or_insert_with(|| {
+                    session_activity::SessionActivity::new(owner.clone(), directory.clone())
+                });
+                if !activity.owner.same_owner(owner) {
+                    *activity =
+                        session_activity::SessionActivity::new(owner.clone(), directory.clone());
+                }
+                self.sidebar
+                    .lock()
+                    .unwrap()
+                    .observe_status(session, activity.snapshot());
+            }
             if let Some(output) = output {
                 self.previews.insert(
-                    binding.flow.session_id(),
+                    session,
                     PreviewObserver {
                         output,
                         title: handle.session_name_rx.clone(),
                     },
                 );
             } else {
-                self.previews.remove(&binding.flow.session_id());
+                self.previews.remove(&session);
             }
         }
+        self.sidebar.lock().unwrap().focused(handle, snapshot);
     }
 
     pub fn active_placement(&self) -> FlowPlacement {
@@ -447,6 +466,7 @@ impl Workspace {
             motion: DockMotion::default(),
             sidebar: Default::default(),
             previews: HashMap::new(),
+            session_activity: HashMap::new(),
             focus_history: vec![],
             geometry: None,
             background_start: 0,
@@ -1337,6 +1357,17 @@ impl Workspace {
                         .lock()
                         .unwrap()
                         .observe(observer.output.preview_snapshot(), title);
+                    None
+                }));
+            }
+            for (&session, activity) in &mut self.session_activity {
+                let sidebar = self.sidebar.clone();
+                pending.push(Box::pin(async move {
+                    activity.changed().await;
+                    sidebar
+                        .lock()
+                        .unwrap()
+                        .observe_status(session, activity.snapshot());
                     None
                 }));
             }
@@ -3034,6 +3065,7 @@ mod tests {
             motion: DockMotion::default(),
             sidebar: Default::default(),
             previews: HashMap::new(),
+            session_activity: HashMap::new(),
             focus_history: vec![],
             geometry: None,
             background_start: 0,
@@ -3117,6 +3149,7 @@ mod tests {
             motion: Default::default(),
             sidebar: Default::default(),
             previews: HashMap::new(),
+            session_activity: HashMap::new(),
             focus_history: vec![],
             geometry: None,
             background_start: 0,
@@ -3226,6 +3259,7 @@ mod tests {
             motion: DockMotion::default(),
             sidebar: Default::default(),
             previews: HashMap::new(),
+            session_activity: HashMap::new(),
             focus_history: vec![],
             geometry: None,
             background_start: 0,
@@ -3376,6 +3410,7 @@ mod tests {
                 motion: Default::default(),
                 sidebar: Default::default(),
                 previews: HashMap::new(),
+                session_activity: HashMap::new(),
                 focus_history: vec![],
                 geometry: None,
                 background_start: 0,
@@ -3439,6 +3474,7 @@ mod tests {
                 motion: Default::default(),
                 sidebar: Default::default(),
                 previews: HashMap::new(),
+                session_activity: HashMap::new(),
                 focus_history: vec![],
                 geometry: None,
                 background_start: 0,

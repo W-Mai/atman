@@ -4,7 +4,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{FlowWorker, HistoryHead, LiveOutput, PreviewSnapshot, State};
+use super::{FlowWorker, HistoryHead, LiveOutput, PreviewCompletion, PreviewSnapshot, State};
 
 pub struct CompactPreview {
     pub snapshot: PreviewSnapshot,
@@ -78,6 +78,42 @@ impl LiveOutput {
 }
 
 impl CompactPreviewReader {
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.changed.same_channel(&other.changed)
+    }
+
+    pub fn lifecycle(&mut self) -> Option<(bool, Option<PreviewCompletion>)> {
+        if self.lifetime.is_cancelled() {
+            return None;
+        }
+        Some(
+            self.changed
+                .borrow_and_update()
+                .as_ref()
+                .map_or_else(Default::default, |update| {
+                    let snapshot = &update.snapshot;
+                    (snapshot.active.is_some(), snapshot.completion.clone())
+                }),
+        )
+    }
+
+    /// Wait for an admission or completion change independently of streaming text.
+    pub async fn lifecycle_changed(
+        &mut self,
+        running: bool,
+        completion: Option<&PreviewCompletion>,
+    ) -> bool {
+        tokio::select! {
+            biased;
+            _ = self.lifetime.cancelled() => false,
+            change = self.changed.wait_for(|update| {
+                let snapshot = update.as_ref().map(|update| &update.snapshot);
+                snapshot.is_some_and(|snapshot| snapshot.active.is_some()) != running
+                    || snapshot.and_then(|snapshot| snapshot.completion.as_ref()) != completion
+            }) => change.is_ok(),
+        }
+    }
+
     pub fn snapshot(&mut self) -> Option<CompactPreview> {
         if self.lifetime.is_cancelled() {
             return None;

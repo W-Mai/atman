@@ -1883,6 +1883,20 @@ impl SessionHandle {
             .cloned()
     }
 
+    /// Observe existing owners without opening inactive Flow journals.
+    pub fn loaded_flows(&self) -> Vec<FlowWorker> {
+        if self.is_stopped() {
+            return Vec::new();
+        }
+        self.flows
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|worker| !worker.is_stopped() && !worker.is_transient())
+            .cloned()
+            .collect()
+    }
+
     /// Observe only an existing writer; detached records remain the caller's snapshot.
     pub(crate) async fn describe_loaded_flow(
         &self,

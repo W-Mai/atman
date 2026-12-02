@@ -745,6 +745,10 @@ pub struct TuiHandle {
     pub stream_rx: Option<broadcast::Receiver<StreamFrame>>,
     pub task_event_rx: Option<tokio::sync::broadcast::Receiver<atman_runtime::TaskEvent>>,
     pub activity: Option<atman_runtime::flow_runtime::activity::ActivityReader>,
+    pub(crate) project_session: Option<(
+        atman_runtime::flow_runtime::host::SessionHandle,
+        tokio::sync::watch::Receiver<()>,
+    )>,
     pub submit_tx: Option<mpsc::UnboundedSender<TuiSubmission>>,
     pub note_rx: Option<mpsc::UnboundedReceiver<TuiNote>>,
     pub shutdown_rx: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -812,6 +816,7 @@ impl TuiHandle {
             stream_rx: Some(session.stream_subscribe()),
             task_event_rx: None,
             activity: None,
+            project_session: None,
             submit_tx: None,
             note_rx: None,
             shutdown_rx: None,

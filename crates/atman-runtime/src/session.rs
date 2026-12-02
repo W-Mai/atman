@@ -647,7 +647,31 @@ pub struct FormRegistry {
     entries: std::sync::Mutex<Vec<FormEntry>>,
     confirmations: std::sync::Mutex<VecDeque<(String, crate::form::FormConfirmationReceipt)>>,
     watch_tx: watch::Sender<Vec<crate::form::PendingForm>>,
+    pending_changed: watch::Sender<()>,
     inbox: std::sync::Arc<DeferredFormInbox>,
+}
+
+/// Read-only form status. Only interactive subscriptions count toward form admission.
+pub struct FormPendingReader {
+    registry: std::sync::Arc<FormRegistry>,
+    inbox: std::sync::Arc<DeferredFormInbox>,
+    changed: watch::Receiver<()>,
+}
+
+impl FormPendingReader {
+    pub fn has_pending(&mut self) -> bool {
+        self.changed.borrow_and_update();
+        self.registry
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| std::sync::Arc::ptr_eq(&entry.inbox, &self.inbox))
+    }
+
+    pub async fn changed(&mut self) {
+        let _ = self.changed.changed().await;
+    }
 }
 
 struct FormEntry {
@@ -723,12 +747,24 @@ impl FormRegistry {
             entries: std::sync::Mutex::new(Vec::new()),
             confirmations: std::sync::Mutex::new(VecDeque::new()),
             watch_tx,
+            pending_changed: watch::channel(()).0,
             inbox,
         }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Vec<crate::form::PendingForm>> {
         self.watch_tx.subscribe()
+    }
+
+    pub fn observe_pending(
+        self: &std::sync::Arc<Self>,
+        inbox: std::sync::Arc<DeferredFormInbox>,
+    ) -> FormPendingReader {
+        FormPendingReader {
+            registry: self.clone(),
+            inbox,
+            changed: self.pending_changed.subscribe(),
+        }
     }
 
     pub fn list_pending(&self) -> Vec<crate::form::PendingForm> {
@@ -1252,6 +1288,7 @@ impl FormRegistry {
     fn broadcast_snapshot(&self) {
         self.watch_tx
             .send_modify(|snapshot| *snapshot = self.list_pending());
+        self.pending_changed.send_replace(());
     }
 }
 

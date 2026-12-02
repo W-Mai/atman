@@ -313,6 +313,7 @@ impl TuiHandle {
             flow_view: source,
             live_output: None,
             activity: None,
+            project_session: None,
             initial_items: Vec::new(),
             goal_rx: None,
             context_rx: None,
@@ -362,6 +363,7 @@ impl TuiHandle {
         }
         handle.settings = config.into();
         handle.activity = Some(worker.subscribe_activity().await?);
+        handle.project_session = worker.observe_session_directory().ok();
         handle.task_registry = Some(worker.resources().tasks().clone());
         handle.live_output = Some(worker.subscribe_live_output());
         handle.flow_view = Some(FlowViewSource::live(
