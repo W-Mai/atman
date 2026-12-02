@@ -177,6 +177,40 @@ pub enum OverviewWorkspaceKind {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct FlowWorkspaceDetails {
+    pub flow: FlowAddress,
+    pub workspace: Option<WorkbenchWorkspace>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct WorkbenchWorkspace {
+    pub id: OverviewText,
+    pub path: OverviewText,
+    pub repository: OverviewText,
+    pub kind: OverviewWorkspaceKind,
+    pub sponsor: Option<FlowAddress>,
+    pub allocation_base: Option<OverviewText>,
+    pub registry_state: Option<OverviewText>,
+    pub retained: Option<bool>,
+    pub checkout: WorkbenchCheckout,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum WorkbenchCheckout {
+    Available {
+        head: OverviewText,
+        branch: Option<OverviewText>,
+        dirty: bool,
+    },
+    Missing,
+    Unregistered,
+    Unavailable {
+        reason: OverviewText,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct FlowGoalPanelRequest {
     pub flow: FlowAddress,
     pub request_id: Option<Uuid>,

@@ -9,6 +9,7 @@ use atman_runtime::{
     ContextSnapshot,
     flow_runtime::catalog::SessionCatalog,
     flow_store::{FlowOverviewFacts, workspace::WorkspaceSource},
+    git_workspace::WorkspaceCheckout,
     mcp::{McpServerState, TransportKind},
     memory::{
         goal::{GoalPauseReason, GoalStatus},
@@ -64,6 +65,72 @@ pub(crate) fn resources(state: &DaemonState, request: FlowRequest) -> Result<Val
         flow: request.flow,
         context,
         mcp,
+    })?)
+}
+
+pub(super) async fn workspace(state: &DaemonState, request: FlowRequest) -> Result<Value> {
+    let address = super::core_address(request.flow.clone());
+    let workspace = catalog(state)
+        .inspect_flow_workspace(&address, |_| Ok(()))
+        .await?
+        .map(|inspection| {
+            let request = inspection.request;
+            let (kind, sponsor, allocation_base) = match request.source {
+                WorkspaceSource::Allocate { base, .. } => {
+                    (OverviewWorkspaceKind::Allocate, None, Some(text(&base)))
+                }
+                WorkspaceSource::Share { sponsor } => (
+                    OverviewWorkspaceKind::Share,
+                    Some(super::address(&sponsor)),
+                    None,
+                ),
+            };
+            let (registry_state, retained, checkout) = match inspection.checkout {
+                Ok(Some(observed)) => (
+                    Some(text(&observed.record.state)),
+                    Some(observed.record.retained),
+                    match observed.checkout {
+                        WorkspaceCheckout::Available {
+                            head,
+                            branch,
+                            dirty,
+                        } => WorkbenchCheckout::Available {
+                            head: text(&head),
+                            branch: branch.as_deref().map(text),
+                            dirty,
+                        },
+                        WorkspaceCheckout::Missing => WorkbenchCheckout::Missing,
+                        WorkspaceCheckout::Unavailable { reason } => {
+                            WorkbenchCheckout::Unavailable {
+                                reason: text(&reason),
+                            }
+                        }
+                    },
+                ),
+                Ok(None) => (None, None, WorkbenchCheckout::Unregistered),
+                Err(error) => (
+                    None,
+                    None,
+                    WorkbenchCheckout::Unavailable {
+                        reason: text(&error.to_string()),
+                    },
+                ),
+            };
+            WorkbenchWorkspace {
+                id: text(&request.binding.workspace_id),
+                path: display_path(&request.binding.path, false),
+                repository: display_path(&request.binding.repository_root, false),
+                kind,
+                sponsor,
+                allocation_base,
+                registry_state,
+                retained,
+                checkout,
+            }
+        });
+    Ok(serde_json::to_value(FlowWorkspaceDetails {
+        flow: request.flow,
+        workspace,
     })?)
 }
 
@@ -152,6 +219,15 @@ fn text(value: &str) -> OverviewText {
     clipped(value, MAX_TEXT_BYTES)
 }
 
+fn display_path(path: &std::path::Path, device: bool) -> OverviewText {
+    let display = if device {
+        path.file_name().unwrap_or_default().to_string_lossy()
+    } else {
+        path.to_string_lossy()
+    };
+    clipped(&display, MAX_PATH_BYTES)
+}
+
 pub(super) fn project_goal(
     goal: &atman_runtime::memory::goal::GoalRecord,
     max_bytes: usize,
@@ -182,14 +258,6 @@ fn project(
     facts: FlowOverviewFacts<'_>,
     device: bool,
 ) -> io::Result<FlowOverviewResponse> {
-    let display_path = |path: &std::path::Path| {
-        let display = if device {
-            path.file_name().unwrap_or_default().to_string_lossy()
-        } else {
-            path.to_string_lossy()
-        };
-        clipped(&display, MAX_PATH_BYTES)
-    };
     let goal = facts.goal.map(|goal| project_goal(goal, MAX_TEXT_BYTES));
     let plan = facts.planning.plan(None).map(|plan| {
         let (done, total) = plan.progress();
@@ -244,7 +312,7 @@ fn project(
         }
     }
     let workspace = facts.workspace.map(|request| OverviewWorkspace {
-        path: display_path(&request.binding.path),
+        path: display_path(&request.binding.path, device),
         kind: match request.source {
             WorkspaceSource::Allocate { .. } => OverviewWorkspaceKind::Allocate,
             WorkspaceSource::Share { .. } => OverviewWorkspaceKind::Share,
@@ -253,7 +321,7 @@ fn project(
     Ok(FlowOverviewResponse {
         flow,
         cursor: super::wire::cursor(facts.cursor)?,
-        project_root: facts.project_root.map(display_path),
+        project_root: facts.project_root.map(|path| display_path(path, device)),
         goal,
         planning: OverviewPlanning {
             revision: facts.planning.revision,

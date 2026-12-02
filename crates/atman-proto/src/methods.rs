@@ -131,6 +131,7 @@ methods! {
     FlowHistorySearch, FLOW_HISTORY_SEARCH, "flow.history_search", Query, Some("SearchHistoryRequest"), Some("SearchHistoryResponse");
     FlowOverview, FLOW_OVERVIEW, "flow.overview", Query, Some("FlowRequest"), Some("FlowOverviewResponse");
     FlowOverviewResources, FLOW_OVERVIEW_RESOURCES, "flow.overview_resources", Query, Some("FlowRequest"), Some("FlowOverviewResourcesResponse");
+    FlowWorkspace, FLOW_WORKSPACE, "flow.workspace", Query, Some("FlowRequest"), Some("FlowWorkspaceDetails");
     FlowComposer, FLOW_COMPOSER, "flow.composer", Query, Some("FlowComposerRequest"), Some("FlowComposerResponse");
     FlowComposerPrepare, FLOW_COMPOSER_PREPARE, "flow.composer.prepare", Command, Some("FlowRequest"), Some("FlowComposerResponse");
     FlowCommandCompletions, FLOW_COMMAND_COMPLETIONS, "flow.command_completions", Query, Some("CommandCompletionQuery"), Some("CommandCompletions");

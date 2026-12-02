@@ -14,7 +14,9 @@ mod workspaces;
 pub use overview::{OverviewCatalogPage, OverviewCatalogSnapshot, OverviewExecution};
 pub use scan::{FlowCatalogCursor, FlowCatalogEntry, FlowCatalogPage};
 pub use watches::{WatchCatalogEntry, WatchCatalogPage, WatchCatalogSnapshot};
-pub use workspaces::{WorkspaceCatalogEntry, WorkspaceCatalogPage, WorkspaceCatalogSnapshot};
+pub use workspaces::{
+    FlowWorkspaceInspection, WorkspaceCatalogEntry, WorkspaceCatalogPage, WorkspaceCatalogSnapshot,
+};
 
 use std::{io, path::PathBuf, sync::Arc};
 

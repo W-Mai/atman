@@ -219,6 +219,11 @@ pub(crate) async fn dispatch(
     if let Request::OverviewResources(request) = request {
         return overview::resources(&state, request).map_err(wire::application_error);
     }
+    if let Request::Workspace(request) = request {
+        return overview::workspace(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
     if let Request::Composer(request) = request {
         return composer::snapshot(&state, request)
             .await
@@ -506,6 +511,7 @@ enum Request {
     ComposerPreferenceStatus(ComposerPreferenceStatusRequest),
     Overview(FlowRequest),
     OverviewResources(FlowRequest),
+    Workspace(FlowRequest),
     GoalPanel(atman_proto::overview::FlowGoalPanelRequest),
     GoalEdit(atman_proto::overview::FlowGoalEdit),
     McpConfig(atman_proto::mcp_browser::McpConfigQuery),
@@ -698,6 +704,7 @@ impl Request {
             Method::FlowHistorySearch => Self::HistorySearch(decode(params)?),
             Method::FlowOverview => Self::Overview(decode(params)?),
             Method::FlowOverviewResources => Self::OverviewResources(decode(params)?),
+            Method::FlowWorkspace => Self::Workspace(decode(params)?),
             Method::FlowComposer => Self::Composer(decode(params)?),
             Method::FlowComposerPrepare => Self::PrepareComposer(decode(params)?),
             Method::FlowComposerPreferenceSet => Self::SetComposerPreference(decode(params)?),
@@ -861,7 +868,8 @@ impl Request {
             | Self::PrepareComposer(request)
             | Self::Overview(request)
             | Self::McpReload(request)
-            | Self::OverviewResources(request) => {
+            | Self::OverviewResources(request)
+            | Self::Workspace(request) => {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::GoalPanel(request) => (request.flow.session_id.0, Some(request.flow.instance_id)),
@@ -1529,7 +1537,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         | Request::Knowledge(_)
         | Request::HistorySearch(_)
         | Request::Overview(_) => unreachable!("overview is dispatched without ownership"),
-        Request::OverviewResources(_) => {
+        Request::OverviewResources(_) | Request::Workspace(_) => {
             unreachable!("overview resources are dispatched without ownership")
         }
         Request::ExecutionControl(_) => {

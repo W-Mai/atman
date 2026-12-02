@@ -2924,6 +2924,15 @@ mod tests {
             fs::read_to_string(item.worktree_path.join("README.md")).unwrap(),
             "committed\n"
         );
+        let binding = item.binding();
+        let observed = WorkspaceManager::inspect_binding(&binding)
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.record, item);
+        assert!(matches!(
+            observed.checkout,
+            WorkspaceCheckout::Available { dirty: false, .. }
+        ));
         let exclude = bare.join("info/exclude");
         if exclude.exists() {
             assert!(

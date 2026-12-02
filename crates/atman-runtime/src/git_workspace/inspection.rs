@@ -60,20 +60,7 @@ impl WorkspaceManager {
                     "duplicate workspace identity".into(),
                 ));
             }
-            let checkout = match fs::metadata(&record.worktree_path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    WorkspaceCheckout::Missing
-                }
-                Err(error) => WorkspaceCheckout::Unavailable {
-                    reason: error.to_string(),
-                },
-                Ok(_) => match manager.inspect_checkout(&record) {
-                    Ok(checkout) => checkout,
-                    Err(error) => WorkspaceCheckout::Unavailable {
-                        reason: error.to_string(),
-                    },
-                },
-            };
+            let checkout = manager.observe_checkout(&record);
             workspaces.push(WorkspaceInspection { record, checkout });
         }
         Ok(WorkspaceSnapshot {
@@ -82,6 +69,56 @@ impl WorkspaceManager {
             registry_present,
             workspaces,
         })
+    }
+
+    /// Inspect the registry entry named by a trusted, recorded Flow binding.
+    pub(crate) fn inspect_binding(
+        binding: &super::WorkspaceBinding,
+    ) -> Result<Option<WorkspaceInspection>, WorkspaceError> {
+        let storage =
+            binding.path.ancestors().nth(3).ok_or_else(|| {
+                WorkspaceError::Invalid("invalid workspace storage location".into())
+            })?;
+        let manager = Self::at_recorded_location(&binding.repository_root, storage)?;
+        if manager.managed_root.join(&binding.workspace_id) != binding.path {
+            return Err(WorkspaceError::Invalid(
+                "workspace storage binding mismatch".into(),
+            ));
+        }
+        let Some(registry) = manager.load_existing()? else {
+            return Ok(None);
+        };
+        let mut rows = registry
+            .workspaces
+            .into_iter()
+            .filter(|row| row.id == binding.workspace_id);
+        let Some(record) = rows.next() else {
+            return Ok(None);
+        };
+        manager.validate_record_scope(&record)?;
+        if rows.next().is_some() || record.worktree_path != binding.path {
+            return Err(WorkspaceError::Invalid(
+                "workspace registry binding mismatch".into(),
+            ));
+        }
+        let checkout = manager.observe_checkout(&record);
+        Ok(Some(WorkspaceInspection { record, checkout }))
+    }
+
+    fn observe_checkout(&self, record: &WorkspaceRecord) -> WorkspaceCheckout {
+        match fs::metadata(&record.worktree_path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                WorkspaceCheckout::Missing
+            }
+            Err(error) => WorkspaceCheckout::Unavailable {
+                reason: error.to_string(),
+            },
+            Ok(_) => self.inspect_checkout(record).unwrap_or_else(|error| {
+                WorkspaceCheckout::Unavailable {
+                    reason: error.to_string(),
+                }
+            }),
+        }
     }
 
     pub(super) fn at_recorded_location(

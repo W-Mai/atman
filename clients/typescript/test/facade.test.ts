@@ -402,6 +402,15 @@ test("a nudge uses its own command with the original authored request and Flow",
   expect((await client.flow(flow).nudge(original)).result.request_id).toBe(requestId);
 });
 
+test("workspace inspection is scoped to the focused Flow", async () => {
+  const client = fixture((request) => {
+    expect(request.method).toBe("flow.workspace");
+    expect(request.params).toEqual({ flow });
+    return { flow: { ...flow, instance_id: other }, workspace: null };
+  });
+  await expect(client.flow(flow).workspace()).rejects.toMatchObject({ outcome: "not_applicable" });
+});
+
 test("late and malformed replies cannot cross Session, Flow, request, publication or receipt boundaries", async () => {
   const status = { flow, request_id: requestId, observation: {
     message_id: messageId, accepted: receipt(), observed_receipt: receipt(),

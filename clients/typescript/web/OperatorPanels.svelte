@@ -17,6 +17,7 @@
     definitions: boolean;
     modelTest: boolean;
     storage: boolean;
+    workspace: boolean;
     suggest: boolean;
     head: Dtos["HistoryHead"];
     catalogChanged: () => void;
@@ -50,9 +51,10 @@
   }
   let field = $state<HTMLInputElement>();
   let observedHead = $state.raw<Dtos["HistoryHead"]>();
-  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
+  let workspace = $state.raw<Dtos["WorkbenchWorkspace"] | null>();
   let servers = $derived(mcp?.servers.filter(row => (row.name.text + " " + row.state + " " + row.transport).toLowerCase().includes(query.trim().toLowerCase())) ?? []);
   let query = $state("");
   let scope = $state<Dtos["SearchHistoryScope"]>("session");
@@ -80,7 +82,7 @@
     mode = next;
     if (next === "suggest") observedHead = target.head;
     problem = ""; result = undefined; index = 0; query = ""; edit = false;
-    mcp = undefined;
+    mcp = workspace = undefined;
     if (next === "goal") { panel = undefined; pending = target.goalReceipts.get(receiptKey); }
     visible = true;
     dialog.showModal();
@@ -101,6 +103,9 @@
       } else if (mode === "mcp") {
         const reply = await target.flow.overviewResources({signal:controller.signal});
         if (read === controller && target.current()) mcp = reply.result.mcp ?? null;
+      } else if (mode === "workspace") {
+        const reply = await target.flow.workspace({ signal: controller.signal });
+        if (read === controller && target.current()) workspace = reply.result.workspace ?? null;
       } else {
         const reply = command ? await target.flow.editGoal(command, { signal: controller.signal })
           : await target.flow.goalPanel(pending?.request_id, { signal: controller.signal });
@@ -151,10 +156,14 @@
     return at < 0 ? [snippet, "", ""] : [snippet.slice(0, at), snippet.slice(at, at + value.length), snippet.slice(at + value.length)];
   }
   function resetQuery() { cancel(); result = undefined; problem = ""; index = 0; }
+  function observedText(value: Dtos["OverviewText"]): string {
+    return value.text + (value.truncated ? "…" : "");
+  }
 </script>
 
 {#if target.suggest}<button type="button" class="command-action" data-command="suggest" onclick={e => open("suggest", e.currentTarget)}>Suggest a reusable Flow</button>{/if}
 {#if target.storage}<button type="button" class="command-action" data-command="storage" onclick={e => open("storage", e.currentTarget)}>Project storage</button>{/if}
+{#if target.workspace}<button type="button" class="command-action" data-command="workspace" onclick={e => open("workspace", e.currentTarget)}>Flow Workspace</button>{/if}
 {#if target.providers}<button type="button" class="command-action" data-command="providers" onclick={e => open("providers", e.currentTarget)}>Manage providers</button>{/if}
 {#if target.definitions}
   <button type="button" class="command-action" data-command="models" onclick={e => open("models", e.currentTarget)}>Manage models</button>
@@ -191,6 +200,29 @@
     {#if visible && observedHead}<FlowSuggestion flow={target.flow} head={observedHead} current={() => target.current() && observedHead?.branch === target.head.branch && observedHead.version === target.head.version} />{/if}
   {:else if mode === "storage"}
     {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
+  {:else if mode === "workspace"}
+    {#if workspace}
+      <dl class="workspace-details">
+        <dt>Workspace</dt><dd>{observedText(workspace.id)} · {workspace.kind === "allocate" ? "Allocation" : "Shared"}</dd>
+        <dt>Path</dt><dd>{observedText(workspace.path)}</dd>
+        <dt>Repository</dt><dd>{observedText(workspace.repository)}</dd>
+        {#if workspace.sponsor}<dt>Sponsor</dt><dd>{workspace.sponsor.session_id} / {workspace.sponsor.instance_id}</dd>{/if}
+        {#if workspace.allocation_base}<dt>Base</dt><dd>{observedText(workspace.allocation_base)}</dd>{/if}
+        {#if workspace.registry_state}<dt>Registry</dt><dd>{observedText(workspace.registry_state).replaceAll("_", " ")}{workspace.retained ? " · Retained" : ""}</dd>{/if}
+        <dt>Checkout</dt>
+        {#if workspace.checkout.state === "available"}
+          <dd>{workspace.checkout.branch ? observedText(workspace.checkout.branch) : "Detached"} · {workspace.checkout.dirty ? "Dirty" : "Clean"}</dd>
+          <dt>HEAD</dt><dd>{observedText(workspace.checkout.head)}</dd>
+        {:else if workspace.checkout.state === "unavailable"}
+          <dd>{observedText(workspace.checkout.reason)}</dd>
+        {:else}
+          <dd>{workspace.checkout.state === "missing" ? "Checkout missing" : "No registry entry"}</dd>
+        {/if}
+      </dl>
+    {:else if workspace === null}
+      <p>This Flow has no recorded workspace binding.</p>
+    {/if}
+    <button type="button" disabled={busy} onclick={() => load()}>Refresh</button>
   {:else if mode === "providers"}
     {#if visible}<ProviderManager bind:this={providerManager} loginAvailable={target.providerLogin} accountAvailable={target.providerAccount} testAvailable={target.providerTest} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "models" || mode === "aliases"}
@@ -253,4 +285,7 @@
   .preview, .objective { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   .preview { border-block-start: 1px dotted var(--work-rail); padding-block-start: .7lh; }
   .edit { display: grid; } textarea { width: 100%; font: inherit; }
+  .workspace-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .45lh 2ch; }
+  .workspace-details dt { color: var(--muted); }
+  .workspace-details dd { margin: 0; overflow-wrap: anywhere; }
 </style>

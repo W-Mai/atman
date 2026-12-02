@@ -212,6 +212,7 @@ async fn dispatch_with_routing(
         | Method::FlowKnowledge
         | Method::FlowHistorySearch
         | Method::FlowOverviewResources
+        | Method::FlowWorkspace
         | Method::FlowComposer
         | Method::FlowComposerPrepare
         | Method::FlowCommandCompletions

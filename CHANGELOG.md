@@ -12,6 +12,7 @@ All notable changes to atman are documented in this file.
 - Compact closed batches of older tool results before asking a model for a summary. Existing output references stay readable, and recent and incomplete batches keep their original content.
 - In the local Web Console, use `!nudge` to deliver a message at the next model boundary and `!stop` to cancel the focused turn.
 - Connect an ACP editor to the Atman agent on another machine with `atman acp --ssh HOST`.
+- Open `:workspace` in the local Web workbench to inspect the focused Flow’s workspace binding, registry state and checkout.
 
 ## [1.25.1] — 2026-12-02
 
