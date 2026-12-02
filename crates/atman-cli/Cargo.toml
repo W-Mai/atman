@@ -29,11 +29,11 @@ path = "src/main.rs"
 agent-client-protocol = { version = "=5.6.1", features = ["stdio", "unstable_protocol_v2", "unstable_session_cursors", "unstable_session_fork"] }
 blake3.workspace = true
 eventsource-stream.workspace = true
-atman-rt       = { path = "../atman-rt", version = "1.24.0" }
-atman-runtime  = { path = "../atman-runtime", version = "1.24.0" }
-atman-daemon   = { path = "../atman-daemon", version = "1.24.0" }
-atman-proto    = { path = "../atman-proto", version = "1.24.0" }
-atman-tui      = { path = "../atman-tui", version = "1.24.0" }
+atman-rt       = { path = "../atman-rt", version = "1.25.0" }
+atman-runtime  = { path = "../atman-runtime", version = "1.25.0" }
+atman-daemon   = { path = "../atman-daemon", version = "1.25.0" }
+atman-proto    = { path = "../atman-proto", version = "1.25.0" }
+atman-tui      = { path = "../atman-tui", version = "1.25.0" }
 reqwest.workspace      = true
 chrono.workspace       = true
 futures = { workspace = true, features = ["thread-pool"] }
@@ -56,7 +56,7 @@ crossterm = "0.29"
 tempfile = "3"
 
 [dev-dependencies]
-atman-client = { path = "../atman-client", version = "1.24.0" }
+atman-client = { path = "../atman-client", version = "1.25.0" }
 portable-pty.workspace = true
 vt100.workspace = true
 atman-runtime = { path = "../atman-runtime" }

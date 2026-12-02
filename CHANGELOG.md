@@ -6,110 +6,38 @@ All notable changes to atman are documented in this file.
 
 ## [Unreleased]
 
-- Reconnect mobile workbenches to the saved Session after an offline launch.
-- View conversation images in paired Web and mobile workbenches. Invitations can also grant image uploads.
-- Show live Flow execution in paired Activity and optionally grant Stop and Recover when pairing.
-- View, edit, cancel and reorder a paired device's queued messages from its Console.
-- Answer forms and review context compaction from paired Activity with an explicit invitation grant.
-- View live text, thinking and Work previews on paired devices with the live output grant.
-- Open tool results, Bash logs, diffs and usage on paired devices with the tool details grant.
-- Grant a paired sender Insert and Undo insert for its own queued messages.
-- View the current model, context usage and MCP status in paired Overview.
-- Choose a model and reasoning strength for a shared Session from a paired Console.
-- Keep a replacement browser pairing active when an older tab signs out.
-- Release the local Web Push subscription when turning off notifications during browser setup.
-- Keep the iOS Workbench and Send control visible above the software keyboard.
-- Announce Web approval receipts to screen readers during queue refreshes.
-- Keep keyboard focus in Web Approvals when a decided request disappears.
-- Improve the contrast of the enabled commit co-author switch in Web Settings.
-- Store notification relay registrations for paired devices and reconcile subscription changes by revision.
-- Queue notifications from committed Flow events and resolve their targets for the original paired device.
-- Deliver queued Flow notifications over HTTPS with persistent retries and current approval checks.
-- Open paired Web notification links in their original Flow and show the current approval queue.
-- Serve the paired Web App Manifest and background notification worker from the HTTPS listener.
-- Deliver encrypted Web Push for paired browser subscriptions using VAPID.
-- Enable or disable Web Push from the paired workbench header.
-- Deliver native alerts through configured APNs and Firebase Cloud Messaging credentials.
-- Run an independent HTTPS push relay with scoped sending capabilities and durable notification retries.
-- Open paired iOS and Android notification destinations in their original Flow when the host authorizes the lookup.
-- Manage direct native push subscriptions and relay registrations through the paired TypeScript SDK.
-- Resume native notification enrollment, token changes, and shutdown from the paired device's secure record.
-- Bind native notification subscription requests to the paired host or the original relay registration.
-- Enable and disable iOS and Android notifications from the paired workbench, with system permission and platform token renewal.
+## [1.25.0] — 2026-12-02
 
-- Add SDK operations to start a temporary Quick Ask and reconcile its first input on the original Session owner.
-- Read and resume a temporary Quick Ask's committed transcript through the SDK.
-- Continue a temporary Quick Ask conversation and check delivery through its original inbox.
-- Stop the observed Quick Ask turn and query its completion through the SDK.
-- Discard a temporary Quick Ask and check that its owner has released it.
-- Refresh a Quick Ask reference on its original branch and query the committed update through the SDK.
-- Publish Quick Ask as a durable Flow while retaining the original transcript until installation is acknowledged.
-- Continue a saved Quick Ask with an ordinary message, including after the Session is reopened.
-- Open, hide, reopen, and discard a temporary Quick Ask from the Web workbench.
-- Recover a temporary Quick Ask and its pending delivery after a browser refresh, and resume transcript reads after a disconnect.
-- Stop an active Quick Ask response from the Web workbench and continue the same conversation.
-- Refresh the reference of an idle Quick Ask from its original source branch in the Web workbench.
-- Bring a selected Quick Ask answer to the source draft as an editable quote, with confirmation if the source branch changed.
-- Keep a Quick Ask as a saved Flow in the Web workbench, preserving the window and its unsent draft.
-- Check whether a model fits a temporary Quick Ask's retained context through the SDK.
-- Choose a Quick Ask's model and reasoning in the Web Console, with the original settings retained for submission retries.
-- Keep accepted Quick Ask transcripts available during concurrent model and status reads.
-- Stream Thinking and tool previews in Quick Ask, and fold Work as the final answer appears.
-- Browse configured host workspace directories through authenticated SDK queries.
-- Open an authorized workspace through the SDK and resume its Project, Session, and Conversation creation from the original operation.
-- Browse host folders from the Web Projects `+`, open the selected workspace, and resume an interrupted open from the same tab.
-- Observe compact output and committed turn outcomes from an attached Flow through the SDK.
-- Show live output tails and unread turn outcomes beside open Sessions in Web Projects.
-- Page and sort project Session metadata through the SDK, including legacy history and registered projects with no Sessions.
-- Browse, sort, and search paged Sessions in Web Projects.
-- Expand committed tool output previews inside Web Work, including failed results and a clipping indicator for longer output.
-- Verify registered output ranges against their saved digest with separate verification and response byte limits.
-- Record output registrations with their original committed tool results.
-- Read registered tool output in bounded UTF-8 pages through the daemon and TypeScript SDK.
-- Show verification progress and page through registered Work output up to 64 MiB in Web.
-- Open retained conversation images on demand in Web, with access to the original resolution.
-- Open Quick Ask images before and after saving the question as a Flow.
-- Page through verified tool output inside Web Work and return to its preview.
-- Open committed Git and file-edit diffs inside Web Work with hunk line numbers and on-demand paging.
-- Mark token usage as estimated when a streaming provider omits usage.
-- Show recorded model usage, cache reuse, and applied edits in Web Work and Activity.
-- Read Bash log checkpoints in bounded, verified byte pages through the daemon and TypeScript SDK.
-- Open Bash logs from Web Work and Activity, page through their recorded output, and switch to newer checkpoints.
-- Preserve original Bash log bytes through the selected Fork checkpoint when preparing a snapshot.
-- Capture older Bash logs as raw observation snapshots when a committed checkpoint is unavailable.
-- Open older Bash logs from their original tool results in Web Work and Activity.
-- Retry Fork snapshots across staging directories, verify retained asset identity, and return the original publication after the destination advances.
-- Review a Fork source's committed boundary and measure its history and retained assets before staging copies.
-- Read a Session Fork's selected boundary, source location, and copy size through the daemon and TypeScript SDK.
-- Seed a Fork destination's Waiting entry with its own model context and retained assets.
-- Preserve accepted Fork publication after the caller disconnects and recheck the reviewed source project.
-- Create a Session Fork through the daemon and TypeScript SDK and recover its destination from the original operation ID.
-- Browse the full inherited Bash log directory in Web Forks, keeping open logs and the reading position during pagination.
-- Keep an unresolved form with its original Flow during Session handoff, including forms presented by a shared registry.
-- Keep persistent daemon form replies with their original Session and preserve cancellation notices.
-- Read pending forms and Compact reviews for a loaded Flow through the daemon and TypeScript SDK.
-- Answer forms and Compact reviews through the daemon and TypeScript SDK, and reconcile disconnected replies by operation ID.
-- Show pending forms and Compact reviews in Web Activity, with reply status restored after refresh.
-- Apply the configured Compact review policy to persistent Flows and keep daemon reviews available between browser connections.
-- Show Compact decision delivery and the checkpoint write as separate states in Web Activity.
-- Pair devices through an optional HTTPS daemon listener with Session-scoped reading, rotating credentials, and durable revocation.
-- Stream and resume Flow commit receipts over HTTPS, with device connections closed on credential rotation, expiry, or revocation.
-- Pair devices, rotate credentials, and resume scoped Flow reads through the TypeScript SDK.
-- Authenticate browsers on the device HTTPS listener with an HttpOnly cookie and recover interrupted renewals by request ID.
-- Open a shared Session in the HTTPS workbench from a pairing invitation, retain the selected Flow across reload, and resume live updates when the page returns to the foreground.
-- Submit text and quotes through an explicit device grant, with original Flow receipts scoped to the submitting device.
-- Bind browser device requests to the confirmed pairing across concurrent tabs.
-- Use the paired Web Console to send text and quotes, retain per-Flow drafts, and recover the original delivery after refresh.
-- Review and resolve pending calls through explicit device approval grants, with receipts bound to the original device and Flow.
-- Review device approvals in Web Activity and recover unconfirmed decisions by checking the original receipt after reload.
-- Recover committed device approval receipts after a host handoff or restart.
-- Read a paired device's shared Session title and default Flow through the HTTPS API and TypeScript SDK.
-- Resume paired native SDK connections using an atomic secure credential record and recover interrupted credential renewals.
-- Open paired Sessions in the iOS workbench with Keychain credentials, native HTTPS streaming, and the shared Console.
-- Scan an invitation QR code in the iOS workbench and review the HTTPS origin before pairing.
-- Open paired Sessions in the Android workbench with QR pairing, Keystore-protected credentials, and native HTTPS streaming.
-- Recover the selected Web Revert input into an untouched Console, with two-way draft switching that preserves text, quotes, and images.
-- Replace yanked `chacha20` and `clipboard-win` versions in the Cargo lockfile.
+### ACP, TUI, and CLI
+
+- Run `atman acp` as a local editor agent. Atman negotiates ACP v1 or v2 over stdio and uses the existing model and provider configuration. Supported editors can open existing Sessions, receive streamed messages and tool updates, and respond to tool permission requests.
+- Projects in the TUI shows which Sessions are running. A highlight travels up and down the session rail while work is active, a yellow question mark marks a pending form, and the rail changes color when the turn completes, fails, or is cancelled.
+- Resume a batch Session with `atman run --continue`. Start the daemon with the installed `atman` executable, including when no separate daemon binary is present.
+
+### Web Workbench
+
+- Open large Sessions and page long messages, tool results, diffs, and Bash logs where they belong in the transcript. Open retained images at their original resolution and inspect recorded model usage, cache reuse, and applied edits.
+- Follow live Markdown, Thinking, and tool progress in Work. Scroll with the moving tail, inspect workflow structure in a separate reader, and keep the Console and draft attached to the focused window.
+- Watch, resize, and maximize the focused Flow's terminal. Select and copy its output or inspect and copy a recorded tool result separately.
+- Start a temporary Quick Ask from the active conversation. Continue or stop it, refresh its reference, bring an editable answer quote back to the source, or keep the question as its own Flow.
+- Browse and search project Sessions, open authorized host directories, and resume browsing after refresh. Review original history, open independent continuations, and restore the selected draft after a Revert.
+- Review a Session Fork's source and copy size, carry retained history and assets into the destination, and resume an accepted Fork after a disconnect.
+- Read the focused Flow's model, context usage, and MCP status in Overview, and change the Session's default Flow. Open pending questions and compaction reviews in Activity and recover their delivery status after refresh.
+- Manage providers and model drafts, complete provider sign-in, and review generated commands and project knowledge updates.
+
+### Device pairing and mobile companions
+
+- Pair a browser, iOS, or Android device through a Session-scoped HTTPS invitation. Generate, confirm, and revoke invitations from the local Workbench, with a QR code for mobile setup.
+- Resume a saved Session after an offline launch. Mobile companions can switch Flows, view Goal, Plan, Todos, context and MCP state, change the model and reasoning, and set the default Flow.
+- Send text, quotes, and images, manage a device's queued messages, and use granted execution controls. Open live output and recorded tool details, answer forms, review compaction, and open or save a Quick Ask and fork a Session through the configured grants.
+- Turn on Web Push with VAPID. Native alerts use configured APNs or Firebase Cloud Messaging credentials and can be delivered through an independent HTTPS relay. Open an authorized notification in its original Flow.
+- Use the Atman launcher icon and splash screen on Android. Keep the iOS workbench and Send control visible above the keyboard.
+
+### SDK and compatibility
+
+- Pair devices and renew scoped credentials through the TypeScript SDK. Typed operations cover submissions, approvals, execution controls, Quick Ask, Fork, history, tool output, and notification registration, with original operation IDs for retry and reconciliation.
+- Scope form and compaction decisions to their original owner and keep unresolved interactions available across Session handoff. Distinguish estimated streamed usage from provider-reported token counts.
+- Improve keyboard focus and screen reader announcements in Web Approvals, and release the local Web Push subscription when notifications are turned off.
 
 ## [1.24.0] — 2026-11-20
 

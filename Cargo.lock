@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "atman-cli"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "atman-client"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "atman-proto",
  "atman-rt",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "atman-daemon"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "atman-macros"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "atman-proto"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "atman-rt",
  "chrono",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "atman-rt"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "async-lock",
  "atman-macros",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "atman-runtime"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "anyhow",
  "atman-macros",
@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "atman-tui"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "anyhow",
  "arboard",
