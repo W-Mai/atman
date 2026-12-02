@@ -73,9 +73,9 @@ methods! {
     HostDescribe, HOST_DESCRIBE, "host.describe", Query, None, Some("HostDescription");
     HostHandoff, HOST_HANDOFF, "host.handoff", Command, Some("HandoffSessionRequest"), Some("SessionHandoffOutcome");
     DaemonShutdown, DAEMON_SHUTDOWN, "daemon.shutdown", Command, None, None;
-    ManagementGet, MANAGEMENT_GET, "management.get", Command, None, None;
-    ManagementOpen, MANAGEMENT_OPEN, "management.open", Command, None, None;
-    ManagementSelect, MANAGEMENT_SELECT, "management.select", Command, Some("SelectManagementRequest"), None;
+    ManagementGet, MANAGEMENT_GET, "management.get", Command, Some("ManagementRequest"), Some("ManagementProfileView");
+    ManagementOpen, MANAGEMENT_OPEN, "management.open", Command, Some("ManagementRequest"), Some("OpenManagementResponse");
+    ManagementSelect, MANAGEMENT_SELECT, "management.select", Command, Some("SelectManagementRequest"), Some("SelectManagementResponse");
     ProjectList, PROJECT_LIST, "project.list", Query, Some("ListProjectsRequest"), Some("ProjectListPage");
     OriginalHistoryReview, ORIGINAL_HISTORY_REVIEW, "history.original_review", Query, Some("OriginalHistoryQuery"), Some("OriginalHistoryReview");
     OriginalHistoryEdit, ORIGINAL_HISTORY_EDIT, "history.original_edit", Command, Some("EditOriginalHistory"), Some("OriginalHistoryReceipt");

@@ -576,3 +576,32 @@ test("Inbox pages and edit receipts remain bound to the original Flow, revision 
   command = { ...editReply, receipt: row.revision };
   await expect(client.editInbox(edit)).rejects.toMatchObject({ kind: "source", outcome: "unknown" });
 });
+
+test("management selection keeps the original Profile receipt across a later binding", async () => {
+  const expected = receipt(other, 1);
+  const committed = receipt(other, 2, "b");
+  const request = { request_id: requestId, expected, session_id: flow.session_id, grants: [] };
+  const bound = {
+    profile: {
+      profile_id: other, cursor: committed,
+      management: { session: { id: flow.session_id, title: "Management" }, grants: [] },
+    },
+    unavailable: null,
+  };
+  let current: Dtos["ManagementProfileView"] = bound;
+  const client = fixture(call => {
+    if (call.method === "management.get") return current;
+    expect(call.method).toBe("management.select");
+    expect(call.params).toEqual(request);
+    return { receipt: committed, current };
+  });
+  expect(await client.management()).toEqual(bound);
+  expect((await client.selectManagement(request)).receipt).toEqual(committed);
+  current = { ...bound, profile: {
+    ...bound.profile, cursor: receipt(other, 3, "c"),
+    management: { session: { id: publication, title: "Replacement" }, grants: [] },
+  } };
+  expect((await client.selectManagement(request)).current).toEqual(current);
+  current = { ...current, profile: { ...current.profile, cursor: committed } };
+  await expect(client.selectManagement(request)).rejects.toMatchObject({ kind: "source" });
+});

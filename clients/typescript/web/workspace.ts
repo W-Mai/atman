@@ -214,6 +214,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let flowWorkspaceSupported = false;
   let inboxHistorySupported = false;
   let linksSupported = false;
+  let managementSupported = false;
   let watchersSupported = false;
   let cancelWatcherSupported = false;
   let saveWatcherSupported = false;
@@ -1947,7 +1948,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
       operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, inboxHistory: inboxHistorySupported,
-        links: linksSupported, watchers: watchersSupported, cancelWatcher: cancelWatcherSupported, saveWatcher: saveWatcherSupported,
+        links: linksSupported, ...(managementSupported ? { management: source } : {}), watchers: watchersSupported, cancelWatcher: cancelWatcherSupported, saveWatcher: saveWatcherSupported,
         flowAt: address => source.session(address.session_id).flow(address.instance_id),
         navigateTo: (session, address) => {
           if (source !== api || read.signal.aborted) return;
@@ -2270,6 +2271,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       flowWorkspaceSupported = available("flow.workspace");
       inboxHistorySupported = available("flow.inbox_history");
       linksSupported = available("flow.links");
+      managementSupported = ["management.get", "management.open", "management.select", "session.flows"].every(available);
       watchersSupported = available("flow.watchers") && available("flow.watch_directory");
       cancelWatcherSupported = available("flow.cancel_watcher");
       saveWatcherSupported = available("flow.save_watcher");
@@ -2453,7 +2455,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     nudges = false;
     flowWorkspaceSupported = false;
     inboxHistorySupported = false;
-    linksSupported = watchersSupported = cancelWatcherSupported = saveWatcherSupported = false;
+    linksSupported = managementSupported = watchersSupported = cancelWatcherSupported = saveWatcherSupported = false;
     coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);

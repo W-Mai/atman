@@ -36,6 +36,7 @@ pub struct ManagementGrant {
     /// Registered instance in the selected management Session.
     pub instance_id: Uuid,
     pub target: ManagementTarget,
+    #[schema(value_type = Vec<ManagementAction>)]
     pub actions: std::collections::BTreeSet<ManagementAction>,
 }
 
@@ -45,6 +46,56 @@ pub struct SelectManagementRequest {
     pub expected: FlowCursor,
     pub session_id: SessionId,
     pub grants: Vec<ManagementGrant>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
+pub struct ManagementRequest {}
+
+// The established management replies also carry fields needed by native clients.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct ManagementProfileView {
+    pub profile: ManagementProfile,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct ManagementProfile {
+    pub profile_id: Uuid,
+    pub cursor: FlowCursor,
+    pub management: Option<ManagementBindingView>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct ManagementBindingView {
+    pub session: ManagementSessionView,
+    pub grants: Vec<ManagementGrantView>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct ManagementSessionView {
+    pub id: SessionId,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct ManagementGrantView {
+    pub id: Uuid,
+    pub grantee: FlowAddress,
+    pub target: ManagementTarget,
+    pub actions: Vec<ManagementAction>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct OpenManagementResponse {
+    pub profile: ManagementProfile,
+    pub unavailable: Option<String>,
+    pub session: crate::responses::SessionView,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct SelectManagementResponse {
+    pub receipt: FlowCursor,
+    pub current: ManagementProfileView,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

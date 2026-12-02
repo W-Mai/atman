@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { Dtos, FlowClient } from "../src/index.ts";
+  import type { AtmanClient, Dtos, FlowClient } from "../src/index.ts";
   export type OperatorPanelsTarget = {
     flow: FlowClient;
     history: boolean;
@@ -20,6 +20,7 @@
     workspace: boolean;
     inboxHistory: boolean;
     links: boolean;
+    management?: AtmanClient;
     watchers: boolean;
     cancelWatcher: boolean;
     saveWatcher: boolean;
@@ -44,6 +45,7 @@
   import KnowledgeBrowser from "./KnowledgeBrowser.svelte";
   import FlowSuggestion from "./FlowSuggestion.svelte";
   import ProjectStorage from "./ProjectStorage.svelte";
+  import ManagementPanel from "./ManagementPanel.svelte";
   import FlowLinks from "./FlowLinks.svelte";
   import WatcherDirectory from "./WatcherDirectory.svelte";
   import InboxHistory from "./InboxHistory.svelte";
@@ -61,7 +63,7 @@
   }
   let field = $state<HTMLInputElement>();
   let observedHead = $state.raw<Dtos["HistoryHead"]>();
-  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", inbox:"Inbox History", links:"Links", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", inbox:"Inbox History", links:"Links", management:"Management Session", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let workspace = $state.raw<Dtos["WorkbenchWorkspace"] | null>();
@@ -182,6 +184,7 @@
 {#if target.storage}<button type="button" class="command-action" data-command="storage" onclick={e => open("storage", e.currentTarget)}>Project storage</button>{/if}
 {#if target.workspace}<button type="button" class="command-action" data-command="workspace" onclick={e => open("workspace", e.currentTarget)}>Flow Workspace</button>{/if}
 {#if target.inboxHistory}<button type="button" class="command-action" data-command="inbox" onclick={e => open("inbox", e.currentTarget)}>Inbox History</button>{/if}
+{#if target.management}<button type="button" class="command-action" data-command="atman" onclick={e => open("management", e.currentTarget)}>Management Session</button>{/if}
 {#if target.links}<button type="button" class="command-action" data-command="links" onclick={e => open("links", e.currentTarget)}>Links</button>{/if}
 {#if target.watchers}<button type="button" class="command-action" data-command="watchers" onclick={e => open("watchers", e.currentTarget)}>Watchers</button>{/if}
 {#if target.providers}<button type="button" class="command-action" data-command="providers" onclick={e => open("providers", e.currentTarget)}>Manage providers</button>{/if}
@@ -222,6 +225,8 @@
     {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "inbox"}
     {#if visible}<InboxHistory flow={target.flow} current={target.current}/>{/if}
+  {:else if mode === "management"}
+    {#if visible && target.management}<ManagementPanel api={target.management} focus={target.flow.address} current={target.current} {navigateTo}/>{/if}
   {:else if mode === "links"}
     {#if visible}<FlowLinks flow={target.flow} current={target.current} {navigateTo}/>{/if}
   {:else if mode === "watchers"}

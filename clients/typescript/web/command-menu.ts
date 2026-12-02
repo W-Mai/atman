@@ -50,6 +50,7 @@ export const commands = {
   workspace: ["Flow Workspace", "Project"],
   inbox: ["Inbox History", "Session"],
   links: ["Links", "Session"],
+  atman: ["Management Session", "Session"],
   watchers: ["Watchers", "Session"],
   settings: ["Settings", "Workbench"],
   devices: ["Devices", "Workbench"],
@@ -59,7 +60,7 @@ export const commands = {
 export const nativeCommands = new Set([
   ...Object.keys(commands), "revert", "question", "name-session", "move-session", "delete-session", "delete-old-session",
   "storage", "formula", "co-author", "compact", "providers", "aliases", "models", "mode-theme", "suggest",
-  "worktrees", "atman",
+  "worktrees",
 ]);
 export type CommandId = keyof typeof commands;
 export type Command = { id: CommandId; control: HTMLButtonElement; label: string; group: string; shortcut: string };

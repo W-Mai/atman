@@ -2717,6 +2717,24 @@ function samePartition(a: Dtos["HistoryPartition"], b: Dtos["HistoryPartition"])
 }
 
 /** Portable entry points retain explicit targets and caller-owned business request IDs. */
+function managementProfile(view: Dtos["ManagementProfileView"]): void {
+  const id = canonicalUuid(view.profile.profile_id);
+  journalCursor(view.profile.cursor, id);
+  const binding = view.profile.management;
+  if (!binding) return;
+  canonicalUuid(binding.session.id);
+  const identities = new Set<string>();
+  for (const grant of binding.grants) {
+    const identity = canonicalUuid(grant.id);
+    source(!identities.has(identity), "Management returned a repeated grant");
+    identities.add(identity);
+    flowSource(grant.grantee);
+    source(grant.grantee.session_id === binding.session.id, "Management grant belongs to another Session");
+    if (grant.target.kind === "flow") flowSource(grant.target.target);
+    if (grant.target.kind === "session") canonicalUuid(grant.target.target);
+  }
+}
+
 export class AtmanClient {
   readonly #transport: HttpClient;
 
@@ -2742,6 +2760,39 @@ export class AtmanClient {
 
   openSession(sessionId: string, options: RequestOptions = {}): Promise<SessionResult<Dtos["SessionView"]>> {
     return this.session(sessionId).open(options);
+  }
+
+  async management(options: RequestOptions = {}): Promise<Dtos["ManagementProfileView"]> {
+    const view = await this.#transport.request(methods["management.get"], {}, options);
+    managementProfile(view);
+    return view;
+  }
+
+  async openManagement(options: RequestOptions = {}): Promise<Dtos["OpenManagementResponse"]> {
+    const view = await this.#transport.request(methods["management.open"], {}, options);
+    managementProfile(view);
+    const id = view.profile.management?.session.id;
+    source(id != null, "Management was opened without a binding");
+    sessionView(id, view.session);
+    return view;
+  }
+
+  async selectManagement(request: Dtos["SelectManagementRequest"], options: RequestOptions = {}): Promise<Dtos["SelectManagementResponse"]> {
+    canonicalUuid(request.request_id);
+    canonicalUuid(request.session_id);
+    const profile = canonicalUuid(request.expected.journal_id);
+    journalCursor(request.expected, profile);
+    const reply = await this.#transport.request(methods["management.select"], request, options);
+    const receipt = journalCursor(reply.receipt, profile);
+    managementProfile(reply.current);
+    const current = reply.current.profile;
+    source(current.profile_id === profile && current.cursor.sequence >= receipt.sequence &&
+      receipt.sequence > request.expected.sequence, "Management receipt is outside the observed Profile");
+    if (current.cursor.sequence === receipt.sequence) {
+      source(current.cursor.digest === receipt.digest && current.management?.session.id === request.session_id,
+        "Management committed a different binding");
+    }
+    return reply;
   }
 
   async continuationOrigin(session: string, reviewRemoval: boolean, options: RequestOptions = {}) {
