@@ -214,6 +214,7 @@ impl NativeClient {
                 .into_iter()
                 .map(|row| {
                     Ok(FlowListEntry {
+                        historical: row.historical,
                         flow: address(&row.address),
                         map: row
                             .state
