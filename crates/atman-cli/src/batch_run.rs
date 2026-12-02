@@ -254,5 +254,8 @@ pub(crate) async fn run(file: &Path, program: &LinkedProgram, options: Options) 
     let result = outcome?;
     shutdown?;
     println!("{}", crate::render_value(&result));
+    if !options.ephemeral {
+        eprintln!("  atman --continue {}", descriptor.id);
+    }
     Ok(())
 }

@@ -98,12 +98,14 @@ pub mod preview_server;
 pub mod prompt_bridge;
 pub mod remote;
 pub mod run;
+mod standalone;
 pub mod state;
 #[cfg(unix)]
 pub mod unix;
 mod web;
 
 pub use embedded::{EmbeddedRpcServer, SharedHostServices, SharedPrompts};
+pub use standalone::serve_standalone;
 pub use state::{DaemonState, LiveSession};
 
 mod capabilities;

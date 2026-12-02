@@ -134,6 +134,20 @@ fn run_executes_pure_flow_and_prints_return_value() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi atman");
     let root = atman_runtime::flow_store::RuntimeStore::open(&data).unwrap();
     let id = atman_runtime::flow_store::RuntimeStore::session_ids(&data).unwrap()[0];
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("atman --continue {id}")));
+    let rejected = atman_command()
+        .env("ATMAN_CONFIG_DIR", &config)
+        .env("ATMAN_DATA_DIR", &data)
+        .arg("run")
+        .arg(&flow_path)
+        .args(["--continue", &id.to_string(), "who=atman"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(
+        atman_runtime::flow_store::RuntimeStore::session_ids(&data).unwrap(),
+        vec![id]
+    );
     let session = root.open_session(id).unwrap();
     let instance = session.projection().default_flow.clone().unwrap();
     let flow = session.open_flow(&instance).unwrap();
@@ -168,6 +182,7 @@ fn run_preserves_path_arguments_and_explicit_invocation_settings_without_retaini
         String::from_utf8_lossy(&output.stdout).trim(),
         "high:src/main.rs:src/lib.rs:src"
     );
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("atman --continue"));
     assert!(
         atman_runtime::flow_store::RuntimeStore::session_ids(&data)
             .unwrap()

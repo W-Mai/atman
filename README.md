@@ -49,7 +49,7 @@ atman upgrade       # update with the official installer
 atman               # launch the TUI
 ```
 
-On Windows PowerShell, run `irm https://atman.run/install.ps1 | iex`. The installer places `atman.exe` in `$env:CARGO_HOME\bin` when configured, or `$HOME\.cargo\bin` by default. The matching `atman-daemon` Windows artifact is published separately for daemon/Web use. Windows uses `%APPDATA%\atman\config` for configuration and `%LOCALAPPDATA%\atman` for session data.
+On Windows PowerShell, run `irm https://atman.run/install.ps1 | iex`. The installer places `atman.exe` in `$env:CARGO_HOME\bin` when configured, or `$HOME\.cargo\bin` by default. Windows uses `%APPDATA%\atman\config` for configuration and `%LOCALAPPDATA%\atman` for session data.
 
 `atman upgrade` downloads the official installer over HTTPS and updates the executable in Cargo home. On Windows, running Atman processes continue with their original executable and new launches use the installed version. Use `brew upgrade atman-cli` for Homebrew, or `cargo install atman-cli --locked` for a Cargo-managed installation.
 
@@ -430,6 +430,7 @@ Three memory layers:
 
 ```text
 atman                              # REPL (TUI)
+atman --continue <session-id>      # reopen a recorded session
 atman run <file.at> [--flow <name>] [--reasoning <level>] [--image <path>]... [--mock] [--ephemeral]
 atman logs tail [session] [--follow]
 atman session list | show | search | sanitize
@@ -437,7 +438,7 @@ atman cost [session] [--all]
 atman upgrade [--yes] [--verbose] [--no-modify-path]
 atman monitor [--port 65098]       # event monitor
 atman preview serve [--port 65097] # artifact preview workbench
-atman daemon start | stop | status | run [--reasoning <level>] [--image <path>]...
+atman daemon start | serve | stop | status | run [--reasoning <level>] [--image <path>]...
 atman acp                         # local ACP Agent over stdio
 atman flow run <name> --revision <id-or-hash> [--mock] [--ephemeral]
 atman flow snapshot | versions | diff | rollback | lint | test
@@ -447,6 +448,8 @@ atman doctor [--fix]
 ```
 
 REPL builtins: `:help`, `:cost`, `:goal`, `:suggest`, `:compact`, `:copy`, `:attach`, …
+
+`atman daemon start` launches the daemon in the background using the installed `atman` executable. Run `atman daemon serve` to start it in the foreground and see its startup output.
 
 `atman daemon stop` allows five seconds for the authenticated shutdown request, including the response body, then waits up to ten seconds for process exit. A failed request uses SIGTERM on Unix and reports an error on Windows.
 

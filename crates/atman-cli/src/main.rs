@@ -31,11 +31,17 @@ mod tui_projects;
 mod upgrade;
 
 #[derive(Parser, Debug)]
-#[command(name = "atman", version, about = "atman witnesses; code exists")]
+#[command(
+    name = "atman",
+    version,
+    about = "atman witnesses; code exists",
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
-    #[arg(long, value_name = "SID", global = true)]
+    /// Reopen a recorded session in the terminal.
+    #[arg(long, value_name = "SID")]
     r#continue: Option<String>,
 }
 
@@ -256,6 +262,8 @@ enum FlowAction {
 #[derive(Subcommand, Debug)]
 enum DaemonAction {
     Start,
+    /// Run the daemon in the foreground.
+    Serve,
     Stop,
     Status,
     RotateToken,
@@ -429,6 +437,14 @@ async fn async_main() -> Result<()> {
     if matches!(cli.cmd, Some(Cmd::Acp)) {
         return acp::run(&data_dir()?).await;
     }
+    if matches!(
+        cli.cmd,
+        Some(Cmd::Daemon {
+            action: DaemonAction::Serve,
+        })
+    ) {
+        return atman_daemon::serve_standalone().await;
+    }
     // History operations must not trigger unrelated config migration or notifier writes.
     match &cli.cmd {
         Some(Cmd::Session {
@@ -571,6 +587,9 @@ async fn async_main() -> Result<()> {
         Some(Cmd::Daemon {
             action: DaemonAction::Start,
         }) => cmd_daemon_start().await,
+        Some(Cmd::Daemon {
+            action: DaemonAction::Serve,
+        }) => unreachable!("daemon serving is dispatched before terminal initialization"),
         Some(Cmd::Daemon {
             action: DaemonAction::Stop,
         }) => cmd_daemon_stop().await,
@@ -755,33 +774,16 @@ async fn cmd_daemon_start() -> Result<()> {
         println!("atman-daemon already running (pid={pid})");
         return Ok(());
     }
-    let bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| {
-            p.parent().map(|d| {
-                d.join(if cfg!(windows) {
-                    "atman-daemon.exe"
-                } else {
-                    "atman-daemon"
-                })
-            })
-        })
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| {
-            PathBuf::from(if cfg!(windows) {
-                "atman-daemon.exe"
-            } else {
-                "atman-daemon"
-            })
-        });
+    let bin = std::env::current_exe().context("locating the atman executable")?;
     let child = atman_runtime::platform::with_process_creation(|| {
         std::process::Command::new(&bin)
+            .args(["daemon", "serve"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
     })
-    .with_context(|| format!("spawning {}", bin.display()))?;
+    .with_context(|| format!("starting daemon with {}", bin.display()))?;
     println!("atman-daemon spawned (pid={})", child.id());
     println!("pid file: {}", pid_path.display());
     Ok(())
