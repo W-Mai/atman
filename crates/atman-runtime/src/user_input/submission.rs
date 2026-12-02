@@ -42,6 +42,16 @@ pub struct HumanInputRequest {
     pub expected_head: Option<HistoryHead>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum CourseCorrectionRejection {
+    #[error("course correction requires an active turn")]
+    NoActiveTurn,
+    #[error("the turn changed before course correction was accepted")]
+    TurnChanged,
+    #[error("course correction requires text without images or invocation overrides")]
+    Content,
+}
+
 /// Recheck the submitting host or device on the execution owner's effect boundary.
 pub type HumanInputAuthorization = Arc<dyn Fn(&FlowRef) -> io::Result<()> + Send + Sync>;
 
@@ -234,6 +244,30 @@ impl HumanInputService {
         local: bool,
     ) -> Result<Acceptance> {
         let authored = AuthoredInputFingerprint::for_request(&(self.worker.address(), request))?;
+        let correction_lease = if request.delivery == DeliveryMode::CourseCorrect {
+            if request.content.text.trim().is_empty()
+                || !request.content.images.is_empty()
+                || !request.content.audio.is_empty()
+                || !request.invocation.is_empty()
+            {
+                return Err(CourseCorrectionRejection::Content.into());
+            }
+            let state = self.worker.subscribe_state();
+            let state = state.borrow();
+            match state.state() {
+                atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active))
+                    if matches!(
+                        active.phase,
+                        atman_rt::TurnPhase::Running | atman_rt::TurnPhase::Waiting(_)
+                    ) =>
+                {
+                    Some(active.lease.clone())
+                }
+                _ => return Err(CourseCorrectionRejection::NoActiveTurn.into()),
+            }
+        } else {
+            None
+        };
         if !request.content.audio.is_empty() {
             let preferences = self.worker.context().input_preferences();
             let model = self
@@ -251,7 +285,8 @@ impl HumanInputService {
         }
         let mut invocation = request.invocation.clone();
         // Host defaults belong to the admitted invocation, not to the authored retry identity.
-        if !invocation.contains_key("effort")
+        if !request.delivery.at_model_boundary()
+            && !invocation.contains_key("effort")
             && let Some(settings) = self.worker.context().input_preferences()
             && let Some(selection) = settings.reasoning.selection()
             && let Ok(resolved) = self
@@ -272,7 +307,7 @@ impl HumanInputService {
                 invocation,
                 authorization.clone(),
                 local,
-                request.delivery != DeliveryMode::AtBoundary,
+                !request.delivery.at_model_boundary(),
             )
             .await?;
         let snapshot = self.session.snapshot().await?;
@@ -297,6 +332,7 @@ impl HumanInputService {
                     payload,
                 },
                 authored,
+                correction_lease,
                 move |request| match authorization {
                     Some(authorize) => authorize(&request.recipient),
                     None => Ok(()),

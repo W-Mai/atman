@@ -128,12 +128,12 @@
       {#each page.items as item, position (item.id)}
         {@const lane = inboxLane(page, item)}
         {@const index = lane.indexOf(item.id)}
-        {@const inserted = item.delivery === "at_boundary"}
+        {@const inserted = item.delivery !== "next_turn"}
+        {@const kind = item.held ? "Held for another branch" : item.delivery === "course_correct" ? "Course correction" : inserted ? "Inserted into the current turn" : "Queued for the next turn"}
         {@const move = view.writable && !item.held && !inserted && index >= 0}
         <li>
           <div class="queue-row" class:inserted>
-            <span class="kind" title={item.held ? "Held for another branch" : inserted ? "Inserted into the current turn" : "Queued for the next turn"}
-              aria-label={item.held ? "Held" : inserted ? "Inserted" : "Next turn"} role="img">{item.held ? "‖" : inserted ? "↳" : "≡"}</span>
+            <span class="kind" title={kind} aria-label={kind} role="img">{item.held ? "‖" : inserted ? "↳" : "≡"}</span>
             <button type="button" class="preview" data-queue-row={item.id} title={item.text}
               onfocus={() => selected = item.id} onkeydown={event => rowKey(event, position)}
               onclick={event => {

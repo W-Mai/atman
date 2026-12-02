@@ -3,6 +3,7 @@ use crate::tool::ToolArgs;
 use crate::value::AtmanPayload;
 use crate::value::Value;
 
+#[derive(Clone)]
 pub struct LlmNodeArgs {
     pub model: Option<String>,
     pub prompt: Option<String>,

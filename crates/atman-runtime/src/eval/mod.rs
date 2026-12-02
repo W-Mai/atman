@@ -826,6 +826,7 @@ fn value_struct_string(value: &Value, name: &str) -> Option<String> {
 #[derive(Default)]
 pub(super) struct StreamCallCtx<'a> {
     live: Option<crate::flow_runtime::live::LiveCall>,
+    correction: Option<&'a crate::flow_runtime::InstancePublication>,
     session: Option<&'a crate::session::Session>,
     stream_tx: Option<tokio::sync::broadcast::Sender<crate::stream::StreamFrame>>,
     flow_run_id: Option<&'a crate::event::FlowRunId>,
@@ -845,9 +846,13 @@ pub(super) async fn call_and_maybe_stream(
         .with_turn_id(stream_ctx.turn_id)
         .with_flow_run_id(stream_ctx.flow_run_id.cloned());
 
-    let result = if stream_ctx.stream_tx.is_some() || stream_ctx.live.is_some() {
+    let result = if stream_ctx.stream_tx.is_some()
+        || stream_ctx.live.is_some()
+        || stream_ctx.correction.is_some()
+    {
         let mut stream = base.with_stream_tx(stream_ctx.stream_tx);
         stream = stream.with_live_call(stream_ctx.live);
+        stream = stream.with_course_correction(stream_ctx.correction);
         if let Some(rules) = watch_rules {
             stream = stream.with_watch_rules(rules);
         }

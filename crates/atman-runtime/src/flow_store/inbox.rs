@@ -82,6 +82,14 @@ pub enum SenderIdentity {
 pub enum DeliveryMode {
     AtBoundary,
     NextTurn,
+    /// A user correction can replace an in-flight task-facing provider request.
+    CourseCorrect,
+}
+
+impl DeliveryMode {
+    pub fn at_model_boundary(self) -> bool {
+        matches!(self, Self::AtBoundary | Self::CourseCorrect)
+    }
 }
 
 /// Stable source position; separate events in one committed batch retain separate identities.
@@ -233,6 +241,18 @@ impl DeliveryRequest {
             }
             _ => None,
         };
+        if self.delivery == DeliveryMode::CourseCorrect
+            && (!matches!(&self.sender, SenderIdentity::User(_))
+                || self.scope.is_some()
+                || self.correlation.is_some()
+                || self.cause.is_some()
+                || !matches!(&self.payload, InboxPayload::UserSubmission { content, invocation, .. }
+                    if !content.text.trim().is_empty() && content.images.is_empty() && content.audio.is_empty() && invocation.is_empty()))
+        {
+            return Err(invalid(
+                "course correction requires authenticated text without an invocation override",
+            ));
+        }
         if let Some(content) = authored
             && !content.audio.is_empty()
         {
@@ -840,8 +860,7 @@ impl Inbox {
                 _ => {}
             }
             if input.content.target() == InputTarget::Context
-                && self.entries[self.messages[id]].envelope.request.delivery
-                    != DeliveryMode::AtBoundary
+                && !envelope.request.delivery.at_model_boundary()
             {
                 return Err(invalid("next-turn input cannot enter an active turn"));
             }

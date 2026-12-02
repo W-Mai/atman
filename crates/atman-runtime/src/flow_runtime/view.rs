@@ -307,8 +307,7 @@ impl FlowWorker {
             let mut pending_order: Vec<_> = store.pending_input_entries().cloned().collect();
             pending_order.sort_by_key(|input| {
                 !(input.envelope.request.is_editable_user_input()
-                    && input.envelope.request.delivery
-                        == crate::flow_store::inbox::DeliveryMode::AtBoundary)
+                    && input.envelope.request.delivery.at_model_boundary())
             });
             let pending_offset = (offset / PENDING_VIEW_PAGE_SIZE)
                 .min(pending_order.len().saturating_sub(1) / PENDING_VIEW_PAGE_SIZE)

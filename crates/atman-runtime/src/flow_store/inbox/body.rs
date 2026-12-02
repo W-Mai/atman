@@ -173,7 +173,7 @@ impl Inbox {
                 }
             }
         }
-        visible.sort_by_key(|entry| entry.envelope.request.delivery != DeliveryMode::AtBoundary);
+        visible.sort_by_key(|entry| !entry.envelope.request.delivery.at_model_boundary());
         let total = visible.len();
         let offset = (offset / OPERATOR_INBOX_PAGE_SIZE)
             .min(total.saturating_sub(1) / OPERATOR_INBOX_PAGE_SIZE)

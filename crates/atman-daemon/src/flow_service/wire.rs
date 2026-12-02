@@ -40,6 +40,23 @@ pub(super) fn application_error(error: anyhow::Error) -> atman_proto::JsonRpcErr
         })
     });
     let Some(conflict) = conflict else {
+        use atman_runtime::user_input::CourseCorrectionRejection;
+        if let Some(rejection) = error.chain().find_map(|cause| {
+            cause
+                .downcast_ref::<CourseCorrectionRejection>()
+                .or_else(|| {
+                    cause
+                        .downcast_ref::<std::io::Error>()?
+                        .get_ref()?
+                        .downcast_ref::<CourseCorrectionRejection>()
+                })
+        }) {
+            return atman_proto::JsonRpcError {
+                code: atman_proto::flows::COURSE_CORRECTION_REJECTED,
+                message: rejection.to_string(),
+                data: None,
+            };
+        }
         return atman_proto::JsonRpcError::application(error.to_string());
     };
     let detail = match conflict {

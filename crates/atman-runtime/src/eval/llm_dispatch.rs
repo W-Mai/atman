@@ -28,7 +28,27 @@ impl Drop for ReservedInjections {
 
 /// Core LLM dispatch with all side effects.
 /// Used as the single implementation behind `llm.call` and higher-level LLM tools.
-pub async fn dispatch_llm(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
+pub async fn dispatch_llm(args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
+    if ctx.instance_publication.is_none()
+        || args.call_purpose != crate::context_plan::ContextCallPurpose::General
+        || matches!(parse_context_mode(&args.context_mode), ContextMode::None)
+    {
+        return dispatch_llm_attempt(args, ctx).await;
+    }
+    loop {
+        let value = dispatch_llm_attempt(args.clone(), ctx).await;
+        if !matches!(value, Value::Err(RuntimeError::CourseCorrected)) {
+            return value;
+        }
+        if ctx.cancel.is_cancelled() {
+            return Value::Err(RuntimeError::Cancelled(
+                "instance turn was cancelled".into(),
+            ));
+        }
+    }
+}
+
+async fn dispatch_llm_attempt(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
     if let Some(control) = &ctx.goal_control
         && let Err(error) = control.wait(&ctx.cancel).await
     {
@@ -675,6 +695,11 @@ pub async fn dispatch_llm(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
                 context_plan.into_request(),
                 StreamCallCtx {
                     live: live_call.clone(),
+                    correction: ctx.instance_publication.as_ref().filter(|_| {
+                        uses_managed_context
+                            && user_visible_call
+                            && !matches!(ctx.history_segment, crate::tool::HistorySegment::Spawned)
+                    }),
                     session: ctx.session_runtime.as_deref(),
                     stream_tx: stream_tx.clone(),
                     flow_run_id: ctx.flow_run_id.as_ref(),
@@ -915,6 +940,7 @@ pub async fn dispatch_llm(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
                         e,
                         RuntimeError::Cancelled(_)
                             | RuntimeError::L2Restart { .. }
+                            | RuntimeError::CourseCorrected
                             | RuntimeError::Aborted(_)
                     ) {
                         return Value::Err(e);

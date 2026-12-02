@@ -56,7 +56,7 @@
 {#each items as item (item.id)}
   <details>
     <summary><span>{item.kind}</span><span class="status">{item.status} · {item.timestamp.slice(0, 10)}</span></summary>
-    <p>{sides[side]} · {item.delivery === "at_boundary" ? "At model boundary" : "Next turn"}</p>
+    <p>{sides[side]} · {item.delivery === "course_correct" ? "Course correction" : item.delivery === "at_boundary" ? "At model boundary" : "Next turn"}</p>
     <p>{item.sender} → {item.recipient.session_id} / {item.recipient.instance_id}</p>
     <p><time datetime={item.timestamp}>{item.timestamp}</time></p>
     {#if item.text}<pre>{item.text}{item.text_truncated ? "…" : ""}</pre>{/if}

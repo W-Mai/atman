@@ -2738,6 +2738,11 @@ impl FlowStore {
             return Err(invalid("flow does not accept new input"));
         }
         request.validate_source()?;
+        if request.delivery == inbox::DeliveryMode::CourseCorrect && authored.is_none() {
+            return Err(invalid(
+                "course correction requires the original authored input path",
+            ));
+        }
         continuation::validate_request(&request, &self.state, self.goals.current())?;
         authorize_new(&request)?;
         self.inbox.validate_head(&request)?;

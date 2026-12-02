@@ -54,6 +54,7 @@ export type ConsoleSnapshot = Readonly<{
   canCompleteCommands?: boolean;
   canPrefillInterjections?: boolean;
   canNudge?: boolean;
+  canCourseCorrect?: boolean;
   canAskQuestion?: boolean;
   inbox?: InboxView;
   attachments?: DraftAttachments;
@@ -130,6 +131,7 @@ type ConversationOptions = {
   filePaths?: boolean;
   commandCompletions?: boolean;
   nudges?: boolean;
+  courseCorrections?: boolean;
   artifacts?: boolean;
   images?: boolean;
   messagePages?: boolean;
@@ -671,6 +673,7 @@ export function showConversation(
       canCompletePaths: verified && !!options.imagePaths,
       canPrefillInterjections: verified && !options.deviceInput,
       canNudge: verified && !!options.nudges && !options.deviceInput,
+      canCourseCorrect: verified && !!options.courseCorrections && !options.deviceInput,
       canCompleteCommands: verified && !!options.commandCompletions,
       canAskQuestion: verified && options.askQuestion !== undefined,
       ...(queue === undefined ? {} : { inbox: queue }),
@@ -1235,6 +1238,13 @@ export function showConversation(
     const text = original.text;
     if (text === undefined) return;
     const nudge = options.deviceInput ? null : /^\s*!nudge(?:\s([\s\S]*))?$/iu.exec(text);
+    const correction = options.deviceInput ? null : /^\s*!course-correct(?:\s([\s\S]*))?$/iu.exec(text);
+    if (correction && (!options.courseCorrections || !correction[1]?.trim() || original.attachments?.images?.length)) {
+      owner.feedback = !options.courseCorrections ? "Course correction is unavailable on this host." :
+        original.attachments?.images?.length ? "Course correction accepts text and a quote. Remove the images to send it." : "Enter the course correction text.";
+      syncComposer();
+      return;
+    }
     if (nudge && !nudge[1]?.trim() && !original.attachments?.quote && !original.attachments?.images?.length) {
       owner.feedback = "Enter a message to nudge this Flow.";
       syncComposer();
@@ -1267,16 +1277,17 @@ export function showConversation(
       const request = {
         request_id: original.request_id,
         expected_head: original.head,
-        user: { text: nudge ? nudge[1] ?? "" : text, ...original.attachments },
+        user: { text: nudge ? nudge[1] ?? "" : correction ? correction[1] ?? "" : text, ...original.attachments },
       };
       if (nudge) await flow.nudge(request);
+      else if (correction) await flow.courseCorrect(request);
       else await flow.submit(request);
       accept(owner, original);
     } catch (error) {
       const oversized = options.deviceInput && error instanceof ClientError && error.status === 413;
       const rejected = oversized ||
         (error instanceof ClientError && error.outcome === "not_sent") ||
-        (error instanceof RemoteError && error.code === -32002);
+        (error instanceof RemoteError && (error.code === -32002 || (correction !== null && error.code === -32003)));
       if (!retry && rejected && owner.pending === original) {
         delete owner.pending;
         owner.persist?.();

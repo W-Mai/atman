@@ -35,7 +35,7 @@ pub enum QueueKey {
 impl QueueItem {
     pub fn is_inserted(&self) -> bool {
         matches!(self, Self::Instance { entry, .. }
-            if self.editable() && entry.envelope.request.delivery == DeliveryMode::AtBoundary)
+            if self.editable() && entry.envelope.request.delivery.at_model_boundary())
     }
 
     pub fn symbol(&self) -> &'static str {
@@ -89,6 +89,7 @@ impl QueueItem {
                 match entry.envelope.request.delivery {
                     DeliveryMode::NextTurn => "next",
                     DeliveryMode::AtBoundary => "insert",
+                    DeliveryMode::CourseCorrect => "correct",
                 }
             }
             Self::Instance { entry, .. } => match entry.envelope.request.payload {

@@ -64,12 +64,14 @@ async fn authored_acceptance_keeps_original_receipt_across_prepare_edits_head_an
             LocalOperator::NATIVE,
             original.clone(),
             fingerprint,
+            None,
             |_| Ok(())
         ),
         worker.accept_authored_input(
             LocalOperator::LEGACY_RPC,
             alternate.clone(),
             fingerprint,
+            None,
             |_| Ok(())
         ),
     );

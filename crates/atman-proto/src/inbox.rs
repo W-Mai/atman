@@ -97,6 +97,7 @@ pub struct InboxHistoryRow {
 pub enum FlowInboxDelivery {
     NextTurn,
     AtBoundary,
+    CourseCorrect,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

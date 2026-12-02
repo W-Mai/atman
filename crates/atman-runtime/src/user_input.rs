@@ -13,8 +13,8 @@ pub use conversation::{PreparedConversationEntry, prepare_conversation_entry};
 pub use image_paths::image_path_token;
 pub(crate) use image_paths::inline_image_paths;
 pub use submission::{
-    HumanInputAuthorization, HumanInputRequest, HumanInputService, image_path_base,
-    import_user_image,
+    CourseCorrectionRejection, HumanInputAuthorization, HumanInputRequest, HumanInputService,
+    image_path_base, import_user_image,
 };
 
 use serde::{Deserialize, Serialize};

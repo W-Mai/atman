@@ -28,12 +28,45 @@ impl FlowWorker {
         operator: crate::flow_store::local_operator::LocalOperator,
         request: DeliveryRequest,
         authored: crate::flow_store::inbox::AuthoredInputFingerprint,
+        correction_lease: Option<atman_rt::TurnLease<AtmanUuid>>,
         authorize_new: impl FnOnce(&DeliveryRequest) -> io::Result<()> + Send + 'static,
     ) -> io::Result<crate::flow_store::inbox::Acceptance> {
         self.request(move |store| {
+            if let Some(accepted) = store.observe_authored_input(operator, request.request_id, authored)? {
+                return Ok(accepted);
+            }
+            if let Some(expected) = correction_lease
+                && !matches!(store.state().state(), atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active))
+                    if active.lease == expected && matches!(active.phase, atman_rt::TurnPhase::Running | atman_rt::TurnPhase::Waiting(_)))
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, crate::user_input::CourseCorrectionRejection::TurnChanged));
+            }
             store.accept_authored_input(operator, request, authored, authorize_new)
         })
         .await
+    }
+
+    /// Observe only the current lease and the original pending input at its selected history head.
+    pub(crate) async fn wait_for_course_correction(
+        &self,
+        lease: atman_rt::TurnLease<AtmanUuid>,
+    ) -> io::Result<bool> {
+        let mut commits = self.subscribe_commits();
+        loop {
+            commits.borrow_and_update();
+            let expected = lease.clone();
+            let (active, correction) = self.request(move |store| {
+                let active = matches!(store.state().state(), atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active))
+                    if active.lease == expected && matches!(active.phase, atman_rt::TurnPhase::Running | atman_rt::TurnPhase::Waiting(_)));
+                let correction = active && store.state().can_receive_at_boundary(&expected).map_err(invalid)?
+                    && store.pending_inputs_at_head().any(|input| input.request.delivery == DeliveryMode::CourseCorrect);
+                Ok((active, correction))
+            }).await?;
+            if !active || correction {
+                return Ok(correction);
+            }
+            commits.changed().await.map_err(io::Error::other)?;
+        }
     }
 
     /// Reconcile and admit authenticated local input in one original writer transaction.
@@ -286,6 +319,22 @@ fn edit_pending(
 ) -> io::Result<crate::flow_store::position::FlowPosition> {
     if let Some(receipt) = store.input_edit_receipt(&edit)? {
         return Ok(receipt);
+    }
+    if let InboxChange::Replace {
+        delivery: DeliveryMode::CourseCorrect,
+        ..
+    }
+    | InboxChange::OperatorReplace {
+        delivery: DeliveryMode::CourseCorrect,
+        ..
+    } = &edit.change
+        && !store.pending_inputs_at_head().any(|input| {
+            input.id == edit.message && input.request.delivery == DeliveryMode::CourseCorrect
+        })
+    {
+        return Err(invalid(
+            "course correction requires a newly authored intervention",
+        ));
     }
     if let InboxChange::Replace {
         delivery: DeliveryMode::AtBoundary,

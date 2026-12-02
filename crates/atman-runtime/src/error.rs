@@ -34,6 +34,9 @@ pub enum RuntimeError {
         partial_tokens: u64,
     },
 
+    #[error("model request superseded by a course correction")]
+    CourseCorrected,
+
     #[error("attachment error: {reason}")]
     AttachmentError { reason: String },
 
@@ -107,7 +110,7 @@ impl RuntimeError {
             RuntimeError::Cancelled(_) => ErrorKind::Cancelled,
             RuntimeError::Aborted(_) => ErrorKind::UserError,
             RuntimeError::Redirect(_) => ErrorKind::Cancelled,
-            RuntimeError::L2Restart { .. } => ErrorKind::UserError,
+            RuntimeError::L2Restart { .. } | RuntimeError::CourseCorrected => ErrorKind::UserError,
             RuntimeError::ToolFailed(msg) => classify_tool_failed(msg),
             RuntimeError::AttachmentError { .. } => ErrorKind::InvalidRequest,
             RuntimeError::ThinkingSignatureMissing => ErrorKind::InvalidRequest,

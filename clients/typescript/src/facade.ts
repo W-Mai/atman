@@ -301,7 +301,7 @@ const bootstrap = checked(methods["session.bootstrap"], (request) => {
   durableCursor(result.receipt, result.flow);
   if (result.acceptance != null) acceptance(result.flow, result.acceptance);
 });
-function submission(method: typeof methods["flow.submit"] | typeof methods["flow.nudge"]) {
+function submission(method: typeof methods["flow.submit"] | typeof methods["flow.nudge"] | typeof methods["flow.course_correct"]) {
   return checked(method, (request) => {
     flowSource(request.flow);
     canonicalUuid(request.request_id);
@@ -314,6 +314,7 @@ function submission(method: typeof methods["flow.submit"] | typeof methods["flow
 }
 const submit = submission(methods["flow.submit"]);
 const nudge = submission(methods["flow.nudge"]);
+const courseCorrect = submission(methods["flow.course_correct"]);
 const inputStatus = checked(methods["flow.input_status"], (request) => {
   flowSource(request.flow);
   canonicalUuid(request.request_id);
@@ -1998,6 +1999,10 @@ export class FlowClient {
 
   async nudge(request: Submit, options: RequestOptions = {}): Promise<FlowResult<Dtos["SubmitFlowResponse"]>> {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(nudge, { ...request, flow: this.#address }, options) });
+  }
+
+  async courseCorrect(request: Submit, options: RequestOptions = {}): Promise<FlowResult<Dtos["SubmitFlowResponse"]>> {
+    return Object.freeze({ flow: this.address, result: await this.#transport.request(courseCorrect, { ...request, flow: this.#address }, options) });
   }
 
   async inputStatus(requestId: string, options: RequestOptions = {}): Promise<FlowResult<Dtos["InputStatusResponse"]>> {

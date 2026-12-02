@@ -52,6 +52,7 @@ fn delivery(value: DeliveryMode) -> FlowInboxDelivery {
     match value {
         DeliveryMode::NextTurn => FlowInboxDelivery::NextTurn,
         DeliveryMode::AtBoundary => FlowInboxDelivery::AtBoundary,
+        DeliveryMode::CourseCorrect => FlowInboxDelivery::CourseCorrect,
     }
 }
 
@@ -320,6 +321,7 @@ impl SessionService {
                 OperatorInboxChange::SetDelivery(match delivery {
                     FlowInboxDelivery::NextTurn => DeliveryMode::NextTurn,
                     FlowInboxDelivery::AtBoundary => DeliveryMode::AtBoundary,
+                    FlowInboxDelivery::CourseCorrect => DeliveryMode::CourseCorrect,
                 })
             }
             FlowInboxChange::Move {

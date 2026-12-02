@@ -36,6 +36,7 @@ pub(crate) struct StreamingLlmStream<'a> {
     frame_tx: Option<Sender<StreamFrame>>,
     entry: Option<&'a Arc<FlowEntry>>,
     flow_cancel: Option<CancellationToken>,
+    correction: Option<&'a crate::flow_runtime::InstancePublication>,
     watch_rules: Option<WatchRules>,
 }
 
@@ -81,6 +82,7 @@ impl<'a> LlmStream<'a> {
             frame_tx: None,
             entry: None,
             flow_cancel: None,
+            correction: None,
             watch_rules: None,
         }
     }
@@ -154,6 +156,13 @@ impl<'a> LlmStream<'a> {
 }
 
 impl<'a> StreamingLlmStream<'a> {
+    pub(crate) fn with_course_correction(
+        mut self,
+        correction: Option<&'a crate::flow_runtime::InstancePublication>,
+    ) -> Self {
+        self.correction = correction;
+        self
+    }
     pub(crate) fn with_live_call(
         mut self,
         live: Option<crate::flow_runtime::live::LiveCall>,
@@ -236,6 +245,7 @@ impl<'a> StreamingLlmStream<'a> {
         let stall_secs = req.stall_timeout_secs;
         let obs = self.base.provider.call_streaming(req);
         let cancel = obs.cancel.clone();
+        let _cancel_on_exit = cancel.clone().drop_guard();
         let flow_cancel = self.flow_cancel.clone().unwrap_or_default();
         if let Some(entry) = self.entry {
             handle_pending_injections(entry, &cancel)?;
@@ -266,12 +276,36 @@ impl<'a> StreamingLlmStream<'a> {
 
         let mut state = StreamMonitor::new(&self.base);
         let mut events_closed = false;
+        let binding = self.correction;
+        let correction = async move {
+            match binding {
+                Some(binding) => {
+                    binding
+                        .worker
+                        .wait_for_course_correction(binding.lease.clone())
+                        .await
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(correction);
+        let mut observe_correction = binding.is_some();
         let final_result = loop {
             tokio::select! {
                 biased;
                 _ = flow_cancel.cancelled(), if self.flow_cancel.is_some() => {
                     cancel.cancel();
                     break Err(RuntimeError::Cancelled("flow cancelled by user".into()));
+                }
+                result = &mut correction, if observe_correction => {
+                    match result {
+                        Ok(true) => {
+                            self.base.emit_partial_call(state.watch.tokens_seen());
+                            break Err(RuntimeError::CourseCorrected);
+                        }
+                        Ok(false) => observe_correction = false,
+                        Err(error) => break Err(RuntimeError::ToolFailed(format!("course correction observation failed: {error}"))),
+                    }
                 }
                 _ = async {
                     if let Some(entry) = self.entry {

@@ -6,8 +6,8 @@ use atman_rt::{RunId, TurnId, TurnLease};
 use uuid::Uuid;
 
 use super::inbox::{
-    AcceptedEnvelope, CommittedInput, DeliveryMode, InputContent, InputRecord, InputRecordRef,
-    InputReservation, InputTarget,
+    AcceptedEnvelope, CommittedInput, InputContent, InputRecord, InputRecordRef, InputReservation,
+    InputTarget,
 };
 use super::{FlowFact, FlowStore, FlowTransition, invalid};
 use crate::event::AtmanUuid;
@@ -179,7 +179,7 @@ impl FlowStore {
         }
         let selected = self.selected_inputs(
             None,
-            |input| input.request.delivery == DeliveryMode::AtBoundary,
+            |input| input.request.delivery.at_model_boundary(),
             eligible,
         )?;
         Ok(self

@@ -224,6 +224,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let suggestSupported = false;
   let imagePaths = false;
   let nudges = false;
+  let courseCorrections = false;
   let filePaths = false;
   let commandCompletions = false;
   let coAuthorSupported = false;
@@ -1979,7 +1980,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         overview.invalidate(flow);
         syncWorkDetails();
       },
-      live: draftsSupported, commandCompletions, nudges, imagePaths, filePaths,
+      live: draftsSupported, commandCompletions, nudges, courseCorrections, imagePaths, filePaths,
       artifacts: artifactsSupported,
       images: imagesSupported, messagePages: messagePagesSupported, recordedText,
       workDiffs: workDiffsSupported,
@@ -2306,6 +2307,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       imagePaths = filePaths || available("flow.image_paths");
       commandCompletions = available("flow.command_completions");
       nudges = available("flow.nudge");
+      courseCorrections = available("flow.course_correct");
       storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       flowWorkspaceSupported = available("flow.workspace");
       worktreesSupported = available("worktrees.directory") && available("worktrees.registry");
@@ -2497,6 +2499,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workUsageSupported = false;
     workWorkflowSupported = false;
     nudges = false;
+    courseCorrections = false;
     flowWorkspaceSupported = false;
     worktreesSupported = changeWorktreeSupported = false;
     inboxHistorySupported = false;

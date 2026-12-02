@@ -184,6 +184,7 @@ fn detail_text(page: &InboxHistoryPage, item: &InboxHistoryItem) -> Vec<String> 
             "Delivery: {}",
             match request.delivery {
                 DeliveryMode::AtBoundary => "Next compatible model call",
+                DeliveryMode::CourseCorrect => "Course correction",
                 DeliveryMode::NextTurn => "Next turn",
             }
         ),

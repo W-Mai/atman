@@ -191,6 +191,9 @@ pub struct FlowUserContent {
     pub images: Vec<crate::InlineImage>,
 }
 
+/// An exact intervention was rejected before the owner accepted any input.
+pub const COURSE_CORRECTION_REJECTED: i32 = -32003;
+
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct LaunchFlowRequest {
     pub flow: FlowAddress,

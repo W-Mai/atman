@@ -188,27 +188,71 @@ impl Attachment {
         &self,
         worker: &FlowWorker,
         request: Uuid,
-        submission: TuiSubmission,
+        mut submission: TuiSubmission,
         expected_head: Option<atman_runtime::flow_store::branches::HistoryHead>,
     ) -> Result<()> {
+        let authored = submission
+            .presentation
+            .as_ref()
+            .map_or(submission.text.as_str(), |value| value.prompt.as_str());
+        let (command, body) = authored
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .unwrap_or((authored.trim(), ""));
+        let delivery = if command.eq_ignore_ascii_case("!course-correct") {
+            DeliveryMode::CourseCorrect
+        } else if command.eq_ignore_ascii_case("!nudge") {
+            DeliveryMode::AtBoundary
+        } else {
+            DeliveryMode::NextTurn
+        };
+        if delivery.at_model_boundary() {
+            anyhow::ensure!(
+                !body.trim().is_empty()
+                    || (delivery == DeliveryMode::AtBoundary
+                        && (!submission.images.is_empty()
+                            || submission
+                                .presentation
+                                .as_ref()
+                                .is_some_and(|value| value.quote.is_some()))),
+                "enter the interjection text"
+            );
+            let skipped = authored.len() - body.len();
+            let body = body.to_owned();
+            if let Some(presentation) = &mut submission.presentation {
+                presentation.prompt = body;
+                for offset in &mut presentation.image_offsets {
+                    *offset = offset.and_then(|offset| offset.checked_sub(skipped));
+                }
+                submission.text = presentation.model_text();
+            } else {
+                submission.text = body;
+            }
+        }
         let mut invocation = BTreeMap::new();
-        if let Some(reasoning) = submission.reasoning {
+        if delivery == DeliveryMode::NextTurn
+            && let Some(reasoning) = submission.reasoning
+        {
             invocation.insert("effort".into(), reasoning.to_string().into());
         }
-        self.submit_user(
-            worker,
-            request,
-            UserContent {
-                audio: Vec::new(),
-                text: submission.text,
-                images: submission.images,
-                presentation: submission.presentation,
-            },
-            invocation,
-            expected_head,
-        )
-        .await
-        .map(|_| ())
+        self.human_input_service(worker)
+            .submit(
+                LocalOperator::NATIVE,
+                atman_runtime::user_input::HumanInputRequest {
+                    request_id: request,
+                    content: UserContent {
+                        audio: Vec::new(),
+                        text: submission.text,
+                        images: submission.images,
+                        presentation: submission.presentation,
+                    },
+                    invocation,
+                    delivery,
+                    expected_head,
+                },
+            )
+            .await
+            .map(|_| ())
     }
 
     async fn switch_input_model(

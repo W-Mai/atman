@@ -148,6 +148,7 @@ methods! {
     FlowInvoke, FLOW_INVOKE, "flow.invoke", Command, Some("InvokeFlowRequest"), Some("InvokeFlowResponse");
     FlowSubmit, FLOW_SUBMIT, "flow.submit", Command, Some("SubmitFlowRequest"), Some("SubmitFlowResponse");
     FlowNudge, FLOW_NUDGE, "flow.nudge", Command, Some("SubmitFlowRequest"), Some("SubmitFlowResponse");
+    FlowCourseCorrect, FLOW_COURSE_CORRECT, "flow.course_correct", Command, Some("SubmitFlowRequest"), Some("SubmitFlowResponse");
     QuestionStart, QUESTION_START, "question.start", Command, Some("StartQuestionRequest"), Some("StartQuestionResponse");
     QuestionStatus, QUESTION_STATUS, "question.status", Query, Some("QuestionStatusRequest"), Some("QuestionStatusResponse");
     QuestionTranscript, QUESTION_TRANSCRIPT, "question.transcript", Query, Some("ReadQuestionTranscriptRequest"), Some("ReadQuestionTranscriptResponse");
