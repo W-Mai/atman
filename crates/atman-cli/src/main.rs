@@ -55,6 +55,12 @@ enum Cmd {
         /// Absolute path to Atman on a POSIX remote host.
         #[arg(long, requires = "ssh", value_name = "PATH")]
         remote_atman: Option<String>,
+        /// Attach to this Session on its existing native TUI host.
+        #[arg(long, value_name = "SESSION")]
+        attach: Option<uuid::Uuid>,
+        /// Select a specific Flow within the attached Session.
+        #[arg(long, requires = "attach", value_name = "FLOW")]
+        flow: Option<uuid::Uuid>,
     },
     Run {
         file: PathBuf,
@@ -441,10 +447,23 @@ fn main() -> Result<()> {
 
 async fn async_main() -> Result<()> {
     let cli = Cli::parse();
-    if let Some(Cmd::Acp { ssh, remote_atman }) = &cli.cmd {
+    if let Some(Cmd::Acp {
+        ssh,
+        remote_atman,
+        attach,
+        flow,
+    }) = &cli.cmd
+    {
+        let selected = attach.map(|session| acp::AttachTarget {
+            session,
+            flow: *flow,
+        });
         return match ssh {
-            Some(destination) => acp::run_over_ssh(destination, remote_atman.as_deref()),
-            None => acp::run(&data_dir()?).await,
+            Some(destination) => acp::run_over_ssh(destination, remote_atman.as_deref(), selected),
+            None => match selected {
+                Some(target) => acp::connect_native(&data_dir()?, target).await,
+                None => acp::run(&data_dir()?).await,
+            },
         };
     }
     if matches!(

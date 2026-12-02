@@ -8,7 +8,7 @@ use atman_runtime::{flow_runtime::host::RuntimeHost, permission::PermissionClien
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::prompts::Prompts;
+use super::{acp_host::takeover::Takeover, prompts::Prompts};
 
 pub(super) struct RpcHost {
     pub state: Arc<DaemonState>,
@@ -22,6 +22,7 @@ struct Transport {
     publication: HostPublication,
     server: EmbeddedRpcServer,
     maintenance: atman_daemon::host_maintenance::HostMaintenance,
+    takeover: Takeover,
 }
 
 pub(super) fn state(
@@ -61,6 +62,7 @@ pub(super) async fn start(
     data: PathBuf,
     host: RuntimeHost,
     state: Arc<DaemonState>,
+    takeover: Takeover,
 ) -> anyhow::Result<RpcHost> {
     let token = tokio::task::spawn_blocking(|| {
         let path = atman_daemon::config::default_config_path()?;
@@ -70,7 +72,8 @@ pub(super) async fn start(
     let generation = host.generation();
     state.configure_host_routing(token.clone())?;
     state.prepare_peer_transport().await?;
-    let server = EmbeddedRpcServer::bind(state.clone(), token).await?;
+    let server =
+        EmbeddedRpcServer::bind_with_local_routes(state.clone(), token, takeover.router()).await?;
     let record = HostRecord {
         generation,
         process_id: std::process::id(),
@@ -91,6 +94,7 @@ pub(super) async fn start(
             publication,
             server,
             maintenance,
+            takeover,
         }))),
         closing: Default::default(),
         closed: Default::default(),
@@ -141,10 +145,13 @@ impl RpcHost {
                     publication,
                     server,
                     maintenance,
+                    takeover,
                 }) => {
+                    takeover.retire();
                     let maintained = maintenance.shutdown().await;
                     let published = publication.shutdown().await;
                     let result = server.shutdown().await;
+                    takeover.shutdown().await;
                     let retired = tokio::task::spawn_blocking(move || drop(registration))
                         .await
                         .map_err(io::Error::other);

@@ -37,7 +37,15 @@ pub struct HttpState {
 }
 
 pub fn router(state: Arc<HttpState>) -> Router {
+    router_with_local_routes(state, Router::new())
+}
+
+pub(crate) fn router_with_local_routes(
+    state: Arc<HttpState>,
+    local: Router<Arc<HttpState>>,
+) -> Router {
     Router::new()
+        .merge(local)
         .route("/rpc", post(rpc_handler))
         .route("/rpc/receipts", post(flow_events::rpc_receipts))
         .route(

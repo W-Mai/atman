@@ -49,11 +49,17 @@ mod observation;
 mod prompt_queue;
 mod settings;
 mod subagents;
+pub(crate) mod takeover;
+pub(crate) use takeover::{AttachTarget, connect_native};
 mod terminals;
 mod v1;
 mod v2;
 
-fn ssh_command(destination: &str, remote_atman: Option<&str>) -> anyhow::Result<Command> {
+fn ssh_command(
+    destination: &str,
+    remote_atman: Option<&str>,
+    attach: Option<AttachTarget>,
+) -> anyhow::Result<Command> {
     ensure!(
         !destination.is_empty()
             && !destination
@@ -61,7 +67,7 @@ fn ssh_command(destination: &str, remote_atman: Option<&str>) -> anyhow::Result<
                 .any(|c| c.is_whitespace() || c.is_control()),
         "invalid SSH destination"
     );
-    let remote = match remote_atman {
+    let mut remote = match remote_atman {
         Some(path) => {
             ensure!(
                 path.starts_with('/') && !path.chars().any(char::is_control),
@@ -71,14 +77,25 @@ fn ssh_command(destination: &str, remote_atman: Option<&str>) -> anyhow::Result<
         }
         None => "atman acp".into(),
     };
+    if let Some(target) = attach {
+        use std::fmt::Write;
+        write!(&mut remote, " --attach {}", target.session)?;
+        if let Some(flow) = target.flow {
+            write!(&mut remote, " --flow {flow}")?;
+        }
+    }
     let mut command = Command::new("ssh");
     command.args(["-T", "-o", "BatchMode=yes", "--", destination, &remote]);
     Ok(command)
 }
 
 /// Preserve the editor pipes as the ACP transport in both directions.
-pub(crate) fn run_over_ssh(destination: &str, remote_atman: Option<&str>) -> anyhow::Result<()> {
-    let mut command = ssh_command(destination, remote_atman)?;
+pub(crate) fn run_over_ssh(
+    destination: &str,
+    remote_atman: Option<&str>,
+    attach: Option<AttachTarget>,
+) -> anyhow::Result<()> {
+    let mut command = ssh_command(destination, remote_atman, attach)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -99,7 +116,12 @@ pub(crate) fn run_over_ssh(destination: &str, remote_atman: Option<&str>) -> any
 #[cfg(test)]
 #[test]
 fn remote_acp_preserves_ssh_and_remote_command_boundaries() {
-    let command = ssh_command("editor@example.invalid", Some("/opt/Atman's files/atman")).unwrap();
+    let command = ssh_command(
+        "editor@example.invalid",
+        Some("/opt/Atman's files/atman"),
+        None,
+    )
+    .unwrap();
     assert_eq!(command.get_program(), "ssh");
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
@@ -112,13 +134,28 @@ fn remote_acp_preserves_ssh_and_remote_command_boundaries() {
             "'/opt/Atman'\\''s files/atman' acp",
         ]
     );
-    assert!(ssh_command("editor host", None).is_err());
-    assert!(ssh_command("host", Some("atman")).is_err());
+    assert!(ssh_command("editor host", None, None).is_err());
+    assert!(ssh_command("host", Some("atman"), None).is_err());
 }
 
 pub(crate) async fn run(root: &Path) -> anyhow::Result<()> {
+    run_connected(
+        root,
+        Host::new(root),
+        Stdio::new(),
+        CancellationToken::new(),
+    )
+    .await
+}
+
+pub(crate) async fn run_connected(
+    root: &Path,
+    host: Host,
+    transport: impl ConnectTo<agent_client_protocol::Agent>,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
     let state = Arc::new(State {
-        host: Host::new(root),
+        host,
         data_root: root.to_owned(),
         bindings: Mutex::new(HashMap::new()),
         forms_enabled: AtomicBool::new(false),
@@ -127,12 +164,14 @@ pub(crate) async fn run(root: &Path) -> anyhow::Result<()> {
         cursors_enabled: AtomicBool::new(false),
         editor_capabilities: std::sync::Mutex::new(None),
     });
-    let result = Agent
+    let router = Agent
         .protocol_router()
         .with_v1(v1::handlers(state.clone()))
-        .with_v2(v2::handlers(state.clone()))
-        .connect_to(Stdio::new())
-        .await;
+        .with_v2(v2::handlers(state.clone()));
+    let result = tokio::select! {
+        _ = stop.cancelled() => Ok(()),
+        result = router.connect_to(transport) => result,
+    };
     for binding in state.bindings.lock().await.values() {
         binding.lifetime.cancel();
     }
@@ -203,6 +242,11 @@ impl State {
             && bindings.contains_key(&id)
         {
             return Err(invalid("session is already attached"));
+        }
+        if self.host.is_native() && !bindings.is_empty() {
+            return Err(invalid(
+                "native Session is already attached to this connection",
+            ));
         }
         let session = match id {
             Some(id) => self.host.load(id, Some(cwd), mcp).await,
@@ -321,7 +365,12 @@ impl State {
         let mut bindings = self.bindings.lock().await;
         if let Some(binding) = bindings.remove(&id) {
             binding.lifetime.cancel();
-            let cancellation = binding.cancel().await;
+            binding.prompts.cancel_received();
+            let cancellation = if binding.session.is_native() {
+                Ok(())
+            } else {
+                binding.cancel().await
+            };
             self.host.close(id).await.map_err(runtime_error)?;
             cancellation?;
         }
@@ -337,6 +386,11 @@ impl State {
 
     async fn delete(&self, id: Uuid) -> Result<(), Error> {
         self.check_auth()?;
+        if self.host.is_native() {
+            return Err(invalid(
+                "Native Session removal belongs to its original host",
+            ));
+        }
         self.close(id).await?;
         self.host.delete(id).await.map_err(|error| {
             if error
@@ -497,8 +551,13 @@ impl Binding {
         let wait = self.session.wait_insertion(request_id, &acceptance);
         tokio::pin!(wait);
         let observation = tokio::select! {
+            biased;
+            _ = self.lifetime.cancelled(), if self.session.is_native() => return Err(prompt_cancelled()),
             result = &mut wait => result,
             _ = slot.cancelled_before_insertion() => {
+                if self.session.is_native() && !slot.session.is_cancelled() {
+                    return Err(prompt_cancelled());
+                }
                 self.session.withdraw_pending(request_id, &acceptance).await.map_err(runtime_error)?;
                 wait.await
             }
@@ -506,7 +565,9 @@ impl Binding {
         let InputDisposition::Committed { lease, .. } = observation.input else {
             return Err(prompt_cancelled());
         };
-        if slot.session.is_cancelled() {
+        if slot.session.is_cancelled()
+            && (!self.session.is_native() || !self.lifetime.is_cancelled())
+        {
             self.session
                 .cancel_run(lease.run.clone())
                 .await
@@ -633,7 +694,9 @@ impl Binding {
                         }
                         Err(error) => {
                             eprintln!("Atman ACP approval ended: {error}");
-                            let _ = binding.cancel().await;
+                            if !binding.session.is_native() {
+                                let _ = binding.cancel().await;
+                            }
                         }
                     }
                     continue;
@@ -655,6 +718,9 @@ impl Binding {
             + Send
             + 'static,
     {
+        if !enabled && self.session.is_native() {
+            return;
+        }
         let binding = self.clone();
         let mut forms = Forms::new(&self.session.worker);
         tokio::spawn(async move {
@@ -683,6 +749,9 @@ impl Binding {
                                 Ok(values) => values,
                                 Err(error) => {
                                     eprintln!("Atman ACP form request ended: {error}");
+                                    if binding.session.is_native() {
+                                        continue;
+                                    }
                                     None
                                 }
                             }

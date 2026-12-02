@@ -40,7 +40,10 @@ futures = { workspace = true, features = ["thread-pool"] }
 libc                   = "0.2"
 clap.workspace         = true
 tokio.workspace        = true
-tokio-util.workspace   = true
+tokio-util = { workspace = true, features = ["compat"] }
+blocking = "1"
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
 anyhow.workspace       = true
 serde_json.workspace   = true
 rustyline.workspace    = true

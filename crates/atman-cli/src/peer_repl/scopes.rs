@@ -41,7 +41,7 @@ pub(super) struct Scopes {
     pub(super) host: RuntimeHost,
     permissions: Option<Arc<PermissionClients>>,
     pub(super) prompts: Arc<prompts::Prompts>,
-    loaded: tokio::sync::Mutex<HashMap<Uuid, Attachment>>,
+    loaded: Arc<tokio::sync::Mutex<HashMap<Uuid, Attachment>>>,
     pub catalog: SessionCatalog,
     pub(super) browse: super::tui::browse::DetailsCache,
     pub(super) indexed: Arc<atman_runtime::history_index::DiscoveryCache>,
@@ -51,7 +51,7 @@ pub(super) struct Scopes {
 impl Scopes {
     #[cfg(test)]
     pub fn new(root: &Path, initial: Attachment) -> Self {
-        let mut scopes = Self::empty(
+        let scopes = Self::empty(
             root,
             initial.host.clone(),
             initial.permissions.clone(),
@@ -59,7 +59,8 @@ impl Scopes {
         );
         scopes
             .loaded
-            .get_mut()
+            .try_lock()
+            .expect("new scopes are unshared")
             .insert(initial.session.id(), initial);
         scopes
     }
@@ -179,10 +180,15 @@ impl Scopes {
                 let slot = self.rpc.clone();
                 let root = self.root.clone();
                 let host = self.host.clone();
+                let takeover = super::acp_host::takeover::Takeover::new(
+                    root.clone(),
+                    host.clone(),
+                    self.loaded.clone(),
+                );
                 let detached = self.rpc_detached.clone();
                 tokio::spawn(async move {
                     let _opening = opening;
-                    let endpoint = super::rpc::start(root, host, state).await?;
+                    let endpoint = super::rpc::start(root, host, state, takeover).await?;
                     slot.set(endpoint).map_err(|_| {
                         anyhow::anyhow!("Native RPC endpoint was already installed")
                     })?;

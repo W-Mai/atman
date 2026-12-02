@@ -480,6 +480,8 @@ ACP clients can send WAV or MP3 audio, up to 2 MiB of decoded audio per prompt. 
 
 To run the agent on another machine, set the editor’s Atman arguments to `["acp", "--ssh", "my-host"]`, using an SSH destination from your client configuration. The editor provides project paths on the remote host. Both ACP versions negotiate over the SSH session, and the agent uses the remote Atman configuration and Session store. Set `--remote-atman /absolute/path/to/atman` when a POSIX host’s non-interactive SSH shell cannot find `atman` on `PATH`. Set up SSH authentication and the host key before opening an ACP session.
 
+To continue a running TUI Session from an editor, set the external agent arguments to `["acp", "--attach", "SESSION_UUID"]`. Add `"--flow", "FLOW_UUID"` to select a loaded Flow other than the Session default. The editor uses the Flow’s recorded working directory and existing tools. One ACP editor may attach to a Session at a time. Closing the editor leaves the native host and accepted work running. The same arguments can follow `--ssh HOST` when the TUI runs on the SSH host.
+
 ## Configuration
 
 Commit co-author attribution is enabled by default. Use `:co-author` in the TUI or **Settings → Commit co-author** in the Web workbench, or set `co_author = false` under `[git]`. This setting applies to all Sessions and only changes the system prompt for subsequent model requests.

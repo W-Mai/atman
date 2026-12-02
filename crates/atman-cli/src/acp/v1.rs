@@ -33,15 +33,26 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                     std::sync::atomic::Ordering::Release,
                 );
                 initialization.cursors_enabled.store(
-                    request
-                        .client_capabilities
-                        .session
-                        .as_ref()
-                        .is_some_and(|capabilities| capabilities.cursors.is_some()),
+                    !initialization.host.is_native()
+                        && request
+                            .client_capabilities
+                            .session
+                            .as_ref()
+                            .is_some_and(|capabilities| capabilities.cursors.is_some()),
                     std::sync::atomic::Ordering::Release,
                 );
                 *initialization.editor_capabilities.lock().unwrap() =
                     Some(request.client_capabilities.clone());
+                let native = initialization.host.is_native();
+                let mut session = schema::SessionCapabilities::new()
+                    .list(schema::SessionListCapabilities::new())
+                    .resume(schema::SessionResumeCapabilities::new())
+                    .close(schema::SessionCloseCapabilities::new());
+                if !native {
+                    session = session
+                        .fork(schema::SessionForkCapabilities::new())
+                        .delete(schema::SessionDeleteCapabilities::new());
+                }
                 responder.respond(
                     schema::InitializeResponse::new(
                         agent_client_protocol::schema::ProtocolVersion::V1,
@@ -54,18 +65,11 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                     .agent_capabilities(
                         schema::AgentCapabilities::new()
                             .load_session(true)
-                            .mcp_capabilities(schema::McpCapabilities::new().http(true))
+                            .mcp_capabilities(schema::McpCapabilities::new().http(!native))
                             .prompt_capabilities(
                                 schema::PromptCapabilities::new().image(true).audio(true),
                             )
-                            .session_capabilities(
-                                schema::SessionCapabilities::new()
-                                    .list(schema::SessionListCapabilities::new())
-                                    .fork(schema::SessionForkCapabilities::new())
-                                    .delete(schema::SessionDeleteCapabilities::new())
-                                    .resume(schema::SessionResumeCapabilities::new())
-                                    .close(schema::SessionCloseCapabilities::new()),
-                            ),
+                            .session_capabilities(session),
                     ),
                 )
             },
@@ -455,6 +459,7 @@ async fn attach(
     history: bool,
     connection: &ConnectionTo<Client>,
 ) -> Result<Arc<Binding>, Error> {
+    let history = history || state.host.is_native();
     let (binding, observation) = state.attach(id, cwd, mcp(servers)?, history).await?;
     attach_view(state, binding, observation, history, connection).await
 }

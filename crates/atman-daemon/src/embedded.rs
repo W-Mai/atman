@@ -10,10 +10,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{
-    DaemonState,
-    http::{HttpState, router},
-};
+use crate::{DaemonState, http::HttpState};
 
 type PromptReply =
     dyn Fn(Uuid, Value, Option<Uuid>) -> BoxFuture<'static, io::Result<bool>> + Send + Sync;
@@ -82,6 +79,15 @@ pub struct EmbeddedRpcServer {
 
 impl EmbeddedRpcServer {
     pub async fn bind(state: Arc<DaemonState>, auth_token: String) -> io::Result<Self> {
+        Self::bind_with_local_routes(state, auth_token, axum::Router::new()).await
+    }
+
+    /// Add native presentation routes protected by the existing loopback operator credential.
+    pub async fn bind_with_local_routes(
+        state: Arc<DaemonState>,
+        auth_token: String,
+        local: axum::Router<Arc<HttpState>>,
+    ) -> io::Result<Self> {
         if auth_token.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -98,10 +104,13 @@ impl EmbeddedRpcServer {
         let endpoint = listener.local_addr()?;
         state.register_peer_endpoint(endpoint)?;
         let shutdown = state.shutdown_signal().child_token();
-        let app = router(Arc::new(HttpState {
-            daemon: state,
-            auth_token,
-        }));
+        let app = crate::http::router_with_local_routes(
+            Arc::new(HttpState {
+                daemon: state,
+                auth_token,
+            }),
+            local,
+        );
         let stopped = shutdown.clone();
         let task = tokio::spawn(crate::http::serve(listener, app, stopped));
         Ok(Self {

@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod fork;
+pub(super) mod takeover;
 
 const OPERATOR: LocalOperator = LocalOperator::NATIVE;
 const MARKER: &str = ".acp-session-v1";
@@ -44,6 +45,7 @@ const MARKER: &str = ".acp-session-v1";
 pub(crate) struct Host {
     root: PathBuf,
     attached: Arc<Mutex<HashMap<Uuid, Session>>>,
+    native: Option<Session>,
     stopping: CancellationToken,
 }
 
@@ -60,6 +62,7 @@ pub(crate) struct Session {
     pub cwd: PathBuf,
     pub worker: FlowWorker,
     attachment: Attachment,
+    native: bool,
     pending: Arc<Mutex<HashMap<Uuid, Acceptance>>>,
     closing: CancellationToken,
 }
@@ -69,8 +72,20 @@ impl Host {
         Self {
             root: root.to_owned(),
             attached: Default::default(),
+            native: None,
             stopping: CancellationToken::new(),
         }
+    }
+
+    fn with_native(root: &Path, session: Session) -> Self {
+        Self {
+            native: Some(session),
+            ..Self::new(root)
+        }
+    }
+
+    pub(crate) fn is_native(&self) -> bool {
+        self.native.is_some()
     }
 
     pub(crate) async fn create(
@@ -79,6 +94,9 @@ impl Host {
         client_mcp: Vec<McpServerConfig>,
     ) -> Result<Session> {
         let cwd = directory(cwd).await?;
+        if let Some(native) = &self.native {
+            return self.load_owned(native.id, Some(cwd), client_mcp).await;
+        }
         let host = self.clone();
         tokio::spawn(async move { host.create_owned(cwd, client_mcp).await }).await?
     }
@@ -195,6 +213,24 @@ impl Host {
             );
             return Ok(session.clone());
         }
+        if let Some(native) = &self.native {
+            ensure!(
+                id == native.id,
+                "This connection is scoped to the selected native Session"
+            );
+            ensure!(
+                client_mcp.is_empty(),
+                "A native Session keeps its existing MCP configuration"
+            );
+            check_directory(cwd.as_deref(), &native.cwd)?;
+            let session = Session {
+                pending: Default::default(),
+                closing: CancellationToken::new(),
+                ..native.clone()
+            };
+            attached.insert(id, session.clone());
+            return Ok(session);
+        }
         let root = self.root.clone();
         let info = tokio::task::spawn_blocking(move || recorded_session(&root, id)).await??;
         check_directory(cwd.as_deref(), &info.cwd)?;
@@ -271,6 +307,7 @@ impl Host {
             cwd: info.cwd,
             worker,
             attachment,
+            native: false,
             pending: Default::default(),
             closing: CancellationToken::new(),
         })
@@ -281,6 +318,18 @@ impl Host {
             Some(path) => Some(directory(path).await?),
             None => None,
         };
+        if let Some(native) = &self.native {
+            if cwd.as_ref().is_some_and(|cwd| cwd != &native.cwd) {
+                return Ok(Vec::new());
+            }
+            let snapshot = native.attachment.session.snapshot().await?;
+            return Ok(vec![SessionInfo {
+                id: native.id,
+                cwd: native.cwd.clone(),
+                title: snapshot.catalog.title,
+                entry: native.worker.address().instance_id.clone(),
+            }]);
+        }
         let root = self.root.clone();
         tokio::task::spawn_blocking(move || {
             let mut sessions = Vec::new();
@@ -321,6 +370,10 @@ impl Host {
     }
 
     async fn delete_owned(&self, id: Uuid) -> Result<()> {
+        ensure!(
+            !self.is_native(),
+            "Native Session removal belongs to its original host"
+        );
         let mut attached = self.attached.lock().await;
         ensure!(!self.stopping.is_cancelled(), "ACP host is shutting down");
         if let Some(session) = attached.remove(&id) {
@@ -362,6 +415,53 @@ impl Host {
 }
 
 impl Session {
+    async fn from_native(attachment: Attachment, id: Option<Uuid>) -> Result<Self> {
+        let catalog = attachment.session.snapshot().await?.catalog;
+        let instance = id
+            .map(|id| atman_rt::FlowInstanceId(id.into()))
+            .or(catalog.default_flow)
+            .context("The native Session has no default Flow")?;
+        let worker = attachment
+            .session
+            .loaded_flow(&instance)
+            .filter(|worker| !worker.is_stopped() && !worker.is_transient())
+            .context("The selected Flow is not loaded by the native Session")?;
+        let status = worker.status().await?;
+        ensure!(
+            matches!(status.execution.state(), InstanceState::Open(_)),
+            "The selected native Flow is not open"
+        );
+        let cwd = worker
+            .launch_record()
+            .await?
+            .and_then(|record| record.input.execution)
+            .and_then(|execution| execution.authority.workspace_root)
+            .or_else(|| {
+                attachment
+                    .project
+                    .as_ref()
+                    .map(|project| project.root().to_owned())
+            })
+            .context("The native Flow has no recorded working directory")?;
+        ensure!(
+            directory(&cwd).await? == cwd,
+            "The native Flow's working directory changed"
+        );
+        Ok(Self {
+            id: attachment.session.id(),
+            cwd,
+            worker,
+            attachment,
+            native: true,
+            pending: Default::default(),
+            closing: CancellationToken::new(),
+        })
+    }
+
+    pub(crate) fn is_native(&self) -> bool {
+        self.native
+    }
+
     /// Native child creation enrolls approval endpoints before starting their runtimes.
     /// The connection must enable its child observer before the first prompt is accepted.
     pub(crate) fn enable_child_approvals(&self) {
@@ -382,7 +482,9 @@ impl Session {
         &self,
         resources: Option<Arc<dyn atman_runtime::editor_resources::EditorResources>>,
     ) {
-        self.attachment.executors.set_editor_resources(resources);
+        if !self.native {
+            self.attachment.executors.set_editor_resources(resources);
+        }
     }
 
     pub(crate) async fn submit(
@@ -609,18 +711,23 @@ impl Session {
 
     async fn close(&self) -> Result<()> {
         self.closing.cancel();
-        if let Some(permissions) = &self.attachment.permissions {
-            permissions.disconnect();
-        }
-        self.set_editor_resources(None);
         let mut pending = self.pending.lock().await;
-        let mut failure = self
-            .attachment
-            .session
-            .stop_scheduling(self.worker.address().instance_id.clone())
-            .await
-            .err()
-            .map(anyhow::Error::from);
+        if self.native {
+            pending.clear();
+            return Ok(());
+        }
+        let mut failure = {
+            if let Some(permissions) = &self.attachment.permissions {
+                permissions.disconnect();
+            }
+            self.set_editor_resources(None);
+            self.attachment
+                .session
+                .stop_scheduling(self.worker.address().instance_id.clone())
+                .await
+                .err()
+                .map(anyhow::Error::from)
+        };
         for (request_id, acceptance) in pending.drain() {
             if let Err(error) = self.withdraw_input(request_id, &acceptance).await {
                 failure.get_or_insert(error);

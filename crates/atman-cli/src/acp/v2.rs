@@ -31,32 +31,32 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                 initialization
                     .subagents_enabled
                     .store(true, std::sync::atomic::Ordering::Release);
-                initialization
-                    .cursors_enabled
-                    .store(true, std::sync::atomic::Ordering::Release);
+                initialization.cursors_enabled.store(
+                    !initialization.host.is_native(),
+                    std::sync::atomic::Ordering::Release,
+                );
+                let mut session = schema::SessionCapabilities::new().prompt(
+                    schema::PromptCapabilities::new()
+                        .image(schema::PromptImageCapabilities::new())
+                        .audio(schema::PromptAudioCapabilities::new()),
+                );
+                if !initialization.host.is_native() {
+                    session = session
+                        .delete(schema::SessionDeleteCapabilities::new())
+                        .fork(schema::SessionForkCapabilities::new())
+                        .mcp(
+                            schema::McpCapabilities::new()
+                                .stdio(schema::McpStdioCapabilities::new())
+                                .http(schema::McpHttpCapabilities::new()),
+                        );
+                }
                 responder.respond(
                     schema::InitializeResponse::new(
                         agent_client_protocol::schema::ProtocolVersion::V2,
                         schema::Implementation::new("atman", env!("CARGO_PKG_VERSION"))
                             .title("Atman"),
                     )
-                    .capabilities(
-                        schema::AgentCapabilities::new().session(
-                            schema::SessionCapabilities::new()
-                                .delete(schema::SessionDeleteCapabilities::new())
-                                .fork(schema::SessionForkCapabilities::new())
-                                .prompt(
-                                    schema::PromptCapabilities::new()
-                                        .image(schema::PromptImageCapabilities::new())
-                                        .audio(schema::PromptAudioCapabilities::new()),
-                                )
-                                .mcp(
-                                    schema::McpCapabilities::new()
-                                        .stdio(schema::McpStdioCapabilities::new())
-                                        .http(schema::McpHttpCapabilities::new()),
-                                ),
-                        ),
-                    )
+                    .capabilities(schema::AgentCapabilities::new().session(session))
                     .auth_methods(vec![config::auth_method()]),
                 )
             },
@@ -491,6 +491,7 @@ async fn attach(
     history: bool,
     connection: &ConnectionTo<Client>,
 ) -> Result<Arc<Binding>, Error> {
+    let history = history || state.host.is_native();
     let (binding, observation) = state.attach(id, cwd, mcp(servers)?, history).await?;
     attach_view(state, binding, observation, history, connection).await
 }
@@ -546,6 +547,9 @@ async fn attach_view(
     let output_binding = binding.clone();
     let mut emit = move |update, history| {
         if let Update::ForkCursor { anchor, cutoff } = update {
+            if output_binding.session.is_native() {
+                return Ok(());
+            }
             let id = output_binding.fork_cursor(&anchor, cutoff);
             let report = schema::CursorUpdate::new(id)
                 .capabilities(

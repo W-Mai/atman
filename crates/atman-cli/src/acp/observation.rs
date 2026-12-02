@@ -165,6 +165,7 @@ struct Replay {
     through: FlowPosition,
     history: Option<Arc<ConversationView>>,
     plans: Vec<ProjectedPlan>,
+    active: Option<(TurnLease<AtmanUuid>, TurnPhase)>,
     imported: Option<std::vec::IntoIter<ImportedHistoryRecord>>,
 }
 
@@ -215,6 +216,12 @@ impl Observation {
         let drafts = worker.observe_workbench_drafts();
         let view = worker.view_snapshot().await?;
         let plans = project_plans(&view.planning.plans);
+        let running = match view.status.execution.state() {
+            atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active)) => {
+                Some((active.lease.clone(), active.phase))
+            }
+            _ => None,
+        };
         let mut authored = AuthoredTurnInputs::default();
         if !replay {
             for input in &view.pending_order {
@@ -234,6 +241,7 @@ impl Observation {
                     through: view.status.cursor,
                     history: view.history,
                     plans,
+                    active: running.clone(),
                     imported: None,
                 }),
                 Vec::new(),
@@ -262,6 +270,9 @@ impl Observation {
             redactor: worker.context().sink().redactor(),
         };
         observation.observe_plans(initial_plans);
+        if observation.replay.is_none() {
+            observation.install_active(running);
+        }
         Ok(observation)
     }
 
@@ -397,6 +408,7 @@ impl Observation {
                     self.tools.clear();
                     self.hidden_tools.clear();
                     self.emit(Update::ReplayComplete);
+                    self.install_active(replay.active);
                     continue;
                 }
                 let target = replay.through.clone();
@@ -642,6 +654,15 @@ impl Observation {
             }
         }
         Ok(())
+    }
+
+    fn install_active(&mut self, active: Option<(TurnLease<AtmanUuid>, TurnPhase)>) {
+        if let Some((lease, phase)) = active {
+            self.started(&lease);
+            if phase != TurnPhase::Running {
+                self.emit(Update::Phase { lease, phase });
+            }
+        }
     }
 
     fn started(&mut self, lease: &TurnLease<AtmanUuid>) {

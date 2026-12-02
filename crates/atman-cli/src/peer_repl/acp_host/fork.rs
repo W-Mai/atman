@@ -39,6 +39,10 @@ impl Host {
         client_mcp: Vec<McpServerConfig>,
         cutoff: Option<ConversationCutoff>,
     ) -> Result<Session> {
+        ensure!(
+            !self.is_native(),
+            "Forking creates a new Session outside this native attachment"
+        );
         let cwd = directory(cwd).await?;
         let host = self.clone();
         tokio::spawn(async move { host.fork_owned(source_id, cwd, client_mcp, cutoff).await })
