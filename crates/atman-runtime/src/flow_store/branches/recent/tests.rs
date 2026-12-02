@@ -165,23 +165,44 @@ async fn large_conversation_opens_and_pages_without_deferring_an_entire_page() {
 }
 
 #[tokio::test]
-async fn catalog_can_read_a_text_part_from_a_single_record_over_four_mib() {
+async fn catalog_isolates_oversized_records_without_blocking_adjacent_pages() {
     use crate::flow_runtime::catalog::{
         ConversationArtifactSources, ConversationRecordResult, SessionCatalog,
     };
 
     let (directory, mut flow, lease) = fixture();
-    let large = format!("{}\n\"结束🦀\"", "x".repeat(5 * 1024 * 1024));
+    publish(
+        &mut flow,
+        &lease,
+        Message::assistant_text(lease.turn.clone(), "Earlier"),
+    );
+    let prefix_size = 24 * 1024 * 1024;
+    let large = format!("{}\n\"结束🦀\"", "x".repeat(prefix_size));
     publish(
         &mut flow,
         &lease,
         Message::assistant_text(lease.turn.clone(), &large),
     );
-    let latest = flow.cursor().sequence();
+    let oversized = flow.cursor().sequence();
+    publish(
+        &mut flow,
+        &lease,
+        Message::assistant_text(lease.turn.clone(), "Later"),
+    );
     let catalog = SessionCatalog::new(None, Some(directory.path().to_owned()));
     let cache = Arc::new(ConversationArtifactSources::default());
+    let mut query = request(&flow, 10);
+    let later = catalog
+        .read_cached_conversation(query.clone(), cache.clone(), |_| Ok(()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&later), ["Later"]);
+    query.before = later.before;
+    query.expected = Some(later.boundary.source);
+    query.expected_head = Some(later.boundary.observed_head);
     let page = catalog
-        .read_cached_conversation(request(&flow, 1), cache.clone(), |_| Ok(()))
+        .read_cached_conversation(query.clone(), cache.clone(), |_| Ok(()))
         .await
         .unwrap()
         .unwrap();
@@ -190,7 +211,15 @@ async fn catalog_can_read_a_text_part_from_a_single_record_over_four_mib() {
         page.items[0].body,
         ConversationItemBody::Deferred { .. }
     ));
-    assert_eq!(page.items[0].id.record.commit, latest);
+    assert_eq!(page.items[0].id.record.commit, oversized);
+    assert!(page.source_bytes > 16 * 1024 * 1024);
+    query.before = page.before;
+    let earlier = catalog
+        .read_cached_conversation(query, cache.clone(), |_| Ok(()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(texts(&earlier).iter().any(|text| text == "Earlier"));
     let suffix = catalog
         .read_conversation_message(
             &page.boundary.source,
@@ -198,11 +227,11 @@ async fn catalog_can_read_a_text_part_from_a_single_record_over_four_mib() {
             page.items[0].id,
             cache,
             |_| Ok(()),
-            |message| {
+            move |message| {
                 let [crate::message::MessagePart::Text { text }] = message.parts.as_slice() else {
                     return Err(io::Error::other("expected one text part"));
                 };
-                Ok(text[(5 * 1024 * 1024)..].to_owned())
+                Ok(text[prefix_size..].to_owned())
             },
         )
         .await

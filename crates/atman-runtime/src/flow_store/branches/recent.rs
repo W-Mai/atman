@@ -162,7 +162,8 @@ impl RecentConversationLimits {
     const MAX_INDEX_ENTRIES: usize = 65_536;
     const MAX_HEAD_CHANGES: usize = 1_024;
     const MAX_SELECTION_WORK: usize = 16_384;
-    const MAX_SOURCE_RECORD_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_PAGE_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_SOURCE_RECORD_BYTES: usize = 64 * 1024 * 1024;
 
     pub(crate) fn for_catalog() -> Self {
         Self {
@@ -171,7 +172,7 @@ impl RecentConversationLimits {
             head_changes: NonZeroUsize::new(Self::MAX_HEAD_CHANGES).unwrap(),
             selection_work: NonZeroUsize::new(Self::MAX_SELECTION_WORK).unwrap(),
             source_record_bytes: NonZeroUsize::new(Self::MAX_SOURCE_RECORD_BYTES).unwrap(),
-            page_source_bytes: NonZeroUsize::new(Self::MAX_SOURCE_RECORD_BYTES).unwrap(),
+            page_source_bytes: NonZeroUsize::new(Self::MAX_PAGE_SOURCE_BYTES).unwrap(),
             ..Self::default()
         }
     }
@@ -182,7 +183,7 @@ impl RecentConversationLimits {
             || self.head_changes.get() > Self::MAX_HEAD_CHANGES
             || self.selection_work.get() > Self::MAX_SELECTION_WORK
             || self.source_record_bytes.get() > Self::MAX_SOURCE_RECORD_BYTES
-            || self.page_source_bytes.get() > Self::MAX_SOURCE_RECORD_BYTES
+            || self.page_source_bytes.get() > Self::MAX_PAGE_SOURCE_BYTES
             || self.inline_bytes.get() > 256 * 1024
         {
             return Err(invalid("conversation admission exceeds its hard capacity"));
@@ -818,6 +819,7 @@ pub struct ConversationPagePreparation {
     selected: Vec<ConversationItem>,
     inline_bytes: usize,
     source_bytes: usize,
+    regular_source_bytes: usize,
     control: SourceCaptureControl,
     finished: bool,
     extra_item: bool,
@@ -1153,6 +1155,7 @@ impl PreparedConversationSource {
             selected: Vec::new(),
             inline_bytes: 0,
             source_bytes: 0,
+            regular_source_bytes: 0,
             control,
             finished: false,
             extra_item: false,
@@ -1222,6 +1225,12 @@ impl ConversationPagePreparation {
             .source_record_bytes
             .get()
             .min(budget.max_record_bytes.get());
+        let page_limit = source.limits.page_source_bytes.get();
+        let isolated = bytes > RecentConversationLimits::MAX_PAGE_SOURCE_BYTES
+            && page_limit == RecentConversationLimits::MAX_PAGE_SOURCE_BYTES;
+        if isolated && !self.selected.is_empty() && self.before_checked {
+            return self.finish(source);
+        }
         let capacity = if bytes > record_limit {
             Some((ConversationCapacityKind::SourceRecord, bytes, record_limit))
         } else if bytes.saturating_mul(2) > budget.work_bytes.get() {
@@ -1230,14 +1239,14 @@ impl ConversationPagePreparation {
                 bytes.saturating_mul(2),
                 budget.work_bytes.get(),
             ))
-        } else if self.source_bytes.saturating_add(bytes) > source.limits.page_source_bytes.get() {
+        } else if !isolated && self.regular_source_bytes.saturating_add(bytes) > page_limit {
             if !self.selected.is_empty() && self.before_checked {
                 return self.finish(source);
             }
             Some((
                 ConversationCapacityKind::PageSourceBytes,
-                self.source_bytes.saturating_add(bytes),
-                source.limits.page_source_bytes.get(),
+                self.regular_source_bytes.saturating_add(bytes),
+                page_limit,
             ))
         } else {
             None
@@ -1256,6 +1265,9 @@ impl ConversationPagePreparation {
         cancelled(&self.control)?;
         cancelled(&source.control)?;
         self.source_bytes += bytes;
+        if !isolated {
+            self.regular_source_bytes += bytes;
+        }
         'records: for (fact_index, fact) in facts.iter().enumerate().rev() {
             let messages = fact.shared_messages();
             let end = if let Some(before) = self.request.before.filter(|before| {
@@ -1356,7 +1368,9 @@ impl ConversationPagePreparation {
             ));
         }
         self.next -= 1;
-        if self.next == 0 || self.extra_item {
+        // An oversized record with display items gets its own page. If it only validated
+        // the exact continuation, allow the older records to use the regular page allowance.
+        if self.next == 0 || self.extra_item || (isolated && !self.selected.is_empty()) {
             self.finish(source)
         } else {
             Ok(ConversationPageStep::Loading)

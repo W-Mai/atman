@@ -359,7 +359,11 @@ impl Scanner {
                     self.scanned.offset = length as u64;
                     self.header_complete = true;
                 }
-                self.line.clear();
+                if self.line.capacity() > 16 * 1024 * 1024 {
+                    self.line = Vec::new();
+                } else {
+                    self.line.clear();
+                }
                 continue;
             }
             if self.start != self.end {
