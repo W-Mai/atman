@@ -3,7 +3,7 @@
 //! This blocking store belongs on the host's storage worker. A successful commit acknowledges the whole batch after synchronization. An I/O failure makes the handle unusable until reopened or reconciled under its existing lock: a complete but unacknowledged batch may still exist, so callers reconcile stable request IDs after replay. Live display frames do not need this durability boundary.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,9 @@ use uuid::Uuid;
 use crate::file_lock::FileLock;
 
 mod inspection;
+mod payload;
+#[cfg(any(unix, windows))]
+mod positioned;
 pub use inspection::{
     InspectionBudget, InspectionCapacity, InspectionCapacityKind, InspectionProgress,
     InspectionRetentionCapacity, InspectionStep, JournalInspectionReader,
@@ -280,34 +283,38 @@ fn read_positioned<T: DeserializeOwned>(
     receipt: &CommitReceipt,
     position: &BatchPosition,
 ) -> io::Result<CommittedBatch<T>> {
-    let mut bytes = vec![0; position.length];
-    let mut read = 0;
-    while read < bytes.len() {
-        #[cfg(unix)]
-        let count = std::os::unix::fs::FileExt::read_at(
-            file,
-            &mut bytes[read..],
-            position.offset + read as u64,
-        );
-        #[cfg(windows)]
-        let count = std::os::windows::fs::FileExt::seek_read(
-            file,
-            &mut bytes[read..],
-            position.offset + read as u64,
-        );
-        #[cfg(not(any(unix, windows)))]
-        let count: io::Result<usize> = Err(io::Error::new(
+    #[cfg(any(unix, windows))]
+    {
+        let read = || positioned::Record::new(file, position.offset, position.length);
+        if position.length >= payload::STREAM_FRAME_BYTES
+            && let Some(batch) = payload::read_canonical(
+                BufReader::new(read()),
+                receipt.journal_id,
+                receipt.sequence,
+                None,
+                Some(&receipt.digest),
+            )?
+        {
+            return Ok(batch);
+        }
+        let mut bytes = vec![0; position.length];
+        read().read_exact(&mut bytes)?;
+        decode_checked_batch(
+            &bytes,
+            receipt.journal_id,
+            receipt.sequence,
+            None,
+            Some(&position.digest),
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, receipt, position);
+        Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "positioned journal reads are unavailable on this platform",
-        ));
-        match count {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(count) => read += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
+        ))
     }
-    decode_batch(&bytes, receipt.journal_id, receipt.sequence, position)
 }
 
 impl JournalReader {
