@@ -2536,7 +2536,7 @@ export class FlowClient {
     source(result.prefix === prefix && result.entries.length <= 32 && (!result.unavailable || !result.entries.length),
       "Paths belong to another query");
     const names = new Set<string>();
-    const basename = prefix.slice(prefix.lastIndexOf("/") + 1);
+    const basename = prefix.slice(Math.max(prefix.lastIndexOf("/"), prefix.lastIndexOf("\\")) + 1);
     for (const {name} of result.entries) {
       source(!!name && !name.startsWith(".") && !/[/\\\p{Cc}]/u.test(name) &&
         name.slice(0, basename.length).toLowerCase() === basename.toLowerCase() && !names.has(name), "Invalid path completion");

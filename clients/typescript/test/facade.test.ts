@@ -286,6 +286,19 @@ test("approval actions require a current review and an exact typed decision rece
   expect(writes).toBe(2);
 });
 
+test("path completions retain the original Windows prefix and match its final component", async () => {
+  const prefix = "C:\\Work space\\Not";
+  let name = "Notice.png";
+  const client = fixture((request) => {
+    expect(request.method).toBe("flow.path_completions");
+    expect(request.params).toEqual({ flow, prefix });
+    return { flow, prefix, entries: [{ name, directory: false }] };
+  }).flow(flow);
+  expect((await client.pathCompletions(prefix)).entries).toEqual([{ name, directory: false }]);
+  name = "C:\\Work space\\Notice.png";
+  await expect(client.pathCompletions(prefix)).rejects.toMatchObject({ kind: "source" });
+});
+
 test("compact preview waits and completion leases retain their original Flow and owner edition", async () => {
   const head = { branch: other, version: 4 };
   const known = { host_generation: publication, worker_incarnation: messageId, revision: 7 };
