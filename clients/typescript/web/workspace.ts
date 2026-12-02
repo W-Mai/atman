@@ -212,6 +212,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let modelTest = false;
   let storageSupported = false;
   let flowWorkspaceSupported = false;
+  let inboxHistorySupported = false;
   let suggestSupported = false;
   let imagePaths = false;
   let nudges = false;
@@ -1939,7 +1940,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
+      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, inboxHistory: inboxHistorySupported, suggest: suggestSupported, history: searchHistorySupported, goals: goalPanelSupported, goalReceipts, refreshed: () => overview.invalidate(flow) },
       ...(approvalsSupported ? { approvals: {
         changes: approvalChanges,
         current: () => activityTargets.get(read)?.flow === flow &&
@@ -2251,6 +2252,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       nudges = available("flow.nudge");
       storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       flowWorkspaceSupported = available("flow.workspace");
+      inboxHistorySupported = available("flow.inbox_history");
       modelTest = available("flow.model_test");
       providerTest = available("flow.provider_test");
       providerAccount = available("flow.provider_account");
@@ -2430,6 +2432,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workWorkflowSupported = false;
     nudges = false;
     flowWorkspaceSupported = false;
+    inboxHistorySupported = false;
     coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);

@@ -483,6 +483,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowInbox => parsed::<atman_proto::inbox::ReadFlowInboxRequest>(params, |value| {
             Some(value.flow.session_id.0)
         }),
+        Method::FlowInboxHistory => {
+            parsed::<atman_proto::inbox::ReadInboxHistory>(params, |value| {
+                Some(value.flow.session_id.0)
+            })
+        }
         Method::FlowInboxEdit => {
             parsed::<atman_proto::inbox::EditFlowInboxRequest>(params, |value| {
                 Some(value.flow.session_id.0)

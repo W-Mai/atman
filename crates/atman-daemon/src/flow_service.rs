@@ -249,6 +249,11 @@ pub(crate) async fn dispatch(
             .await
             .map_err(wire::application_error);
     }
+    if let Request::InboxHistory(request) = request {
+        return inbox::history(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
     if let Request::InputStatus(request) = request {
         return catalog::input_status(&state, request)
             .await
@@ -564,6 +569,7 @@ enum Request {
     QuestionModelOptions(atman_proto::questions::QuestionModelOptionsRequest),
     InputStatus(InputStatusRequest),
     Inbox(atman_proto::inbox::ReadFlowInboxRequest),
+    InboxHistory(atman_proto::inbox::ReadInboxHistory),
     InboxEdit(atman_proto::inbox::EditFlowInboxRequest),
     Interactions(atman_proto::interactions::ReadFlowInteractionsRequest),
     InteractionReply(atman_proto::interactions::ReplyFlowInteractionRequest),
@@ -738,6 +744,7 @@ impl Request {
             Method::QuestionModelCheck => Self::QuestionModelCheck(decode(params)?),
             Method::QuestionModelOptions => Self::QuestionModelOptions(decode(params)?),
             Method::FlowInbox => Self::Inbox(decode(params)?),
+            Method::FlowInboxHistory => Self::InboxHistory(decode(params)?),
             Method::FlowInboxEdit => Self::InboxEdit(decode(params)?),
             Method::FlowInteractions => Self::Interactions(decode(params)?),
             Method::FlowInteractionReply => Self::InteractionReply(decode(params)?),
@@ -1191,6 +1198,9 @@ impl Request {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::Inbox(request) => (request.flow.session_id.0, Some(request.flow.instance_id)),
+            Self::InboxHistory(request) => {
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::Interactions(request) => {
                 controls::validate_identity(request.head.branch)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
@@ -1543,7 +1553,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::ExecutionControl(_) => {
             unreachable!("execution status is dispatched without ownership")
         }
-        Request::Inbox(_) => unreachable!("read-only inbox is dispatched without ownership"),
+        Request::Inbox(_) | Request::InboxHistory(_) => {
+            unreachable!("read-only inbox is dispatched without ownership")
+        }
         Request::InboxEdit(request) => service.edit_inbox(request).await,
         Request::Interactions(_) => unreachable!("pending interactions are read-only"),
         Request::InteractionReply(_)

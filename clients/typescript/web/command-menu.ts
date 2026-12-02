@@ -48,6 +48,7 @@ export const commands = {
   "copy last-tool": ["Copy Last Tool Output", "Copy"],
   "new-project": ["New Project", "Project"],
   workspace: ["Flow Workspace", "Project"],
+  inbox: ["Inbox History", "Session"],
   settings: ["Settings", "Workbench"],
   devices: ["Devices", "Workbench"],
   keybindings: ["Keybindings", "Workbench", "F1"],
@@ -56,7 +57,7 @@ export const commands = {
 export const nativeCommands = new Set([
   ...Object.keys(commands), "revert", "question", "name-session", "move-session", "delete-session", "delete-old-session",
   "storage", "formula", "co-author", "compact", "providers", "aliases", "models", "mode-theme", "suggest", "links",
-  "watchers", "inbox", "worktrees", "atman",
+  "watchers", "worktrees", "atman",
 ]);
 export type CommandId = keyof typeof commands;
 export type Command = { id: CommandId; control: HTMLButtonElement; label: string; group: string; shortcut: string };

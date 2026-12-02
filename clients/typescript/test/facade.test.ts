@@ -411,6 +411,13 @@ test("workspace inspection is scoped to the focused Flow", async () => {
   await expect(client.flow(flow).workspace()).rejects.toMatchObject({ outcome: "not_applicable" });
 });
 
+test("Inbox History rejects a continuation from the other delivery direction", async () => {
+  const client = fixture(() => { throw new Error("a foreign cursor must not be sent"); });
+  const before = { flow, side: "sent" as const, id: messageId, receipt: receipt() };
+  await expect(client.flow(flow).inboxHistory({ side: "received", limit: 24, before }))
+    .rejects.toMatchObject({ outcome: "not_sent" });
+});
+
 test("late and malformed replies cannot cross Session, Flow, request, publication or receipt boundaries", async () => {
   const status = { flow, request_id: requestId, observation: {
     message_id: messageId, accepted: receipt(), observed_receipt: receipt(),

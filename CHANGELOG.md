@@ -15,6 +15,7 @@ All notable changes to atman are documented in this file.
 - Open `:workspace` in the local Web workbench to inspect the focused Flow’s workspace binding, registry state and checkout.
 - Complete `@` paths from configured workspace roots on Windows drive paths. The host omits reparse points and hidden entries.
 - Build the explicit and wildcard tool declarations for a model call from the same registry snapshot during MCP changes.
+- Open `:inbox` in the Web workbench to browse the focused Flow’s received and sent delivery history.
 
 ## [1.25.1] — 2026-12-02
 

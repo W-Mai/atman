@@ -46,6 +46,54 @@ pub struct FlowInboxItem {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+pub enum InboxHistoryDirection {
+    Received,
+    Sent,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxHistoryPosition {
+    pub flow: FlowAddress,
+    pub side: InboxHistoryDirection,
+    pub id: Uuid,
+    pub receipt: FlowCursor,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadInboxHistory {
+    pub flow: FlowAddress,
+    pub side: InboxHistoryDirection,
+    pub before: Option<InboxHistoryPosition>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct InboxHistoryView {
+    pub flow: FlowAddress,
+    pub side: InboxHistoryDirection,
+    pub cursor: FlowCursor,
+    pub items: Vec<InboxHistoryRow>,
+    pub total: usize,
+    pub next: Option<InboxHistoryPosition>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct InboxHistoryRow {
+    pub id: Uuid,
+    pub kind: String,
+    pub status: String,
+    pub sender: String,
+    pub recipient: FlowAddress,
+    pub delivery: FlowInboxDelivery,
+    pub text: String,
+    pub text_truncated: bool,
+    pub timestamp: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum FlowInboxDelivery {
     NextTurn,
     AtBoundary,

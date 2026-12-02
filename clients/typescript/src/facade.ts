@@ -1759,6 +1759,26 @@ const inboxPage = checked(methods["flow.inbox"], (request) => {
   source(lanes.length <= response.total && new Set(lanes).size === lanes.length, "Inbox order contains repeated or excess inputs");
 });
 
+const inboxHistory = checked(methods["flow.inbox_history"], request => {
+  flowSource(request.flow);
+  source(request.limit > 0 && request.limit <= 50, "Invalid Inbox History page limit");
+  if (request.before != null) {
+    sameFlow(request.flow, request.before.flow);
+    source(request.side === request.before.side, "Inbox cursor belongs to another direction");
+    canonicalUuid(request.before.id);
+    durableCursor(request.before.receipt, request.flow);
+  }
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(request.side === result.side && result.items.length <= request.limit, "Inbox history belongs to another view");
+  durableCursor(result.cursor, request.flow);
+  for (const item of result.items) { canonicalUuid(item.id); flowSource(item.recipient); }
+  if (result.next != null) {
+    sameFlow(request.flow, result.next.flow);
+    source(result.next.side === request.side && result.next.id === result.items.at(-1)?.id, "Inbox history page returned an invalid continuation");
+    durableCursor(result.next.receipt, request.flow);
+  }
+});
 const inboxEdit = checked(methods["flow.inbox_edit"], (request) => {
   flowSource(request.flow);
   historyHead(request.expected_head);
@@ -2215,6 +2235,11 @@ export class FlowClient {
 
   async inbox(offset = 0, options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadFlowInboxResponse"]>> {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(inboxPage, { flow: this.#address, offset }, options) });
+  }
+
+  async inboxHistory(request: Omit<Dtos["ReadInboxHistory"], "flow">, options: RequestOptions = {}): Promise<FlowResult<Dtos["InboxHistoryView"]>> {
+    const result = await this.#transport.request(inboxHistory, { ...request, flow: this.#address }, options);
+    return Object.freeze({ flow: this.address, result });
   }
 
   async suggestion(head: Dtos["HistoryHead"], action: Dtos["FlowSuggestionAction"], options: RequestOptions = {}): Promise<Dtos["FlowSuggestionResponse"]> {

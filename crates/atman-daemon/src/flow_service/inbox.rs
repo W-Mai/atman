@@ -1,16 +1,18 @@
 //! Authenticated authored queue projection and original Flow edits.
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use atman_proto::{JsonRpcError, inbox::*};
 use atman_runtime::{
     flow_runtime::catalog::SessionCatalog,
     flow_store::{
         FlowRef,
         inbox::{
-            DeliveryMode, InboxMove, OPERATOR_INBOX_MAX_MOVE, OPERATOR_INBOX_MAX_TEXT_BYTES,
-            OperatorInboxChange, OperatorInboxEdit,
+            DeliveryMode, InboxDisposition, InboxMove, InboxPayload, OPERATOR_INBOX_MAX_MOVE,
+            OPERATOR_INBOX_MAX_TEXT_BYTES, OperatorInboxChange, OperatorInboxEdit, SenderIdentity,
         },
+        inbox_view::{InboxHistoryCursor, InboxHistoryItem, InboxSide},
         local_operator::LocalOperator,
+        outbox::SendStatus,
     },
 };
 
@@ -50,6 +52,142 @@ fn delivery(value: DeliveryMode) -> FlowInboxDelivery {
     match value {
         DeliveryMode::NextTurn => FlowInboxDelivery::NextTurn,
         DeliveryMode::AtBoundary => FlowInboxDelivery::AtBoundary,
+    }
+}
+
+pub(super) async fn history(
+    state: &DaemonState,
+    request: ReadInboxHistory,
+) -> Result<serde_json::Value> {
+    ensure!(
+        (1..=50).contains(&request.limit),
+        "invalid inbox history page limit"
+    );
+    let flow = core_address(request.flow.clone());
+    let side = match request.side {
+        InboxHistoryDirection::Received => InboxSide::Received,
+        InboxHistoryDirection::Sent => InboxSide::Sent,
+    };
+    let before = request
+        .before
+        .map(|before| {
+            ensure!(
+                before.flow == request.flow && before.side == request.side && !before.id.is_nil(),
+                "inbox history cursor belongs to another view"
+            );
+            ensure!(
+                before.receipt.journal_id == request.flow.instance_id
+                    && before.receipt.sequence > 0
+                    && before.receipt.digest.len() == 64
+                    && before
+                        .receipt
+                        .digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit()),
+                "invalid inbox history receipt"
+            );
+            Ok(InboxHistoryCursor {
+                owner: flow.clone(),
+                side,
+                id: before.id,
+                receipt: atman_runtime::event_log::journal::CommitReceipt {
+                    journal_id: before.receipt.journal_id,
+                    sequence: before.receipt.sequence,
+                    digest: before.receipt.digest,
+                }
+                .into(),
+            })
+        })
+        .transpose()?;
+    let catalog = SessionCatalog::new(
+        state
+            .session_service
+            .get()
+            .map(|service| service.host.clone()),
+        Some(state.data_dir().to_path_buf()),
+    );
+    let page = catalog
+        .inbox_page(&flow, side, before, request.limit, |_| Ok(()))
+        .await?;
+    let next = page
+        .next
+        .map(|cursor| {
+            Ok::<_, std::io::Error>(InboxHistoryPosition {
+                flow: request.flow.clone(),
+                side: request.side,
+                id: cursor.id,
+                receipt: wire::cursor(&cursor.receipt)?,
+            })
+        })
+        .transpose()?;
+    Ok(serde_json::to_value(InboxHistoryView {
+        flow: request.flow,
+        side: request.side,
+        cursor: wire::cursor(&page.cursor)?,
+        items: page.items.iter().map(history_row).collect(),
+        total: page.total,
+        next,
+    })?)
+}
+
+fn history_row(item: &InboxHistoryItem) -> InboxHistoryRow {
+    let (id, request, status, timestamp) = match item {
+        InboxHistoryItem::Received(entry) => (
+            entry.envelope.id,
+            &entry.envelope.request,
+            match entry.acceptance.disposition {
+                InboxDisposition::Pending => "Pending input",
+                InboxDisposition::InputCommitted { .. } => "Input committed",
+                InboxDisposition::Cancelled { .. } => "Cancelled",
+            },
+            entry.envelope.accepted_at,
+        ),
+        InboxHistoryItem::Sent(entry) => (
+            entry.intent.request.request_id,
+            &entry.intent.request,
+            match entry.status {
+                SendStatus::PendingDelivery => "Pending delivery",
+                SendStatus::Accepted { .. } => "Receiver accepted",
+                SendStatus::Failed { .. } => "Delivery failed",
+            },
+            entry.intent.queued_at,
+        ),
+    };
+    let (kind, text) = match &request.payload {
+        InboxPayload::UserSubmission { content, .. } => ("User input", content.text.as_str()),
+        InboxPayload::Command { user, .. } => (
+            "Command",
+            user.as_ref().map_or("", |user| user.text.as_str()),
+        ),
+        InboxPayload::Invocation { user, .. } => (
+            "Invocation",
+            user.as_ref().map_or("", |user| user.text.as_str()),
+        ),
+        InboxPayload::Interjection { text } => ("Interjection", text.as_str()),
+        InboxPayload::GoalContinuation { text, .. } => ("Goal continuation", text.as_str()),
+        InboxPayload::GoalResume { objective, .. } => ("Goal resume", objective.as_str()),
+        InboxPayload::FormReply { .. } => ("Form reply", ""),
+        InboxPayload::FlowEvent { .. } => ("Flow event", ""),
+        InboxPayload::Watcher { .. } => ("Watcher", ""),
+        InboxPayload::ProcessEvent { .. } => ("Process event", ""),
+        InboxPayload::Timer { .. } => ("Timer", ""),
+        InboxPayload::Internal { .. } => ("Internal", ""),
+    };
+    let end = super::floor_char_boundary(text, 2048);
+    InboxHistoryRow {
+        id,
+        kind: kind.into(),
+        status: status.into(),
+        timestamp: timestamp.to_rfc3339(),
+        sender: match &request.sender {
+            SenderIdentity::User(id) => format!("User {id}"),
+            SenderIdentity::Host(id) => format!("Host {id}"),
+            SenderIdentity::Flow(flow) => format!("Flow {}/{}", flow.session_id, flow.instance_id),
+        },
+        recipient: super::address(&request.recipient),
+        delivery: delivery(request.delivery),
+        text: text[..end].to_owned(),
+        text_truncated: end < text.len(),
     }
 }
 
