@@ -11,6 +11,7 @@ All notable changes to atman are documented in this file.
 - Open Web histories with individual encoded journal records up to 16 MiB and keep their text available in bounded reader pages.
 - Compact closed batches of older tool results before asking a model for a summary. Existing output references stay readable, and recent and incomplete batches keep their original content.
 - In the local Web Console, use `!nudge` to deliver a message at the next model boundary and `!stop` to cancel the focused turn.
+- Connect an ACP editor to the Atman agent on another machine with `atman acp --ssh HOST`.
 
 ## [1.25.1] — 2026-12-02
 

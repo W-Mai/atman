@@ -476,6 +476,8 @@ Add `atman acp` as a local external agent. Atman negotiates ACP v1 or v2 with th
 }
 ```
 
+To run the agent on another machine, set the editor’s Atman arguments to `["acp", "--ssh", "my-host"]`, using an SSH destination from your client configuration. The editor provides project paths on the remote host. Both ACP versions negotiate over the SSH session, and the agent uses the remote Atman configuration and Session store. Set `--remote-atman /absolute/path/to/atman` when a POSIX host’s non-interactive SSH shell cannot find `atman` on `PATH`. Set up SSH authentication and the host key before opening an ACP session.
+
 ## Configuration
 
 Commit co-author attribution is enabled by default. Use `:co-author` in the TUI or **Settings → Commit co-author** in the Web workbench, or set `co_author = false` under `[git]`. This setting applies to all Sessions and only changes the system prompt for subsequent model requests.

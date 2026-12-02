@@ -48,7 +48,14 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Cmd {
     /// Serve Agent Client Protocol over stdio.
-    Acp,
+    Acp {
+        /// Run the ACP agent on this SSH destination.
+        #[arg(long, value_name = "HOST")]
+        ssh: Option<String>,
+        /// Absolute path to Atman on a POSIX remote host.
+        #[arg(long, requires = "ssh", value_name = "PATH")]
+        remote_atman: Option<String>,
+    },
     Run {
         file: PathBuf,
         #[arg(long)]
@@ -434,8 +441,11 @@ fn main() -> Result<()> {
 
 async fn async_main() -> Result<()> {
     let cli = Cli::parse();
-    if matches!(cli.cmd, Some(Cmd::Acp)) {
-        return acp::run(&data_dir()?).await;
+    if let Some(Cmd::Acp { ssh, remote_atman }) = &cli.cmd {
+        return match ssh {
+            Some(destination) => acp::run_over_ssh(destination, remote_atman.as_deref()),
+            None => acp::run(&data_dir()?).await,
+        };
     }
     if matches!(
         cli.cmd,
@@ -496,7 +506,7 @@ async fn async_main() -> Result<()> {
     let _ = atman_tui::theme::theme();
     match cli.cmd {
         None => cmd_repl(cli.r#continue).await,
-        Some(Cmd::Acp) => unreachable!("ACP is dispatched before terminal initialization"),
+        Some(Cmd::Acp { .. }) => unreachable!("ACP is dispatched before terminal initialization"),
         Some(Cmd::Version) => {
             println!("atman v{}", env!("CARGO_PKG_VERSION"));
             Ok(())

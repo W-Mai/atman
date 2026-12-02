@@ -4,12 +4,14 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     path::{Path, PathBuf},
+    process::Command,
     sync::{Arc, atomic::AtomicBool},
 };
 
 use agent_client_protocol::{
     Agent, ConnectTo, Error, RequestCancellation, RequestCancellationHandle, Stdio,
 };
+use anyhow::{Context, ensure};
 use atman_rt::{
     RunId,
     instance::{Interruption, TurnOutcome},
@@ -50,6 +52,69 @@ mod subagents;
 mod terminals;
 mod v1;
 mod v2;
+
+fn ssh_command(destination: &str, remote_atman: Option<&str>) -> anyhow::Result<Command> {
+    ensure!(
+        !destination.is_empty()
+            && !destination
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control()),
+        "invalid SSH destination"
+    );
+    let remote = match remote_atman {
+        Some(path) => {
+            ensure!(
+                path.starts_with('/') && !path.chars().any(char::is_control),
+                "remote Atman path must be absolute"
+            );
+            format!("'{}' acp", path.replace('\'', "'\\''"))
+        }
+        None => "atman acp".into(),
+    };
+    let mut command = Command::new("ssh");
+    command.args(["-T", "-o", "BatchMode=yes", "--", destination, &remote]);
+    Ok(command)
+}
+
+/// Preserve the editor pipes as the ACP transport in both directions.
+pub(crate) fn run_over_ssh(destination: &str, remote_atman: Option<&str>) -> anyhow::Result<()> {
+    let mut command = ssh_command(destination, remote_atman)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+
+        Err(command.exec()).context("start the SSH transport for ACP")
+    }
+    #[cfg(not(unix))]
+    {
+        let status = atman_runtime::platform::with_process_creation(|| command.spawn())
+            .context("start the SSH transport for ACP")?
+            .wait()
+            .context("wait for the SSH transport for ACP")?;
+        ensure!(status.success(), "ACP SSH transport exited with {status}");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn remote_acp_preserves_ssh_and_remote_command_boundaries() {
+    let command = ssh_command("editor@example.invalid", Some("/opt/Atman's files/atman")).unwrap();
+    assert_eq!(command.get_program(), "ssh");
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "--",
+            "editor@example.invalid",
+            "'/opt/Atman'\\''s files/atman' acp",
+        ]
+    );
+    assert!(ssh_command("editor host", None).is_err());
+    assert!(ssh_command("host", Some("atman")).is_err());
+}
 
 pub(crate) async fn run(root: &Path) -> anyhow::Result<()> {
     let state = Arc::new(State {
