@@ -153,24 +153,15 @@ fn open_result(fd: libc::c_int) -> io::Result<File> {
 #[cfg(target_os = "linux")]
 fn same_mount(parent: &File, child: &File) -> io::Result<bool> {
     fn mount_id(file: &File) -> io::Result<u64> {
-        let mut stat = MaybeUninit::<libc::statx>::uninit();
-        // An empty path with AT_EMPTY_PATH queries exactly the opened descriptor.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_statx,
-                file.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT,
-                libc::STATX_MNT_ID,
-                stat.as_mut_ptr(),
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // statx initialized the record on success. Only consume an acknowledged field.
-        let stat = unsafe { stat.assume_init() };
-        if stat.stx_mask & libc::STATX_MNT_ID == 0 {
+        use rustix::fs::{AtFlags, StatxFlags, statx};
+
+        let stat = statx(
+            file,
+            c"",
+            AtFlags::EMPTY_PATH | AtFlags::NO_AUTOMOUNT,
+            StatxFlags::MNT_ID,
+        )?;
+        if stat.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
             return Err(io::Error::from_raw_os_error(libc::ENOSYS));
         }
         Ok(stat.stx_mnt_id)
