@@ -828,6 +828,7 @@ const preview = checked(methods["flow.preview"], (request) => {
   if (request.known != null) {
     canonicalUuid(request.known.host_generation);
     canonicalUuid(request.known.worker_incarnation);
+    ordinal(request.known.revision);
   }
 }, (request, result) => {
   if (result.state === "unavailable") {
@@ -837,6 +838,7 @@ const preview = checked(methods["flow.preview"], (request) => {
   const edition = result.state === "ready" ? result.snapshot.edition : result.edition;
   canonicalUuid(edition.host_generation);
   canonicalUuid(edition.worker_incarnation);
+  ordinal(edition.revision);
   const known = request.known;
   const sameOwner = known != null && sameId(known.host_generation, edition.host_generation) &&
     sameId(known.worker_incarnation, edition.worker_incarnation);
@@ -847,10 +849,21 @@ const preview = checked(methods["flow.preview"], (request) => {
   }
   const snapshot = result.snapshot;
   sameFlow(request.flow, snapshot.flow);
-  source(!sameOwner || edition.revision > known.revision, "Preview edition did not advance");
+  source(!sameOwner || edition.revision !== known.revision, "Preview change reused its known edition");
   canonicalUuid(snapshot.head.branch);
   if (snapshot.active != null) checkedTurn(request.flow, snapshot.active);
   if (snapshot.completion != null) checkedTurn(request.flow, snapshot.completion.lease);
+  const status = snapshot.session_status;
+  if (status?.running != null) {
+    source(status.activity === "waiting" || status.running === (status.activity === "running"),
+      "Session preview has conflicting execution state");
+  }
+  if (status?.completion != null) {
+    const lease = status.completion.lease;
+    checkedTurn({ session_id: request.flow.session_id, instance_id: lease.flow.instance_id }, lease);
+  }
+  if (status?.finished_at_micros != null) source(Number.isSafeInteger(status.finished_at_micros),
+    "Session preview completion time is outside the client range");
 });
 
 const drafts = checked(methods["flow.drafts"], (request) => {

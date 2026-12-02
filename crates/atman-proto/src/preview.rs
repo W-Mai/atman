@@ -19,6 +19,7 @@ pub struct ReadFlowPreviewRequest {
 pub struct FlowPreviewEdition {
     pub host_generation: Uuid,
     pub worker_incarnation: Uuid,
+    /// Opaque equality token. Its numeric order carries no meaning.
     pub revision: u64,
 }
 
@@ -53,6 +54,9 @@ pub struct FlowPreviewSnapshot {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct SessionPreviewStatus {
     pub activity: SessionPreviewActivity,
+    /// Execution can continue in one Flow while another is waiting for an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<bool>,
     pub completion: Option<FlowPreviewCompletion>,
     pub finished_at_micros: Option<i64>,
 }

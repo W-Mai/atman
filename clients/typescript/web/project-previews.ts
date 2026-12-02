@@ -4,11 +4,14 @@ import type { Dtos, FlowClient } from "../src/index.ts";
 type Flow = Pick<FlowClient, "address" | "preview">;
 type Snapshot = Dtos["FlowPreviewSnapshot"];
 type Outcome = Dtos["FlowPreviewOutcome"];
+type Completion = NonNullable<Snapshot["completion"]>;
+type Finished = { value: Completion; at: number | undefined };
 type Observation = { controller: AbortController; wait: boolean };
 type Entry = {
   flow: Flow;
   snapshot: Snapshot | undefined;
   unread: Outcome | undefined;
+  finished: Finished | undefined;
   attached: boolean;
   baseline: boolean;
   due: number;
@@ -30,10 +33,9 @@ function sameSource(a: Snapshot, b: Snapshot): boolean {
     a.head.branch === b.head.branch && a.head.version === b.head.version;
 }
 
-function sameCompletion(a: Snapshot, b: Snapshot): boolean {
-  const left = completion(a), right = completion(b);
-  if (left == null || right == null) return left == null && right == null;
-  return left.outcome === right.outcome && left.lease.run === right.lease.run &&
+function sameCompletion(left: Completion, right: Completion): boolean {
+  return left.outcome === right.outcome && left.lease.flow.instance_id === right.lease.flow.instance_id &&
+    left.lease.run === right.lease.run &&
     left.lease.turn === right.lease.turn && left.lease.epoch === right.lease.epoch;
 }
 
@@ -43,6 +45,11 @@ function completion(snapshot: Snapshot) {
 
 function activity(snapshot: Snapshot | undefined) {
   return snapshot?.session_status?.activity ?? (snapshot?.active != null ? "running" : "idle");
+}
+
+function running(snapshot: Snapshot): boolean {
+  return snapshot.session_status?.running ??
+    (activity(snapshot) === "running" || (activity(snapshot) === "waiting" && snapshot.active != null));
 }
 
 function canRetry(error: unknown): boolean {
@@ -67,7 +74,7 @@ export class ProjectPreviews {
     const entry = this.#entries.get(session);
     const snapshot = entry?.snapshot;
     const state = entry?.attached ? activity(snapshot) : "idle";
-    return { text: snapshot?.text ?? "", activity: state, unread: entry?.unread };
+    return { text: snapshot?.text ?? "", activity: state, unread: state === "idle" ? entry?.unread : undefined };
   }
 
   target(session: string): Flow | undefined { return this.#entries.get(session)?.flow; }
@@ -82,7 +89,7 @@ export class ProjectPreviews {
     let entry = this.#entries.get(id);
     if (entry && sameFlow(entry.flow, flow)) return entry;
     entry?.request?.controller.abort();
-    entry = { flow, snapshot: undefined, unread: undefined, attached: false, baseline: true,
+    entry = { flow, snapshot: undefined, unread: undefined, finished: undefined, attached: false, baseline: true,
       due: 0, failures: 0, request: undefined };
     this.#entries.set(id, entry);
     this.changed(id);
@@ -182,12 +189,18 @@ export class ProjectPreviews {
       const next = result.snapshot;
       const baseline = entry.baseline || previous === undefined || !sameSource(previous, next);
       const finished = completion(next);
-      const older = (next.session_status?.finished_at_micros ?? Infinity) <
-        (previous?.session_status?.finished_at_micros ?? -Infinity);
-      if (baseline || activity(next) !== "idle" || finished == null) {
+      const at = next.session_status?.finished_at_micros ?? undefined;
+      if (baseline) {
         entry.unread = undefined;
-      } else if (previous && !older && !sameCompletion(previous, next)) {
-        entry.unread = finished.outcome;
+        entry.finished = finished == null ? undefined : {value: finished, at};
+      } else {
+        if (running(next) && previous && !running(previous)) entry.unread = undefined;
+        const seen = entry.finished;
+        if (finished != null && (!seen ||
+          (!sameCompletion(seen.value, finished) && (at == null || seen.at == null || at >= seen.at)))) {
+          entry.finished = {value: finished, at};
+          entry.unread = finished.outcome;
+        }
       }
       entry.snapshot = next;
       entry.attached = true;

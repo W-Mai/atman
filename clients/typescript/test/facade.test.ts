@@ -290,7 +290,7 @@ test("compact preview waits and completion leases retain their original Flow and
   const head = { branch: other, version: 4 };
   const known = { host_generation: publication, worker_incarnation: messageId, revision: 7 };
   const lease = { flow, turn: requestId, run: publication, epoch: 3 };
-  const snapshot = { flow, head, edition: { ...known, revision: 8 }, text: "Latest output", active: null,
+  const snapshot = { flow, head, edition: { ...known, revision: 2 }, text: "Latest output", active: null,
     completion: { lease, outcome: "completed" } };
   let result: unknown = { state: "unchanged", flow, edition: known };
   const client = fixture((request) => {
@@ -301,6 +301,14 @@ test("compact preview waits and completion leases retain their original Flow and
   expect((await client.preview({ known })).result.state).toBe("unchanged");
   result = { state: "ready", snapshot };
   expect((await client.preview({ known })).result.state).toBe("ready");
+  const sibling = { ...lease, flow: { ...flow, instance_id: other } };
+  const status = { activity: "waiting", running: true, finished_at_micros: 2, completion: { lease: sibling, outcome: "failed" } };
+  result = { state: "ready", snapshot: { ...snapshot, session_status: status } };
+  expect((await client.preview({ known })).result.state).toBe("ready");
+  result = { state: "ready", snapshot: { ...snapshot, session_status: {
+    ...status, completion: { ...status.completion, lease: { ...sibling, flow: { ...sibling.flow, session_id: other } } },
+  } } };
+  await expect(client.preview({ known })).rejects.toMatchObject({ kind: "source" });
   result = { state: "ready", snapshot: { ...snapshot, edition: known } };
   await expect(client.preview({ known })).rejects.toMatchObject({ kind: "source" });
   result = { state: "ready", snapshot: { ...snapshot, completion: { ...snapshot.completion,

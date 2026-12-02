@@ -15,17 +15,14 @@ use atman_proto::{
 };
 use atman_rt::{Interruption, TurnOutcome};
 use atman_runtime::{
-    flow_runtime::{
-        host::RuntimeHost,
-        live::{CompactPreview, CompactPreviewReader, PreviewCompletion},
-    },
+    flow_runtime::live::{CompactPreview, CompactPreviewReader, PreviewCompletion},
     session::FormPendingReader,
 };
 use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use super::{address, core_address, live, wire};
+use super::{SessionService, address, core_address, interactions, live, wire};
 use crate::DaemonState;
 
 const MAX_RESPONSE_BYTES: usize = 8 * 1024;
@@ -42,7 +39,7 @@ pub(super) async fn read(
         .then(|| state.session_service.get())
         .flatten()
         .and_then(|service| {
-            let status = SessionStatusObserver::new(&service.host, flow.session_id.0);
+            let status = SessionStatusObserver::new(state, service, flow.session_id.0);
             let session = service.host.session(flow.session_id.0).ok()?;
             let worker = session.loaded_flow(&flow.instance_id)?;
             let reader = worker.observe_compact_preview()?;
@@ -125,25 +122,27 @@ async fn wait_for_preview(
 
 struct FlowStatusReader {
     preview: CompactPreviewReader,
-    forms: FormPendingReader,
+    forms: Vec<FormPendingReader>,
     running: bool,
     completion: Option<PreviewCompletion>,
 }
 
 /// Directory notifications discover newly opened siblings. Only compact readers survive a wait.
 struct SessionStatusObserver<'a> {
-    host: &'a RuntimeHost,
+    state: &'a DaemonState,
+    service: &'a SessionService,
     session: Uuid,
     directory: watch::Receiver<()>,
     flows: Vec<FlowStatusReader>,
 }
 
 impl<'a> SessionStatusObserver<'a> {
-    fn new(host: &'a RuntimeHost, session: Uuid) -> Self {
+    fn new(state: &'a DaemonState, service: &'a SessionService, session: Uuid) -> Self {
         let mut observer = Self {
-            host,
+            state,
+            service,
             session,
-            directory: host.subscribe_changes(),
+            directory: service.host.subscribe_changes(),
             flows: Vec::new(),
         };
         observer.refresh();
@@ -153,6 +152,7 @@ impl<'a> SessionStatusObserver<'a> {
     fn refresh(&mut self) {
         self.directory.borrow_and_update();
         self.flows = self
+            .service
             .host
             .session(self.session)
             .into_iter()
@@ -160,9 +160,11 @@ impl<'a> SessionStatusObserver<'a> {
             .filter_map(|worker| {
                 let preview = worker.observe_compact_preview()?;
                 let context = worker.context();
-                let forms = context
-                    .forms()
-                    .observe_pending(context.deferred_form_inbox());
+                let inbox = context.deferred_form_inbox();
+                let forms = interactions::registries(self.state, self.service, context.forms())
+                    .into_iter()
+                    .map(|registry| registry.observe_pending(inbox.clone()))
+                    .collect();
                 Some(FlowStatusReader {
                     preview,
                     forms,
@@ -178,7 +180,9 @@ impl<'a> SessionStatusObserver<'a> {
         let mut running = false;
         let completions = self.flows.iter_mut().filter_map(|flow| {
             (flow.running, flow.completion) = flow.preview.lifecycle()?;
-            waiting |= flow.forms.has_pending();
+            for form in &mut flow.forms {
+                waiting |= form.has_pending();
+            }
             running |= flow.running;
             flow.completion.as_ref()
         });
@@ -201,6 +205,7 @@ impl<'a> SessionStatusObserver<'a> {
         };
         SessionPreviewStatus {
             activity,
+            running: Some(running),
             completion,
             finished_at_micros,
         }
@@ -212,7 +217,7 @@ impl<'a> SessionStatusObserver<'a> {
             let flows = self.flows.iter_mut().map(|flow| Box::pin(async move {
                 tokio::select! {
                     alive = flow.preview.lifecycle_changed(flow.running, flow.completion.as_ref()) => !alive,
-                    _ = flow.forms.changed() => false,
+                    _ = futures::future::select_all(flow.forms.iter_mut().map(|form| Box::pin(form.changed()))) => false,
                 }
             }));
             tokio::select! {
@@ -236,6 +241,7 @@ fn project(value: CompactPreview, session_status: SessionPreviewStatus) -> FlowP
     let mut revision = DefaultHasher::new();
     value.revision.hash(&mut revision);
     session_status.activity.hash(&mut revision);
+    session_status.running.hash(&mut revision);
     session_status.finished_at_micros.hash(&mut revision);
     if let Some(completion) = &session_status.completion {
         completion.lease.turn.hash(&mut revision);

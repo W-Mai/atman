@@ -110,12 +110,15 @@ pub(super) fn loaded_flow(
     (!worker.is_stopped() && !worker.is_transient()).then_some((session, worker))
 }
 
-fn registries(
+pub(super) fn registries(
     state: &DaemonState,
     service: &SessionService,
     local: Arc<FormRegistry>,
 ) -> Vec<Arc<FormRegistry>> {
-    let mut registries = vec![local, state.forms.clone()];
+    let mut registries = vec![local];
+    if !Arc::ptr_eq(&registries[0], &state.forms) {
+        registries.push(state.forms.clone());
+    }
     if let Some(shared) = &service.prompts {
         for registry in shared.form_registries() {
             if !registries
