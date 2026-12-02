@@ -389,6 +389,23 @@ pub struct ReadRecordedMessageRequest {
     pub position: ConversationTextPosition,
     /// Address an original tool-result ordinal and stay inside that part.
     pub tool_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seek: Option<ConversationTextSeek>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationTextSeek {
+    /// Align the requested byte offset to the preceding UTF-8 boundary.
+    Byte,
+    /// Read the final window of the selected part. The request offset is zero.
+    End,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct ConversationTextExtent {
+    pub start: usize,
+    pub bytes: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -421,6 +438,9 @@ pub enum ReadConversationMessageResponse {
         text: String,
         position: ConversationTextPosition,
         next: Option<ConversationTextPosition>,
+        /// Extent of the authorized display part, including the aligned start of this window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extent: Option<ConversationTextExtent>,
     },
     Capacity {
         kind: ConversationCapacityKind,

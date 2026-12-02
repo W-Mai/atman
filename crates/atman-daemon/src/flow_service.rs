@@ -336,8 +336,8 @@ pub(crate) async fn dispatch(
     if let Request::ConversationArtifact(request) = request {
         return Box::pin(conversation::artifact(&state, request)).await;
     }
-    if let Request::ConversationMessage(request, mode) = request {
-        return Box::pin(conversation::message(&state, request, mode)).await;
+    if let Request::ConversationMessage(request, mode, seek) = request {
+        return Box::pin(conversation::message(&state, request, mode, seek)).await;
     }
     if let Request::ConversationImage(request) = request {
         return Box::pin(conversation::image(&state, request)).await;
@@ -623,6 +623,7 @@ enum Request {
     ConversationMessage(
         atman_proto::conversation::ReadConversationMessageRequest,
         conversation::TextMode,
+        Option<atman_proto::conversation::ConversationTextSeek>,
     ),
     ConversationImage(atman_proto::conversation::ReadConversationImageRequest),
     ConversationDiff(atman_proto::conversation::ReadConversationDiffRequest),
@@ -819,7 +820,7 @@ impl Request {
             Method::FlowConversation => Self::Conversation(decode(params)?),
             Method::FlowConversationArtifact => Self::ConversationArtifact(decode(params)?),
             Method::FlowConversationMessage => {
-                Self::ConversationMessage(decode(params)?, conversation::TextMode::Preview)
+                Self::ConversationMessage(decode(params)?, conversation::TextMode::Preview, None)
             }
             Method::FlowRecordedMessage => {
                 let r: atman_proto::conversation::ReadRecordedMessageRequest = decode(params)?;
@@ -833,6 +834,7 @@ impl Request {
                     } else {
                         conversation::TextMode::Recorded
                     },
+                    r.seek,
                 )
             }
             Method::FlowConversationImage => Self::ConversationImage(decode(params)?),
@@ -1363,8 +1365,15 @@ impl Request {
                 let flow = &request.locator.source.flow;
                 (flow.session_id.0, Some(flow.instance_id))
             }
-            Self::ConversationMessage(request, _) => {
+            Self::ConversationMessage(request, _, seek) => {
                 conversation::validate_message(request)?;
+                if *seek == Some(atman_proto::conversation::ConversationTextSeek::End)
+                    && request.position.offset != 0
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "End seek requires byte offset zero",
+                    ));
+                }
                 let flow = &request.locator.source.flow;
                 (flow.session_id.0, Some(flow.instance_id))
             }

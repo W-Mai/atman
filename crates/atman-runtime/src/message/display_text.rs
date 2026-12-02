@@ -124,18 +124,50 @@ impl<'a> From<TextPart<'a>> for RecordedTextPart<'a> {
 }
 
 impl ReadableText<'_> {
+    pub fn byte_len(&self) -> usize {
+        match self.0 {
+            TextSource::Inline(text) => text.len(),
+            TextSource::Stored(_, span) => span.len,
+        }
+    }
+
+    pub fn floor_offset(&self, offset: usize) -> io::Result<usize> {
+        if offset == 0 {
+            return Ok(0);
+        }
+        if offset >= self.byte_len() {
+            return Err(invalid_range());
+        }
+        match self.0 {
+            TextSource::Inline(text) => {
+                let mut start = offset;
+                while !text.is_char_boundary(start) {
+                    start -= 1;
+                }
+                Ok(start)
+            }
+            TextSource::Stored(mut file, span) => {
+                let start = offset.saturating_sub(3);
+                let mut bytes = [0; 4];
+                let bytes = &mut bytes[..=offset - start];
+                file.seek(SeekFrom::Start(span.start + start as u64))?;
+                file.read_exact(bytes)?;
+                bytes
+                    .iter()
+                    .rposition(|byte| byte & 0xc0 != 0x80)
+                    .map(|p| start + p)
+                    .ok_or_else(invalid_range)
+            }
+        }
+    }
+
     pub fn window(
         &self,
         offset: usize,
         limit: usize,
         preview: Option<usize>,
     ) -> io::Result<(String, bool)> {
-        let invalid_range =
-            || io::Error::new(io::ErrorKind::InvalidInput, "Invalid message text range");
-        let len = match self.0 {
-            TextSource::Inline(text) => text.len(),
-            TextSource::Stored(_, span) => span.len,
-        };
+        let len = self.byte_len();
         if offset > len || (offset != 0 && offset == len) {
             return Err(invalid_range());
         }
@@ -172,6 +204,10 @@ impl ReadableText<'_> {
         let more = offset + text.len() < len;
         Ok((text, more))
     }
+}
+
+fn invalid_range() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Invalid message text range")
 }
 
 impl DisplayText {

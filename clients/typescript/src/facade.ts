@@ -738,7 +738,10 @@ function validateMessagePosition({locator, position}: Dtos["ReadConversationMess
   ordinal(position.offset);
 }
 
-function validateMessagePage({locator, position}: Dtos["ReadConversationMessageRequest"], result: Dtos["ReadConversationMessageResponse"]) {
+function validateMessagePage(
+  {locator, position, seek}: Dtos["ReadConversationMessageRequest"] & {seek?: Dtos["ConversationTextSeek"] | null},
+  result: Dtos["ReadConversationMessageResponse"],
+) {
   if (result.state !== "ready") return;
   const actual = result.locator;
   sameFlow(locator.source.flow, actual.source.flow);
@@ -746,11 +749,36 @@ function validateMessagePage({locator, position}: Dtos["ReadConversationMessageR
   sameHead(locator.head, actual.head);
   source(sameId(locator.source.branch, actual.source.branch) && conversationItemKey(locator.item) === conversationItemKey(actual.item)
     && result.position.part === position.part && result.position.offset === position.offset, "Message page belongs to another source");
-  checkMessageTextPage(position, result);
+  const extent = result.extent;
+  source(seek == null || extent != null, "Message seek omitted its window extent");
+  if (extent == null) {
+    checkMessageTextPage(position, result);
+    return;
+  }
+  ordinal(extent.start);
+  ordinal(extent.bytes);
+  const {start, bytes} = extent;
+  const length = checkMessageTextPage({part: position.part, offset: start}, result);
+  source(length <= bytes - start && (result.next?.part === position.part) === (start + length < bytes),
+    "Message window falls outside its authorized part");
+  if (seek === "end") {
+    const tail = Math.max(0, bytes - 8192);
+    source(start >= tail && start <= (tail === 0 ? 0 : tail + 3) && start + length === bytes,
+      "Message tail belongs to another window");
+  } else if (seek === "byte") {
+    source((bytes === 0 ? position.offset === 0 : position.offset < bytes) &&
+      start <= position.offset && position.offset - start <= 3 && (bytes === 0 || position.offset < start + length),
+    "Message seek differs from the requested byte");
+  } else {
+    source(start === position.offset, "Message window differs from the requested offset");
+  }
 }
 
 const conversationMessage = checked(methods["flow.conversation_message"], validateMessagePosition, validateMessagePage);
-const recordedMessage = checked(methods["flow.recorded_message"], validateMessagePosition,
+const recordedMessage = checked(methods["flow.recorded_message"], (request: Dtos["ReadRecordedMessageRequest"]) => {
+  validateMessagePosition(request);
+  source(request.seek !== "end" || request.position.offset === 0, "End seek requires byte offset zero");
+},
   (request: Dtos["ReadRecordedMessageRequest"], result) => {
     validateMessagePage(request, result);
     if (request.tool_only && result.state === "ready") source(result.kind === "tool_output" &&
@@ -762,6 +790,7 @@ function checkMessageTextPage(position: Dtos["ConversationTextPosition"], result
   source(length <= 8192, "Message page exceeds its byte limit");
   if (result.next) source((result.next.part === position.part && length > 0 && result.next.offset === position.offset + length)
     || (result.next.part === position.part + 1 && result.next.offset === 0), "Invalid message continuation");
+  return length;
 }
 
 const conversationImage = checked(methods["flow.conversation_image"], ({ locator }) => conversationPart(locator),

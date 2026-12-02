@@ -422,11 +422,12 @@ export function showConversation(
         page?.source.cursor.journal_id !== locator.source.cursor.journal_id)
       throw new DOMException("Conversation view changed", "AbortError");
   }
-  const readMessage = async (locator: Dtos["ConversationMessageLocator"], position: Dtos["ConversationTextPosition"], signal: AbortSignal) => {
+  const readMessage = async (locator: Dtos["ConversationMessageLocator"], position: Dtos["ConversationTextPosition"], signal: AbortSignal,
+    seek?: Dtos["ConversationTextSeek"]) => {
     const request = AbortSignal.any([closed, signal]);
     checkDetailTarget(locator, request);
     const {result} = options.recordedText
-      ? await flow.recordedMessage({locator, position, tool_only: false}, {signal: request})
+      ? await flow.recordedMessage({locator, position, tool_only: false, ...(seek === undefined ? {} : {seek})}, {signal: request})
       : await flow.conversationMessage({locator, position}, {signal: request});
     checkDetailTarget(locator, request);
     return result;

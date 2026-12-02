@@ -1,8 +1,8 @@
 //! Page through the display text of one recorded message without returning its protocol payload.
 use super::*;
 use atman_proto::conversation::{
-    ConversationTextKind, ConversationTextPosition, ReadConversationMessageRequest,
-    ReadConversationMessageResponse as Reply,
+    ConversationTextExtent, ConversationTextKind, ConversationTextPosition, ConversationTextSeek,
+    ReadConversationMessageRequest, ReadConversationMessageResponse as Reply,
 };
 use atman_runtime::{
     flow_runtime::catalog::ConversationRecordResult,
@@ -36,6 +36,7 @@ pub(in crate::flow_service) async fn message(
     state: &DaemonState,
     request: ReadConversationMessageRequest,
     mode: TextMode,
+    seek: Option<ConversationTextSeek>,
 ) -> Result<serde_json::Value, JsonRpcError> {
     let locator = request.locator;
     let position = request.position;
@@ -47,17 +48,18 @@ pub(in crate::flow_service) async fn message(
             core_item(locator.item),
             state.conversation_artifacts.clone(),
             |_| Ok(()),
-            move |message| slice_parts(message.role, message.parts(), position, mode),
+            move |message| slice_parts(message.role, message.parts(), position, mode, seek),
         )
         .await;
     let reply = match result {
-        Ok(ConversationRecordResult::Ready((role, kind, text, next))) => Reply::Ready {
+        Ok(ConversationRecordResult::Ready(((role, kind, text, next), extent))) => Reply::Ready {
             locator: Box::new(locator),
             role,
             kind,
             text,
             position,
             next,
+            extent,
         },
         Ok(ConversationRecordResult::Capacity(value)) => Reply::Capacity {
             kind: capacity_kind(value.kind),
@@ -77,6 +79,7 @@ type TextPage = (
     String,
     Option<ConversationTextPosition>,
 );
+const PAGE_BYTES: usize = 8192;
 
 pub(in crate::flow_service) fn display_parts(
     message: &Message,
@@ -118,7 +121,9 @@ pub(in crate::flow_service) fn slice(
         parts(message).map(RecordedTextPart::from),
         position,
         mode,
+        None,
     )
+    .map(|(page, _)| page)
 }
 
 fn slice_parts<'a>(
@@ -126,7 +131,8 @@ fn slice_parts<'a>(
     mut parts: impl Iterator<Item = RecordedTextPart<'a>>,
     position: ConversationTextPosition,
     mode: TextMode,
-) -> io::Result<TextPage> {
+    seek: Option<ConversationTextSeek>,
+) -> io::Result<(TextPage, Option<ConversationTextExtent>)> {
     let bad_range = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid message text range");
     let selected = if mode == TextMode::ToolPart {
         Some(
@@ -137,22 +143,37 @@ fn slice_parts<'a>(
     } else {
         parts.nth(position.part)
     };
+    let mut start = position.offset;
+    let mut extent = None;
     let (kind, text, has_more) = match selected {
         Some(part) => {
             let kind = text_kind(part.kind, mode);
             let preview =
                 (kind == ConversationTextKind::ToolPreview).then_some(MAX_TOOL_PREVIEW_BYTES);
-            let (text, more) = part.text.window(position.offset, 8192, preview)?;
+            if mode != TextMode::Preview {
+                let bytes = part.text.byte_len();
+                start = match seek {
+                    Some(ConversationTextSeek::Byte) => part.text.floor_offset(start)?,
+                    Some(ConversationTextSeek::End) if bytes > PAGE_BYTES => {
+                        // At most three leading bytes can be reclaimed by flooring to UTF-8.
+                        part.text.floor_offset(bytes - PAGE_BYTES + 3)?
+                    }
+                    Some(ConversationTextSeek::End) => 0,
+                    None => start,
+                };
+                extent = Some(ConversationTextExtent { start, bytes });
+            }
+            let (text, more) = part.text.window(start, PAGE_BYTES, preview)?;
             (kind, text, more)
         }
-        None if position == ConversationTextPosition::default() => {
+        None if position == ConversationTextPosition::default() && seek.is_none() => {
             (ConversationTextKind::Text, String::new(), false)
         }
         None => return Err(bad_range()),
     };
     let next = if has_more {
         Some(ConversationTextPosition {
-            offset: position.offset + text.len(),
+            offset: start + text.len(),
             ..position
         })
     } else if mode == TextMode::ToolPart {
@@ -169,7 +190,7 @@ fn slice_parts<'a>(
         MessageRole::Tool => ConversationRole::Tool,
         MessageRole::System => ConversationRole::System,
     };
-    Ok((role, kind, text, next))
+    Ok(((role, kind, text, next), extent))
 }
 
 #[cfg(test)]
