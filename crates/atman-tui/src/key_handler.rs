@@ -2566,7 +2566,12 @@ mod tests {
         use crate::control::ViewBinding;
         use atman_runtime::flow_store::{FlowInstanceId, FlowRef};
 
-        for native in [false, true] {
+        for (native, prompt, control) in [
+            (false, ":status", ":status"),
+            (true, ":status", ":status"),
+            (false, "!stop", ":cancel"),
+            (true, "!STOP", ":cancel"),
+        ] {
             let mut state = crate::UiState::new(AppState::new("session".into(), None));
             let _config = configure_execution_models(&mut state).await;
             let mut editor = InputEditor::default();
@@ -2575,7 +2580,7 @@ mod tests {
                 .unwrap();
             let quote: std::sync::Arc<str> = "quoted @/not-a-file.png".into();
             state.app.pending_quote = Some(quote.clone());
-            editor.insert_str("  :status");
+            editor.insert_str(&format!("  {prompt}"));
             state.app.attach_composer_image(&mut editor, image.clone());
             let (legacy, mut legacy_rx) = crate::ControlSender::channel();
             let (host, mut incoming) = mpsc::unbounded_channel();
@@ -2610,17 +2615,17 @@ mod tests {
             let TuiControl::Submit(submission) = command else {
                 panic!("missing submission")
             };
-            assert_eq!(submission.text, ":status");
+            assert_eq!(submission.text, control);
             assert!(submission.images.is_empty());
             assert!(submission.presentation.is_none());
             assert!(submission.reasoning.is_none());
             if native {
-                assert!(editor.buf().contains(":status"));
+                assert!(editor.buf().contains(prompt));
                 state
                     .app
                     .submission_result(&mut editor, ticket.as_ref(), Ok(()));
             }
-            assert!(!editor.buf().contains(":status"));
+            assert!(!editor.buf().contains(prompt));
             assert!(std::sync::Arc::ptr_eq(
                 state.app.pending_quote.as_ref().unwrap(),
                 &quote

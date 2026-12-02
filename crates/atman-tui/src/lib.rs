@@ -725,6 +725,9 @@ impl TuiSubmission {
             .as_ref()
             .map_or(self.text.as_str(), |value| &value.prompt)
             .trim_start();
+        if prompt.trim_end().eq_ignore_ascii_case("!stop") {
+            return Some(":cancel");
+        }
         prompt.starts_with(':').then_some(prompt)
     }
 }
