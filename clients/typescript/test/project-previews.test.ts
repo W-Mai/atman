@@ -46,7 +46,7 @@ test("retired Flow replies cannot mark a replacement unread; only a new outcome 
     b.calls[0]!.respond({ state: "ready", snapshot: snapshot(b.address, 1, "completed") });
     a.calls[1]!.respond({ state: "ready", snapshot: snapshot(a.address, 2, "failed") });
     await until(() => b.calls.length === 2);
-    expect(previews.view("session")).toEqual({ text: "beta:1", working: false, unread: undefined });
+    expect(previews.view("session")).toEqual({ text: "beta:1", activity: "idle", unread: undefined });
     b.calls[1]!.respond({ state: "ready", snapshot: snapshot(b.address, 2, "cancelled") });
     await until(() => previews.view("session").unread === "cancelled");
     previews.focus(b.flow);
@@ -79,5 +79,37 @@ test("a newly focused row reclaims a wait slot and overflow rows get paced snaps
   } finally {
     previews.close();
     for (const binding of flows) for (const call of binding.calls) call.respond({ state: "unavailable", flow: binding.address });
+  }
+});
+
+test("a sibling Flow can change a Session rail without changing its preview text", async () => {
+  const main = target("session", "main");
+  const sibling = target("session", "sibling");
+  const previews = new ProjectPreviews(() => {}, () => new Set());
+  const siblingCompletion = snapshot(sibling.address, 2, "failed").completion;
+  const base = snapshot(main.address, 1, "completed");
+  const reply = async (index: number, activity: Dtos["SessionPreviewActivity"], finished: boolean) => {
+    await until(() => main.calls.length > index);
+    main.calls[index]!.respond({ state: "ready", snapshot: {
+      ...base,
+      edition: { ...base.edition, revision: index + 1 },
+      session_status: { activity, completion: finished ? siblingCompletion : base.completion,
+        finished_at_micros: finished ? 2 : 1 },
+    } });
+  };
+  try {
+    previews.focus(main.flow);
+    await reply(0, "running", false);
+    await until(() => previews.view("session").activity === "running");
+    await reply(1, "waiting", false);
+    await until(() => previews.view("session").activity === "waiting");
+    await reply(2, "running", false);
+    await until(() => previews.view("session").activity === "running");
+    await reply(3, "idle", true);
+    await until(() => previews.view("session").unread === "failed");
+    expect(previews.view("session")).toEqual({ text: "main:1", activity: "idle", unread: "failed" });
+  } finally {
+    previews.close();
+    for (const call of main.calls) call.respond({ state: "unavailable", flow: main.address });
   }
 });

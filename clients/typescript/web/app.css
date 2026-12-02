@@ -431,6 +431,7 @@ h2 {
   color: var(--heading);
 }
 .session-marker {
+  position: relative;
   background: transparent;
   border-radius: 1px;
 }
@@ -442,15 +443,38 @@ h2 {
   opacity: 1;
   background: var(--accent);
 }
-.session-row[data-working="true"]:not([aria-current="true"]) .session-marker {
-  opacity: 0.75;
-}
 .session-row[data-unread]:not([data-unread=""]) .session-marker {
   opacity: 1;
 }
 .session-row[data-unread="completed"] .session-marker { background: var(--project-completion); }
 .session-row[data-unread="cancelled"] .session-marker { background: var(--project-cancellation); }
 .session-row:is([data-unread="failed"], [data-unread="host_lost"]) .session-marker { background: var(--danger); }
+.session-row[data-activity="running"] .session-marker {
+  opacity: 1;
+  background: linear-gradient(to bottom, var(--atman-accent-soft), var(--accent), var(--atman-accent-soft))
+    center / 100% 200% no-repeat;
+  animation: project-session-wave 900ms ease-in-out infinite alternate;
+}
+.session-row[data-activity="waiting"] .session-marker {
+  opacity: 1;
+  background: var(--warn);
+  color: var(--warn);
+}
+.session-row[data-activity="waiting"] .session-marker::after {
+  content: "?";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--work-bg);
+  font-size: .65rem;
+  font-weight: 700;
+  line-height: 1;
+}
+@keyframes project-session-wave {
+  from { background-position: 50% 100%; }
+  to { background-position: 50% 0%; }
+}
 .session-title {
   overflow: hidden;
   text-overflow: ellipsis;

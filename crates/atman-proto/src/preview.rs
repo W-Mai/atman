@@ -46,6 +46,23 @@ pub struct FlowPreviewSnapshot {
     pub text: String,
     pub active: Option<InputTurn>,
     pub completion: Option<FlowPreviewCompletion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_status: Option<SessionPreviewStatus>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct SessionPreviewStatus {
+    pub activity: SessionPreviewActivity,
+    pub completion: Option<FlowPreviewCompletion>,
+    pub finished_at_micros: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPreviewActivity {
+    Idle,
+    Running,
+    Waiting,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -54,7 +71,7 @@ pub struct FlowPreviewCompletion {
     pub outcome: FlowPreviewOutcome,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FlowPreviewOutcome {
     Completed,

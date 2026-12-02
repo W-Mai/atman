@@ -67,6 +67,7 @@ pub struct LiveOutputSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewCompletion {
     pub lease: TurnLease<AtmanUuid>,
+    pub finished_at: chrono::DateTime<chrono::Utc>,
     pub outcome: TurnOutcome,
 }
 
@@ -125,6 +126,7 @@ impl LiveOutput {
         };
         let completion = store.completions().last().map(|record| PreviewCompletion {
             lease: record.completion.lease.clone(),
+            finished_at: record.completion.finished_at,
             outcome: record.completion.outcome,
         });
         let publications = store.published_messages().len();
@@ -499,13 +501,9 @@ mod tests {
         assert_eq!(snapshot.flow, flow);
         assert_eq!(snapshot.text, "界".repeat(512));
         assert!(snapshot.active.is_none());
-        assert_eq!(
-            snapshot.completion,
-            Some(PreviewCompletion {
-                lease,
-                outcome: TurnOutcome::Completed
-            })
-        );
+        let completion = snapshot.completion.unwrap();
+        assert_eq!(completion.lease, lease);
+        assert_eq!(completion.outcome, TurnOutcome::Completed);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(10), compact.changed())
                 .await

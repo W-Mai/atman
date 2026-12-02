@@ -6,6 +6,8 @@ All notable changes to atman are documented in this file.
 
 ## [Unreleased]
 
+- Web Projects shows a travelling highlight while any Flow in a Session runs. A pending form changes the rail to a question mark, and committed completion, cancellation and failure use their own colors.
+
 ## [1.25.1] — 2026-12-02
 
 - Fix Linux musl builds while preserving the mount boundary checks used for workspace browsing.

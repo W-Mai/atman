@@ -670,11 +670,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   function paintProjectPreview(row: HTMLButtonElement, id: string): void {
     const preview = row.querySelector<HTMLElement>(".session-preview");
     if (!preview) return;
-    const { text, working, unread } = projectPreviews.view(id);
+    const { text, activity, unread } = projectPreviews.view(id);
     if (preview.textContent !== text) preview.textContent = text;
-    row.dataset.working = String(working);
+    row.dataset.activity = activity;
     row.dataset.unread = unread ?? "";
-    const outcome = unread === undefined ? (working ? "Working" : "") : {
+    const outcome = activity === "waiting" ? "Waiting for your answer" : activity === "running" ? "Running" : unread && {
       completed: "Completed · unread", cancelled: "Cancelled · unread",
       failed: "Failed · unread", host_lost: "Interrupted · unread",
     }[unread];
@@ -727,7 +727,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     } else if (row.status !== "idle") {
       copy.append(element("span", "session-meta", row.status));
     }
-    node.append(element("span", "session-marker"), copy);
+    const marker = element("span", "session-marker");
+    marker.setAttribute("aria-hidden", "true");
+    node.append(marker, copy);
     paintProjectPreview(node, row.id);
     node.classList.toggle("session-open", opened);
     if (pickForDeletion) {

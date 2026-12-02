@@ -537,6 +537,8 @@ fn openapi_endpoint() {}
         atman_proto::preview::FlowPreviewSnapshot,
         atman_proto::preview::FlowPreviewCompletion,
         atman_proto::preview::FlowPreviewOutcome,
+        atman_proto::preview::SessionPreviewActivity,
+        atman_proto::preview::SessionPreviewStatus,
         atman_proto::live::ReadFlowDraftsRequest,
         atman_proto::live::ReadFlowDraftsResponse,
         atman_proto::live::FlowDraftEdition,

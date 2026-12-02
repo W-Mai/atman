@@ -31,10 +31,18 @@ function sameSource(a: Snapshot, b: Snapshot): boolean {
 }
 
 function sameCompletion(a: Snapshot, b: Snapshot): boolean {
-  const left = a.completion, right = b.completion;
+  const left = completion(a), right = completion(b);
   if (left == null || right == null) return left == null && right == null;
   return left.outcome === right.outcome && left.lease.run === right.lease.run &&
     left.lease.turn === right.lease.turn && left.lease.epoch === right.lease.epoch;
+}
+
+function completion(snapshot: Snapshot) {
+  return snapshot.session_status ? snapshot.session_status.completion : snapshot.completion;
+}
+
+function activity(snapshot: Snapshot | undefined) {
+  return snapshot?.session_status?.activity ?? (snapshot?.active != null ? "running" : "idle");
 }
 
 function canRetry(error: unknown): boolean {
@@ -57,8 +65,9 @@ export class ProjectPreviews {
 
   view(session: string) {
     const entry = this.#entries.get(session);
-    return { text: entry?.snapshot?.text ?? "", working: entry?.attached === true && entry.snapshot?.active != null,
-      unread: entry?.unread };
+    const snapshot = entry?.snapshot;
+    const state = entry?.attached ? activity(snapshot) : "idle";
+    return { text: snapshot?.text ?? "", activity: state, unread: entry?.unread };
   }
 
   target(session: string): Flow | undefined { return this.#entries.get(session)?.flow; }
@@ -123,7 +132,7 @@ export class ProjectPreviews {
     this.#timer = undefined;
     const visible = this.visible();
     const rank = ([id, entry]: [string, Entry]) => id === this.#focused ? 0 :
-      entry.attached && entry.snapshot?.active != null ? 1 : visible.has(id) ? 2 : 3;
+      entry.attached && activity(entry.snapshot) !== "idle" ? 1 : visible.has(id) ? 2 : 3;
     const ordered = [...this.#entries].sort((left, right) => rank(left) - rank(right));
     const priority = new Set(ordered.slice(0, longSlots).map(([, entry]) => entry));
     for (const [, entry] of ordered) {
@@ -172,10 +181,13 @@ export class ProjectPreviews {
       const previous = entry.snapshot;
       const next = result.snapshot;
       const baseline = entry.baseline || previous === undefined || !sameSource(previous, next);
-      if (baseline || next.active != null || next.completion == null) {
+      const finished = completion(next);
+      const older = (next.session_status?.finished_at_micros ?? Infinity) <
+        (previous?.session_status?.finished_at_micros ?? -Infinity);
+      if (baseline || activity(next) !== "idle" || finished == null) {
         entry.unread = undefined;
-      } else if (!baseline && previous && !sameCompletion(previous, next)) {
-        entry.unread = next.completion.outcome;
+      } else if (previous && !older && !sameCompletion(previous, next)) {
+        entry.unread = finished.outcome;
       }
       entry.snapshot = next;
       entry.attached = true;
