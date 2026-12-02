@@ -874,6 +874,12 @@ export const methods = Object.freeze({
     validate: (value) => { decode("ModelProbeRequest", value); },
     decode: (value) => decode("ModelProbeReceipt", value),
   }),
+  "flow.nudge": defineMethod<Dtos["SubmitFlowRequest"], Dtos["SubmitFlowResponse"]>({
+    name: "flow.nudge", revision: 1, operation: "command",
+    request_schema: "SubmitFlowRequest", response_schema: "SubmitFlowResponse",
+    validate: (value) => { decode("SubmitFlowRequest", value); },
+    decode: (value) => decode("SubmitFlowResponse", value),
+  }),
   "flow.output": defineMethod<Dtos["ReadFlowOutputRequest"], Dtos["FlowOutputPage"]>({
     name: "flow.output", revision: 1, operation: "query",
     request_schema: "ReadFlowOutputRequest", response_schema: "FlowOutputPage",

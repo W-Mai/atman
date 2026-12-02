@@ -98,7 +98,13 @@ pub(crate) async fn submit_device_input(
         service.attach(session, None).await?;
     }
     service
-        .submit_as(&state, request, operator, Some(authorization))
+        .submit_as(
+            &state,
+            request,
+            DeliveryMode::NextTurn,
+            operator,
+            Some(authorization),
+        )
         .await
 }
 
@@ -107,15 +113,23 @@ impl SessionService {
         &self,
         state: &Arc<DaemonState>,
         request: SubmitFlowRequest,
+        delivery: DeliveryMode,
     ) -> Result<serde_json::Value> {
-        self.submit_as(state, request, LocalOperator::new(self.operator), None)
-            .await
+        self.submit_as(
+            state,
+            request,
+            delivery,
+            LocalOperator::new(self.operator),
+            None,
+        )
+        .await
     }
 
     async fn submit_as(
         &self,
         state: &Arc<DaemonState>,
         request: SubmitFlowRequest,
+        delivery: DeliveryMode,
         operator: LocalOperator,
         authorization: Option<HumanInputAuthorization>,
     ) -> Result<serde_json::Value> {
@@ -128,7 +142,7 @@ impl SessionService {
             request_id: request.request_id,
             content: authored_content(request.user)?,
             invocation: request.invocation,
-            delivery: DeliveryMode::NextTurn,
+            delivery,
             expected_head: request.expected_head.map(wire::core_head),
         };
         let observe = || {

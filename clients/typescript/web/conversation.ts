@@ -53,6 +53,7 @@ export type ConsoleSnapshot = Readonly<{
   canCompletePaths?: boolean;
   canCompleteCommands?: boolean;
   canPrefillInterjections?: boolean;
+  canNudge?: boolean;
   canAskQuestion?: boolean;
   inbox?: InboxView;
   attachments?: DraftAttachments;
@@ -128,6 +129,7 @@ type ConversationOptions = {
   imagePaths?: boolean;
   filePaths?: boolean;
   commandCompletions?: boolean;
+  nudges?: boolean;
   artifacts?: boolean;
   images?: boolean;
   messagePages?: boolean;
@@ -668,6 +670,7 @@ export function showConversation(
       canShowHistory: verified && options.history !== undefined,
       canCompletePaths: verified && !!options.imagePaths,
       canPrefillInterjections: verified && !options.deviceInput,
+      canNudge: verified && !!options.nudges && !options.deviceInput,
       canCompleteCommands: verified && !!options.commandCompletions,
       canAskQuestion: verified && options.askQuestion !== undefined,
       ...(queue === undefined ? {} : { inbox: queue }),
@@ -1231,6 +1234,12 @@ export function showConversation(
     };
     const text = original.text;
     if (text === undefined) return;
+    const nudge = options.deviceInput ? null : /^\s*!nudge(?:\s([\s\S]*))?$/iu.exec(text);
+    if (nudge && !nudge[1]?.trim() && !original.attachments?.quote && !original.attachments?.images?.length) {
+      owner.feedback = "Enter a message to nudge this Flow.";
+      syncComposer();
+      return;
+    }
     if (options.deviceInput && text.trimStart().startsWith("/")) {
       owner.feedback = "Slash commands require the local workbench.";
       syncComposer();
@@ -1255,11 +1264,13 @@ export function showConversation(
     syncComposer();
     try {
       // The receipt belongs to the captured draft even after the view closes.
-      await flow.submit({
+      const request = {
         request_id: original.request_id,
         expected_head: original.head,
-        user: { text, ...original.attachments },
-      });
+        user: { text: nudge ? nudge[1] ?? "" : text, ...original.attachments },
+      };
+      if (nudge) await flow.nudge(request);
+      else await flow.submit(request);
       accept(owner, original);
     } catch (error) {
       const oversized = options.deviceInput && error instanceof ClientError && error.status === 413;

@@ -102,8 +102,9 @@
     }
     if (view.canPrefillInterjections && prefix.startsWith("!")) {
       completedPrefix = prefix;
-      completions = interjections.filter(token => token.startsWith(prefix.toLowerCase()))
-        .map(token => ({token, label:"Send as message text"}));
+      completions = interjections.filter(token => token.startsWith(prefix.toLowerCase()) && (token !== "!nudge" || view.canNudge))
+        .map(token => ({token, label: token === "!nudge" ? "Insert at the next model boundary" :
+          token === "!stop" ? "Stop the focused turn" : "Send as message text"}));
       return;
     }
     const kind = remoteCompletion(prefix);
@@ -215,7 +216,9 @@
     }
     binding = identity;
     if (next.attachments?.quote !== view.attachments?.quote) quoteExpanded = false;
-    if (!next.editable || next.text !== draft.text || (view.canPrefillInterjections && !next.canPrefillInterjections) || (view.canCompleteCommands && !next.canCompleteCommands) || (view.canCompletePaths && !next.canCompletePaths)) closeCompletions();
+    if (!next.editable || next.text !== draft.text || (view.canPrefillInterjections && !next.canPrefillInterjections) ||
+      (view.canNudge && !next.canNudge) || (view.canCompleteCommands && !next.canCompleteCommands) ||
+      (view.canCompletePaths && !next.canCompletePaths)) closeCompletions();
     draft.sync(next.text);
     displayed = draft.shown;
     lastFold = draft.lastFold;
@@ -230,7 +233,7 @@
     if (!current(event) || event.isComposing || composing || event.keyCode === 229) return;
     if (!editor || !view.editable || event.metaKey) return;
     const key = event.key.toLowerCase();
-    if (view.canPrefillInterjections && event.ctrlKey && !event.altKey && !event.shiftKey && prefillKeys[key]) {
+    if (view.canPrefillInterjections && (key !== "g" || view.canNudge) && event.ctrlKey && !event.altKey && !event.shiftKey && prefillKeys[key]) {
       event.preventDefault();
       const prefix = prefillKeys[key] + " ";
       if (event.repeat || draft.text.startsWith(prefix)) return;
@@ -345,8 +348,9 @@
   function submitDraft(): void {
     if (!editor || readingImages) return;
     const text = draft.text;
-    const id = text.trim().slice(1);
-    if (text.startsWith(":") && nativeCommands.has(id)) {
+    const stop = view.canPrefillInterjections && text.trim().toLowerCase() === "!stop";
+    const id = stop ? "cancel" : text.trim().slice(1);
+    if (stop || (text.startsWith(":") && nativeCommands.has(id))) {
       const identity = binding;
       const handled = !editor.dispatchEvent(new CustomEvent("atman-command", {bubbles:true,cancelable:true,detail:{id}}));
       if (handled && identity === binding && view.text === text) edit("");

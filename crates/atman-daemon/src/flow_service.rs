@@ -21,7 +21,7 @@ use atman_runtime::flow_runtime::{
     FlowWorker,
     host::{HostServices, RuntimeHost, SessionHandle},
 };
-use atman_runtime::flow_store::{FlowRef, SessionDescriptor};
+use atman_runtime::flow_store::{FlowRef, SessionDescriptor, inbox::DeliveryMode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -537,7 +537,7 @@ enum Request {
     Launch(LaunchFlowRequest),
     Bind(FlowRequest),
     Invoke(InvokeFlowRequest),
-    Submit(SubmitFlowRequest),
+    Submit(SubmitFlowRequest, DeliveryMode),
     QuestionStart(atman_proto::questions::StartQuestionRequest),
     QuestionStatus(atman_proto::questions::QuestionStatusRequest),
     QuestionTranscript(atman_proto::questions::ReadQuestionTranscriptRequest),
@@ -710,7 +710,8 @@ impl Request {
             }
             Method::FlowBind => Self::Bind(decode(params)?),
             Method::FlowInvoke => Self::Invoke(decode(params)?),
-            Method::FlowSubmit => Self::Submit(decode(params)?),
+            Method::FlowSubmit => Self::Submit(decode(params)?, DeliveryMode::NextTurn),
+            Method::FlowNudge => Self::Submit(decode(params)?, DeliveryMode::AtBoundary),
             Method::QuestionStart => Self::QuestionStart(decode(params)?),
             Method::QuestionStatus => Self::QuestionStatus(decode(params)?),
             Method::QuestionTranscript => Self::QuestionTranscript(decode(params)?),
@@ -1088,7 +1089,7 @@ impl Request {
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
-            Self::Submit(request) => {
+            Self::Submit(request, _) => {
                 controls::validate_identity(request.request_id)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
@@ -1493,7 +1494,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::Launch(request) => service.launch(state, request).await,
         Request::Bind(request) => service.bind(state, request).await,
         Request::Invoke(request) => service.invoke(request).await,
-        Request::Submit(request) => service.submit(state, request).await,
+        Request::Submit(request, delivery) => service.submit(state, request, delivery).await,
         Request::QuestionStatus(_)
         | Request::QuestionTranscript(_)
         | Request::QuestionImage(_)

@@ -257,6 +257,7 @@ impl HumanInputService {
                 invocation,
                 authorization.clone(),
                 local,
+                request.delivery != DeliveryMode::AtBoundary,
             )
             .await?;
         let snapshot = self.session.snapshot().await?;
@@ -295,7 +296,7 @@ impl HumanInputService {
         content: UserContent,
         invocation: BTreeMap<String, serde_json::Value>,
     ) -> Result<InboxPayload> {
-        self.prepare_scoped_payload(content, invocation, None, true)
+        self.prepare_scoped_payload(content, invocation, None, true, true)
             .await
     }
 
@@ -305,6 +306,7 @@ impl HumanInputService {
         invocation: BTreeMap<String, serde_json::Value>,
         authorization: Option<HumanInputAuthorization>,
         local: bool,
+        route: bool,
     ) -> Result<InboxPayload> {
         let session = self.validate_scope().await?;
         let descriptor = self.worker.descriptor().await?;
@@ -320,7 +322,14 @@ impl HumanInputService {
             if let Some(authorize) = &authorization {
                 authorize(&descriptor.address)?;
             }
-            preparation.prepare(&descriptor, record.as_ref(), content, invocation, local)
+            preparation.prepare(
+                &descriptor,
+                record.as_ref(),
+                content,
+                invocation,
+                local,
+                route,
+            )
         })
         .await
     }
@@ -511,6 +520,7 @@ impl PayloadPreparation {
         mut content: UserContent,
         invocation: BTreeMap<String, serde_json::Value>,
         local: bool,
+        route: bool,
     ) -> Result<InboxPayload> {
         if local {
             let (text, paths) = extract_presented_at_paths(
@@ -532,7 +542,9 @@ impl PayloadPreparation {
             .presentation
             .as_ref()
             .map_or(content.text.as_str(), |value| &value.prompt);
-        let command = if prompt.trim_start().starts_with('/') {
+        let command = if !route {
+            None
+        } else if prompt.trim_start().starts_with('/') {
             ensure!(local, "explicit slash commands require local input");
             Some(resolve_slash_command(
                 prompt,

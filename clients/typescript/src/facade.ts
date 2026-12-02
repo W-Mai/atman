@@ -301,15 +301,19 @@ const bootstrap = checked(methods["session.bootstrap"], (request) => {
   durableCursor(result.receipt, result.flow);
   if (result.acceptance != null) acceptance(result.flow, result.acceptance);
 });
-const submit = checked(methods["flow.submit"], (request) => {
-  flowSource(request.flow);
-  canonicalUuid(request.request_id);
-  if (request.expected_head != null) canonicalUuid(request.expected_head.branch);
-}, (request, result) => {
-  sameFlow(request.flow, result.flow);
-  source(sameId(request.request_id, result.request_id), "Submission reply belongs to another request");
-  acceptance(request.flow, result.acceptance);
-});
+function submission(method: typeof methods["flow.submit"] | typeof methods["flow.nudge"]) {
+  return checked(method, (request) => {
+    flowSource(request.flow);
+    canonicalUuid(request.request_id);
+    if (request.expected_head != null) canonicalUuid(request.expected_head.branch);
+  }, (request, result) => {
+    sameFlow(request.flow, result.flow);
+    source(sameId(request.request_id, result.request_id), "Submission reply belongs to another request");
+    acceptance(request.flow, result.acceptance);
+  });
+}
+const submit = submission(methods["flow.submit"]);
+const nudge = submission(methods["flow.nudge"]);
 const inputStatus = checked(methods["flow.input_status"], (request) => {
   flowSource(request.flow);
   canonicalUuid(request.request_id);
@@ -1842,6 +1846,10 @@ export class FlowClient {
 
   async submit(request: Submit, options: RequestOptions = {}): Promise<FlowResult<Dtos["SubmitFlowResponse"]>> {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(submit, { ...request, flow: this.#address }, options) });
+  }
+
+  async nudge(request: Submit, options: RequestOptions = {}): Promise<FlowResult<Dtos["SubmitFlowResponse"]>> {
+    return Object.freeze({ flow: this.address, result: await this.#transport.request(nudge, { ...request, flow: this.#address }, options) });
   }
 
   async inputStatus(requestId: string, options: RequestOptions = {}): Promise<FlowResult<Dtos["InputStatusResponse"]>> {

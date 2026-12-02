@@ -226,6 +226,7 @@ async fn dispatch_with_routing(
         | Method::FlowBind
         | Method::FlowInvoke
         | Method::FlowSubmit
+        | Method::FlowNudge
         | Method::QuestionStart
         | Method::QuestionStatus
         | Method::QuestionTranscript
