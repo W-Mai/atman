@@ -1,4 +1,5 @@
 import type { FlowMapView } from "./flow-map.ts";
+import type { FlowHubConnection } from "./FlowHub.svelte";
 import type { FlowOverview, OverviewView } from "./flow-overview.ts";
 import type { ApprovalActivity, ApprovalView } from "./approval-activity.ts";
 import type { ActivityView, ExecutionActivity } from "./execution-activity.ts";
@@ -28,6 +29,7 @@ export type WorkbenchElements = {
   newProjectButton: HTMLButtonElement;
   refreshButton: HTMLButtonElement;
   presentFlowMap: (view: FlowMapView | undefined) => void;
+  presentFlowHub: (connection: FlowHubConnection | undefined) => void;
   showConversationTarget: (target: HTMLElement) => Promise<void>;
   presentOverview: (view: OverviewView | undefined) => void;
   bindOverviewActions: (actions: Pick<FlowOverview, "refresh" | "visible">) => void;

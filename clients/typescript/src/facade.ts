@@ -2813,6 +2813,32 @@ export class AtmanClient {
     return this.session(sessionId).open(options);
   }
 
+  async controlHistory(request: Dtos["FlowControlHistoryRequest"], options: RequestOptions = {}): Promise<Dtos["FlowControlHistoryPage"]> {
+    if (request.before != null) canonicalUuid(request.before);
+    const page = await this.#transport.request(methods["flow.control_history"], request, options);
+    const journal = page.batches[0]?.submitted.journal_id;
+    const seen = new Set<string>();
+    let previous = Infinity;
+    for (const batch of page.batches) {
+      canonicalUuid(batch.id);
+      const receipt = journalCursor(batch.submitted, journal ?? batch.submitted.journal_id);
+      source(receipt.sequence < previous && batch.id !== request.before && !seen.has(batch.id), "Control history is out of order");
+      seen.add(batch.id);
+      previous = receipt.sequence;
+    }
+    source(page.batches.length <= request.limit && page.batches.length <= page.total &&
+      (page.next == null || (page.batches.length === request.limit && page.next === page.batches.at(-1)?.id)), "Invalid control history page");
+    return page;
+  }
+
+  async controlBatch(id: string, options: RequestOptions = {}): Promise<Dtos["FlowControlBatchRecord"]> {
+    canonicalUuid(id);
+    const batch = await this.#transport.request(methods["flow.control_status"], { request_id: id }, options);
+    source(batch.id === id, "Control details belong to another batch");
+    journalCursor(batch.submitted, batch.submitted.journal_id);
+    return batch;
+  }
+
   async management(options: RequestOptions = {}): Promise<Dtos["ManagementProfileView"]> {
     const view = await this.#transport.request(methods["management.get"], {}, options);
     managementProfile(view);

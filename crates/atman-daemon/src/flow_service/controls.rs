@@ -155,4 +155,20 @@ impl SessionService {
             .ok_or_else(|| anyhow!("control batch not found"))?;
         Ok(serde_json::to_value(record)?)
     }
+
+    pub(super) async fn control_history(
+        &self,
+        request: atman_proto::execution::FlowControlHistoryRequest,
+    ) -> Result<Value> {
+        let page = self
+            .profile()
+            .await?
+            .control_batches(
+                SenderIdentity::User(self.control_operator),
+                request.before,
+                request.limit,
+            )
+            .await?;
+        Ok(serde_json::to_value(page)?)
+    }
 }

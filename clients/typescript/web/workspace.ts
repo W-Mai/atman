@@ -101,6 +101,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     refreshButton,
     presentOverview,
     presentFlowMap,
+    presentFlowHub,
     bindOverviewActions,
     showConversationTarget: revealConversation,
     presentActivity, presentTerminals,
@@ -430,6 +431,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let catalogError: string | undefined;
   const sidebarProjects = new Map<string, boolean>();
   const workspaceProjects = new Map<string, boolean>();
+  const hubProjects = new Map<string, boolean>();
+  let hubSessions: { directory: HTMLElement; field: HTMLInputElement } | undefined;
   const projectDirectory = new ProjectDirectory(() => {
     if (projectDirectory.loadingQuery) sidebar.setAttribute("aria-busy", "true");
     else sidebar.removeAttribute("aria-busy");
@@ -612,8 +615,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   function updateSearch(): void {
+    if (hubSessions && hubSessions.field.value !== search.value) hubSessions.field.value = search.value;
     if (directorySupported) {
       sessions.scrollTop = 0;
+      if (hubSessions) hubSessions.directory.scrollTop = 0;
       projectDirectory.search(search.value);
       return;
     }
@@ -627,20 +632,39 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (event.key === "Escape" && choosingDeletion && !event.isComposing) {
       event.preventDefault(); event.stopPropagation(); focusProjectSearch(); return;
     }
+    navigateSessionDirectory(event, sessions, search);
+  }, { signal: lifetime.signal });
+
+  function navigateSessionDirectory(event: KeyboardEvent, directory: HTMLElement, field: HTMLInputElement): void {
     const origin = event.target;
-    if (origin !== search && !(origin instanceof HTMLElement && origin.classList.contains("session-row"))) return;
+    if (origin !== field && !(origin instanceof HTMLElement && origin.classList.contains("session-row"))) return;
     if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key) || event.isComposing) return;
-    if (event.key === "Enter" && origin !== search) return;
+    if (event.key === "Enter" && origin !== field) return;
     if (directorySupported && projectDirectory.loadingQuery) return;
-    const choices = [...sessions.querySelectorAll<HTMLButtonElement>(".session-row:not(:disabled)")]
+    const choices = [...directory.querySelectorAll<HTMLButtonElement>(".session-row:not(:disabled)")]
       .filter((row) => row.getClientRects().length > 0);
     if (!choices.length) return;
     const index = choices.findIndex((row) => row === origin);
     if (event.key === "Enter") choices[0]?.click();
-    else if (index === 0 && event.key === "ArrowUp") search.focus();
+    else if (index === 0 && event.key === "ArrowUp") field.focus();
     else choices[index < 0 ? (event.key === "ArrowUp" ? choices.length - 1 : 0) : index + (event.key === "ArrowUp" ? -1 : 1)]?.focus();
     event.preventDefault();
-  }, { signal: lifetime.signal });
+  }
+
+  function mountHubSessions(directory: HTMLElement, field: HTMLInputElement): () => void {
+    const listeners = new AbortController();
+    const mounted = { directory, field };
+    hubSessions = mounted;
+    field.value = search.value;
+    field.addEventListener("input", () => { search.value = field.value; updateSearch(); }, { signal: listeners.signal });
+    field.addEventListener("keydown", event => navigateSessionDirectory(event, directory, field), { signal: listeners.signal });
+    directory.addEventListener("keydown", event => navigateSessionDirectory(event, directory, field), { signal: listeners.signal });
+    renderHubSessions(groupProjects(openedSessions()), Boolean(search.value.trim()));
+    return () => {
+      listeners.abort();
+      if (hubSessions === mounted) hubSessions = undefined;
+    };
+  }
 
   function setStatus(text: string, loading = false, failed = false): void {
     status.classList.toggle("error", failed);
@@ -1037,17 +1061,31 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const opened = openedSessions();
     const projects = groupProjects(opened);
     const searching = Boolean(search.value.trim());
+    renderSessionDirectory(sessions, projects, sidebarProjects, searching, opened);
+    restore();
+    renderHubSessions(projects, searching);
+  }
+
+  function renderHubSessions(projects: ProjectGroup[], searching: boolean): void {
+    if (!hubSessions) return;
+    const { directory, field } = hubSessions;
+    const restore = preserveDirectoryPosition(directory, field);
+    directory.replaceChildren();
+    renderSessionDirectory(directory, projects, hubProjects, searching);
+    restore();
+  }
+
+  function renderSessionDirectory(container: HTMLElement, projects: ProjectGroup[], expanded: Map<string, boolean>, searching: boolean,
+    opened?: ReadonlyMap<string, OpenSession>): void {
     if (projects.length) {
-      sessions.append(
-        projectTree(projects, sidebarProjects, searching, opened),
-      );
+      container.append(projectTree(projects, expanded, searching, opened));
     }
-    sessions.append(...directoryControls());
+    container.append(...directoryControls());
     if (catalogError !== undefined) {
-      sessions.append(element("p", "sidebar-message error", catalogError));
+      container.append(element("p", "sidebar-message error", catalogError));
     } else if (projects.length === 0 && (directorySupported ? projectDirectory.groups.value !== undefined : sessionRows !== undefined) && !projectRead &&
         projectError === undefined && projectPage?.after == null) {
-      sessions.append(
+      container.append(
         element(
           "p",
           "sidebar-message",
@@ -1055,7 +1093,6 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         ),
       );
     }
-    restore();
   }
 
   function renderWorkspaceLanding(): void {
@@ -2320,6 +2357,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         "session.open", "session.flows", "flow.events"].every(available);
       if (forkSupported) fork.bind({ flow: (address) => source.flow(address), scope: draftScope, signal: connection.signal });
       if (activitySupported) activity.connect(draftScope, negotiated.methods["flow.control"]?.revision === 1);
+      presentFlowHub({ mountSessions: mountHubSessions, signal: connection.signal,
+        ...(["flow.control_history", "flow.control_status"].every(available) ? { controls: source } : {}) });
       credential.input.value = "";
       connectionState.textContent = "Connected";
       auth.node.close();
@@ -2426,6 +2465,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   function disconnect(reason = ""): void {
     connectionRevision++;
+    presentFlowHub(undefined);
     retireProjectPreviews();
     workspacePicker.unbind(!reason);
     newProjectButton.hidden = true;
@@ -2530,6 +2570,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     catalogError = undefined;
     sidebarProjects.clear();
     workspaceProjects.clear();
+    hubProjects.clear();
     sessions.replaceChildren();
     tabs.replaceChildren();
     showSessionTitle("No Session selected");

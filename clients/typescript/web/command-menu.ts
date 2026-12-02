@@ -19,7 +19,7 @@ export const commands = {
   "next-window": ["Next Window", "Navigation", "Ctrl Tab"],
   "previous-window": ["Previous Window", "Navigation", "Ctrl Shift Tab"],
   "project-sidebar": ["Toggle Project Sidebar", "Navigation"],
-  flows: ["Flow Map", "Navigation"],
+  flows: ["Flow Hub", "Navigation"],
   overview: ["Overview", "Navigation"],
   terminals: ["Terminals", "Session"],
   activity: ["Activity", "Navigation", "Ctrl ]"],

@@ -660,6 +660,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
                 .ok()
                 .map(|_| Target::Profile)
         }
+        Method::FlowControlHistory => serde_json::from_value::<
+            atman_proto::execution::FlowControlHistoryRequest,
+        >(params.clone())
+        .ok()
+        .map(|_| Target::Profile),
         _ => None,
     }
 }

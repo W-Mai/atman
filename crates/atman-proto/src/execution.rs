@@ -91,6 +91,30 @@ pub struct FlowControlBatchRecord {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlowControlHistoryRequest {
+    pub before: Option<Uuid>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct FlowControlHistoryPage {
+    pub batches: Vec<FlowControlBatchSummary>,
+    pub next: Option<Uuid>,
+    pub total: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct FlowControlBatchSummary {
+    pub id: Uuid,
+    pub submitted: FlowCursor,
+    pub pending: usize,
+    pub accepted: usize,
+    pub applied: usize,
+    pub failed: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", content = "identity", rename_all = "snake_case")]
 pub enum FlowControlSender {
     User(Uuid),

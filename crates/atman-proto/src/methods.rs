@@ -142,6 +142,7 @@ methods! {
     FlowControl, FLOW_CONTROL, "flow.control", Command, Some("ControlFlowRequest"), Some("ControlFlowResponse");
     FlowControlBatch, FLOW_CONTROL_BATCH, "flow.control_batch", Command, Some("ControlFlowBatchRequest"), Some("FlowControlBatchRecord");
     FlowControlStatus, FLOW_CONTROL_STATUS, "flow.control_status", Command, Some("ControlFlowStatusRequest"), Some("FlowControlBatchRecord");
+    FlowControlHistory, FLOW_CONTROL_HISTORY, "flow.control_history", Query, Some("FlowControlHistoryRequest"), Some("FlowControlHistoryPage");
     FlowLaunch, FLOW_LAUNCH, "flow.launch", Command, Some("LaunchFlowRequest"), Some("LaunchFlowResponse");
     FlowBind, FLOW_BIND, "flow.bind", Command, Some("FlowRequest"), Some("BindFlowResponse");
     FlowInvoke, FLOW_INVOKE, "flow.invoke", Command, Some("InvokeFlowRequest"), Some("InvokeFlowResponse");

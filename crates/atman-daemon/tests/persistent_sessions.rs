@@ -605,7 +605,11 @@ async fn batch_control_rpc_rejects_untrusted_or_invalid_requests_before_opening_
     let state = Arc::new(DaemonState::new(dir.path().to_owned()));
     let command = json!({"request_id": Uuid::new_v4(), "flow": {"session_id": Uuid::new_v4(), "instance_id": Uuid::new_v4()}, "expected_revision": 1, "action": "pause"});
     let valid = json!({"request_id": Uuid::new_v4(), "commands": [command.clone()]});
-    for method in [methods::FLOW_CONTROL_BATCH, methods::FLOW_CONTROL_STATUS] {
+    for method in [
+        methods::FLOW_CONTROL_BATCH,
+        methods::FLOW_CONTROL_STATUS,
+        methods::FLOW_CONTROL_HISTORY,
+    ] {
         for token in [None, Some("wrong")] {
             assert_eq!(
                 control_http(&state, token, method, valid.clone()).await.0,
@@ -667,6 +671,20 @@ async fn batch_control_rpc_rejects_untrusted_or_invalid_requests_before_opening_
             &state,
             Some("batch-test"),
             methods::FLOW_CONTROL_STATUS,
+            params,
+        )
+        .await;
+        assert_eq!(response["error"]["code"], -32602);
+    }
+    for params in [
+        json!({"limit": 201}),
+        json!({"limit": 10, "before": Uuid::nil()}),
+        json!({"limit": 10, "sender": Uuid::new_v4()}),
+    ] {
+        let (_, response) = control_http(
+            &state,
+            Some("batch-test"),
+            methods::FLOW_CONTROL_HISTORY,
             params,
         )
         .await;
@@ -957,6 +975,31 @@ async fn batch_control_rpc_preserves_partial_results_and_retry_receipts_across_r
     )
     .await;
     assert_eq!(queried, serde_json::to_value(&finished).unwrap());
+    let (_, history) = Box::pin(control_http(
+        &state,
+        Some("batch-test"),
+        methods::FLOW_CONTROL_HISTORY,
+        json!({"limit": 1}),
+    ))
+    .await;
+    let first: atman_proto::execution::FlowControlHistoryPage =
+        serde_json::from_value(history["result"].clone()).unwrap();
+    assert_eq!(first.total, 2);
+    assert_eq!(first.next, Some(reconciled_id));
+    assert_eq!(first.batches[0].applied, 1);
+    let second: atman_proto::execution::FlowControlHistoryPage = serde_json::from_value(
+        Box::pin(rpc(
+            &state,
+            methods::FLOW_CONTROL_HISTORY,
+            json!({"limit": 1, "before": first.next}),
+        ))
+        .await,
+    )
+    .unwrap();
+    assert_eq!(second.next, None);
+    assert_eq!(second.batches[0].id, id);
+    assert_eq!(second.batches[0].applied, 2);
+    assert_eq!(second.batches[0].failed, 1);
     assert_eq!(
         rpc(&state, methods::FLOW_CONTROL_BATCH, params).await,
         queried

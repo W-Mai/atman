@@ -223,6 +223,7 @@ async fn dispatch_with_routing(
         | Method::FlowControl
         | Method::FlowControlBatch
         | Method::FlowControlStatus
+        | Method::FlowControlHistory
         | Method::FlowLaunch
         | Method::FlowBind
         | Method::FlowInvoke

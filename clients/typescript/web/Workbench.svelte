@@ -4,7 +4,7 @@
   import FormulaSettings from "./FormulaSettings.svelte";
   import CommandMenu from "./CommandMenu.svelte";
   import { usable, type CommandId } from "./command-menu.ts";
-  import FlowMap from "./FlowMap.svelte";
+  import FlowHub, { type FlowHubConnection } from "./FlowHub.svelte";
   import type { FlowMapView } from "./flow-map.ts";
   import OverviewPanel from "./OverviewPanel.svelte";
   import InteractionPanel from "./InteractionPanel.svelte";
@@ -85,6 +85,8 @@
   let compactFocus = $state(false);
   let desktopOverview = matchMedia("(min-width: 80rem)").matches;
   let map = $state.raw<FlowMapView | undefined>();
+  let hubConnection = $state.raw<FlowHubConnection>();
+  let hub: FlowHub | undefined = $state();
   let mapOpen = $state(false);
   let mapBlocked = $state(false);
   let mapToggle = $state<HTMLButtonElement>();
@@ -94,13 +96,13 @@
     if (!mapOpen) return;
     map?.refresh();
     await tick();
-    if (mapOpen) shell.querySelector<HTMLElement>(".flow-map")?.focus({ preventScroll: true });
+    if (mapOpen) await hub?.focus();
   }
 
   function presentFlowMap(view: FlowMapView | undefined) {
     if (view && !map && !compactFocus) overviewOpen = desktopOverview;
     map = view;
-    if (!view) { mapOpen = false; overviewOpen = false; }
+    if (!view) { if (!hubConnection) mapOpen = false; overviewOpen = false; }
   }
 
 
@@ -113,6 +115,7 @@
       tabs, content, composer, status, disconnectButton, settingsButton, devicesButton, indexedHistoryButton, forkStatusButton, newProjectButton, refreshButton,
       showConversationTarget: returnToConversation,
       presentFlowMap,
+      presentFlowHub: (connection) => { hubConnection = connection; if (!connection) mapOpen = false; },
       presentOverview: (view) => { overview = view; },
       bindOverviewActions: (actions) => { overviewActions = actions; },
       presentTerminals: (flow) => { terminalFlow = flow; },
@@ -231,7 +234,9 @@
       return;
     }
     if (event.key !== "Escape") return;
+    const inHub = event.target instanceof Element && event.target.closest("#flow-map-workspace");
     if (projectsOpen()) closeProjects();
+    else if (mapOpen && inHub) { mapOpen = false; mapToggle?.focus(); }
     else if (overviewOpen) void focusRail?.close(true);
     else if (mapOpen) { mapOpen = false; mapToggle?.focus(); }
     else return;
@@ -278,10 +283,10 @@
         <button type="button" class="command-action" data-command="compact" disabled={!interactions.manual.available}
           onclick={e => interactions && startCompact(interactions, e.currentTarget)}>Compact context</button>
       {/if}
-      {#if map}
+      {#if map || hubConnection}
         <button bind:this={mapToggle} data-command="flows" type="button" class="icon map-toggle" aria-pressed={mapOpen}
-          aria-controls="flow-map-workspace" aria-label={mapOpen ? "Show Transcript" : "Show Flow Map"}
-          title={mapOpen ? "Show Transcript" : "Show Flow Map"}
+          aria-controls="flow-map-workspace" aria-label={mapOpen ? "Show Transcript" : "Show Flow Hub"}
+          title={mapOpen ? "Show Transcript" : "Show Flow Hub"}
           inert={projectsDrawer || (overviewOpen && compactFocus)} onclick={toggleFlowMap}>
           <svg viewBox="0 0 18 18" aria-hidden="true">
             {#if mapOpen}<path d="M4 5h10M4 9h10M4 13h7" />
@@ -334,7 +339,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The independent scroll region must support keyboard scrolling.) -->
     <div bind:this={content} class="content" role="region" aria-labelledby="workbench-transcript" tabindex="0" class:map-transcript-hidden={mapOpen} inert={mapOpen}></div>
     <div class="map-workspace" id="flow-map-workspace" hidden={!mapOpen}>
-      {#if map && mapOpen}<FlowMap {...map} pending={mapBlocked} />{/if}
+      {#if mapOpen}<FlowHub bind:this={hub} connection={hubConnection} {map} pending={mapBlocked} />{/if}
     </div>
     <div class="flow-window-layer" hidden={mapOpen} inert={mapOpen}></div>
     <div bind:this={status} class="status-line" role="status"></div>
@@ -382,7 +387,7 @@
   {/snippet}
   <CommandMenu bind:this={menu} {shell} />
   <FocusRail bind:this={focusRail} open={overviewOpen} compact={compactFocus} blocked={projectsDrawer} availableTarget={!!(map || overview || activity || terminalFlow)}
-    primaryLabel={mapOpen ? "Flow Map" : "Transcript"} setOpen={setFocusPanelOpen} {overviewContent} {showOverview}
+    primaryLabel={mapOpen ? "Flow Hub" : "Transcript"} setOpen={setFocusPanelOpen} {overviewContent} {showOverview}
     activity={activity || approvals || interactions || usage || logs || terminalFlow ? {
       capability: "activity.read",
       state: activity?.attention || approvalAttention || interactions?.attention ? "busy"

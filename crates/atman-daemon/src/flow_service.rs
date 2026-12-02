@@ -386,6 +386,11 @@ pub(crate) async fn dispatch(
     if let Request::Drafts(request) = request {
         return live::read(&state, request).await;
     }
+    if let Request::ControlHistory(request) = request {
+        return Box::pin(service(&state).control_history(request))
+            .await
+            .map_err(wire::application_error);
+    }
     // An unsaved probe follows its RPC waiter. Dropping the stream cancels the provider call.
     if matches!(request, Request::ModelTest(_)) {
         return dispatch_owned(&state, request)
@@ -572,6 +577,7 @@ enum Request {
     Control(ControlFlowRequest),
     ControlBatch(ControlFlowBatchRequest),
     ControlStatus(ControlFlowStatusRequest),
+    ControlHistory(atman_proto::execution::FlowControlHistoryRequest),
     Launch(LaunchFlowRequest),
     Bind(FlowRequest),
     Invoke(InvokeFlowRequest),
@@ -692,6 +698,18 @@ impl Request {
                 let request: ControlFlowStatusRequest = decode(params)?;
                 controls::validate_identity(request.request_id)?;
                 return Ok(Self::ControlStatus(request));
+            }
+            Method::FlowControlHistory => {
+                let request: atman_proto::execution::FlowControlHistoryRequest = decode(params)?;
+                if let Some(before) = request.before {
+                    controls::validate_identity(before)?;
+                }
+                if !(1..=200).contains(&request.limit) {
+                    return Err(JsonRpcError::invalid_params(
+                        "control history page size must be between 1 and 200",
+                    ));
+                }
+                return Ok(Self::ControlHistory(request));
             }
             Method::ManagementGet | Method::ManagementOpen => {
                 #[derive(serde::Deserialize)]
@@ -846,7 +864,8 @@ impl Request {
             Self::ManagementGet
             | Self::ManagementOpen
             | Self::ControlBatch(_)
-            | Self::ControlStatus(_) => unreachable!(),
+            | Self::ControlStatus(_)
+            | Self::ControlHistory(_) => unreachable!(),
             Self::ManagementSelect(request) => {
                 if request.request_id.is_nil()
                     || request.expected.journal_id.is_nil()
@@ -1590,6 +1609,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::ManagementSelect(request) => service.select_management(request).await,
         Request::ControlBatch(request) => service.submit_controls(request).await,
         Request::ControlStatus(request) => service.control_status(request).await,
+        Request::ControlHistory(_) => unreachable!(),
         Request::Launch(request) => service.launch(state, request).await,
         Request::Bind(request) => service.bind(state, request).await,
         Request::Invoke(request) => service.invoke(request).await,
