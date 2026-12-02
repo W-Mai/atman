@@ -7,6 +7,7 @@ All notable changes to atman are documented in this file.
 ## [Unreleased]
 
 - Web Projects shows a travelling highlight while any Flow in a Session runs. A pending form changes the rail to a question mark, and committed completion, cancellation and failure use their own colors.
+- Configure a dedicated external checkout directory per bare repository with `[workspace.bare_roots]`. Managed child Flows and their nested checkouts use the same workspace registry.
 
 ## [1.25.1] — 2026-12-02
 

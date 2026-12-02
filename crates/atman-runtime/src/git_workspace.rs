@@ -1,6 +1,6 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::{fs, io};
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -229,7 +229,17 @@ impl WorkspaceManager {
     ) -> Result<(Self, PathBuf, bool), WorkspaceError> {
         let git_common = git_output(cwd, &["rev-parse", "--git-common-dir"])?;
         let common = canonicalize_from(cwd, Path::new(git_common.trim()));
-        let is_bare = git_output(cwd, &["rev-parse", "--is-bare-repository"])?.trim() == "true";
+        // A checkout linked to a bare repository reports itself as non-bare.
+        let is_bare = if external_root.is_some() {
+            git_output(
+                &common,
+                &["--git-dir=.", "rev-parse", "--is-bare-repository"],
+            )?
+        } else {
+            git_output(cwd, &["rev-parse", "--is-bare-repository"])?
+        }
+        .trim()
+            == "true";
         let repository_root = if is_bare {
             common.clone()
         } else {
@@ -241,11 +251,32 @@ impl WorkspaceManager {
                 .to_path_buf()
         };
         let storage_root = if is_bare {
-            external_root
+            let root = external_root
                 .ok_or_else(|| {
                     WorkspaceError::Invalid("bare repositories require external_root".into())
                 })?
-                .canonicalize()?
+                .canonicalize()?;
+            for path in [
+                ".atman",
+                ".atman/worktrees",
+                ".atman/workspaces.json",
+                ".atman/workspaces.lock",
+            ] {
+                let path = root.join(path);
+                match fs::symlink_metadata(&path) {
+                    Ok(metadata)
+                        if metadata.file_type().is_symlink() || path.canonicalize()? != path =>
+                    {
+                        return Err(WorkspaceError::Invalid(
+                            "bare workspace storage contains a redirected path".into(),
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            root
         } else {
             repository_root.clone()
         };

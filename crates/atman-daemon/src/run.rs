@@ -120,16 +120,33 @@ pub fn reconcile_workspaces(
     project_root: &Path,
     daemon_generation: &str,
 ) -> Result<Vec<atman_runtime::git_workspace::WorkspaceRecord>> {
+    reconcile_workspaces_at(project_root, daemon_generation, None)
+}
+
+pub(crate) fn reconcile_configured_workspaces(
+    project_root: &Path,
+    daemon_generation: &str,
+    config: &atman_runtime::config_hub::ConfigHub,
+) -> Result<Vec<atman_runtime::git_workspace::WorkspaceRecord>> {
+    let root = atman_runtime::flow_workspace::configured_bare_workspace_root(config, project_root)?;
+    reconcile_workspaces_at(project_root, daemon_generation, root.as_deref())
+}
+
+fn reconcile_workspaces_at(
+    project_root: &Path,
+    daemon_generation: &str,
+    external_root: Option<&Path>,
+) -> Result<Vec<atman_runtime::git_workspace::WorkspaceRecord>> {
     let repository = match atman_runtime::git::discover_repository(project_root) {
         Ok(repository) => repository,
         Err(atman_runtime::git::GitError::NotARepo(_)) => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    if repository.bare {
+    if repository.bare && external_root.is_none() {
         return Ok(Vec::new());
     }
     let Some(manager) =
-        atman_runtime::git_workspace::WorkspaceManager::open_existing(project_root, None)?
+        atman_runtime::git_workspace::WorkspaceManager::open_existing(project_root, external_root)?
     else {
         return Ok(Vec::new());
     };
@@ -314,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_workspace_service_uses_daemon_generation() {
+    fn configured_bare_workspace_uses_daemon_generation_and_recovers_the_registry() {
         let _registry_lock = atman_runtime::model_registry::MODEL_CONFIG_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -323,7 +340,27 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let repository = repo();
+                let source = repo();
+                let repository = tempfile::tempdir().unwrap();
+                let bare = repository.path().join("repo.git");
+                git(
+                    source.path(),
+                    &["clone", "-q", "--bare", ".", bare.to_str().unwrap()],
+                );
+                let storage = tempfile::tempdir().unwrap();
+                let config_dir = tempfile::tempdir().unwrap();
+                let config = atman_runtime::config_hub::ConfigHub::from_config_dir(
+                    config_dir.path().to_path_buf(),
+                );
+                std::fs::write(
+                    config.config_toml_path(),
+                    format!(
+                        "[workspace.bare_roots]\n{} = {}\n",
+                        serde_json::to_string(&bare).unwrap(),
+                        serde_json::to_string(storage.path()).unwrap(),
+                    ),
+                )
+                .unwrap();
                 let state = DaemonState::new_with_generation(
                     repository.path().join("data"),
                     "daemon-generation".into(),
@@ -332,11 +369,11 @@ mod tests {
                     atman_runtime::AtmanRuntime::build(atman_runtime::AtmanRuntimeOptions {
                         events: atman_runtime::event::EventSink::new(),
                         mock: true,
-                        config: atman_runtime::config_hub::ConfigHub::global().unwrap(),
+                        config: config.clone(),
                         project: Some(
                             atman_runtime::storage::ProjectContext::resolve(
-                                &atman_runtime::config_hub::ConfigHub::global().unwrap(),
-                                repository.path(),
+                                &config,
+                                &bare,
                                 state.data_dir(),
                             )
                             .unwrap(),
@@ -363,7 +400,7 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let manager =
-                    atman_runtime::git_workspace::WorkspaceManager::at(repository.path(), None)
+                    atman_runtime::git_workspace::WorkspaceManager::at(&bare, Some(storage.path()))
                         .unwrap();
                 let record = manager.get(&binding.workspace_id).unwrap();
                 assert_eq!(
@@ -373,6 +410,25 @@ mod tests {
                         .map(|lease| lease.daemon_generation.as_str()),
                     Some("daemon-generation")
                 );
+                let child = service
+                    .allocate(
+                        atman_runtime::git_workspace::WorkspacePolicy::Auto,
+                        "session",
+                        "nested",
+                        Some(&binding.path),
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(child.repository_root, bare.canonicalize().unwrap());
+                assert!(
+                    child
+                        .path
+                        .starts_with(storage.path().canonicalize().unwrap())
+                );
+                let reconciled =
+                    reconcile_configured_workspaces(&bare, "new-generation", &config).unwrap();
+                assert_eq!(reconciled.len(), 2);
+                assert!(binding.path.is_dir());
             });
     }
 

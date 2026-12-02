@@ -1,4 +1,10 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, bail, ensure};
+use serde::Deserialize;
 
 use crate::flow_store::{
     FlowRef,
@@ -9,6 +15,64 @@ use crate::git_workspace::{
     WorkspaceBinding, WorkspaceError, WorkspaceFinalizeOutcome, WorkspaceManager, WorkspacePolicy,
     WorkspaceState,
 };
+
+/// Read the operator's mapping from a bare Git repository to its dedicated storage directory.
+pub fn configured_bare_workspace_root(
+    config: &crate::config_hub::ConfigHub,
+    directory: &Path,
+) -> anyhow::Result<Option<PathBuf>> {
+    #[derive(Default, Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        bare_roots: BTreeMap<PathBuf, PathBuf>,
+    }
+    #[derive(Deserialize)]
+    struct Settings {
+        #[serde(default)]
+        workspace: Workspace,
+    }
+
+    let settings: Settings = toml::from_str(&config.read_config_toml()?)
+        .context("read workspace.bare_roots from config.toml")?;
+    let roots = settings.workspace.bare_roots;
+    if roots.is_empty() {
+        return Ok(None);
+    }
+    let repository = match crate::git::discover_repository(directory) {
+        Ok(repository) if repository.bare => repository.git_dir,
+        Ok(_) | Err(crate::git::GitError::NotARepo(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut selected = None;
+    for (configured_repo, root) in &roots {
+        ensure!(
+            configured_repo.is_absolute() && root.is_absolute(),
+            "workspace.bare_roots requires absolute repository and storage paths"
+        );
+        if configured_repo.canonicalize().as_ref().ok() == Some(&repository) {
+            ensure!(
+                selected.replace((configured_repo, root)).is_none(),
+                "bare repository is configured more than once"
+            );
+        }
+    }
+    let Some((configured_repo, root)) = selected else {
+        return Ok(None);
+    };
+    let root = root
+        .canonicalize()
+        .context("open configured bare workspace root")?;
+    ensure!(
+        root.is_dir() && !root.starts_with(&repository),
+        "bare workspace root must be a directory outside its repository"
+    );
+    if roots.iter().any(|(other_repo, other_root)| {
+        other_repo != configured_repo && other_root.canonicalize().as_ref().ok() == Some(&root)
+    }) {
+        bail!("each bare repository requires a separate workspace root");
+    }
+    Ok(Some(root))
+}
 
 #[derive(Debug, Clone)]
 pub struct FlowWorkspaceService {

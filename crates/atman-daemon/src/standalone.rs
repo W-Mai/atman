@@ -37,8 +37,11 @@ pub async fn serve_standalone() -> Result<()> {
         data_dir.clone(),
         daemon_generation,
     ));
-    let reconciled =
-        crate::run::reconcile_workspaces(&launcher.project_root, state.daemon_generation())?;
+    let reconciled = crate::run::reconcile_configured_workspaces(
+        &launcher.project_root,
+        state.daemon_generation(),
+        &hub,
+    )?;
     if !reconciled.is_empty() {
         eprintln!(
             "[atman-daemon] marked {} stale workspace lease(s) orphaned",

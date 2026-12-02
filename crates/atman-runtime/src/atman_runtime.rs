@@ -53,9 +53,11 @@ impl AtmanRuntime {
             crate::lifecycle::LifecycleRunner::from_dir(auth_hub.config_dir()),
         ));
         if let Some(root) = project_root {
+            let external_root =
+                crate::flow_workspace::configured_bare_workspace_root(&auth_hub, root)?;
             let workspace_service = crate::flow_workspace::FlowWorkspaceService::new(
                 root,
-                None,
+                external_root,
                 &opts.workspace_generation,
             )?;
             executor.tool_ctx = executor

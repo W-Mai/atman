@@ -288,7 +288,12 @@ The policies are:
 
 For managed children, Git, filesystem, Bash, terminal, and other process-backed tools use the worktree as their default working directory. This binding is local to the child execution context and never changes the parent flow's or process's working directory. Runtime-generated session and child-flow identities own the workspace; caller-supplied owner fields are not trusted.
 
-Bare repositories require a configured, policy-approved external workspace root. The daemon does not currently configure one, so managed child allocation from a bare repository fails clearly instead of choosing an arbitrary path. After a daemon restart, workspaces with active leases from an older daemon generation are marked `orphaned` for inspection; they are never deleted automatically. Orphan pruning remains an explicit, dry-run-first operation.
+Give each bare repository its own existing workspace directory outside the repository. In the host's `config.toml`, add a `[workspace.bare_roots]` table that maps the absolute repository path to the absolute storage path. The host uses that directory for managed child checkouts and the workspace registry. Unmapped bare repositories cannot allocate a managed workspace. After a daemon restart, workspaces with active leases from an older daemon generation are marked `orphaned` for inspection. Orphan pruning is an explicit, dry-run-first operation.
+
+```toml
+[workspace.bare_roots]
+"/srv/git/project.git" = "/srv/atman-workspaces/project"
+```
 
 ### An approval-gated edit-and-test loop
 
