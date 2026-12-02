@@ -62,6 +62,7 @@ pub(crate) mod questions;
 mod suggestions;
 mod terminals;
 mod wire;
+mod worktrees;
 
 pub(crate) use human::submit_device_input;
 
@@ -247,6 +248,16 @@ pub(crate) async fn dispatch(
     }
     if let Request::Inbox(request) = request {
         return inbox::snapshot(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::WorktreeDirectory(request) = request {
+        return worktrees::directory(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::WorktreeRegistry(request) = request {
+        return worktrees::registry(&state, request)
             .await
             .map_err(wire::application_error);
     }
@@ -588,6 +599,9 @@ enum Request {
     Links(atman_proto::directories::ReadLinks),
     WatchDirectory(atman_proto::directories::ReadWatchDirectory),
     Watchers(atman_proto::directories::ReadFlowWatchers),
+    WorktreeDirectory(atman_proto::worktrees::ReadWorktreeDirectory),
+    WorktreeRegistry(atman_proto::worktrees::ReadWorktreeRegistry),
+    WorktreeChange(atman_proto::worktrees::ChangeWorktree),
     SaveWatcher(atman_proto::directories::SaveWatcherRequest),
     CancelWatcher(atman_proto::directories::CancelWatcherRequest),
     InboxHistory(atman_proto::inbox::ReadInboxHistory),
@@ -768,6 +782,9 @@ impl Request {
             Method::FlowLinks => Self::Links(decode(params)?),
             Method::FlowWatchDirectory => Self::WatchDirectory(decode(params)?),
             Method::FlowWatchers => Self::Watchers(decode(params)?),
+            Method::WorktreeDirectory => Self::WorktreeDirectory(decode(params)?),
+            Method::WorktreeRegistry => Self::WorktreeRegistry(decode(params)?),
+            Method::WorktreeChange => Self::WorktreeChange(decode(params)?),
             Method::FlowSaveWatcher => Self::SaveWatcher(decode(params)?),
             Method::FlowCancelWatcher => Self::CancelWatcher(decode(params)?),
             Method::FlowInboxHistory => Self::InboxHistory(decode(params)?),
@@ -1245,6 +1262,15 @@ impl Request {
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
+            Self::WorktreeDirectory(request) => {
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::WorktreeRegistry(request) => {
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::WorktreeChange(request) => {
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::SaveWatcher(request) => {
                 controls::validate_identity(request.replacement.id)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
@@ -1614,6 +1640,10 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::Links(_) | Request::WatchDirectory(_) | Request::Watchers(_) => {
             unreachable!("directory reads are dispatched without ownership")
         }
+        Request::WorktreeDirectory(_) | Request::WorktreeRegistry(_) => {
+            unreachable!("worktree reads are dispatched without ownership")
+        }
+        Request::WorktreeChange(request) => worktrees::change(state, request).await,
         Request::SaveWatcher(request) => directories::save(state, request).await,
         Request::CancelWatcher(request) => directories::cancel(state, request).await,
         Request::InboxEdit(request) => service.edit_inbox(request).await,

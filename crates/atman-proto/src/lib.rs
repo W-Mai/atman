@@ -28,6 +28,7 @@ pub mod questions;
 pub mod responses;
 pub mod settings;
 pub mod terminals;
+pub mod worktrees;
 
 pub const JSONRPC_VERSION: &str = "2.0";
 

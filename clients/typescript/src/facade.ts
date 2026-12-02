@@ -1759,6 +1759,45 @@ const inboxPage = checked(methods["flow.inbox"], (request) => {
   source(lanes.length <= response.total && new Set(lanes).size === lanes.length, "Inbox order contains repeated or excess inputs");
 });
 
+function worktreeSource(value: Dtos["WorktreeSource"]): string {
+  switch (value.kind) {
+    case "flow": {
+      const flow = flowSource(value.flow);
+      return flow.session_id + "/" + flow.instance_id;
+    }
+    case "session": return canonicalUuid(value.session_id);
+    case "project":
+      source(/^[a-f0-9]{32}$/.test(value.fingerprint), "Invalid registered Project identity");
+      return value.fingerprint;
+  }
+}
+const worktreeDirectory = checked(methods["worktrees.directory"], request => {
+  flowSource(request.flow);
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(result.locations.length <= 16, "Worktree directory exceeds the inspected range");
+  for (const location of result.locations) worktreeSource(location.source);
+});
+const worktreeRegistry = checked(methods["worktrees.registry"], request => {
+  flowSource(request.flow);
+  worktreeSource(request.source);
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(worktreeSource(request.source) === worktreeSource(result.location.source), "Registry belongs to another worktree location");
+  for (const row of result.entries) {
+    source(/^[a-f0-9]{64}$/.test(row.observed), "Invalid worktree observation");
+    for (const reference of row.references) flowSource(reference);
+  }
+});
+const changeWorktree = checked(methods["worktrees.change"], request => {
+  flowSource(request.flow);
+  worktreeSource(request.source);
+  source(/^[a-f0-9]{64}$/.test(request.observed), "Worktree change requires a displayed observation");
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(worktreeSource(request.source) === worktreeSource(result.source) && request.id === result.id,
+    "Worktree change belongs to another record");
+});
 const readLinks = checked(methods["flow.links"], request => {
   flowSource(request.flow);
   if (request.before != null) canonicalUuid(request.before);
@@ -2319,6 +2358,18 @@ export class FlowClient {
 
   async inbox(offset = 0, options: RequestOptions = {}): Promise<FlowResult<Dtos["ReadFlowInboxResponse"]>> {
     return Object.freeze({ flow: this.address, result: await this.#transport.request(inboxPage, { flow: this.#address, offset }, options) });
+  }
+
+  async worktreeDirectory(after?: Dtos["WorktreeScanCursor"], options: RequestOptions = {}): Promise<Dtos["WorktreeDirectoryPage"]> {
+    return this.#transport.request(worktreeDirectory, { flow: this.#address, ...(after === undefined ? {} : { after }) }, options);
+  }
+
+  async worktreeRegistry(source: Dtos["WorktreeSource"], options: RequestOptions = {}): Promise<Dtos["WorktreeRegistryView"]> {
+    return this.#transport.request(worktreeRegistry, { flow: this.#address, source }, options);
+  }
+
+  async changeWorktree(request: Pick<Dtos["ChangeWorktree"], "source" | "id" | "observed" | "change">, options: RequestOptions = {}): Promise<Dtos["WorktreeChangeResponse"]> {
+    return this.#transport.request(changeWorktree, { ...request, flow: this.#address }, options);
   }
 
   async links(global: boolean, before?: string, options: RequestOptions = {}): Promise<Dtos["LinksPage"]> {

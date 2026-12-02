@@ -212,6 +212,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let modelTest = false;
   let storageSupported = false;
   let flowWorkspaceSupported = false;
+  let worktreesSupported = false;
+  let changeWorktreeSupported = false;
   let inboxHistorySupported = false;
   let linksSupported = false;
   let managementSupported = false;
@@ -1947,7 +1949,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, inboxHistory: inboxHistorySupported,
+      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, worktrees: worktreesSupported, changeWorktree: changeWorktreeSupported, inboxHistory: inboxHistorySupported,
         links: linksSupported, ...(managementSupported ? { management: source } : {}), watchers: watchersSupported, cancelWatcher: cancelWatcherSupported, saveWatcher: saveWatcherSupported,
         flowAt: address => source.session(address.session_id).flow(address.instance_id),
         navigateTo: (session, address) => {
@@ -2269,6 +2271,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       nudges = available("flow.nudge");
       storageSupported = available("flow.project_storage") && available("flow.project_storage.set");
       flowWorkspaceSupported = available("flow.workspace");
+      worktreesSupported = available("worktrees.directory") && available("worktrees.registry");
+      changeWorktreeSupported = available("worktrees.change");
       inboxHistorySupported = available("flow.inbox_history");
       linksSupported = available("flow.links");
       managementSupported = ["management.get", "management.open", "management.select", "session.flows"].every(available);
@@ -2454,6 +2458,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     workWorkflowSupported = false;
     nudges = false;
     flowWorkspaceSupported = false;
+    worktreesSupported = changeWorktreeSupported = false;
     inboxHistorySupported = false;
     linksSupported = managementSupported = watchersSupported = cancelWatcherSupported = saveWatcherSupported = false;
     coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();

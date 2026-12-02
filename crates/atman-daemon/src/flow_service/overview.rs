@@ -89,23 +89,7 @@ pub(super) async fn workspace(state: &DaemonState, request: FlowRequest) -> Resu
                 Ok(Some(observed)) => (
                     Some(text(&observed.record.state)),
                     Some(observed.record.retained),
-                    match observed.checkout {
-                        WorkspaceCheckout::Available {
-                            head,
-                            branch,
-                            dirty,
-                        } => WorkbenchCheckout::Available {
-                            head: text(&head),
-                            branch: branch.as_deref().map(text),
-                            dirty,
-                        },
-                        WorkspaceCheckout::Missing => WorkbenchCheckout::Missing,
-                        WorkspaceCheckout::Unavailable { reason } => {
-                            WorkbenchCheckout::Unavailable {
-                                reason: text(&reason),
-                            }
-                        }
-                    },
+                    checkout_view(observed.checkout),
                 ),
                 Ok(None) => (None, None, WorkbenchCheckout::Unregistered),
                 Err(error) => (
@@ -132,6 +116,24 @@ pub(super) async fn workspace(state: &DaemonState, request: FlowRequest) -> Resu
         flow: request.flow,
         workspace,
     })?)
+}
+
+pub(super) fn checkout_view(checkout: WorkspaceCheckout) -> WorkbenchCheckout {
+    match checkout {
+        WorkspaceCheckout::Available {
+            head,
+            branch,
+            dirty,
+        } => WorkbenchCheckout::Available {
+            head: text(&head),
+            branch: branch.as_deref().map(text),
+            dirty,
+        },
+        WorkspaceCheckout::Missing => WorkbenchCheckout::Missing,
+        WorkspaceCheckout::Unavailable { reason } => WorkbenchCheckout::Unavailable {
+            reason: text(&reason),
+        },
+    }
 }
 
 fn project_context(snapshot: &ContextSnapshot) -> Option<OverviewContext> {

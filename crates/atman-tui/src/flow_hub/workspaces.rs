@@ -341,16 +341,7 @@ impl WorkspaceRecordPage {
                 ),
             );
         }
-        let target = if record.lease.is_some() {
-            None
-        } else {
-            use atman_runtime::git_workspace::WorkspaceState;
-            match record.lifecycle_state() {
-                WorkspaceState::Bound if record.is_instance_bound() => Some(!record.retained),
-                WorkspaceState::Active => Some(true),
-                _ => None,
-            }
-        };
+        let target = record.retention_target();
         rows.push(Row {
             key: RowKey::WorkspaceField("retention_control"),
             title: match target {
@@ -368,14 +359,7 @@ impl WorkspaceRecordPage {
                 location: self.location.clone(), expected: record.clone(), retained,
             }))),
         });
-        let releasable = record.lease.is_none()
-            && !record.is_instance_bound()
-            && matches!(
-                record.lifecycle_state(),
-                atman_runtime::git_workspace::WorkspaceState::Active
-                    | atman_runtime::git_workspace::WorkspaceState::Retained
-                    | atman_runtime::git_workspace::WorkspaceState::Releasing
-            );
+        let releasable = record.can_remove_checkout();
         rows.push(Row {
             key: RowKey::WorkspaceField("release_control"),
             title: if releasable {

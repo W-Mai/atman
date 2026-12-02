@@ -220,3 +220,55 @@ fn git(cwd: &Path, args: &[&str]) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn worktree_panel_refuses_stale_removal_and_applies_observed_retention() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repository");
+    std::fs::create_dir(&root).unwrap();
+    init_repo(&root);
+    let data = temp.path().join("data");
+    let project = atman_runtime::project_catalog::ProjectCatalogStore::new(&data)
+        .register(&root, chrono::Utc::now())
+        .unwrap();
+    let workspace = WorkspaceManager::at(&root, None)
+        .unwrap()
+        .create(
+            "web-review",
+            Some("web-review"),
+            Some("HEAD"),
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+    let state = Arc::new(DaemonState::new(data));
+    let flow = json!({"session_id": uuid::Uuid::now_v7(), "instance_id": uuid::Uuid::now_v7()});
+    let source = json!({"kind": "project", "fingerprint": project.fingerprint});
+    let directory = rpc(&state, methods::WORKTREE_DIRECTORY, json!({"flow": flow})).await;
+    assert_eq!(directory["locations"][0]["source"], source);
+    let request = json!({"flow": flow, "source": source});
+    let page = rpc(&state, methods::WORKTREE_REGISTRY, request.clone()).await;
+    let observation = &page["entries"][0]["observed"];
+    let marked = rpc(
+        &state,
+        methods::WORKTREE_CHANGE,
+        json!({
+            "flow": flow, "source": source, "id": workspace.id, "observed": observation,
+            "change": {"kind":"retain", "retained":true}
+        }),
+    )
+    .await;
+    assert_eq!(marked["retained"], true);
+    let page = rpc(&state, methods::WORKTREE_REGISTRY, request).await;
+    std::fs::write(workspace.worktree_path.join("uncommitted.txt"), "keep").unwrap();
+    let remove = dispatch(state, JsonRpcRequest::new(1, methods::WORKTREE_CHANGE, json!({
+        "flow": flow, "source": source, "id": workspace.id, "observed": page["entries"][0]["observed"],
+        "change": {"kind":"release", "force":true}
+    }))).await;
+    assert!(remove.error.is_some());
+    assert_eq!(
+        std::fs::read_to_string(workspace.worktree_path.join("uncommitted.txt")).unwrap(),
+        "keep"
+    );
+}

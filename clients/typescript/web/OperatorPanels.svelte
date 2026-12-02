@@ -18,6 +18,8 @@
     modelTest: boolean;
     storage: boolean;
     workspace: boolean;
+    worktrees: boolean;
+    changeWorktree: boolean;
     inboxHistory: boolean;
     links: boolean;
     management?: AtmanClient;
@@ -46,6 +48,7 @@
   import FlowSuggestion from "./FlowSuggestion.svelte";
   import ProjectStorage from "./ProjectStorage.svelte";
   import ManagementPanel from "./ManagementPanel.svelte";
+  import WorktreeDirectory from "./WorktreeDirectory.svelte";
   import FlowLinks from "./FlowLinks.svelte";
   import WatcherDirectory from "./WatcherDirectory.svelte";
   import InboxHistory from "./InboxHistory.svelte";
@@ -63,7 +66,7 @@
   }
   let field = $state<HTMLInputElement>();
   let observedHead = $state.raw<Dtos["HistoryHead"]>();
-  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", inbox:"Inbox History", links:"Links", management:"Management Session", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", worktrees:"Worktrees", inbox:"Inbox History", links:"Links", management:"Management Session", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let workspace = $state.raw<Dtos["WorkbenchWorkspace"] | null>();
@@ -182,6 +185,7 @@
 
 {#if target.suggest}<button type="button" class="command-action" data-command="suggest" onclick={e => open("suggest", e.currentTarget)}>Suggest a reusable Flow</button>{/if}
 {#if target.storage}<button type="button" class="command-action" data-command="storage" onclick={e => open("storage", e.currentTarget)}>Project storage</button>{/if}
+{#if target.worktrees}<button type="button" class="command-action" data-command="worktrees" onclick={e => open("worktrees", e.currentTarget)}>Worktrees</button>{/if}
 {#if target.workspace}<button type="button" class="command-action" data-command="workspace" onclick={e => open("workspace", e.currentTarget)}>Flow Workspace</button>{/if}
 {#if target.inboxHistory}<button type="button" class="command-action" data-command="inbox" onclick={e => open("inbox", e.currentTarget)}>Inbox History</button>{/if}
 {#if target.management}<button type="button" class="command-action" data-command="atman" onclick={e => open("management", e.currentTarget)}>Management Session</button>{/if}
@@ -225,6 +229,8 @@
     {#if visible}<ProjectStorage flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "inbox"}
     {#if visible}<InboxHistory flow={target.flow} current={target.current}/>{/if}
+  {:else if mode === "worktrees"}
+    {#if visible}<WorktreeDirectory flow={target.flow} current={target.current} changeSupported={target.changeWorktree} {navigateTo}/>{/if}
   {:else if mode === "management"}
     {#if visible && target.management}<ManagementPanel api={target.management} focus={target.flow.address} current={target.current} {navigateTo}/>{/if}
   {:else if mode === "links"}

@@ -165,6 +165,28 @@ impl WorkspaceRecord {
         WorkspaceState::parse(&self.state)
     }
 
+    /// The local operator's next available retention choice for this recorded state.
+    pub fn retention_target(&self) -> Option<bool> {
+        if self.lease.is_some() {
+            return None;
+        }
+        match self.lifecycle_state() {
+            WorkspaceState::Bound if self.is_instance_bound() => Some(!self.retained),
+            WorkspaceState::Active => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Workspace removal must be admitted through the registry guard.
+    pub fn can_remove_checkout(&self) -> bool {
+        self.lease.is_none()
+            && !self.is_instance_bound()
+            && matches!(
+                self.lifecycle_state(),
+                WorkspaceState::Active | WorkspaceState::Retained | WorkspaceState::Releasing
+            )
+    }
+
     pub fn binding(&self) -> WorkspaceBinding {
         WorkspaceBinding {
             workspace_id: self.id.clone(),
