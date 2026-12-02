@@ -1,10 +1,12 @@
 //! Read-only workspace completions on Windows local drive paths.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    ffi::OsString,
+    fs::{File, OpenOptions},
     io::{self, Read},
-    mem::MaybeUninit,
+    mem::{MaybeUninit, offset_of},
     os::windows::{
+        ffi::OsStringExt,
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
     },
@@ -12,10 +14,13 @@ use std::{
 };
 
 use tokio_util::sync::CancellationToken;
+use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-    GetFileInformationByHandle,
+    FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_SHARE_READ, FileFullDirectoryInfo,
+    FileFullDirectoryRestartInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
 };
 
 pub use super::workspace_policy::BrowseError;
@@ -82,13 +87,10 @@ fn complete(
         return Err(BrowseError::Unavailable);
     }
     let mut directory = LockedDirectory::open(&root)?;
-    let canonical_root = DrivePath::parse(
-        &directory
-            .path
-            .canonicalize()
-            .map_err(|_| BrowseError::Unavailable)?,
-    )
-    .ok_or(BrowseError::Unavailable)?;
+    let root_identity = directory.identity()?;
+    let canonical_root =
+        DrivePath::parse(&final_path(directory.handle()).map_err(|_| BrowseError::Unavailable)?)
+            .ok_or(BrowseError::Unavailable)?;
     for private in [config, data] {
         let private = crate::fs_access::canonicalize_stable(private);
         let private = DrivePath::parse(&private).ok_or(BrowseError::InvalidPolicy)?;
@@ -100,38 +102,15 @@ fn complete(
         directory.descend(part)?;
     }
     let before = directory.identity()?;
-    let needle = prefix.to_ascii_lowercase();
-    let mut rows = Vec::new();
-    for (index, entry) in fs::read_dir(&directory.path)
-        .map_err(|_| BrowseError::Unavailable)?
-        .enumerate()
-    {
-        if cancel.is_cancelled() {
-            return Err(BrowseError::Unavailable);
-        }
-        if index >= MAX_SCANNED {
-            return Err(BrowseError::TooLarge);
-        }
-        let entry = entry.map_err(|_| BrowseError::Changed)?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !valid_name(&name) || !name.to_ascii_lowercase().starts_with(&needle) {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if metadata.file_attributes()
-            & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
-            != 0
+    if !parts.is_empty() {
+        let selected = final_path(directory.handle()).map_err(|_| BrowseError::Changed)?;
+        if root_identity[0] != before[0]
+            || !DrivePath::parse(&selected).is_some_and(|path| canonical_root.contains(&path))
         {
-            continue;
-        }
-        if metadata.is_dir() || (metadata.is_file() && (include_files || image_name(&name))) {
-            rows.push((name, metadata.is_dir()));
+            return Err(BrowseError::Changed);
         }
     }
+    let mut rows = read_directory(directory.handle(), prefix, include_files, cancel)?;
     if cancel.is_cancelled() {
         return Err(BrowseError::Unavailable);
     }
@@ -144,6 +123,124 @@ fn complete(
     rows.sort_unstable();
     rows.truncate(32);
     Ok(rows)
+}
+
+#[repr(align(8))]
+struct DirectoryBuffer([u8; 16 * 1024]);
+
+fn read_directory(
+    directory: &File,
+    prefix: &str,
+    include_files: bool,
+    cancel: &CancellationToken,
+) -> Result<Vec<(String, bool)>> {
+    let mut buffer = DirectoryBuffer([0; 16 * 1024]);
+    let mut class = FileFullDirectoryRestartInfo;
+    let mut scanned = 0;
+    let needle = prefix.to_ascii_lowercase();
+    let mut rows = Vec::new();
+    loop {
+        if cancel.is_cancelled() {
+            return Err(BrowseError::Unavailable);
+        }
+        buffer.0.fill(0);
+        // SAFETY: the original directory handle and the aligned writable buffer are live.
+        let success = unsafe {
+            GetFileInformationByHandleEx(
+                directory.as_raw_handle(),
+                class,
+                buffer.0.as_mut_ptr().cast(),
+                buffer.0.len() as u32,
+            )
+        };
+        if success == 0 {
+            if io::Error::last_os_error().raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                return Ok(rows);
+            }
+            return Err(BrowseError::Unavailable);
+        }
+        class = FileFullDirectoryInfo;
+        visit_directory_records(&buffer.0, |attributes, name| {
+            if matches!(name, [b'.', 0] | [b'.', 0, b'.', 0]) {
+                return Ok(());
+            }
+            scanned += 1;
+            if scanned > MAX_SCANNED {
+                return Err(BrowseError::TooLarge);
+            }
+            if attributes
+                & (FILE_ATTRIBUTE_REPARSE_POINT
+                    | FILE_ATTRIBUTE_HIDDEN
+                    | FILE_ATTRIBUTE_SYSTEM
+                    | FILE_ATTRIBUTE_DEVICE)
+                != 0
+            {
+                return Ok(());
+            }
+            let words = name
+                .chunks_exact(2)
+                .map(|word| u16::from_le_bytes([word[0], word[1]]));
+            let Ok(name) = char::decode_utf16(words).collect::<std::result::Result<String, _>>()
+            else {
+                return Ok(());
+            };
+            let is_dir = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+            if valid_name(&name)
+                && name.to_ascii_lowercase().starts_with(&needle)
+                && (is_dir || include_files || image_name(&name))
+            {
+                rows.push((name, is_dir));
+            }
+            Ok(())
+        })?;
+    }
+}
+
+fn visit_directory_records(
+    mut bytes: &[u8],
+    mut visit: impl FnMut(u32, &[u8]) -> Result<()>,
+) -> Result<()> {
+    const HEADER: usize = offset_of!(FILE_FULL_DIR_INFO, FileName);
+    loop {
+        let head = bytes.get(..HEADER).ok_or(BrowseError::Changed)?;
+        let read = |offset: usize| {
+            u32::from_le_bytes(
+                head[offset..offset + 4]
+                    .try_into()
+                    .expect("Windows directory field width"),
+            )
+        };
+        let next = read(offset_of!(FILE_FULL_DIR_INFO, NextEntryOffset)) as usize;
+        let length = read(offset_of!(FILE_FULL_DIR_INFO, FileNameLength)) as usize;
+        let end = HEADER.checked_add(length).ok_or(BrowseError::Changed)?;
+        if length == 0 || length % 2 != 0 || (next != 0 && (next < end || next % 8 != 0)) {
+            return Err(BrowseError::Changed);
+        }
+        let name = bytes.get(HEADER..end).ok_or(BrowseError::Changed)?;
+        visit(read(offset_of!(FILE_FULL_DIR_INFO, FileAttributes)), name)?;
+        if next == 0 {
+            return Ok(());
+        }
+        bytes = bytes.get(next..).ok_or(BrowseError::Changed)?;
+    }
+}
+
+fn final_path(file: &File) -> io::Result<PathBuf> {
+    let mut path = vec![0u16; 32_768];
+    // SAFETY: both the borrowed handle and the wide-character output buffer are live.
+    let size = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            VOLUME_NAME_DOS,
+        )
+    } as usize;
+    match size {
+        0 => Err(io::Error::last_os_error()),
+        size if size < path.len() => Ok(PathBuf::from(OsString::from_wide(&path[..size]))),
+        _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
+    }
 }
 
 fn read_policy(directory: &Path) -> Result<(workspace_policy::Config, blake3::Hash)> {
@@ -247,8 +344,11 @@ impl LockedDirectory {
     }
 
     fn identity(&self) -> Result<[u32; 3]> {
-        identity(self.chain.last().expect("directory chain owns its drive"))
-            .map_err(|_| BrowseError::Unavailable)
+        identity(self.handle()).map_err(|_| BrowseError::Unavailable)
+    }
+
+    fn handle(&self) -> &File {
+        self.chain.last().expect("directory chain owns its drive")
     }
 }
 
@@ -293,7 +393,35 @@ fn identity(file: &File) -> io::Result<[u32; 3]> {
 
 #[cfg(test)]
 #[test]
+fn directory_record_offsets_cannot_alias_another_name_or_leave_the_buffer() {
+    const HEADER: usize = offset_of!(FILE_FULL_DIR_INFO, FileName);
+    const LENGTH: usize = offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
+    let mut first = [0u8; 160];
+    first[..4].copy_from_slice(&80u32.to_le_bytes());
+    first[LENGTH..LENGTH + 4].copy_from_slice(&2u32.to_le_bytes());
+    first[HEADER..HEADER + 2].copy_from_slice(&[b'a', 0]);
+    first[80 + LENGTH..80 + LENGTH + 4].copy_from_slice(&2u32.to_le_bytes());
+    first[80 + HEADER..80 + HEADER + 2].copy_from_slice(&[b'b', 0]);
+    let mut names = Vec::new();
+    visit_directory_records(&first, |_, name| {
+        names.push(name[0]);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(names, [b'a', b'b']);
+    for next in [64u32, 81, 168] {
+        first[..4].copy_from_slice(&next.to_le_bytes());
+        assert!(matches!(
+            visit_directory_records(&first, |_, _| Ok(())),
+            Err(BrowseError::Changed)
+        ));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn completes_drive_paths_and_rejects_escape_from_the_configured_root() {
+    use std::fs;
     let config = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
