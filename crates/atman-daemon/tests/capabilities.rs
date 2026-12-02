@@ -86,6 +86,7 @@ async fn advertised_methods_are_dispatched_without_advertising_planned_capabilit
                     *name,
                     methods::PROJECT_WORKSPACE_ROOTS
                         | methods::PROJECT_WORKSPACE_FOLDERS
+                        | methods::FLOW_IMAGE_PATHS
                         | methods::PROJECT_OPEN_WORKSPACE
                         | methods::PROJECT_WORKSPACE_OPEN_STATUS
                 )
