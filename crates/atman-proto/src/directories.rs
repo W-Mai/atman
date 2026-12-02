@@ -1,4 +1,4 @@
-//! Read-only relation and watcher directories for the local operator.
+//! Relation and watcher directories for the local operator.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -92,16 +92,14 @@ pub struct FlowWatchersPage {
     pub next: Option<Uuid>,
     pub title: String,
     pub records: Vec<WatcherRow>,
+    pub processes: Vec<WatcherProcessChoice>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct WatcherRow {
-    pub id: Uuid,
-    pub source: WatcherSourceView,
+    pub definition: WatcherDefinition,
     pub status: WatcherStatus,
-    pub once: bool,
     pub registered_at: String,
-    pub expires_at: Option<String>,
     pub matched: usize,
     pub pending: usize,
     pub input_committed: usize,
@@ -110,10 +108,67 @@ pub struct WatcherRow {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct WatcherDefinition {
+    pub id: Uuid,
+    pub once: bool,
+    pub expires_at: Option<String>,
+    pub source: WatcherSource,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum WatcherSourceView {
-    Flow { source: FlowAddress, filter: String },
-    Process { handle: String, pattern: String },
+pub enum WatcherSource {
+    Flow {
+        source: FlowAddress,
+        filter: WatchEventRule,
+    },
+    Process {
+        source: WatcherProcess,
+        pattern: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WatchEventRule {
+    FinalAnswers,
+    AnswerContains { text: String },
+    AnswersExceptTurn { turn: Uuid },
+    TurnCompleted { turn: Option<Uuid> },
+    InstanceClosed,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct WatcherProcess {
+    pub kind: WatcherProcessKind,
+    pub handle: String,
+    pub incarnation: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatcherProcessKind {
+    Bash,
+    Terminal,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct WatcherProcessChoice {
+    pub source: WatcherProcess,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct SaveWatcherRequest {
+    pub flow: FlowAddress,
+    pub expected: Option<WatcherDefinition>,
+    pub replacement: WatcherDefinition,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct SaveWatcherResponse {
+    pub flow: FlowAddress,
+    pub id: Uuid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, ToSchema)]

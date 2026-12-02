@@ -169,6 +169,7 @@ methods! {
     FlowLinks, FLOW_LINKS, "flow.links", Query, Some("ReadLinks"), Some("LinksPage");
     FlowWatchDirectory, FLOW_WATCH_DIRECTORY, "flow.watch_directory", Query, Some("ReadWatchDirectory"), Some("WatchDirectoryPage");
     FlowWatchers, FLOW_WATCHERS, "flow.watchers", Query, Some("ReadFlowWatchers"), Some("FlowWatchersPage");
+    FlowSaveWatcher, FLOW_SAVE_WATCHER, "flow.save_watcher", Command, Some("SaveWatcherRequest"), Some("SaveWatcherResponse");
     FlowCancelWatcher, FLOW_CANCEL_WATCHER, "flow.cancel_watcher", Command, Some("CancelWatcherRequest"), Some("CancelWatcherResponse");
     FlowInboxHistory, FLOW_INBOX_HISTORY, "flow.inbox_history", Query, Some("ReadInboxHistory"), Some("InboxHistoryView");
     FlowInboxEdit, FLOW_INBOX_EDIT, "flow.inbox_edit", Command, Some("EditFlowInboxRequest"), Some("EditFlowInboxResponse");

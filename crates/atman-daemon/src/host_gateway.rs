@@ -496,6 +496,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
                 Some(value.flow.session_id.0)
             })
         }
+        Method::FlowSaveWatcher => {
+            parsed::<atman_proto::directories::SaveWatcherRequest>(params, |value| {
+                Some(value.flow.session_id.0)
+            })
+        }
         Method::FlowCancelWatcher => {
             parsed::<atman_proto::directories::CancelWatcherRequest>(params, |value| {
                 Some(value.flow.session_id.0)

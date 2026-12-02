@@ -588,6 +588,7 @@ enum Request {
     Links(atman_proto::directories::ReadLinks),
     WatchDirectory(atman_proto::directories::ReadWatchDirectory),
     Watchers(atman_proto::directories::ReadFlowWatchers),
+    SaveWatcher(atman_proto::directories::SaveWatcherRequest),
     CancelWatcher(atman_proto::directories::CancelWatcherRequest),
     InboxHistory(atman_proto::inbox::ReadInboxHistory),
     InboxEdit(atman_proto::inbox::EditFlowInboxRequest),
@@ -767,6 +768,7 @@ impl Request {
             Method::FlowLinks => Self::Links(decode(params)?),
             Method::FlowWatchDirectory => Self::WatchDirectory(decode(params)?),
             Method::FlowWatchers => Self::Watchers(decode(params)?),
+            Method::FlowSaveWatcher => Self::SaveWatcher(decode(params)?),
             Method::FlowCancelWatcher => Self::CancelWatcher(decode(params)?),
             Method::FlowInboxHistory => Self::InboxHistory(decode(params)?),
             Method::FlowInboxEdit => Self::InboxEdit(decode(params)?),
@@ -1243,6 +1245,10 @@ impl Request {
                 }
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
+            Self::SaveWatcher(request) => {
+                controls::validate_identity(request.replacement.id)?;
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::CancelWatcher(request) => {
                 controls::validate_identity(request.id)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
@@ -1608,6 +1614,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::Links(_) | Request::WatchDirectory(_) | Request::Watchers(_) => {
             unreachable!("directory reads are dispatched without ownership")
         }
+        Request::SaveWatcher(request) => directories::save(state, request).await,
         Request::CancelWatcher(request) => directories::cancel(state, request).await,
         Request::InboxEdit(request) => service.edit_inbox(request).await,
         Request::Interactions(_) => unreachable!("pending interactions are read-only"),

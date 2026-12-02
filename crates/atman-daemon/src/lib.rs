@@ -250,6 +250,7 @@ async fn dispatch_with_routing(
         | Method::FlowLinks
         | Method::FlowWatchDirectory
         | Method::FlowWatchers
+        | Method::FlowSaveWatcher
         | Method::FlowCancelWatcher
         | Method::FlowInboxHistory
         | Method::FlowInboxEdit

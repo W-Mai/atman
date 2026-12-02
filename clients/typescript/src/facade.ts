@@ -1808,12 +1808,32 @@ const readWatchers = checked(methods["flow.watchers"], request => {
   source(result.records.length <= 24, "Invalid Watchers page bounds");
   let previous = request.before;
   for (const row of result.records) {
-    canonicalUuid(row.id);
-    source(previous == null || row.id < previous, "Watchers are outside the requested range");
-    previous = row.id;
-    if (row.source.kind === "flow") flowSource(row.source.source);
+    const id = checkWatcher(row.definition);
+    source(previous == null || id < previous, "Watchers are outside the requested range");
+    previous = id;
   }
-  source(result.next == null || result.next === result.records.at(-1)?.id, "Invalid watcher continuation");
+  for (const choice of result.processes) canonicalUuid(choice.source.incarnation);
+  source(result.next == null || result.next === result.records.at(-1)?.definition.id, "Invalid watcher continuation");
+});
+function checkWatcher(definition: Dtos["WatcherDefinition"]): string {
+  const { source: target } = definition;
+  if (target.kind === "flow") {
+    flowSource(target.source);
+    if ((target.filter.kind === "answers_except_turn" || target.filter.kind === "turn_completed") && target.filter.turn != null) {
+      canonicalUuid(target.filter.turn);
+    }
+  } else {
+    canonicalUuid(target.source.incarnation);
+  }
+  return canonicalUuid(definition.id);
+}
+const saveWatcher = checked(methods["flow.save_watcher"], request => {
+  flowSource(request.flow);
+  const id = checkWatcher(request.replacement);
+  if (request.expected != null) source(checkWatcher(request.expected) !== id, "Replacement must have a new watcher identity");
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(result.id === request.replacement.id, "Save belongs to another watcher");
 });
 const cancelWatcher = checked(methods["flow.cancel_watcher"], request => {
   flowSource(request.flow);
@@ -2311,6 +2331,10 @@ export class FlowClient {
 
   async watchers(before?: string, options: RequestOptions = {}): Promise<Dtos["FlowWatchersPage"]> {
     return this.#transport.request(readWatchers, { flow: this.#address, ...(before === undefined ? {} : { before }) }, options);
+  }
+
+  async saveWatcher(request: Pick<Dtos["SaveWatcherRequest"], "expected" | "replacement">, options: RequestOptions = {}): Promise<Dtos["SaveWatcherResponse"]> {
+    return this.#transport.request(saveWatcher, { ...request, flow: this.#address }, options);
   }
 
   async cancelWatcher(id: string, options: RequestOptions = {}): Promise<Dtos["CancelWatcherResponse"]> {

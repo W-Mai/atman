@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
+  import WatcherEditor from "./WatcherEditor.svelte";
   import WorkMark from "./WorkMark.svelte";
 
-  let { flow, current, flowAt, cancelSupported, navigateTo }: {
+  let { flow, current, flowAt, cancelSupported, saveSupported, navigateTo }: {
     flow: FlowClient;
     current: () => boolean;
     flowAt: (address: Dtos["FlowAddress"]) => FlowClient;
     cancelSupported: boolean;
+    saveSupported: boolean;
     navigateTo: (session: string, flow?: Dtos["FlowAddress"]) => void;
   } = $props();
 
@@ -21,6 +23,16 @@
   let notice = $state("");
   let confirm = $state<string>();
   let cancelling = $state<string>();
+  let editor = $state.raw<{ expected?: Dtos["WatcherDefinition"] }>();
+  const filterLabel = (filter: Dtos["WatchEventRule"]) => {
+    switch (filter.kind) {
+      case "final_answers": return "Final answers";
+      case "answer_contains": return "Answer contains " + filter.text;
+      case "answers_except_turn": return "Answers except turn " + filter.turn;
+      case "turn_completed": return filter.turn == null ? "Turn completed" : "Turn completed " + filter.turn;
+      case "instance_closed": return "Flow closed";
+    }
+  };
   let disposed = false;
   let active: AbortController | undefined;
   const visible = $derived(detail?.records.filter(row => !activeOnly || row.status === "active") ?? []);
@@ -56,17 +68,18 @@
   function select(showGlobal: boolean, chosen?: Dtos["FlowAddress"]) {
     global = showGlobal;
     owner = chosen ? flowAt(chosen) : undefined;
-    detail = undefined; confirm = undefined; notice = "";
+    detail = undefined; confirm = undefined; editor = undefined; notice = "";
     void read();
   }
 
   async function cancel(row: Dtos["WatcherRow"]) {
-    if (row.status !== "active" || confirm !== row.id || cancelling || !current()) return;
+    const { id } = row.definition;
+    if (row.status !== "active" || confirm !== id || cancelling || !current()) return;
     const target = owner ?? flow;
-    cancelling = row.id;
+    cancelling = id;
     notice = problem = "";
     try {
-      await target.cancelWatcher(row.id);
+      await target.cancelWatcher(id);
       if (!current() || disposed) return;
       confirm = undefined;
       notice = "Cancellation acknowledged.";
@@ -84,6 +97,12 @@
   });
 </script>
 
+{#if editor && detail}
+  {#key editor}
+    <WatcherEditor flow={owner ?? flow} expected={editor.expected} processes={detail.processes} current={() => !disposed && current()}
+      dismiss={() => editor = undefined} saved={() => { editor = undefined; confirm = undefined; notice = "Watcher saved."; void read(); }} />
+  {/key}
+{:else}
 <div class="toolbar" aria-label="Watchers scope">
   <button type="button" aria-pressed={!global} disabled={!!cancelling} onclick={() => select(false)}>This Flow</button>
   <button type="button" aria-pressed={global} disabled={!!cancelling} onclick={() => select(true)}>All Flows</button>
@@ -117,28 +136,33 @@
       <button type="button" disabled={!!cancelling} onclick={() => navigateTo(address.session_id, address)}>Open {detail.title}</button>
     </div>
   {/if}
-  {#each visible as row (row.id)}
+  {#if saveSupported}<button type="button" disabled={!!cancelling} onclick={() => editor = {}}>New watcher</button>{/if}
+  {#each visible as row (row.definition.id)}
+    {@const watch = row.definition}
     <details>
       <summary>
-        <span>{row.source.kind === "flow" ? row.source.filter : row.source.handle}</span>
-        <span class="muted">{row.status.replaceAll("_", " ")} · {row.once ? "Once" : "Continuous"}</span>
+        <span>{watch.source.kind === "flow" ? filterLabel(watch.source.filter) : watch.source.source.handle}</span>
+        <span class="muted">{row.status.replaceAll("_", " ")} · {watch.once ? "Once" : "Continuous"}</span>
       </summary>
-      {#if row.source.kind === "flow"}
-        {@const address = row.source.source}
+      {#if watch.source.kind === "flow"}
+        {@const address = watch.source.source}
         <p><button type="button" disabled={!!cancelling} onclick={() => navigateTo(address.session_id, address)}>Open source Flow {address.instance_id.slice(-8)}</button></p>
       {:else}
-        <p>Pattern <code>{row.source.pattern}</code></p>
+        <p>Pattern <code>{watch.source.pattern}</code></p>
       {/if}
-      <p>Registered <time datetime={row.registered_at}>{row.registered_at}</time>{#if row.expires_at} · Expires <time datetime={row.expires_at}>{row.expires_at}</time>{/if}</p>
+      <p>Registered <time datetime={row.registered_at}>{row.registered_at}</time>{#if watch.expires_at} · Expires <time datetime={watch.expires_at}>{watch.expires_at}</time>{/if}</p>
       <p>{row.matched} matched · {row.pending} pending · {row.input_committed} committed inputs · {row.cancelled} cancelled inputs</p>
       {#if row.last_event}<p>Last event {row.last_event}</p>{/if}
+      {#if row.status === "active" && saveSupported}
+        <button type="button" disabled={!!cancelling} onclick={() => editor = { expected: watch }}>Edit watcher</button>
+      {/if}
       {#if row.status === "active" && cancelSupported}
-        {#if confirm === row.id}
+        {#if confirm === watch.id}
           <p>Cancel this watcher? Accepted deliveries will remain in the Inbox.</p>
-          <button type="button" disabled={!!cancelling} onclick={() => cancel(row)}>{cancelling === row.id ? "Cancelling…" : "Confirm cancellation"}</button>
+          <button type="button" disabled={!!cancelling} onclick={() => cancel(row)}>{cancelling === watch.id ? "Cancelling…" : "Confirm cancellation"}</button>
           <button type="button" disabled={!!cancelling} onclick={() => confirm = undefined}>Keep watcher</button>
         {:else}
-          <button type="button" disabled={!!cancelling} onclick={() => confirm = row.id}>Cancel watcher</button>
+          <button type="button" disabled={!!cancelling} onclick={() => confirm = watch.id}>Cancel watcher</button>
         {/if}
       {/if}
     </details>
@@ -150,6 +174,8 @@
 {#if busy}<p role="status"><WorkMark running /> Reading Watchers…</p>{/if}
 {#if notice}<p role="status">{notice}</p>{/if}
 {#if problem}<p role="alert">{problem}</p>{/if}
+
+{/if}
 
 <style>
   .toolbar { display: flex; flex-wrap: wrap; gap: 1ch; margin-bottom: .8lh; }

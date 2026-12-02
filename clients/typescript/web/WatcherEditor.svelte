@@ -1,0 +1,114 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import type { Dtos, FlowClient } from "../src/index.ts";
+
+  let { flow, expected, processes, current, dismiss, saved }: {
+    flow: FlowClient;
+    expected: Dtos["WatcherDefinition"] | undefined;
+    processes: readonly Dtos["WatcherProcessChoice"][];
+    current: () => boolean;
+    dismiss: () => void;
+    saved: () => void;
+  } = $props();
+
+  const original = untrack(() => expected?.source);
+  const anchor = untrack(() => flow.address);
+  const initialFilter = original?.kind === "flow" ? original.filter : undefined;
+  let kind = $state<Dtos["WatcherSource"]["kind"]>(original?.kind ?? "flow");
+  let session = $state(original?.kind === "flow" ? original.source.session_id : anchor.session_id);
+  let instance = $state(original?.kind === "flow" ? original.source.instance_id : anchor.instance_id);
+  let filter = $state<Dtos["WatchEventRule"]["kind"]>(initialFilter?.kind ?? "final_answers");
+  let text = $state(initialFilter?.kind === "answer_contains" ? initialFilter.text : "");
+  let turn = $state((initialFilter?.kind === "turn_completed" || initialFilter?.kind === "answers_except_turn") ? initialFilter.turn ?? "" : "");
+  let process = $state(original?.kind === "process" ? original.source.incarnation : "");
+  let pattern = $state(original?.kind === "process" ? original.pattern : "");
+  let once = $state(untrack(() => expected?.once ?? false));
+  let expires = $state(untrack(() => expected?.expires_at ?? ""));
+  let busy = $state(false);
+  let problem = $state("");
+  let previous: { key: string; id: string } | undefined;
+
+  function flowRule(): Dtos["WatchEventRule"] {
+    switch (filter) {
+      case "answer_contains": return { kind: filter, text };
+      case "answers_except_turn": return { kind: filter, turn: turn.trim() };
+      case "turn_completed": return { kind: filter, turn: turn.trim() || null };
+      default: return { kind: filter };
+    }
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy || !current()) return;
+    const selected = processes.find(choice => choice.source.incarnation === process);
+    if (kind === "process" && !selected) {
+      problem = "Choose the currently available process to observe.";
+      return;
+    }
+    const source: Dtos["WatcherSource"] = selected && kind === "process"
+      ? {kind: "process", source: selected.source, pattern}
+      : {kind: "flow", source: {session_id: session.trim(), instance_id: instance.trim()}, filter: flowRule()};
+    const draft = { once, expires_at: expires.trim() || null, source };
+    const key = JSON.stringify(draft);
+    if (previous?.key !== key) previous = { id: crypto.randomUUID(), key };
+    busy = true;
+    problem = "";
+    try {
+      await flow.saveWatcher({ expected: expected ?? null, replacement: { ...draft, id: previous.id } });
+      if (current()) saved();
+    } catch (error) {
+      if (current()) problem = error instanceof Error ? error.message : "Could not save watcher.";
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<form onsubmit={save} aria-label={expected ? "Edit watcher" : "New watcher"}>
+  <fieldset disabled={busy}>
+    <legend>{expected ? "Edit watcher" : "New watcher"}</legend>
+    <label>Source <select bind:value={kind}><option value="flow">Flow events</option><option value="process">Process output</option></select></label>
+    {#if kind === "flow"}
+      <label>Source Session <input bind:value={session} maxlength="36" required /></label>
+      <label>Source Flow <input bind:value={instance} maxlength="36" required /></label>
+      <label>Event
+        <select bind:value={filter}>
+          <option value="final_answers">Final answers</option>
+          <option value="answer_contains">Answer contains</option>
+          <option value="answers_except_turn">Answers except turn</option>
+          <option value="turn_completed">Turn completed</option>
+          <option value="instance_closed">Flow closed</option>
+        </select>
+      </label>
+      {#if filter === "answer_contains"}<label>Text <input bind:value={text} required /></label>{/if}
+      {#if filter === "answers_except_turn" || filter === "turn_completed"}
+        <label>Turn ID <input bind:value={turn} maxlength="36" required={filter === "answers_except_turn"} placeholder={filter === "turn_completed" ? "Any turn" : ""}/></label>
+      {/if}
+    {:else}
+      <label>Process
+        <select bind:value={process} required>
+          <option value="">Select a process</option>
+          {#each processes as choice (choice.source.incarnation)}
+            <option value={choice.source.incarnation}>{choice.label} · {choice.source.handle}</option>
+          {/each}
+        </select>
+      </label>
+      {#if !processes.length}<p>This Flow has no live Bash or Terminal sources.</p>{/if}
+      <label>Pattern <input bind:value={pattern} required /></label>
+    {/if}
+    <label>Expires at <input bind:value={expires} placeholder="Optional RFC 3339 timestamp" /></label>
+    <label class="check"><input type="checkbox" bind:checked={once} /> Stop after first match</label>
+    <div class="actions">
+      <button type="submit">{busy ? "Saving…" : "Save watcher"}</button>
+      <button type="button" onclick={dismiss}>Cancel</button>
+    </div>
+  </fieldset>
+  {#if problem}<p role="alert">{problem}</p>{/if}
+</form>
+
+<style>
+  fieldset { display: grid; gap: .6lh; min-inline-size: 0; border: 1px solid var(--line); }
+  label { display: grid; gap: .25lh; }
+  .check { display: flex; gap: 1ch; }
+  .actions { display: flex; gap: 1ch; }
+</style>

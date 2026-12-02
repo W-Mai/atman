@@ -1564,3 +1564,69 @@ async fn missing_flow_remains_in_catalog_pagination() {
         json!(atman_rt::InstanceState::<atman_runtime::event::AtmanUuid>::Prepared)
     );
 }
+
+#[tokio::test]
+async fn watcher_rpc_replaces_the_observed_registration_and_cancels_the_new_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = RuntimeStore::open(dir.path()).unwrap();
+    let id = Uuid::now_v7();
+    let mut session = root
+        .create_session(SessionDescriptor {
+            id,
+            title: "Watchers".into(),
+            project: None,
+            configuration: Default::default(),
+        })
+        .unwrap();
+    let descriptor = descriptor(id);
+    let mut instance = session.create_flow(descriptor.clone()).unwrap();
+    instance
+        .transition(instance.state().revision(), FlowTransition::Activated)
+        .unwrap();
+    let journal = instance.dir().unwrap().join("events.jsonl");
+    drop((instance, session));
+    let cursor = std::fs::metadata(&journal).unwrap().len();
+
+    let state = Arc::new(DaemonState::new(dir.path().to_path_buf()));
+    let flow = json!(descriptor.address);
+    let listing = rpc(&state, methods::FLOW_WATCHERS, json!({"flow": flow})).await;
+    assert_eq!(listing["records"], json!([]));
+    assert_eq!(std::fs::metadata(&journal).unwrap().len(), cursor);
+
+    let original = json!({
+        "id": Uuid::now_v7(), "once": false, "source": {
+            "kind": "flow", "source": flow, "filter": {"kind": "final_answers"}
+        }
+    });
+    rpc(
+        &state,
+        methods::FLOW_SAVE_WATCHER,
+        json!({"flow": flow, "replacement": original}),
+    )
+    .await;
+    let page = rpc(&state, methods::FLOW_WATCHERS, json!({"flow": flow})).await;
+    let expected = &page["records"][0]["definition"];
+    let mut replacement = expected.clone();
+    replacement["id"] = json!(Uuid::now_v7());
+    replacement["once"] = json!(true);
+    let change = json!({"flow": flow, "expected": expected, "replacement": replacement});
+    let applied = rpc(&state, methods::FLOW_SAVE_WATCHER, change.clone()).await;
+    assert_eq!(
+        applied,
+        rpc(&state, methods::FLOW_SAVE_WATCHER, change).await
+    );
+    let page = rpc(&state, methods::FLOW_WATCHERS, json!({"flow": flow})).await;
+    assert_eq!(page["records"][0]["status"], "active");
+    assert_eq!(page["records"][1]["status"], "cancelled");
+    assert_eq!(page["records"][0]["definition"], replacement);
+    let cancelled = rpc(
+        &state,
+        methods::FLOW_CANCEL_WATCHER,
+        json!({"flow": flow, "id": applied["id"]}),
+    )
+    .await;
+    assert_eq!(cancelled["receipt"]["journal_id"], flow["instance_id"]);
+    let page = rpc(&state, methods::FLOW_WATCH_DIRECTORY, json!({"flow": flow})).await;
+    assert_eq!(page["owners"][0]["total"], 2);
+    assert_eq!(page["owners"][0]["active"], 0);
+}

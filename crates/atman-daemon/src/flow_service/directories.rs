@@ -1,12 +1,21 @@
 use anyhow::{Result, ensure};
 use atman_proto::directories::*;
 use atman_runtime::{
-    flow_runtime::catalog::{FlowCatalogCursor, FlowCatalogEntry},
+    flow_runtime::{
+        FlowWorker,
+        catalog::{FlowCatalogCursor, FlowCatalogEntry},
+        host::RuntimeHost,
+        peer::PeerTarget,
+    },
     flow_store::{
+        FlowRef,
         access::AccessTarget,
-        process_watch::ProcessWatchStatus,
+        process_watch::{ProcessSource, ProcessWatch, ProcessWatchStatus},
         relation::{FlowRelation, RelationKind},
-        subscription::{FlowEventFilter, SubscriptionStatus},
+        subscription::{
+            FlowEventFilter, FlowSubscription, SubscriptionPurpose, SubscriptionStatus,
+        },
+        watch_edit::WatchDefinition,
         watch_view::{WatchRecord, WatchRegistration},
     },
 };
@@ -165,11 +174,28 @@ pub(super) async fn watchers(state: &DaemonState, request: ReadFlowWatchers) -> 
     } else {
         None
     };
+    let processes = match state
+        .session_service
+        .get()
+        .and_then(|service| service.host.session(flow.session_id.0).ok())
+    {
+        Some(session) => session
+            .process_watch_sources(flow.instance_id)
+            .await?
+            .into_iter()
+            .map(|choice| WatcherProcessChoice {
+                source: process_view(choice.source),
+                label: choice.label,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     Ok(serde_json::to_value(FlowWatchersPage {
         flow: request.flow,
         next,
         title: inspection.descriptor.content.title().into(),
         records: page.into_iter().map(watcher).collect(),
+        processes,
     })?)
 }
 
@@ -200,22 +226,10 @@ fn watcher(row: WatchRecord) -> WatcherRow {
     let (source, once, registered_at, expires_at) = match row.registration {
         WatchRegistration::Flow(record) => {
             let subscription = record.subscription;
-            let filter = match subscription.filter {
-                FlowEventFilter::FinalAnswers => "Final answers".into(),
-                FlowEventFilter::AnswerContains(text) => format!("Answer contains {text}"),
-                FlowEventFilter::AnswersExceptTurn(turn) => {
-                    format!("Answers except turn {}", turn.0)
-                }
-                FlowEventFilter::TurnCompleted { turn: Some(turn) } => {
-                    format!("Turn {} completed", turn.0)
-                }
-                FlowEventFilter::TurnCompleted { turn: None } => "Turn completed".into(),
-                FlowEventFilter::InstanceClosed => "Flow closed".into(),
-            };
             (
-                WatcherSourceView::Flow {
+                WatcherSource::Flow {
                     source: address(&subscription.source),
-                    filter,
+                    filter: filter_view(subscription.filter),
                 },
                 subscription.once,
                 record.registered_at,
@@ -223,8 +237,8 @@ fn watcher(row: WatchRecord) -> WatcherRow {
             )
         }
         WatchRegistration::Process(record) => (
-            WatcherSourceView::Process {
-                handle: record.watch.source.handle().to_owned(),
+            WatcherSource::Process {
+                source: process_view(record.watch.source),
                 pattern: record.watch.pattern,
             },
             record.watch.once,
@@ -233,18 +247,197 @@ fn watcher(row: WatchRecord) -> WatcherRow {
         ),
     };
     WatcherRow {
-        id,
+        definition: WatcherDefinition {
+            id,
+            source,
+            once,
+            expires_at: expires_at.map(|at| at.to_rfc3339()),
+        },
         status,
-        source,
-        once,
         registered_at: registered_at.to_rfc3339(),
-        expires_at: expires_at.map(|at| at.to_rfc3339()),
         matched: row.progress.matched,
         pending: row.progress.pending,
         input_committed: row.progress.input_committed,
         cancelled: row.progress.cancelled,
         last_event: row.progress.last_delivery.map(|delivery| delivery.event),
     }
+}
+
+fn filter_view(filter: FlowEventFilter) -> WatchEventRule {
+    match filter {
+        FlowEventFilter::FinalAnswers => WatchEventRule::FinalAnswers,
+        FlowEventFilter::AnswerContains(text) => WatchEventRule::AnswerContains { text },
+        FlowEventFilter::AnswersExceptTurn(turn) => {
+            WatchEventRule::AnswersExceptTurn { turn: turn.0.0 }
+        }
+        FlowEventFilter::TurnCompleted { turn } => WatchEventRule::TurnCompleted {
+            turn: turn.map(|turn| turn.0.0),
+        },
+        FlowEventFilter::InstanceClosed => WatchEventRule::InstanceClosed,
+    }
+}
+
+fn process_view(source: ProcessSource) -> WatcherProcess {
+    match source {
+        ProcessSource::Bash {
+            handle,
+            incarnation,
+        } => WatcherProcess {
+            kind: WatcherProcessKind::Bash,
+            handle,
+            incarnation,
+        },
+        ProcessSource::Terminal {
+            handle,
+            incarnation,
+        } => WatcherProcess {
+            kind: WatcherProcessKind::Terminal,
+            handle,
+            incarnation,
+        },
+    }
+}
+
+fn definition(watch: WatcherDefinition) -> Result<WatchDefinition> {
+    let WatcherDefinition {
+        id,
+        source,
+        once,
+        expires_at,
+    } = watch;
+    ensure!(!id.is_nil(), "watcher identity must not be nil");
+    let expires_at = expires_at.map(|at| at.parse()).transpose()?;
+    Ok(match source {
+        WatcherSource::Flow { source, filter } => {
+            ensure!(
+                !source.session_id.0.is_nil() && !source.instance_id.is_nil(),
+                "watcher source identity must not be nil"
+            );
+            let filter = match filter {
+                WatchEventRule::FinalAnswers => FlowEventFilter::FinalAnswers,
+                WatchEventRule::AnswerContains { text } => FlowEventFilter::AnswerContains(text),
+                WatchEventRule::AnswersExceptTurn { turn } => {
+                    FlowEventFilter::AnswersExceptTurn(atman_rt::TurnId(turn.into()))
+                }
+                WatchEventRule::TurnCompleted { turn } => FlowEventFilter::TurnCompleted {
+                    turn: turn.map(|id| atman_rt::TurnId(id.into())),
+                },
+                WatchEventRule::InstanceClosed => FlowEventFilter::InstanceClosed,
+            };
+            WatchDefinition::Flow(FlowSubscription {
+                id,
+                source: core_address(source),
+                filter,
+                once,
+                expires_at,
+                purpose: SubscriptionPurpose::Watcher,
+                reply: None,
+            })
+        }
+        WatcherSource::Process { source, pattern } => {
+            let WatcherProcess {
+                kind,
+                handle,
+                incarnation,
+            } = source;
+            ensure!(
+                !incarnation.is_nil() && !handle.is_empty(),
+                "watcher process identity is incomplete"
+            );
+            let source = match kind {
+                WatcherProcessKind::Bash => ProcessSource::Bash {
+                    handle,
+                    incarnation,
+                },
+                WatcherProcessKind::Terminal => ProcessSource::Terminal {
+                    handle,
+                    incarnation,
+                },
+            };
+            WatchDefinition::Process(ProcessWatch {
+                id,
+                source,
+                pattern,
+                once,
+                expires_at,
+            })
+        }
+    })
+}
+
+async fn prepare_publisher(
+    state: &DaemonState,
+    host: &RuntimeHost,
+    worker: &FlowWorker,
+    subscription: &FlowSubscription,
+) -> Result<()> {
+    let session = subscription.source.session_id.0;
+    if host.session(session).is_ok()
+        || worker
+            .flow_subscriptions()
+            .await?
+            .iter()
+            .any(|record| record.subscription.id == subscription.id)
+    {
+        return Ok(());
+    }
+    if let Some(port) = host.peer_port() {
+        match port.locate(PeerTarget::Session(session)).await {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    host.open_session(state.data_dir(), session).await?;
+    Ok(())
+}
+
+fn exact_owner(owner: FlowRef) -> impl Fn(&FlowRef) -> std::io::Result<()> + Send + Sync + 'static {
+    move |actual| {
+        if actual == &owner {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "watcher owner changed",
+            ))
+        }
+    }
+}
+
+pub(super) async fn save(state: &DaemonState, request: SaveWatcherRequest) -> Result<Value> {
+    let owner = core_address(request.flow.clone());
+    let expected = request.expected.map(definition).transpose()?;
+    let replacement = definition(request.replacement)?;
+    let id = replacement.id();
+    ensure!(
+        expected.as_ref().is_none_or(|current| current.id() != id),
+        "replacement requires a new watcher identity"
+    );
+    let host = &super::service(state).host;
+    host.open_session(state.data_dir(), owner.session_id.0)
+        .await?;
+    let worker = host.flow(&owner).await?;
+    let authorize = exact_owner(owner.clone());
+    if let WatchDefinition::Flow(subscription) = &replacement {
+        prepare_publisher(state, host, &worker, subscription).await?;
+    }
+    match (expected, replacement) {
+        (Some(expected), replacement) => {
+            host.replace_watcher(owner, expected, replacement, authorize)
+                .await?;
+        }
+        (None, WatchDefinition::Flow(subscription)) => {
+            host.watch_events(owner, subscription, authorize).await?;
+        }
+        (None, WatchDefinition::Process(watch)) => {
+            worker.watch_process_source(watch, authorize).await?;
+        }
+    }
+    Ok(serde_json::to_value(SaveWatcherResponse {
+        flow: request.flow,
+        id,
+    })?)
 }
 
 pub(super) async fn cancel(state: &DaemonState, request: CancelWatcherRequest) -> Result<Value> {
@@ -256,18 +449,7 @@ pub(super) async fn cancel(state: &DaemonState, request: CancelWatcherRequest) -
         .open_session(state.data_dir(), owner.session_id.0)
         .await?;
     let worker = service.host.flow(&owner).await?;
-    let receipt = worker
-        .unwatch(request.id, move |actual| {
-            if actual == &owner {
-                Ok(())
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "watcher owner changed",
-                ))
-            }
-        })
-        .await?;
+    let receipt = worker.unwatch(request.id, exact_owner(owner)).await?;
     Ok(serde_json::to_value(CancelWatcherResponse {
         flow: request.flow,
         id: request.id,
