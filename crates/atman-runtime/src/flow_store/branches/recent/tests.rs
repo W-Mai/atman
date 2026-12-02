@@ -165,6 +165,52 @@ async fn large_conversation_opens_and_pages_without_deferring_an_entire_page() {
 }
 
 #[tokio::test]
+async fn catalog_can_read_a_text_part_from_a_single_record_over_four_mib() {
+    use crate::flow_runtime::catalog::{
+        ConversationArtifactSources, ConversationRecordResult, SessionCatalog,
+    };
+
+    let (directory, mut flow, lease) = fixture();
+    let large = format!("{}\n\"结束🦀\"", "x".repeat(5 * 1024 * 1024));
+    publish(
+        &mut flow,
+        &lease,
+        Message::assistant_text(lease.turn.clone(), &large),
+    );
+    let latest = flow.cursor().sequence();
+    let catalog = SessionCatalog::new(None, Some(directory.path().to_owned()));
+    let cache = Arc::new(ConversationArtifactSources::default());
+    let page = catalog
+        .read_cached_conversation(request(&flow, 1), cache.clone(), |_| Ok(()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert!(matches!(
+        page.items[0].body,
+        ConversationItemBody::Deferred { .. }
+    ));
+    assert_eq!(page.items[0].id.record.commit, latest);
+    let suffix = catalog
+        .read_conversation_message(
+            &page.boundary.source,
+            &page.boundary.observed_head,
+            page.items[0].id,
+            cache,
+            |_| Ok(()),
+            |message| {
+                let [crate::message::MessagePart::Text { text }] = message.parts.as_slice() else {
+                    return Err(io::Error::other("expected one text part"));
+                };
+                Ok(text[(5 * 1024 * 1024)..].to_owned())
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(suffix, ConversationRecordResult::Ready(text) if text == "\n\"结束🦀\""));
+}
+
+#[tokio::test]
 async fn artifact_reads_recheck_authority_even_with_a_cached_record() {
     use crate::flow_runtime::catalog::{
         ConversationArtifactRequest, ConversationArtifactResult, ConversationArtifactSources,

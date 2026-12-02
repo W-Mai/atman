@@ -162,6 +162,7 @@ impl RecentConversationLimits {
     const MAX_INDEX_ENTRIES: usize = 65_536;
     const MAX_HEAD_CHANGES: usize = 1_024;
     const MAX_SELECTION_WORK: usize = 16_384;
+    const MAX_SOURCE_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
     pub(crate) fn for_catalog() -> Self {
         Self {
@@ -169,6 +170,8 @@ impl RecentConversationLimits {
             markers: NonZeroUsize::new(Self::MAX_INDEX_ENTRIES).unwrap(),
             head_changes: NonZeroUsize::new(Self::MAX_HEAD_CHANGES).unwrap(),
             selection_work: NonZeroUsize::new(Self::MAX_SELECTION_WORK).unwrap(),
+            source_record_bytes: NonZeroUsize::new(Self::MAX_SOURCE_RECORD_BYTES).unwrap(),
+            page_source_bytes: NonZeroUsize::new(Self::MAX_SOURCE_RECORD_BYTES).unwrap(),
             ..Self::default()
         }
     }
@@ -178,8 +181,8 @@ impl RecentConversationLimits {
             || self.markers.get() > Self::MAX_INDEX_ENTRIES
             || self.head_changes.get() > Self::MAX_HEAD_CHANGES
             || self.selection_work.get() > Self::MAX_SELECTION_WORK
-            || self.source_record_bytes.get() > 4 * 1024 * 1024
-            || self.page_source_bytes.get() > 8 * 1024 * 1024
+            || self.source_record_bytes.get() > Self::MAX_SOURCE_RECORD_BYTES
+            || self.page_source_bytes.get() > Self::MAX_SOURCE_RECORD_BYTES
             || self.inline_bytes.get() > 256 * 1024
         {
             return Err(invalid("conversation admission exceeds its hard capacity"));

@@ -163,7 +163,7 @@ impl SessionCatalog {
             Ok(started) => started,
             Err(value) => return Ok(Err(restart_capacity(value))),
         };
-        let budget = inspection_budget(RecentConversationLimits::default());
+        let budget = inspection_budget(RecentConversationLimits::for_catalog());
         loop {
             let result = read_step(&permit, move || {
                 Ok(match page.step(&mut source, budget)? {

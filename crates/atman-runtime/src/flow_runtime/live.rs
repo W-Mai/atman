@@ -501,7 +501,7 @@ mod tests {
         assert_eq!(snapshot.flow, flow);
         assert_eq!(snapshot.text, "界".repeat(512));
         assert!(snapshot.active.is_none());
-        let completion = snapshot.completion.unwrap();
+        let completion = snapshot.completion.as_ref().unwrap();
         assert_eq!(completion.lease, lease);
         assert_eq!(completion.outcome, TurnOutcome::Completed);
         assert!(
