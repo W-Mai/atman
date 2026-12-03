@@ -1,0 +1,77 @@
+use anyhow::{Context, Result, bail};
+use atman_tui::flow_hub::{FlowHubPage, HubRequest, SaveHostAlias, SettingsHost, SettingsPage};
+use futures::StreamExt;
+
+use super::{HostCatalog, connect};
+
+pub(crate) async fn browse(request: HubRequest) -> Result<Box<FlowHubPage>> {
+    let page = match request {
+        HubRequest::SettingsHosts => {
+            let catalog = HostCatalog::load()?;
+            let aliases = catalog.aliases().map(str::to_owned).collect::<Vec<_>>();
+            let catalog = &catalog;
+            let mut hosts = futures::stream::iter(aliases)
+                .map(|alias| async move {
+                    let result = connect(catalog, &alias, None)
+                        .await
+                        .map(|(_, host, _)| host)
+                        .map_err(|error| format!("{error:#}"));
+                    (alias, result)
+                })
+                .buffer_unordered(4)
+                .collect::<Vec<_>>()
+                .await;
+            hosts.sort_by(|a, b| a.0.cmp(&b.0));
+            SettingsPage::Hosts(hosts)
+        }
+        HubRequest::SettingsHost(host) => SettingsPage::Sections { host },
+        HubRequest::SettingsCatalog { host, request } => {
+            let page = match &host {
+                SettingsHost::Local => {
+                    let hub = atman_runtime::config_hub::ConfigHub::global()?;
+                    atman_daemon::read_host_settings(hub, request.clone()).await?
+                }
+                SettingsHost::Remote(target) => {
+                    let catalog = HostCatalog::load()?;
+                    let (client, _, _) =
+                        connect(&catalog, &target.alias, Some(target.profile)).await?;
+                    client.host_settings(request.clone()).await?
+                }
+            };
+            SettingsPage::Catalog {
+                host,
+                request,
+                page,
+            }
+        }
+        _ => bail!("Settings require an explicit Host"),
+    };
+    Ok(Box::new(FlowHubPage::Settings(page)))
+}
+
+pub(crate) async fn save_alias(save: SaveHostAlias) -> Result<Box<FlowHubPage>> {
+    let request = save.edit;
+    let read = save.read;
+    let page = match &save.host {
+        SettingsHost::Local => {
+            let hub = atman_runtime::config_hub::ConfigHub::global()?;
+            atman_daemon::edit_host_model_definitions(hub.clone(), request).await?;
+            atman_daemon::read_host_settings(hub, read.clone()).await
+        }
+        SettingsHost::Remote(target) => {
+            let catalog = HostCatalog::load()?;
+            let (client, _, _) = connect(&catalog, &target.alias, Some(target.profile)).await?;
+            client.edit_host_model_definitions(request).await?;
+            client
+                .host_settings(read.clone())
+                .await
+                .map_err(anyhow::Error::from)
+        }
+    }
+    .context("Alias saved. Settings refresh failed.")?;
+    Ok(Box::new(FlowHubPage::Settings(SettingsPage::Catalog {
+        host: save.host,
+        request: read,
+        page,
+    })))
+}

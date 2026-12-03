@@ -10,10 +10,24 @@ pub(super) async fn page(
     request: ModelDefinitionsQuery,
 ) -> Result<Value> {
     let (hub, scope, _) = config_scope(service, &request.flow).await?;
+    let catalog = read_catalog(hub, scope, request.section, request.query, request.offset).await?;
+    Ok(serde_json::to_value(ModelDefinitionsPage {
+        flow: request.flow,
+        catalog,
+    })?)
+}
+
+pub(super) async fn read_catalog(
+    hub: atman_runtime::config_hub::ConfigHub,
+    scope: String,
+    section: DefinitionSection,
+    query: String,
+    offset: usize,
+) -> Result<ModelDefinitionsCatalog> {
     let (revision, config) = tokio::task::spawn_blocking(move || hub.model_definitions()).await??;
-    let query = request.query.trim().to_lowercase();
-    let matches = |value: &str| query.is_empty() || value.to_lowercase().contains(&query);
-    let mut rows: Vec<ModelDefinitionRow> = match request.section {
+    let search = query.trim().to_lowercase();
+    let matches = |value: &str| search.is_empty() || value.to_lowercase().contains(&search);
+    let mut rows: Vec<ModelDefinitionRow> = match section {
         DefinitionSection::Models => config
             .models
             .into_iter()
@@ -49,17 +63,16 @@ pub(super) async fn page(
     };
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     let total = rows.len();
-    let rows = rows.into_iter().skip(request.offset).take(48).collect();
-    Ok(serde_json::to_value(ModelDefinitionsPage {
-        flow: request.flow,
+    let rows = rows.into_iter().skip(offset).take(48).collect();
+    Ok(ModelDefinitionsCatalog {
         scope,
         revision,
-        section: request.section,
-        query: request.query,
-        offset: request.offset,
+        section,
+        query,
+        offset,
         rows,
         total,
-    })?)
+    })
 }
 
 fn identity(name: &str) -> Result<&str> {
@@ -76,9 +89,22 @@ fn identity(name: &str) -> Result<&str> {
 pub(super) async fn edit(service: &SessionService, request: ModelDefinitionEdit) -> Result<Value> {
     let (hub, scope, _) = config_scope(service, &request.flow).await?;
     anyhow::ensure!(scope == request.scope, "Configuration source changed");
-    let revision = request.revision.clone();
-    let name = tokio::task::spawn_blocking(move || -> Result<String> {
-        let (change, name) = match &request.change {
+    let name = apply_edit(hub, request.revision.clone(), request.change).await?;
+    Ok(serde_json::to_value(ModelDefinitionReceipt {
+        flow: request.flow,
+        scope,
+        name,
+        observed_revision: request.revision,
+    })?)
+}
+
+pub(super) async fn apply_edit(
+    hub: atman_runtime::config_hub::ConfigHub,
+    revision: String,
+    change: ModelDefinitionChange,
+) -> Result<String> {
+    tokio::task::spawn_blocking(move || -> Result<String> {
+        let (change, name) = match &change {
             ModelDefinitionChange::SaveModel {
                 original,
                 name,
@@ -153,13 +179,7 @@ pub(super) async fn edit(service: &SessionService, request: ModelDefinitionEdit)
             })?;
         Ok(name.clone())
     })
-    .await??;
-    Ok(serde_json::to_value(ModelDefinitionReceipt {
-        flow: request.flow,
-        scope,
-        name,
-        observed_revision: request.revision,
-    })?)
+    .await?
 }
 
 pub(super) async fn test(

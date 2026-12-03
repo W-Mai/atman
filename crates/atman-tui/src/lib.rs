@@ -167,6 +167,7 @@ pub enum TuiControl {
     ReleaseWorkspace(Box<flow_hub::WorkspaceRemoval>),
     EditInbox(Box<atman_runtime::flow_store::inbox::InboxEditRequest>),
     BrowseFlows(flow_hub::HubRequest),
+    SaveHostAlias(Box<flow_hub::SaveHostAlias>),
     CancelWatcher {
         owner: atman_runtime::flow_store::FlowRef,
         id: uuid::Uuid,

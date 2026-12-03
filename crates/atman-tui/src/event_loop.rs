@@ -221,7 +221,7 @@ fn receive_catalog_reply(
     if !crate::panel_registry::EXTENDED
         && navigation
             .as_ref()
-            .is_some_and(|hub| hub.owns_reply(ticket))
+            .is_some_and(|hub| hub.owns_reply(ticket) && !hub.is_settings())
     {
         match result
             .as_deref()
@@ -4687,6 +4687,7 @@ fn dispatch_hub_action(
             TuiControl::RecoverIndexedHistory(review)
         }
         crate::flow_hub::Action::Load(request) => TuiControl::BrowseFlows(request),
+        crate::flow_hub::Action::SaveHostAlias(edit) => TuiControl::SaveHostAlias(edit),
         crate::flow_hub::Action::CancelWatcher { owner, id } => {
             TuiControl::CancelWatcher { owner, id }
         }

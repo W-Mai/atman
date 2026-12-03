@@ -26,6 +26,12 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
             | HubRequest::ContinuationRemoval { .. }
             | HubRequest::SessionRemoval { .. },
         )
+        | Action::Load(
+            HubRequest::SettingsHosts
+            | HubRequest::SettingsHost(_)
+            | HubRequest::SettingsCatalog { .. },
+        )
+        | Action::SaveHostAlias(_)
         | Action::Focus(_)
         | Action::Float(_)
         | Action::NewSession

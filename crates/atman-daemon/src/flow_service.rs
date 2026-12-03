@@ -178,6 +178,62 @@ fn config_binding(hub: &atman_runtime::config_hub::ConfigHub) -> Result<String> 
         .to_string())
 }
 
+pub async fn read_host_settings(
+    hub: atman_runtime::config_hub::ConfigHub,
+    request: atman_proto::hosts::ReadHostSettingsRequest,
+) -> Result<atman_proto::hosts::HostSettingsPage> {
+    use atman_proto::{
+        hosts::{HostSettingsPage as Page, HostSettingsSection as Section},
+        model_definitions::DefinitionSection,
+    };
+    anyhow::ensure!(request.query.len() <= 256, "Settings search is too long");
+    let scope = config_binding(&hub)?;
+    let offset = request.offset;
+    let query = request.query;
+    Ok(match request.section {
+        Section::Providers => Page::Providers {
+            catalog: providers::read_catalog(hub, scope, query, offset).await?,
+        },
+        Section::Models => Page::Models {
+            catalog: model_definitions::read_catalog(
+                hub,
+                scope,
+                DefinitionSection::Models,
+                query,
+                offset,
+            )
+            .await?,
+        },
+        Section::Aliases => Page::Aliases {
+            catalog: model_definitions::read_catalog(
+                hub,
+                scope,
+                DefinitionSection::Aliases,
+                query,
+                offset,
+            )
+            .await?,
+        },
+        Section::Mcp => Page::Mcp {
+            catalog: mcp_config::read_catalog(hub, scope, query, offset).await?,
+        },
+    })
+}
+
+pub async fn edit_host_model_definitions(
+    hub: atman_runtime::config_hub::ConfigHub,
+    request: atman_proto::hosts::EditHostModelDefinitionsRequest,
+) -> Result<atman_proto::hosts::HostModelDefinitionReceipt> {
+    let scope = config_binding(&hub)?;
+    anyhow::ensure!(scope == request.scope, "Configuration source changed");
+    let name = model_definitions::apply_edit(hub, request.revision.clone(), request.change).await?;
+    Ok(atman_proto::hosts::HostModelDefinitionReceipt {
+        scope,
+        observed_revision: request.revision,
+        name,
+    })
+}
+
 pub(crate) async fn dispatch(
     state: Arc<DaemonState>,
     method: Method,

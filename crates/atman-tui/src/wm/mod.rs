@@ -1174,6 +1174,12 @@ impl WindowManager {
                     );
                 }
             }
+            PaletteEntryId::OpenSettings => {
+                app.project_sidebar.lock().unwrap().focused = false;
+                app.open_flow_hub = Some(crate::flow_hub::Action::Load(
+                    crate::flow_hub::HubRequest::SettingsHosts,
+                ));
+            }
             PaletteEntryId::OpenWorkspace => {
                 if let Some(request) = control_tx
                     .and_then(|tx| tx.binding())

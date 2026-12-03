@@ -37,6 +37,8 @@ mod release;
 mod removal;
 pub use removal::{SessionRemovalPage, SessionRemovalRequest};
 mod search;
+mod settings;
+pub use settings::{HostAliasSelection, SaveHostAlias, SettingsHost, SettingsPage};
 mod text;
 mod watch;
 mod workspaces;
@@ -52,6 +54,8 @@ pub use workspaces::{
 
 #[derive(Clone)]
 pub(crate) enum Action {
+    EditHostAlias(Box<HostAliasSelection>),
+    SaveHostAlias(Box<SaveHostAlias>),
     ChangeSessionProject(Box<SessionProjectChange>),
     ArchiveFlow(Box<FlowArchiveChange>),
     SelectDefault(Box<FlowCatalogSelection>),
@@ -115,6 +119,7 @@ pub(crate) enum Action {
 
 #[derive(Default)]
 pub(crate) struct FlowHub {
+    edit_host_alias: Option<settings::AliasEditor>,
     relation_picker: Option<relation_filter::Picker>,
     filter_button: Rect,
     filter_hovered: bool,
@@ -381,6 +386,9 @@ impl FlowHub {
         self.pending = None;
         match result {
             Ok(mut page) => {
+                if matches!(*page, FlowHubPage::Settings(_)) {
+                    self.edit_host_alias = None;
+                }
                 if matches!(*page, FlowHubPage::ControlBatch(_)) {
                     self.controls = None;
                 }
@@ -574,6 +582,18 @@ impl FlowHub {
     }
 
     fn activate(&mut self) -> Action {
+        if let Action::EditHostAlias(selection) = self.focus() {
+            if self
+                .filtered()
+                .get(self.selected)
+                .is_none_or(|selected| !self.hits.iter().any(|(_, index)| index == selected))
+            {
+                return Action::None;
+            }
+            self.edit_host_alias = Some(settings::AliasEditor::new(*selection));
+            self.error = None;
+            return Action::None;
+        }
         if let Action::Inspect { title, body } = self.focus() {
             self.property_details = Some(text::TextDetails::new(title, vec![body]));
             return Action::None;
@@ -829,6 +849,17 @@ impl FlowHub {
     }
 
     pub fn key(&mut self, key: KeyAction) -> Action {
+        if let Some(editor) = &mut self.edit_host_alias {
+            if self.pending.is_some() {
+                return Action::None;
+            }
+            if key == KeyAction::Escape {
+                self.edit_host_alias = None;
+                self.error = None;
+                return Action::None;
+            }
+            return editor.key(key);
+        }
         if self.property_details.is_none()
             && self.search_index.error().is_some()
             && key == KeyAction::RedirectPrefill
@@ -949,6 +980,9 @@ impl FlowHub {
             };
         }
         if key == KeyAction::Escape {
+            if let Some(FlowHubPage::Settings(page)) = &self.page {
+                return page.back();
+            }
             if let Some(FlowHubPage::FlowWorkspace(page)) = &self.page
                 && let Some((host, _)) = &page.remote
             {
@@ -1241,6 +1275,13 @@ impl FlowHub {
     }
 
     pub fn mouse(&mut self, event: MouseEvent) -> Action {
+        if let Some(editor) = &mut self.edit_host_alias {
+            return if self.pending.is_none() {
+                editor.mouse(event)
+            } else {
+                Action::None
+            };
+        }
         if self.property_details.is_none()
             && self.search_index.error().is_some()
             && event.kind == MouseEventKind::Down(MouseButton::Left)
@@ -1412,8 +1453,13 @@ impl FlowHub {
                     FlowHubPage::SessionProject(_)
                         | FlowHubPage::SessionRemoval(_)
                         | FlowHubPage::IndexedHistory(_)
+                        | FlowHubPage::Settings(_)
                 )
             )
+    }
+
+    pub(crate) fn is_settings(&self) -> bool {
+        matches!(self.page, Some(FlowHubPage::Settings(_)))
     }
 
     pub(crate) fn begin(&mut self, ticket: ControlTicket) {
@@ -1470,6 +1516,10 @@ impl FlowHub {
         );
         self.controls_button = Rect::default();
         self.details_button = Rect::default();
+        if let Some(editor) = &mut self.edit_host_alias {
+            editor.render(frame, area, self.pending.is_some(), self.error.as_deref());
+            return;
+        }
         if let Some(FlowHubPage::SessionProject(page)) = &mut self.page {
             page.render(frame, area, self.pending.is_some(), self.error.as_deref());
             return;
@@ -1592,6 +1642,8 @@ impl FlowHub {
                     "Select control targets"
                 } else if picking {
                     "Select source"
+                } else if matches!(self.page, Some(FlowHubPage::Settings(_))) {
+                    "Settings"
                 } else if !crate::panel_registry::EXTENDED {
                     "Delete session"
                 } else {
@@ -2060,6 +2112,9 @@ impl FlowHub {
                     Action::Load(HubRequest::ControlBatch { .. }) => Some("\nDetails Enter"),
                     Action::Load(HubRequest::ControlHistory { .. }) => Some("\nHistory Enter"),
                     Action::Load(HubRequest::Sessions { .. }) => Some("\nSessions Enter"),
+                    Action::Load(
+                        HubRequest::SettingsHost(_) | HubRequest::SettingsCatalog { .. },
+                    ) => Some("\nOpen Enter"),
                     Action::Load(HubRequest::SessionRemoval { .. }) => Some("\nReview Enter"),
                     Action::Focus(_) => Some("\nWindow Ctrl+O"),
                     Action::Load(
@@ -2069,6 +2124,7 @@ impl FlowHub {
                     ) => Some("\nInspect Enter"),
                     Action::UpdateManagement(_) => Some("\nRevoke Enter"),
                     Action::EditManagement | Action::EditManagementBinding => Some("\nEdit Enter"),
+                    Action::EditHostAlias(_) => Some("\nEdit Enter"),
                     Action::OpenManagement => Some("\nOpen Enter"),
                     Action::Load(HubRequest::Workspaces { .. }) => Some("\nBrowse Enter"),
                     Action::SetWorkspaceRetention(_) => Some("\nApply Enter"),
@@ -2419,6 +2475,12 @@ impl FlowHub {
     }
 
     pub fn paste(&mut self, text: &str) -> Action {
+        if let Some(editor) = &mut self.edit_host_alias {
+            if self.pending.is_none() {
+                editor.paste(text);
+            }
+            return Action::None;
+        }
         if self.relation_picker.is_some() {
             return Action::None;
         }

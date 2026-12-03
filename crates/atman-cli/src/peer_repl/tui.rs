@@ -1164,6 +1164,15 @@ impl Workspace {
                                 spawn_navigation(&mut navigation, async move { let result = scopes.browse(request).await.map(Navigation::Catalog); (replies, result) });
                                 continue;
                             }
+                            TuiControl::SaveHostAlias(save) => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::settings::save_alias(*save).await
+                                        .map_err(|error| format!("{error:#}"));
+                                    (replies, Ok(Navigation::Reply(Box::new(TuiCommand::FlowCatalog { result }))))
+                                });
+                                continue;
+                            }
                             TuiControl::ChangeSessionProject(change) => {
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move {
@@ -1960,6 +1969,11 @@ impl scopes::Scopes {
             FlowHubPage, HubRequest, PAGE_SIZE, RelationProgress, RelationRange,
         };
         Ok(Box::new(match request {
+            request @ (HubRequest::SettingsHosts
+            | HubRequest::SettingsHost(_)
+            | HubRequest::SettingsCatalog { .. }) => {
+                return crate::remote_tui::settings::browse(request).await;
+            }
             HubRequest::SessionProject { session } => {
                 let summary = self.catalog.overview(session).await?.summary;
                 ensure!(

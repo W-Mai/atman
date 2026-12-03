@@ -8,22 +8,34 @@ use atman_runtime::{
 
 pub(super) async fn page(service: &SessionService, request: McpConfigQuery) -> Result<Value> {
     let (hub, scope, _) = config_scope(service, &request.flow).await?;
-    let entries = tokio::task::spawn_blocking(move || hub.mcp_entries()).await??;
-    let query = request.query.trim().to_lowercase();
-    let mut matching = entries
-        .into_iter()
-        .filter(|e| e.config.name.to_lowercase().contains(&query));
-    let prefix = matching.by_ref().take(request.offset).count();
-    let rows: Vec<_> = matching.by_ref().take(48).map(row).collect();
-    let total = prefix + rows.len() + matching.count();
+    let catalog = read_catalog(hub, scope, request.query, request.offset).await?;
     Ok(serde_json::to_value(McpConfigPage {
         flow: request.flow,
+        catalog,
+    })?)
+}
+
+pub(super) async fn read_catalog(
+    hub: atman_runtime::config_hub::ConfigHub,
+    scope: String,
+    query: String,
+    offset: usize,
+) -> Result<McpConfigCatalog> {
+    let entries = tokio::task::spawn_blocking(move || hub.mcp_entries()).await??;
+    let search = query.trim().to_lowercase();
+    let mut matching = entries
+        .into_iter()
+        .filter(|e| e.config.name.to_lowercase().contains(&search));
+    let prefix = matching.by_ref().take(offset).count();
+    let rows: Vec<_> = matching.by_ref().take(48).map(row).collect();
+    let total = prefix + rows.len() + matching.count();
+    Ok(McpConfigCatalog {
         scope,
         rows,
         total,
-        offset: request.offset,
-        query: request.query,
-    })?)
+        offset,
+        query,
+    })
 }
 
 fn row(entry: McpConfigEntry) -> McpConfigRow {

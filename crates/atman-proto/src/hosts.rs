@@ -10,6 +10,56 @@ pub const GENERATION_HEADER: &str = "x-atman-host-generation";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+pub enum HostSettingsSection {
+    Providers,
+    Models,
+    Aliases,
+    Mcp,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadHostSettingsRequest {
+    pub section: HostSettingsSection,
+    #[schema(max_length = 256)]
+    pub query: String,
+    pub offset: usize,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(tag = "section", rename_all = "snake_case")]
+pub enum HostSettingsPage {
+    Providers {
+        catalog: crate::providers::ProviderCatalog,
+    },
+    Models {
+        catalog: crate::model_definitions::ModelDefinitionsCatalog,
+    },
+    Aliases {
+        catalog: crate::model_definitions::ModelDefinitionsCatalog,
+    },
+    Mcp {
+        catalog: crate::mcp_browser::McpConfigCatalog,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditHostModelDefinitionsRequest {
+    pub scope: String,
+    pub revision: String,
+    pub change: crate::model_definitions::ModelDefinitionChange,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostModelDefinitionReceipt {
+    pub scope: String,
+    pub observed_revision: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum HostRole {
     Tui,
     Daemon,

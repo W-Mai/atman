@@ -87,6 +87,12 @@ pub struct ProviderAccountReceipt {
 #[derive(Deserialize, Serialize, ToSchema)]
 pub struct ProviderPage {
     pub flow: FlowAddress,
+    #[serde(flatten)]
+    pub catalog: ProviderCatalog,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct ProviderCatalog {
     pub scope: String,
     pub revision: String,
     pub query: String,

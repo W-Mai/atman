@@ -3,7 +3,7 @@ use crate::{composer::ComposerReasoning, flows::FlowAddress};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DefinitionSection {
     Models,
@@ -19,7 +19,7 @@ pub struct ModelDefinitionsQuery {
     pub offset: usize,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DefinitionOptions {
     pub provider: Option<String>,
@@ -40,6 +40,12 @@ pub struct ModelDefinitionRow {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct ModelDefinitionsPage {
     pub flow: FlowAddress,
+    #[serde(flatten)]
+    pub catalog: ModelDefinitionsCatalog,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct ModelDefinitionsCatalog {
     pub scope: String,
     pub revision: String,
     pub section: DefinitionSection,
@@ -50,7 +56,7 @@ pub struct ModelDefinitionsPage {
     pub rows: Vec<ModelDefinitionRow>,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelDefinitionChange {
     SaveModel {

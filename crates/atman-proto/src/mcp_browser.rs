@@ -85,6 +85,12 @@ pub struct McpConfigRow {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct McpConfigPage {
     pub flow: FlowAddress,
+    #[serde(flatten)]
+    pub catalog: McpConfigCatalog,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct McpConfigCatalog {
     pub scope: String,
     pub query: String,
     pub offset: usize,

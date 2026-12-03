@@ -37,6 +37,7 @@ mod drafts;
 mod interactions;
 mod model;
 mod overview;
+pub(crate) mod settings;
 mod workflow;
 
 pub(crate) async fn run(alias: &str, requested: Option<&str>) -> Result<()> {
@@ -724,10 +725,32 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::BrowseFlows(
+                read @ (atman_tui::flow_hub::HubRequest::SettingsHosts
+                | atman_tui::flow_hub::HubRequest::SettingsHost(_)
+                | atman_tui::flow_hub::HubRequest::SettingsCatalog { .. }),
+            ) => {
+                tokio::spawn(async move {
+                    let result = settings::browse(read)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             TuiControl::BrowseFlows(_) => {
                 let _ = request.replies.send(TuiCommand::FlowCatalog {
                     result: Err("This directory is unavailable on the connected Host".into()),
                 });
+            }
+            TuiControl::SaveHostAlias(save) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = settings::save_alias(*save)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = refresh.try_send(());
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
             }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {

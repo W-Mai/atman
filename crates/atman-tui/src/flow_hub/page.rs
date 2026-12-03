@@ -70,6 +70,12 @@ pub struct RelationProgress {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubRequest {
+    SettingsHosts,
+    SettingsHost(super::SettingsHost),
+    SettingsCatalog {
+        host: super::SettingsHost,
+        request: atman_proto::hosts::ReadHostSettingsRequest,
+    },
     IndexedHistory {
         source: atman_runtime::history_index::IndexedSource,
     },
@@ -159,6 +165,14 @@ pub enum HubRequest {
 impl HubRequest {
     pub(super) fn first(&self) -> Self {
         match self {
+            Self::SettingsHosts | Self::SettingsHost(_) => self.clone(),
+            Self::SettingsCatalog { host, request } => Self::SettingsCatalog {
+                host: host.clone(),
+                request: atman_proto::hosts::ReadHostSettingsRequest {
+                    offset: 0,
+                    ..request.clone()
+                },
+            },
             Self::IndexedHistory { .. } => self.clone(),
             Self::SessionProject { .. } => self.clone(),
             Self::FlowDetails { .. }
@@ -253,6 +267,7 @@ fn indexed_rows(page: &atman_runtime::history_index::IndexReview) -> Vec<Row> {
 }
 
 pub enum FlowHubPage {
+    Settings(super::SettingsPage),
     IndexedHistory(Box<atman_runtime::history_index::IndexReview>),
     SessionProject(Box<super::SessionProjectPage>),
     FlowDetails(Box<super::FlowDetailsPage>),
@@ -389,6 +404,7 @@ impl Endpoint {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum RowKey {
+    Setting(String),
     FlowField(&'static str),
     RemovalField(&'static str),
     ControlField(String),
@@ -537,6 +553,7 @@ impl FlowHubPage {
 
     pub fn title(&self) -> &str {
         match self {
+            Self::Settings(page) => page.title(),
             Self::IndexedHistory(_) => "Indexed history / Recover",
             Self::SessionProject(_) => "Session / Project",
             Self::FlowDetails(_) => "Flow details",
@@ -574,6 +591,7 @@ impl FlowHubPage {
     }
     pub fn unit(&self) -> &str {
         match self {
+            Self::Settings(_) => "entries",
             Self::IndexedHistory(_) => "items",
             Self::SessionProject(_) => "project",
             Self::FlowDetails(_) | Self::SessionRemoval(_) => "items",
@@ -595,6 +613,7 @@ impl FlowHubPage {
     }
     pub fn first(&self) -> HubRequest {
         match self {
+            Self::Settings(page) => page.first(),
             Self::IndexedHistory(page) => HubRequest::IndexedHistory {
                 source: page.source.clone(),
             },
@@ -665,6 +684,7 @@ impl FlowHubPage {
     }
     pub fn next(&self) -> Option<HubRequest> {
         match self {
+            Self::Settings(page) => page.next(),
             Self::IndexedHistory(_) => None,
             Self::SessionProject(_) => None,
             Self::FlowDetails(_) | Self::SessionRemoval(_) => None,
@@ -731,6 +751,7 @@ impl FlowHubPage {
     }
     pub fn total(&self) -> usize {
         match self {
+            Self::Settings(page) => page.total(),
             Self::IndexedHistory(page) => indexed_rows(page).len(),
             Self::SessionProject(_) => 1,
             Self::FlowDetails(page) => page.rows().len(),
@@ -759,6 +780,7 @@ impl FlowHubPage {
         endpoint: Endpoint,
     ) -> Vec<Row> {
         match self {
+            Self::Settings(page) => page.rows(),
             Self::IndexedHistory(page) => indexed_rows(page),
             Self::SessionProject(_) => vec![],
             Self::FlowDetails(page) => page.rows(),

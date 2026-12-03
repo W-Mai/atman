@@ -19,6 +19,19 @@ fn public_endpoint(endpoint: &str) -> bool {
 
 pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Result<Value> {
     let (hub, scope, _) = config_scope(service, &request.flow).await?;
+    let catalog = read_catalog(hub, scope, request.query, request.offset).await?;
+    Ok(serde_json::to_value(ProviderPage {
+        flow: request.flow,
+        catalog,
+    })?)
+}
+
+pub(super) async fn read_catalog(
+    hub: atman_runtime::config_hub::ConfigHub,
+    scope: String,
+    query: String,
+    offset: usize,
+) -> Result<ProviderCatalog> {
     tokio::task::spawn_blocking(move || {
         let (revision, config) = hub.provider_definitions()?;
         let mut rows = Vec::new();
@@ -103,11 +116,11 @@ pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Re
                 }),
             });
         }
-        let query = request.query.trim().to_lowercase();
+        let search = query.trim().to_lowercase();
         rows.retain(|row| {
             [row.name.as_str(), &row.kind, &row.status]
                 .iter()
-                .any(|s| s.to_lowercase().contains(&query))
+                .any(|s| s.to_lowercase().contains(&search))
         });
         rows.sort_by(|a, b| a.name.cmp(&b.name));
         let total = rows.len();
@@ -124,17 +137,16 @@ pub(super) async fn page(service: &SessionService, request: ProviderQuery) -> Re
                 base_url: p.base_url.into(),
             })
             .collect();
-        Ok(serde_json::to_value(ProviderPage {
-            flow: request.flow,
+        Ok(ProviderCatalog {
             scope,
             revision,
-            query: request.query,
-            offset: request.offset,
-            rows: rows.into_iter().skip(request.offset).take(48).collect(),
+            query,
+            offset,
+            rows: rows.into_iter().skip(offset).take(48).collect(),
             total,
             types,
             presets,
-        })?)
+        })
     })
     .await?
 }

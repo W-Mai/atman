@@ -25,7 +25,10 @@ use atman_proto::{
         ManagementProfileView, ManagementRequest, ReadFlowEventsRequest, SessionRequest,
         SubmitFlowRequest,
     },
-    hosts::{GENERATION_HEADER, HostDescription},
+    hosts::{
+        EditHostModelDefinitionsRequest, GENERATION_HEADER, HostDescription,
+        HostModelDefinitionReceipt, HostSettingsPage, HostSettingsSection, ReadHostSettingsRequest,
+    },
     interactions::{
         FlowInteractionOperation, FlowInteractionReplyResponse, ReadFlowInteractionsRequest,
         ReadFlowInteractionsResponse, ReplyFlowInteractionRequest,
@@ -158,6 +161,60 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn host_settings(
+        &self,
+        request: ReadHostSettingsRequest,
+    ) -> Result<HostSettingsPage> {
+        let response = self.typed(Method::HostSettings, &request).await?;
+        let (section, query, offset, len) = match &response {
+            HostSettingsPage::Providers { catalog } => (
+                HostSettingsSection::Providers,
+                &catalog.query,
+                catalog.offset,
+                catalog.rows.len(),
+            ),
+            HostSettingsPage::Models { catalog } => (
+                HostSettingsSection::Models,
+                &catalog.query,
+                catalog.offset,
+                catalog.rows.len(),
+            ),
+            HostSettingsPage::Aliases { catalog } => (
+                HostSettingsSection::Aliases,
+                &catalog.query,
+                catalog.offset,
+                catalog.rows.len(),
+            ),
+            HostSettingsPage::Mcp { catalog } => (
+                HostSettingsSection::Mcp,
+                &catalog.query,
+                catalog.offset,
+                catalog.rows.len(),
+            ),
+        };
+        if section != request.section
+            || query != &request.query
+            || offset != request.offset
+            || len > 48
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn edit_host_model_definitions(
+        &self,
+        request: EditHostModelDefinitionsRequest,
+    ) -> Result<HostModelDefinitionReceipt> {
+        let receipt: HostModelDefinitionReceipt = self
+            .typed(Method::HostModelDefinitionsEdit, &request)
+            .await?;
+        if receipt.scope != request.scope || receipt.observed_revision != request.revision {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(receipt)
     }
 
     pub async fn project_directory(

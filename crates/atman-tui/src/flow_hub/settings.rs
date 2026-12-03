@@ -1,0 +1,218 @@
+use atman_proto::hosts::{
+    HostSettingsPage, HostSettingsSection as Section, ReadHostSettingsRequest,
+};
+
+use super::{
+    Action, HubRequest,
+    page::{Row, RowKey},
+};
+use crate::control::RemoteHost;
+
+mod alias;
+pub(super) use alias::AliasEditor;
+pub use alias::{HostAliasSelection, SaveHostAlias};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SettingsHost {
+    Local,
+    Remote(RemoteHost),
+}
+
+impl SettingsHost {
+    fn label(&self) -> &str {
+        match self {
+            Self::Local => "Local",
+            Self::Remote(host) => &host.alias,
+        }
+    }
+}
+
+pub enum SettingsPage {
+    Hosts(Vec<(String, Result<RemoteHost, String>)>),
+    Sections {
+        host: SettingsHost,
+    },
+    Catalog {
+        host: SettingsHost,
+        request: ReadHostSettingsRequest,
+        page: HostSettingsPage,
+    },
+}
+
+impl SettingsPage {
+    pub(super) fn title(&self) -> &str {
+        match self {
+            Self::Hosts(_) => "Hosts",
+            Self::Sections { host } | Self::Catalog { host, .. } => host.label(),
+        }
+    }
+
+    pub(super) fn first(&self) -> HubRequest {
+        match self {
+            Self::Hosts(_) => HubRequest::SettingsHosts,
+            Self::Sections { host } => HubRequest::SettingsHost(host.clone()),
+            Self::Catalog { host, request, .. } => HubRequest::SettingsCatalog {
+                host: host.clone(),
+                request: ReadHostSettingsRequest {
+                    offset: 0,
+                    ..request.clone()
+                },
+            },
+        }
+    }
+
+    pub(super) fn back(&self) -> Action {
+        match self {
+            Self::Hosts(_) => Action::Close,
+            Self::Sections { .. } => Action::Load(HubRequest::SettingsHosts),
+            Self::Catalog { host, .. } => Action::Load(HubRequest::SettingsHost(host.clone())),
+        }
+    }
+
+    pub(super) fn total(&self) -> usize {
+        match self {
+            Self::Hosts(hosts) => hosts.len() + 1,
+            Self::Sections { .. } => 4,
+            Self::Catalog { page, .. } => counts(page).1,
+        }
+    }
+
+    pub(super) fn next(&self) -> Option<HubRequest> {
+        let Self::Catalog {
+            host,
+            request,
+            page,
+        } = self
+        else {
+            return None;
+        };
+        let (shown, total) = counts(page);
+        let offset = request.offset.saturating_add(shown);
+        (shown != 0 && offset < total).then(|| HubRequest::SettingsCatalog {
+            host: host.clone(),
+            request: ReadHostSettingsRequest {
+                offset,
+                ..request.clone()
+            },
+        })
+    }
+
+    pub(super) fn rows(&self) -> Vec<Row> {
+        let item = |name: String, detail: String, action| Row {
+            key: RowKey::Setting(name.clone()),
+            title: name,
+            detail,
+            action,
+        };
+        match self {
+            Self::Hosts(hosts) => std::iter::once(item(
+                "Local".into(),
+                String::new(),
+                Action::Load(HubRequest::SettingsHost(SettingsHost::Local)),
+            ))
+            .chain(hosts.iter().map(|(alias, result)| match result {
+                Ok(host) => item(
+                    alias.clone(),
+                    String::new(),
+                    Action::Load(HubRequest::SettingsHost(SettingsHost::Remote(host.clone()))),
+                ),
+                Err(message) => item(alias.clone(), message.clone(), Action::None),
+            }))
+            .collect(),
+            Self::Sections { host } => [
+                (Section::Providers, "Providers"),
+                (Section::Models, "Models"),
+                (Section::Aliases, "Aliases"),
+                (Section::Mcp, "MCP servers"),
+            ]
+            .into_iter()
+            .map(|(section, label)| {
+                item(
+                    label.into(),
+                    String::new(),
+                    Action::Load(HubRequest::SettingsCatalog {
+                        host: host.clone(),
+                        request: ReadHostSettingsRequest {
+                            section,
+                            query: String::new(),
+                            offset: 0,
+                        },
+                    }),
+                )
+            })
+            .collect(),
+            Self::Catalog {
+                host,
+                request,
+                page,
+            } => match page {
+                HostSettingsPage::Providers { catalog } => catalog
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        item(
+                            row.name.clone(),
+                            format!("{} · {}", row.kind, row.status),
+                            Action::None,
+                        )
+                    })
+                    .collect(),
+                HostSettingsPage::Models { catalog } => catalog
+                    .rows
+                    .iter()
+                    .map(|row| item(row.name.clone(), row.model.clone(), Action::None))
+                    .collect(),
+                HostSettingsPage::Aliases { catalog } => {
+                    let edit = |original, model| {
+                        Action::EditHostAlias(Box::new(HostAliasSelection {
+                            host: host.clone(),
+                            request: request.clone(),
+                            scope: catalog.scope.clone(),
+                            revision: catalog.revision.clone(),
+                            original,
+                            model,
+                        }))
+                    };
+                    std::iter::once(item(
+                        "New alias".into(),
+                        String::new(),
+                        edit(None, String::new()),
+                    ))
+                    .chain(catalog.rows.iter().map(|row| {
+                        item(
+                            row.name.clone(),
+                            row.model.clone(),
+                            edit(Some(row.name.clone()), row.model.clone()),
+                        )
+                    }))
+                    .collect()
+                }
+                HostSettingsPage::Mcp { catalog } => catalog
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        item(
+                            row.name.clone(),
+                            format!(
+                                "{} · {}",
+                                row.destination,
+                                if row.disabled { "Disabled" } else { "Enabled" }
+                            ),
+                            Action::None,
+                        )
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
+fn counts(page: &HostSettingsPage) -> (usize, usize) {
+    match page {
+        HostSettingsPage::Providers { catalog } => (catalog.rows.len(), catalog.total),
+        HostSettingsPage::Models { catalog } | HostSettingsPage::Aliases { catalog } => {
+            (catalog.rows.len(), catalog.total)
+        }
+        HostSettingsPage::Mcp { catalog } => (catalog.rows.len(), catalog.total),
+    }
+}
