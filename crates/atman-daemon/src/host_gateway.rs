@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 use crate::{DaemonState, host_directory::HostRecord};
 
-pub const GENERATION_HEADER: &str = "x-atman-host-generation";
-pub(crate) const FORWARDED_HEADER: &str = "x-atman-rpc-forwarded";
+pub use atman_proto::hosts::GENERATION_HEADER;
+pub const FORWARDED_HEADER: &str = "x-atman-rpc-forwarded";
 
 pub(crate) struct HostRouting {
     token: String,
@@ -970,6 +970,68 @@ async fn forward_device_rpc_to(
 pub(crate) enum EventProjection {
     Updates,
     Receipts,
+}
+
+impl DaemonState {
+    /// Forward an authenticated operator upgrade to the observed existing owner.
+    pub async fn forward_operator_upgrade(
+        &self,
+        session: Uuid,
+        path: &'static str,
+        protocol: &'static str,
+        query: &impl serde::Serialize,
+    ) -> Result<Option<reqwest::Response>, (StatusCode, String)> {
+        let record = destination(self, Target::Session(session), false, false)
+            .await
+            .map_err(|error| (StatusCode::BAD_GATEWAY, error.message))?;
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        let routing = self.host_routing.get().expect("routing was configured");
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            routing
+                .request(&record, &routing.stream, path)
+                .header(header::CONNECTION, "upgrade")
+                .header(header::UPGRADE, protocol)
+                .query(query)
+                .send(),
+        )
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::GATEWAY_TIMEOUT,
+                "ACP owner connection timed out".into(),
+            )
+        })?
+        .map_err(|_| {
+            (
+                StatusCode::BAD_GATEWAY,
+                "ACP owner connection failed".into(),
+            )
+        })?;
+        if response
+            .headers()
+            .get(GENERATION_HEADER)
+            .and_then(|value| value.to_str().ok())
+            != Some(record.generation.to_string().as_str())
+        {
+            return Err((StatusCode::CONFLICT, "ACP owner generation changed".into()));
+        }
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && response
+                .headers()
+                .get(header::UPGRADE)
+                .and_then(|value| value.to_str().ok())
+                != Some(protocol)
+        {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "Invalid ACP owner upgrade response".into(),
+            ));
+        }
+        Ok(Some(response))
+    }
 }
 
 async fn decode(

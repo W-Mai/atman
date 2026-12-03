@@ -16,6 +16,7 @@ mod acp;
 mod batch_run;
 mod exit_summary;
 mod history_migration;
+mod host_catalog;
 mod host_process;
 mod init;
 mod mcp_templates;
@@ -52,6 +53,9 @@ enum Cmd {
         /// Run the ACP agent on this SSH destination.
         #[arg(long, value_name = "HOST")]
         ssh: Option<String>,
+        /// Attach through a Host registered in hosts.toml.
+        #[arg(long, requires = "attach", conflicts_with = "ssh", value_name = "HOST")]
+        host: Option<String>,
         /// Absolute path to Atman on a POSIX remote host.
         #[arg(long, requires = "ssh", value_name = "PATH")]
         remote_atman: Option<String>,
@@ -449,6 +453,7 @@ async fn async_main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(Cmd::Acp {
         ssh,
+        host,
         remote_atman,
         attach,
         flow,
@@ -458,6 +463,11 @@ async fn async_main() -> Result<()> {
             session,
             flow: *flow,
         });
+        if let Some((host, target)) = host.as_deref().zip(selected)
+            && host != host_catalog::LOCAL
+        {
+            return acp::takeover::connect_configured(host, target).await;
+        }
         return match ssh {
             Some(destination) => acp::run_over_ssh(destination, remote_atman.as_deref(), selected),
             None => match selected {

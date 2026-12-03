@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 use crate::{SessionId, flows::FlowCursor};
 
+pub const GENERATION_HEADER: &str = "x-atman-host-generation";
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HostRole {

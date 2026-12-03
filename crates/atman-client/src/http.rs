@@ -16,6 +16,7 @@ use atman_proto::{
         ControlFlowRequest, FlowRequest, InputStatusRequest, InvokeFlowRequest, ListFlowsRequest,
         ReadFlowEventsRequest, SessionRequest,
     },
+    hosts::{GENERATION_HEADER, HostDescription},
     methods::Method,
     responses::{
         ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, InputStatusResponse,
@@ -96,6 +97,21 @@ impl HttpClient {
         CapabilitySet::new(response.clone()).require(&request)?;
         let _ = self.capabilities.set(response.clone());
         Ok(response)
+    }
+
+    /// Observe the authenticated endpoint and verify that its transport and body identify the same generation.
+    pub async fn describe_host(&self) -> Result<HostDescription> {
+        let (description, generation) = self
+            .call_with_generation::<_, HostDescription>(Method::HostDescribe, &())
+            .await?;
+        if generation.as_ref().and_then(|value| value.to_str().ok())
+            != Some(description.generation.as_str())
+            || description.generation.is_empty()
+            || description.runtime_generation.is_nil()
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(description)
     }
 
     pub async fn open_session(&self, request: SessionRequest) -> Result<SessionView> {
@@ -346,6 +362,16 @@ impl HttpClient {
         method: Method,
         params: &P,
     ) -> Result<T> {
+        self.call_with_generation(method, params)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    async fn call_with_generation<P: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        method: Method,
+        params: &P,
+    ) -> Result<(T, Option<reqwest::header::HeaderValue>)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if id == u64::MAX {
             return Err(ClientError::InvalidRequest(
@@ -363,6 +389,7 @@ impl HttpClient {
             .send()
             .await?
             .error_for_status()?;
+        let generation = response.headers().get(GENERATION_HEADER).cloned();
         let mut chunks = response.bytes_stream();
         let mut body = Vec::new();
         while let Some(chunk) = chunks.next().await {
@@ -375,6 +402,6 @@ impl HttpClient {
             body.extend_from_slice(&chunk);
         }
         let response: JsonRpcResponse = serde_json::from_slice(&body)?;
-        Ok(decode_response(response, Some(&id))?)
+        Ok((decode_response(response, Some(&id))?, generation))
     }
 }

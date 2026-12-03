@@ -3,7 +3,10 @@
 use std::{collections::HashSet, sync::Mutex as SyncMutex, time::Duration};
 
 use agent_client_protocol::ByteStreams;
-use atman_daemon::{host_gateway::GENERATION_HEADER, http::HttpState};
+use atman_daemon::{
+    host_gateway::{FORWARDED_HEADER, GENERATION_HEADER},
+    http::HttpState,
+};
 use axum::{
     extract::{Query, Request},
     http::{
@@ -113,6 +116,15 @@ impl Takeover {
             )
                 .into_response();
         }
+        if let Source::Daemon(state) = &self.source
+            && !self.host.sessions().contains(&target.session)
+            && !headers.contains_key(FORWARDED_HEADER)
+        {
+            let Some(state) = state.upgrade() else {
+                return (StatusCode::SERVICE_UNAVAILABLE, "ACP host is retiring").into_response();
+            };
+            return self.forward(&state, target, request).await;
+        }
         let Some(lease) = EditorLease::try_acquire(self.leased.clone(), target.session) else {
             return (
                 StatusCode::CONFLICT,
@@ -167,13 +179,64 @@ impl Takeover {
                 atman_runtime::notify!(warn, "Borrowed ACP attachment retired: {error}");
             }
         });
-        (
-            StatusCode::SWITCHING_PROTOCOLS,
-            [(CONNECTION, "upgrade"), (UPGRADE, PROTOCOL)],
-            "",
-        )
-            .into_response()
+        switching_protocols()
     }
+
+    async fn forward(
+        self,
+        state: &Arc<atman_daemon::DaemonState>,
+        target: AttachTarget,
+        mut request: Request,
+    ) -> Response {
+        let response = match state
+            .forward_operator_upgrade(target.session, PATH, PROTOCOL, &target)
+            .await
+        {
+            Ok(Some(response)) => response,
+            Ok(None) => {
+                return (
+                    StatusCode::CONFLICT,
+                    "No running host owns the selected Session",
+                )
+                    .into_response();
+            }
+            Err(error) => return error.into_response(),
+        };
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            return crate::acp::takeover::upgrade_error(response)
+                .await
+                .into_response();
+        }
+        let Ok(mut owner) = response.upgrade().await else {
+            return (StatusCode::BAD_GATEWAY, "ACP owner upgrade failed").into_response();
+        };
+        let upgrade = hyper::upgrade::on(&mut request);
+        let stop = self.stop;
+        self.tasks.spawn(async move {
+            let upgraded = tokio::select! {
+                _ = stop.cancelled() => return,
+                upgraded = tokio::time::timeout(Duration::from_secs(5), upgrade) => upgraded,
+            };
+            let Ok(Ok(client)) = upgraded else {
+                return;
+            };
+            let mut client = hyper_util::rt::TokioIo::new(client);
+            tokio::select! {
+                _ = stop.cancelled() => {},
+                _ = tokio::io::copy_bidirectional(&mut client, &mut owner) => {},
+            }
+        });
+        switching_protocols()
+    }
+}
+
+fn switching_protocols() -> Response {
+    (
+        StatusCode::SWITCHING_PROTOCOLS,
+        [(CONNECTION, "upgrade"), (UPGRADE, PROTOCOL)],
+        "",
+    )
+        .into_response()
 }
 
 struct EditorLease {
