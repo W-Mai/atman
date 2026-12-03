@@ -16,12 +16,15 @@ mod provider;
 pub use provider::{HostProviderSelection, SaveHostProvider};
 mod account;
 pub use account::{HostAccountSelection, SaveHostAccount};
+mod login;
+pub use login::{HostLoginSource, StartHostLogin};
 
 pub(super) enum SettingsEditor {
     Model(Box<definition::DefinitionEditor>),
     Mcp(Box<mcp::McpEditor>),
     Provider(Box<provider::ProviderEditor>),
     Account(Box<account::Editor>),
+    Login(Box<login::Editor>),
 }
 
 impl SettingsEditor {
@@ -41,12 +44,23 @@ impl SettingsEditor {
         Self::Account(Box::new(account::Editor::new(source)))
     }
 
+    pub fn login(source: HostLoginSource) -> Self {
+        Self::Login(Box::new(login::Editor::new(source)))
+    }
+
+    pub fn cancel_login(&self) {
+        if let Self::Login(editor) = self {
+            editor.cancel();
+        }
+    }
+
     pub fn key(&mut self, key: crate::keys::KeyAction) -> Action {
         match self {
             Self::Model(editor) => editor.key(key),
             Self::Mcp(editor) => editor.key(key),
             Self::Provider(editor) => editor.key(key),
             Self::Account(editor) => editor.key(key),
+            Self::Login(editor) => editor.key(key),
         }
     }
 
@@ -56,6 +70,7 @@ impl SettingsEditor {
             Self::Mcp(editor) => editor.paste(value),
             Self::Provider(editor) => editor.paste(value),
             Self::Account(_) => {}
+            Self::Login(editor) => editor.paste(value),
         }
     }
 
@@ -65,6 +80,7 @@ impl SettingsEditor {
             Self::Mcp(editor) => editor.mouse(event),
             Self::Provider(editor) => editor.mouse(event),
             Self::Account(editor) => editor.mouse(event),
+            Self::Login(editor) => editor.mouse(event),
         }
     }
 
@@ -80,6 +96,7 @@ impl SettingsEditor {
             Self::Mcp(editor) => editor.render(frame, area, pending, error),
             Self::Provider(editor) => editor.render(frame, area, pending, error),
             Self::Account(editor) => editor.render(frame, area, pending, error),
+            Self::Login(editor) => editor.render(frame, area, pending, error),
         }
     }
 }
@@ -238,11 +255,23 @@ impl SettingsPage {
                         .or_else(|| catalog.types.first())
                         .cloned()
                         .unwrap_or_default();
-                    std::iter::once(item(
-                        "New provider".into(),
-                        String::new(),
-                        edit(None, default, None),
-                    ))
+                    [
+                        item(
+                            "New provider".into(),
+                            String::new(),
+                            edit(None, default, None),
+                        ),
+                        item(
+                            "Sign in with ChatGPT".into(),
+                            String::new(),
+                            Action::EditHostLogin(Box::new(HostLoginSource {
+                                host: host.clone(),
+                                scope: catalog.scope.clone(),
+                                read: request.clone(),
+                            })),
+                        ),
+                    ]
+                    .into_iter()
                     .chain(catalog.rows.iter().map(|row| {
                         item(
                             row.name.clone(),

@@ -13,7 +13,7 @@ pub async fn oauth_login<P: OAuthProvider + Provider + 'static>(
     login.finish().await
 }
 
-fn open_authorization_page(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_authorization_page(url: &str) -> std::io::Result<()> {
     let mut last_error = None;
     for mut command in open::commands(url) {
         command

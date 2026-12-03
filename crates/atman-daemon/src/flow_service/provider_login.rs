@@ -8,6 +8,9 @@ use atman_runtime::{oauth_login::PreparedLogin, providers::codex::CodexProvider}
 use futures::FutureExt;
 use std::time::{Duration, Instant};
 
+mod relay;
+pub(crate) use relay::{HostLogins, host_login};
+
 pub(super) fn source(source: &ProviderLoginSource) -> Result<(Uuid, Option<Uuid>), JsonRpcError> {
     if source.scope.len() != 64 || !source.scope.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(JsonRpcError::invalid_params(

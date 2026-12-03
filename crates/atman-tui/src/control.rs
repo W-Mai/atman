@@ -35,6 +35,7 @@ fn durable(command: &TuiControl) -> bool {
         | TuiControl::ReadRemoteDirectory(_)
         | TuiControl::ReadEarlierConversation(_)
         | TuiControl::ReadRemoteToolOutput(_)
+        | TuiControl::StartHostLogin(_)
         | TuiControl::ListSessionChoices
         | TuiControl::ListRemoteSessionChoices { .. }
         | TuiControl::LoadSessionDetails { .. }
@@ -299,6 +300,10 @@ pub struct ControlReplies {
 }
 
 impl ControlReplies {
+    pub async fn closed(&self) {
+        self.tx.closed().await;
+    }
+
     pub fn history_head(&self) -> Option<&HistoryHead> {
         self.ticket.history_head.as_ref()
     }

@@ -1629,6 +1629,22 @@ async fn control(
                 let _ = refresh.try_send(());
                 let _ = replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::StartHostLogin(login) => {
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = settings::start_login(
+                        *login,
+                        request.ticket.request_id,
+                        request.replies.clone(),
+                    )
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                    if result.is_ok() {
+                        let _ = refresh.try_send(());
+                    }
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
                     message: "This action is unavailable on the connected Host".into(),

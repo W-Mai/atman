@@ -176,6 +176,7 @@ pub enum TuiControl {
     SaveHostMcp(Box<flow_hub::SaveHostMcp>),
     SaveHostProvider(Box<flow_hub::SaveHostProvider>),
     SaveHostAccount(Box<flow_hub::SaveHostAccount>),
+    StartHostLogin(Box<flow_hub::StartHostLogin>),
     CancelWatcher {
         owner: atman_runtime::flow_store::FlowRef,
         id: uuid::Uuid,

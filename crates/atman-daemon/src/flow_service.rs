@@ -57,7 +57,7 @@ pub(crate) mod operator_session;
 pub(crate) mod overview;
 mod preview;
 mod project_storage;
-mod provider_login;
+pub(crate) mod provider_login;
 mod providers;
 pub(crate) mod questions;
 mod suggestions;

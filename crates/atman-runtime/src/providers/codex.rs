@@ -499,6 +499,38 @@ const CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 const CODEX_AUTHORIZE_URL: &str = "https://auth.openai.com/oauth/authorize";
 const CODEX_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 
+pub fn relay_authorization_state(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("auth.openai.com")
+        || url.port_or_known_default() != Some(443)
+        || url.path() != "/oauth/authorize"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let unique = |name| {
+        let mut values = url.query_pairs().filter(|(key, _)| key == name);
+        let (_, value) = values.next()?;
+        values.next().is_none().then_some(value)
+    };
+    if unique("redirect_uri")?.as_ref() != CODEX_REDIRECT_URI
+        || unique("client_id")?.as_ref() != CODEX_CLIENT_ID
+        || unique("code_challenge_method")?.as_ref() != "S256"
+    {
+        return None;
+    }
+    let state = unique("state")?;
+    (state.len() <= 128
+        && !state.is_empty()
+        && state
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then(|| state.into_owned())
+}
+
 impl crate::oauth::OAuthProvider for CodexProvider {
     const KIND: crate::auth_store::ProviderKind = crate::auth_store::ProviderKind::Codex;
 

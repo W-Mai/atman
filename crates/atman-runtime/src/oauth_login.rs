@@ -10,6 +10,38 @@ use anyhow::{Context, Result};
 use std::{future::Future, pin::Pin, time::Duration};
 
 type Installed = (StoredProvider, CatalogDelta);
+type Exchange =
+    Box<dyn FnOnce(String) -> Pin<Box<dyn Future<Output = Result<Installed>> + Send>> + Send>;
+
+pub struct PreparedRelayLogin {
+    pub url: String,
+    pub state: String,
+    exchange: Exchange,
+}
+
+impl PreparedRelayLogin {
+    pub fn new<P: OAuthProvider + Provider + 'static>(
+        lifecycle: ProviderLifecycle,
+        name: String,
+    ) -> Self {
+        let (url, pkce, state) = P::authorize_url();
+        Self {
+            url,
+            state,
+            exchange: Box::new(move |code| {
+                Box::pin(async move {
+                    let tokens = P::exchange_code(&code, &pkce.verifier).await?;
+                    install_oauth_tokens::<P>(&lifecycle, name, tokens).await
+                })
+            }),
+        }
+    }
+
+    pub async fn finish(self, code: String) -> Result<Installed> {
+        (self.exchange)(code).await
+    }
+}
+
 pub struct PreparedLogin {
     pub url: String,
     completion: Pin<Box<dyn Future<Output = Result<Installed>> + Send>>,
@@ -34,7 +66,11 @@ impl PreparedLogin {
         name: String,
         exchanging: impl FnOnce() + Send + 'static,
     ) -> Self {
-        let (url, pkce, state) = P::authorize_url();
+        let PreparedRelayLogin {
+            url,
+            state,
+            exchange,
+        } = PreparedRelayLogin::new::<P>(lifecycle, name);
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         let completion = Box::pin(async move {
             let captured = crate::oauth_server::capture_oauth_callback_on_listener(
@@ -42,11 +78,7 @@ impl PreparedLogin {
                 state,
                 move |code| async move {
                     exchanging();
-                    let outcome: Result<_> = async {
-                        let tokens = P::exchange_code(&code, &pkce.verifier).await?;
-                        install_oauth_tokens::<P>(&lifecycle, name, tokens).await
-                    }
-                    .await;
+                    let outcome = exchange(code).await;
                     // Provider response bodies and credentials must never be reflected to the browser.
                     let delivered = if outcome.is_ok() {
                         Ok(())

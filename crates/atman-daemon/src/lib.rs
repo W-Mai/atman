@@ -382,6 +382,27 @@ async fn dispatch_with_routing(
                 }
             }
         }
+        Method::HostProviderLogin => {
+            if let Err(error) = flow_service::authorize_operator(principal_id) {
+                return JsonRpcResponse::err(id, error);
+            }
+            let request = match serde_json::from_value(req.params.unwrap_or(json!({}))) {
+                Ok(request) => request,
+                // A malformed callback may contain an authorization code.
+                Err(_) => {
+                    return JsonRpcResponse::err(
+                        id,
+                        JsonRpcError::invalid_params("Invalid provider sign-in request"),
+                    );
+                }
+            };
+            match flow_service::provider_login::host_login(state, request).await {
+                Ok(receipt) => typed_response(id, receipt),
+                Err(error) => {
+                    JsonRpcResponse::err(id, JsonRpcError::application(error.to_string()))
+                }
+            }
+        }
         Method::HostDescribe | Method::HostHandoff => {
             match host_service::dispatch(
                 &state,

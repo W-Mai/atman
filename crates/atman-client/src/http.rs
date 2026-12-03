@@ -1117,6 +1117,19 @@ impl HttpClient {
         Ok(receipt)
     }
 
+    pub async fn host_provider_login(
+        &self,
+        request: &atman_proto::providers::HostProviderLoginRequest,
+    ) -> Result<atman_proto::providers::HostProviderLoginReceipt> {
+        use atman_proto::providers::HostProviderLoginReceipt;
+        let receipt: HostProviderLoginReceipt =
+            self.typed(Method::HostProviderLogin, request).await?;
+        if receipt.scope != request.scope || receipt.request_id != request.request_id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(receipt)
+    }
+
     pub async fn edit_host_mcp(&self, request: EditHostMcpRequest) -> Result<HostMcpReceipt> {
         let receipt: HostMcpReceipt = self.typed(Method::HostMcpEdit, &request).await?;
         let name = match &request.change {

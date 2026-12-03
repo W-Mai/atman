@@ -1303,6 +1303,14 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::StartHostLogin(login) => {
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::settings::start_login(*login, ticket.request_id, replies.clone())
+                                        .await.map_err(|error| format!("{error:#}"));
+                                    (replies, Ok(Navigation::Reply(Box::new(TuiCommand::FlowCatalog { result }))))
+                                });
+                                continue;
+                            }
                             TuiControl::ChangeSessionProject(change) => {
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move {

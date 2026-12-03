@@ -153,6 +153,8 @@ fn openapi_endpoint() {}
         atman_proto::providers::ProviderAccountReceipt,
         atman_proto::providers::HostProviderAccountRequest,
         atman_proto::providers::HostProviderAccountReceipt,
+        atman_proto::providers::HostProviderLoginRequest,
+        atman_proto::providers::HostProviderLoginReceipt,
         atman_proto::providers::ProviderPreset,
         atman_proto::providers::ProviderOptions,
         atman_proto::providers::ProviderSource,

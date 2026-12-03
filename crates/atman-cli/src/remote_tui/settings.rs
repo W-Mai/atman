@@ -7,6 +7,9 @@ use futures::StreamExt;
 
 use super::{HostCatalog, connect};
 
+mod login;
+pub(crate) use login::start_login;
+
 pub(crate) async fn browse(request: HubRequest) -> Result<Box<FlowHubPage>> {
     let page = match request {
         HubRequest::SettingsHosts => {

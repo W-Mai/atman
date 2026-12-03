@@ -50,8 +50,9 @@ mod sessions_selected;
 mod settings;
 pub use sessions_selected::{SelectedSessionCursor, SelectedSessionsPage, SelectedSessionsRequest};
 pub use settings::{
-    HostAccountSelection, HostDefinitionSelection, HostMcpSelection, HostProviderSelection,
-    SaveHostAccount, SaveHostDefinition, SaveHostMcp, SaveHostProvider, SettingsHost, SettingsPage,
+    HostAccountSelection, HostDefinitionSelection, HostLoginSource, HostMcpSelection,
+    HostProviderSelection, SaveHostAccount, SaveHostDefinition, SaveHostMcp, SaveHostProvider,
+    SettingsHost, SettingsPage, StartHostLogin,
 };
 mod text;
 mod watch;
@@ -84,6 +85,8 @@ pub(crate) enum Action {
     SaveHostProvider(Box<SaveHostProvider>),
     EditHostAccount(Box<HostAccountSelection>),
     SaveHostAccount(Box<SaveHostAccount>),
+    EditHostLogin(Box<HostLoginSource>),
+    StartHostLogin(Box<StartHostLogin>),
     ChangeSessionProject(Box<SessionProjectChange>),
     ArchiveFlow(Box<FlowArchiveChange>),
     SelectDefault(Box<FlowCatalogSelection>),
@@ -671,6 +674,7 @@ impl FlowHub {
             Action::EditHostAccount(selection) => {
                 Some(settings::SettingsEditor::account(*selection))
             }
+            Action::EditHostLogin(source) => Some(settings::SettingsEditor::login(*source)),
             _ => None,
         };
         if let Some(editor) = editor {
@@ -1012,6 +1016,9 @@ impl FlowHub {
     pub fn key(&mut self, key: KeyAction) -> Action {
         if let Some(editor) = &mut self.edit_host_definition {
             if self.pending.is_some() {
+                if key == KeyAction::Escape {
+                    editor.cancel_login();
+                }
                 return Action::None;
             }
             if key == KeyAction::Escape {

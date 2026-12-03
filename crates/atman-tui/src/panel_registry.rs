@@ -35,6 +35,7 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
         | Action::SaveHostMcp(_)
         | Action::SaveHostProvider(_)
         | Action::SaveHostAccount(_)
+        | Action::StartHostLogin(_)
         | Action::Focus(_)
         | Action::Float(_)
         | Action::NewSession

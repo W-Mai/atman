@@ -222,3 +222,38 @@ pub struct ProviderLoginReceipt {
     pub source: ProviderLoginSource,
     pub attempt: Option<ProviderLoginAttempt>,
 }
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostProviderLoginRequest {
+    pub scope: String,
+    pub request_id: uuid::Uuid,
+    pub action: HostProviderLoginAction,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostProviderLoginAction {
+    Start { name: String },
+    Complete { code: String, state: String },
+    Status,
+    Cancel,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HostProviderLoginState {
+    Unseen,
+    Waiting { authorization_url: String },
+    Exchanging,
+    Installed { provider_id: String, models: usize },
+    Failed,
+    Cancelled,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct HostProviderLoginReceipt {
+    pub scope: String,
+    pub request_id: uuid::Uuid,
+    pub status: HostProviderLoginState,
+}
