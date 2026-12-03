@@ -120,6 +120,17 @@ pub(super) async fn dispatch(
         request_id,
     };
     match command {
+        Command::RemoteWorkflow { row, locator } => {
+            ensure!(
+                &locator.source.flow == flow
+                    && replies
+                        .history_head()
+                        .is_some_and(|head| wire_head(head) == locator.head),
+                "Workflow source differs from the displayed history"
+            );
+            let workflow = super::workflow::load(client, *locator).await?;
+            Ok(Response::RemoteWorkflow { row, workflow })
+        }
         Command::Pending => {
             let record = client
                 .pending_history(&FlowRequest { flow: flow.clone() })

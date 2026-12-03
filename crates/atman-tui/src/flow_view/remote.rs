@@ -7,7 +7,7 @@ use atman_proto::{
     conversation::{
         ConversationArtifactLocator, ConversationBefore, ConversationBody, ConversationItem,
         ConversationItemId, ConversationMessageLocator, ConversationPage, ConversationPart,
-        ConversationRole,
+        ConversationRole, ConversationUsageLocator,
     },
     flows::FlowCursor,
     live::{FlowDraftId, FlowDraftPartBody, FlowDraftSnapshot},
@@ -48,6 +48,7 @@ pub(crate) struct RemoteDocument {
     pub(super) position: Option<FlowPosition>,
     source: Option<atman_proto::history::HistorySource>,
     user_turns: HashMap<u64, atman_proto::history::ConversationCutoff>,
+    turn_workflows: HashMap<u64, ConversationUsageLocator>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
     pub(crate) composer: Option<Arc<FlowComposerResponse>>,
     pub(crate) question_models: Option<(
@@ -155,7 +156,7 @@ impl FlowViewModel {
                 self.register_calls(&output);
                 self.document.push(output);
             }
-            self.register_user_turn(item, anchor);
+            self.register_user_turn(&page, item, anchor);
         }
         work.for_each(|row| self.install_work(row));
         let added = self.document.len() - start;
@@ -325,6 +326,7 @@ impl FlowViewModel {
             self.remote.calls.clear();
             self.remote.tool_outputs.clear();
             self.remote.user_turns.clear();
+            self.remote.turn_workflows.clear();
             self.remote.terminal_rows.clear();
         } else {
             let tail = self.document.take_tail(preview_start);
@@ -367,7 +369,7 @@ impl FlowViewModel {
                 self.register_calls(&output);
                 append(&mut self.document, output, prior);
             }
-            self.register_user_turn(item, anchor);
+            self.register_user_turn(&remote.page, item, anchor);
             if let Some(work) = &item.work
                 && self
                     .remote
@@ -565,21 +567,33 @@ impl FlowViewModel {
             return changed;
         }
         let index = *anchor;
+        self.insert_remote_workflow(index, &workflow, finished, cancelled);
+        self.remote.workflow = Some((workflow, index));
+        true
+    }
+
+    fn insert_remote_workflow(
+        &mut self,
+        index: usize,
+        workflow: &RemoteWorkflow,
+        finished: bool,
+        cancelled: bool,
+    ) {
         let started_at = Instant::now();
         self.remote.workflow_count += 1;
-        self.document.push(OutputItem::WorkflowPanel {
-            turn_index: self.remote.workflow_count,
-            graph: workflow.graph.clone(),
-            presentation: Default::default(),
-            expanded_nodes: Default::default(),
-            panel_expanded: false,
-            started_at,
-            ended_at: finished.then_some(started_at),
-            cancelled,
-        });
-        // The graph arrives independently of the messages. Keep the existing tail item identities.
-        self.document.values[index..].rotate_right(1);
-        self.document.revisions[index..].rotate_right(1);
+        self.document.insert(
+            index,
+            OutputItem::WorkflowPanel {
+                turn_index: self.remote.workflow_count,
+                graph: workflow.graph.clone(),
+                presentation: Default::default(),
+                expanded_nodes: Default::default(),
+                panel_expanded: false,
+                started_at,
+                ended_at: finished.then_some(started_at),
+                cancelled,
+            },
+        );
         for call in self
             .remote
             .calls
@@ -588,9 +602,73 @@ impl FlowViewModel {
         {
             *call += 1;
         }
-        self.remote.workflow = Some((workflow, index));
+        for previous in &mut self.updated_workflows {
+            if *previous >= index {
+                *previous += 1;
+            }
+        }
         self.updated_workflows.push(index);
-        true
+    }
+
+    pub(crate) fn remote_workflow_at(
+        &self,
+        index: usize,
+    ) -> Option<(u64, ConversationUsageLocator)> {
+        let id = self.document.revisions().get(index)?.id;
+        Some((id, self.remote.turn_workflows.get(&id)?.clone()))
+    }
+
+    pub(crate) fn install_historical_workflow(
+        &mut self,
+        row: u64,
+        workflow: Arc<RemoteWorkflow>,
+    ) -> Result<(usize, bool), String> {
+        let source = &workflow.locator;
+        let index = self
+            .document
+            .revisions()
+            .iter()
+            .position(|revision| revision.id == row);
+        let Some(index) = index.filter(|_| {
+            self.remote.turn_workflows.get(&row) == Some(source)
+                && self.remote.head.as_ref().is_some_and(|head| {
+                    *head.branch.as_uuid() == source.head.branch
+                        && head.version.get() == source.head.version
+                })
+        }) else {
+            return Err("The Workflow's source is no longer displayed".into());
+        };
+        if let Some(existing) = self.document.values.iter().position(|item| {
+            matches!(item.as_ref(), OutputItem::WorkflowPanel { graph, .. } if graph.turn_id == workflow.graph.turn_id)
+        }) {
+            return Ok((existing, false));
+        }
+        let index = index + 1;
+        let active = self
+            .remote
+            .work_anchor
+            .as_ref()
+            .is_some_and(|(lease, _)| *lease == source.lease)
+            && self.remote.turn_active;
+        let cancelled = workflow
+            .graph
+            .root
+            .iter()
+            .any(|node| node.status == NodeStatus::Cancelled);
+        self.insert_remote_workflow(index, &workflow, !active, cancelled);
+        if let Some((_, current)) = &mut self.remote.workflow
+            && *current >= index
+        {
+            *current += 1;
+        }
+        if let Some((lease, anchor)) = &mut self.remote.work_anchor {
+            if *lease == source.lease {
+                self.remote.workflow = Some((workflow, index));
+            } else if *anchor >= index {
+                *anchor += 1;
+            }
+        }
+        Ok((index, true))
     }
 
     fn register_calls(&mut self, output: &OutputItem) {
@@ -603,12 +681,31 @@ impl FlowViewModel {
         }
     }
 
-    fn register_user_turn(&mut self, item: &ConversationItem, anchor: usize) {
+    fn register_user_turn(
+        &mut self,
+        page: &ConversationPage,
+        item: &ConversationItem,
+        anchor: usize,
+    ) {
         if let Some(cutoff) = &item.user_turn
             && matches!(self.document.get(anchor), Some(OutputItem::UserTurn { .. }))
             && let Some(revision) = self.document.revisions().get(anchor)
         {
             self.remote.user_turns.insert(revision.id, cutoff.clone());
+            if let Some(work) = &item.work
+                && item.id.item == 0
+                && item.imported_from.is_none()
+            {
+                self.remote.turn_workflows.insert(
+                    revision.id,
+                    ConversationUsageLocator {
+                        source: page.source.clone(),
+                        head: page.head.clone(),
+                        item: item.id,
+                        lease: work.lease.clone(),
+                    },
+                );
+            }
         }
     }
 

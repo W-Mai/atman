@@ -1,10 +1,37 @@
 use std::{sync::Arc, time::Duration};
 
+use anyhow::{Result, bail, ensure};
 use atman_client::HttpClient;
-use atman_proto::conversation::ReadConversationWorkflowGraphResponse;
+use atman_proto::conversation::{ConversationUsageLocator, ReadConversationWorkflowGraphResponse};
 use atman_runtime::projection::workflow::WorkflowReadGraph;
 use atman_tui::{RemoteConversation, RemoteLive, RemoteWorkflow};
 use tokio::sync::watch;
+
+pub(super) async fn load(
+    client: &HttpClient,
+    locator: ConversationUsageLocator,
+) -> Result<Arc<RemoteWorkflow>> {
+    use ReadConversationWorkflowGraphResponse::*;
+    let (locator, graph) = match client.workflow_graph(locator).await? {
+        Ready { locator, graph } => (locator, graph),
+        SourceChanged => bail!("The Workflow's history source changed"),
+        Capacity { .. } => bail!("The Host could not serve this Workflow within its read limits"),
+        Unavailable => bail!("The Host has no Workflow for this turn"),
+    };
+    let graph = serde_json::from_value::<WorkflowReadGraph>(graph)?.into_projection();
+    ensure!(
+        graph.turn_id.0.0 == locator.lease.turn,
+        "The Host returned a different Workflow"
+    );
+    ensure!(
+        !graph.root.is_empty(),
+        "The Host has no Workflow for this turn"
+    );
+    Ok(Arc::new(RemoteWorkflow {
+        locator: *locator,
+        graph,
+    }))
+}
 
 pub(super) async fn observe(
     mut clients: watch::Receiver<HttpClient>,
@@ -37,19 +64,9 @@ async fn read(
         if let Some(locator) = current
             .workflow_locator()
             .filter(|_| current.disconnected.is_none())
-            && let Ok(ReadConversationWorkflowGraphResponse::Ready { locator, graph }) =
-                client.workflow_graph(locator).await
-            && let Ok(graph) = serde_json::from_value::<WorkflowReadGraph>(graph)
+            && let Ok(workflow) = load(client, locator).await
         {
-            let graph = graph.into_projection();
-            if graph.turn_id.0.0 == locator.lease.turn {
-                live.send_modify(|updates| {
-                    updates.workflow = Some(Arc::new(RemoteWorkflow {
-                        locator: *locator,
-                        graph,
-                    }));
-                });
-            }
+            live.send_modify(|updates| updates.workflow = Some(workflow));
         }
         if conversation.changed().await.is_err() {
             return;

@@ -17,6 +17,7 @@ use atman_runtime::flow_store::{
 pub(crate) struct CapturedTurn {
     boundary: TurnBoundary,
     label: String,
+    workflow: Option<(u64, atman_proto::conversation::ConversationUsageLocator)>,
 }
 
 #[derive(Clone)]
@@ -190,7 +191,11 @@ pub(crate) fn capture_turn(app: &AppState, index: usize) -> Option<CapturedTurn>
         _ => return None,
     };
     let label = crate::width::truncate(text, 64).replace(['\n', '\r'], " ");
-    Some(CapturedTurn { boundary, label })
+    Some(CapturedTurn {
+        boundary,
+        label,
+        workflow: app.items.remote_workflow_at(index),
+    })
 }
 
 pub(crate) fn update(ui: &mut UiState, editor: &mut InputEditor, controls: Option<&ControlSender>) {
@@ -355,6 +360,15 @@ impl State {
                 choices
             }
         };
+        if let Some((row, locator)) = turn.workflow {
+            choices.push((
+                "View Workflow".into(),
+                Action::Send(Command::RemoteWorkflow {
+                    row,
+                    locator: Box::new(locator),
+                }),
+            ));
+        }
         choices.push(("⑂ Branches".into(), Action::Overview));
         choices.push(("Close".into(), Action::Close));
         self.show(ui, format!("Before\n{}", turn.label), choices, false)
@@ -705,6 +719,32 @@ impl State {
                     choices.push(("Retry".into(), Action::Send(command.clone())));
                 }
                 self.show(ui, error, choices, false)
+            }
+            Ok(Response::RemoteWorkflow { row, workflow }) => {
+                if visible {
+                    ui.wm.modals.form_modal.close();
+                    self.menu = None;
+                }
+                let (index, inserted) = ui.app.items.install_historical_workflow(row, workflow)?;
+                if inserted {
+                    for previous in ui.app.workflow_run_to_panel.values_mut() {
+                        *previous += usize::from(*previous >= index);
+                    }
+                    if let Some(previous) = &mut ui.app.last_workflow_panel_idx {
+                        *previous += usize::from(*previous >= index);
+                    }
+                    ui.app.sync_workflow_activity();
+                    ui.app.hovered_output_node = None;
+                    ui.app.hovered_thinking_idx = None;
+                    ui.app.items_version = ui.app.items_version.wrapping_add(1);
+                    ui.app.mark_visual_dirty();
+                }
+                if visible {
+                    if let Some(handle) = ui.app.workflow_panel_task_handle(index) {
+                        ui.open_task_panel_maximized(&handle);
+                    }
+                }
+                Ok(())
             }
             Ok(Response::ForkReview(review)) => {
                 if !visible {

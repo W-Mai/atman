@@ -110,6 +110,10 @@ pub enum Command {
     ForkReview(Box<ForkSourceReviewRequest>),
     ForkCreate(Box<CreateForkRequest>),
     ForkStatus(ForkStatusRequest),
+    RemoteWorkflow {
+        row: u64,
+        locator: Box<atman_proto::conversation::ConversationUsageLocator>,
+    },
 }
 
 impl Command {
@@ -131,6 +135,10 @@ pub enum Response {
     RemoteOperation(Option<Box<atman_proto::history::HistoryOperationRecord>>),
     ForkReview(Box<ForkSourceReviewResponse>),
     ForkStatus(ForkOperationResponse),
+    RemoteWorkflow {
+        row: u64,
+        workflow: std::sync::Arc<crate::RemoteWorkflow>,
+    },
 }
 
 /// The same ticket receives progress and the final outcome; hidden views retain their owner.

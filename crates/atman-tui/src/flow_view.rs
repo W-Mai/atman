@@ -322,6 +322,19 @@ impl FlowDocument {
         self.structure_revision = self.structure_revision.wrapping_add(1);
     }
 
+    fn insert(&mut self, index: usize, value: OutputItem) {
+        self.push(value);
+        self.values[index..].rotate_right(1);
+        self.revisions[index..].rotate_right(1);
+        self.presentations = self
+            .presentations
+            .drain()
+            .map(|(previous, presentation)| {
+                (previous + usize::from(previous >= index), presentation)
+            })
+            .collect();
+    }
+
     fn move_tail_to_front(&mut self, start: usize) {
         let added = self.len() - start;
         self.values.rotate_right(added);

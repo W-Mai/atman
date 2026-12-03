@@ -104,6 +104,7 @@ pub struct RemoteApprovals {
     pub groups: Vec<crate::app::PendingPermissionGroup>,
 }
 
+#[derive(Debug)]
 pub struct RemoteWorkflow {
     pub locator: ConversationUsageLocator,
     pub graph: WorkflowProjection,
