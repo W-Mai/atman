@@ -438,7 +438,7 @@ pub enum TuiCommand {
         result: Result<Vec<SessionPickerRow>, String>,
     },
     RemoteSessionChoices {
-        result: Result<Vec<SessionPickerRow>, String>,
+        batch: session_switcher::RemoteChoices,
     },
     RemoteSessionRemoved {
         target: project_hub::SessionTarget,

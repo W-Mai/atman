@@ -2739,18 +2739,17 @@ fn apply_view_command(
                 }
             }
         }
-        TuiCommand::RemoteSessionChoices { mut result } => {
+        TuiCommand::RemoteSessionChoices { mut batch } => {
             if app.app.conversation_closed
-                && let Ok(rows) = &mut result
+                && let crate::session_switcher::RemoteChoices::Host {
+                    result: Ok(rows), ..
+                } = &mut batch
             {
                 for row in rows {
                     row.is_current = false;
                 }
             }
-            app.wm
-                .modals
-                .session_switcher
-                .receive_remote(ticket, result);
+            app.wm.modals.session_switcher.receive_remote(ticket, batch);
         }
         TuiCommand::RemoteSessionRemoved { target } => {
             app.app

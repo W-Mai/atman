@@ -28,7 +28,8 @@ use atman_runtime::{flow_store::inbox::DeliveryMode, message::ImageData};
 use atman_tui::{
     RemoteConversation, RemoteLive, TuiCommand, TuiControl, TuiHandle, TuiSubmission,
     app::NoteLevel,
-    control::{BoundControl, RemoteHost, ViewAddress, ViewBinding},
+    control::{BoundControl, ControlReplies, RemoteHost, ViewAddress, ViewBinding},
+    session_switcher::RemoteChoices,
 };
 use futures::StreamExt;
 use tokio::sync::{mpsc, watch};
@@ -432,20 +433,32 @@ pub(crate) async fn read_project_directory(
     TuiCommand::RemoteDirectoryPage { request, result }
 }
 
-pub(crate) async fn session_choices(current: ViewAddress, hidden: BTreeSet<String>) -> TuiCommand {
-    let result = async {
-        let catalog = HostCatalog::load()?;
-        let target = current.session_target();
-        let aliases = catalog
-            .aliases()
-            .filter(|alias| !hidden.contains(*alias))
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let mut reads = futures::stream::iter(aliases)
-            .map(|alias| {
-                let catalog = &catalog;
-                let current = &target;
-                async move {
+pub(crate) async fn session_choices(
+    current: ViewAddress,
+    hidden: BTreeSet<String>,
+    replies: &ControlReplies,
+) {
+    let catalog = match HostCatalog::load() {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            let _ = replies.send(TuiCommand::RemoteSessionChoices {
+                batch: RemoteChoices::Finished(Err(format!("{error:#}"))),
+            });
+            return;
+        }
+    };
+    let target = current.session_target();
+    let aliases: BTreeSet<_> = catalog
+        .aliases()
+        .filter(|alias| !hidden.contains(*alias))
+        .map(str::to_owned)
+        .collect();
+    let mut reads = futures::stream::iter(aliases.iter().cloned())
+        .map(|alias| {
+            let catalog = &catalog;
+            let current = &target;
+            async move {
+                let result = async {
                     let (client, host, _) = connect(catalog, &alias, None).await?;
                     let rows = client
                         .list_sessions(ListSessionsRequest {
@@ -497,28 +510,31 @@ pub(crate) async fn session_choices(current: ViewAddress, hidden: BTreeSet<Strin
                             .collect::<Vec<_>>(),
                     )
                 }
-            })
-            .buffer_unordered(4);
-        let mut rows = Vec::new();
-        let mut last_error = None;
-        let mut observed = false;
-        while let Some(result) = reads.next().await {
-            match result {
-                Ok(page) => {
-                    rows.extend(page);
-                    observed = true;
-                }
-                Err(error) => last_error = Some(error),
+                .await
+                .map_err(|error| format!("{error:#}"));
+                (alias, result)
             }
+        })
+        .buffer_unordered(4);
+    loop {
+        let next = tokio::select! {
+            _ = replies.closed() => return,
+            next = reads.next() => next,
+        };
+        let Some((alias, result)) = next else { break };
+        if replies
+            .send(TuiCommand::RemoteSessionChoices {
+                batch: RemoteChoices::Host { alias, result },
+            })
+            .is_err()
+        {
+            return;
         }
-        if !observed && let Some(error) = last_error {
-            return Err(error);
-        }
-        Ok(rows)
     }
-    .await
-    .map_err(|error| format!("{error:#}"));
-    TuiCommand::RemoteSessionChoices { result }
+    drop(reads);
+    let _ = replies.send(TuiCommand::RemoteSessionChoices {
+        batch: RemoteChoices::Finished(Ok(aliases)),
+    });
 }
 
 async fn capture(
@@ -1166,7 +1182,7 @@ async fn control(
             TuiControl::ListRemoteSessionChoices { hidden } => {
                 let current = binding.flow.clone();
                 tokio::spawn(async move {
-                    let _ = request.replies.send(session_choices(current, hidden).await);
+                    session_choices(current, hidden, &request.replies).await;
                 });
             }
             TuiControl::OpenRemoteSession {

@@ -90,6 +90,14 @@ struct SessionRowHit {
     rect: Rect,
 }
 
+pub enum RemoteChoices {
+    Host {
+        alias: String,
+        result: Result<Vec<SessionPickerRow>, String>,
+    },
+    Finished(Result<std::collections::BTreeSet<String>, String>),
+}
+
 #[derive(Default)]
 pub struct SessionSwitcher {
     discovery: discovery::LegacyDiscovery,
@@ -97,6 +105,7 @@ pub struct SessionSwitcher {
     project: Option<String>,
     pending: Option<crate::control::ControlTicket>,
     remote_pending: Option<crate::control::ControlTicket>,
+    unavailable_hosts: std::collections::BTreeSet<String>,
     hidden_hosts: std::collections::BTreeSet<String>,
     loaded_source: Option<uuid::Uuid>,
     indexed_pending: bool,
@@ -198,6 +207,12 @@ impl SessionSwitcher {
             drop(sidebar);
             if discover_remote {
                 self.scope = SessionScope::All;
+                self.all_rows.retain(|row| {
+                    !row.selection.as_ref().is_some_and(|selection| {
+                        matches!(&selection.target, SessionTarget::Remote { host, .. }
+                            if self.hidden_hosts.contains(host.alias.as_ref()))
+                    })
+                });
                 if let Ok(Some(ticket)) = tx.send_tracked(TuiControl::ListRemoteSessionChoices {
                     hidden: self.hidden_hosts.clone(),
                 }) {
@@ -275,7 +290,7 @@ impl SessionSwitcher {
     pub(crate) fn receive_remote(
         &mut self,
         ticket: Option<&crate::control::ControlTicket>,
-        result: Result<Vec<SessionPickerRow>, String>,
+        batch: RemoteChoices,
     ) {
         if !self.open
             || self
@@ -285,19 +300,41 @@ impl SessionSwitcher {
         {
             return;
         }
-        self.remote_pending = None;
-        match result {
-            Ok(remote) => {
+        match batch {
+            RemoteChoices::Host {
+                alias,
+                result: Ok(remote),
+            } => {
+                self.unavailable_hosts.remove(&alias);
                 let mut rows = std::mem::take(&mut self.all_rows);
                 rows.retain(|row| {
                     !row.selection.as_ref().is_some_and(|selection| {
-                        matches!(selection.target, SessionTarget::Remote { .. })
+                        matches!(&selection.target, SessionTarget::Remote { host, .. } if host.alias.as_ref() == alias)
                     })
                 });
                 rows.extend(remote);
                 self.set_rows(rows);
+                self.sync_current_project();
             }
-            Err(error) => self.error = Some(error),
+            RemoteChoices::Host {
+                alias,
+                result: Err(_),
+            } => {
+                self.unavailable_hosts.insert(alias);
+            }
+            RemoteChoices::Finished(result) => {
+                self.remote_pending = None;
+                match result {
+                    Ok(aliases) => {
+                        let mut rows = std::mem::take(&mut self.all_rows);
+                        rows.retain(|row| !row.selection.as_ref().is_some_and(|selection| {
+                            matches!(&selection.target, SessionTarget::Remote { host, .. } if !aliases.contains(host.alias.as_ref()))
+                        }));
+                        self.set_rows(rows);
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
         }
     }
 
@@ -521,6 +558,7 @@ impl SessionSwitcher {
         self.discovery.cancel();
         self.pending = None;
         self.remote_pending = None;
+        self.unavailable_hosts.clear();
         self.saving = None;
         self.error = None;
         self.cancel_rename();
@@ -972,24 +1010,25 @@ impl crate::wm::modal::ModalOverlay for SessionSwitcher {
         }
         let footer_height = area.height.min(FOOTER_HEIGHT);
         if footer_height == FOOTER_HEIGHT {
-            let status = self.error.clone().unwrap_or_else(|| {
-                if self.is_waiting() {
-                    if self.saving.is_some() {
+            let mut status = self.error.clone().unwrap_or_else(|| {
+                if self.saving.is_some() {
+                    format!(
+                        "{} Updating session name…",
+                        crate::output::spinner_char(app.animation_frame)
+                    )
+                } else if self.is_waiting() && self.rows.is_empty() {
+                    "Esc close".into()
+                } else {
+                    let progress = if self.is_waiting() {
                         format!(
-                            "{} Updating session name…",
-                            crate::output::spinner_char(app.animation_frame)
-                        )
-                    } else if self.rows.is_empty() {
-                        "Esc close".into()
-                    } else {
-                        format!(
-                            "{} Loading sessions…",
+                            " · {} Loading sessions…",
                             loading_sweep(app.animation_frame, 8)
                         )
-                    }
-                } else {
+                    } else {
+                        " · Esc close".into()
+                    };
                     format!(
-                        "{} / {} sessions · {} · {} · Esc close",
+                        "{} / {} sessions · {} · {}{progress}",
                         if self.rows.is_empty() {
                             0
                         } else {
@@ -1001,6 +1040,15 @@ impl crate::wm::modal::ModalOverlay for SessionSwitcher {
                     )
                 }
             });
+            if !self.unavailable_hosts.is_empty() && self.error.is_none() {
+                let hosts = self
+                    .unavailable_hosts
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                status.push_str(&format!(" · Unavailable {hosts}"));
+            }
             f.render_widget(
                 Paragraph::new(status)
                     .wrap(ratatui::widgets::Wrap { trim: false })
