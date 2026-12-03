@@ -87,6 +87,7 @@ enum Action {
     HostFilter(String),
     RetryHost(String),
     RemoteProject(crate::control::RemoteHost, Option<String>),
+    NewRemote(RemoteHost, Option<String>),
     RemotePage(
         RemoteHost,
         ProjectDirectoryTarget,
@@ -119,7 +120,8 @@ impl Action {
             Self::Hub(Some(_)) => "All sessions in this project",
             Self::Refresh => "Refresh projects · R",
             Self::NewProject => "New project · +",
-            Self::New(_) => "New session in this project",
+            Self::New(_) | Self::NewRemote(_, Some(_)) => "New session in this project",
+            Self::NewRemote(_, None) => "New projectless session on this Host",
             Self::Pin(_, false) => "Unpin project · Undo available",
             Self::Pin(_, true) => "Undo unpin",
             Self::Hide => "Hide projects",
@@ -176,6 +178,7 @@ pub(crate) struct ProjectSidebar {
     offset: usize,
     pending: Option<ProjectRequest>,
     creating: Option<Uuid>,
+    remote_creation: Option<(RemoteHost, Option<String>, Uuid)>,
     requests: HashMap<Uuid, u64>,
     issued: u64,
     applied: u64,
@@ -219,6 +222,7 @@ impl Default for ProjectSidebar {
             offset: 0,
             pending: None,
             creating: None,
+            remote_creation: None,
             requests: HashMap::new(),
             issued: 0,
             applied: 0,
@@ -517,6 +521,7 @@ impl ProjectSidebar {
         }
         self.creating = None;
         if error.is_none() {
+            self.remote_creation = None;
             self.focused = false;
             if self.drawer {
                 self.hide();
@@ -525,6 +530,22 @@ impl ProjectSidebar {
         self.error = error;
         true
     }
+
+    pub(crate) fn refresh_after_creation(
+        &mut self,
+        tx: Option<&ControlSender>,
+        flow: &ViewAddress,
+    ) {
+        match flow {
+            ViewAddress::Remote { host, .. } => {
+                if let Some(tx) = tx {
+                    let _ = tx.send(TuiControl::RetryHostDirectory(host.alias.to_string()));
+                }
+            }
+            _ => self.request(tx, None),
+        }
+    }
+
     pub fn toggle(&mut self, tx: Option<&ControlSender>) {
         if self.area.is_empty() {
             self.visible = true;
@@ -940,6 +961,13 @@ impl ProjectSidebar {
                     }
                     Some(Ok(groups)) => groups,
                 };
+                rows.push(Row {
+                    disabled: self.creating.is_some(),
+                    ..row(
+                        Action::NewRemote(groups.host.clone(), None),
+                        &format!("+ New session on {alias}"),
+                    )
+                });
                 for group in &groups.groups {
                     let selected = (groups.host.clone(), group.project_root.clone());
                     let expanded = self.expanded_remote.contains(&selected);
@@ -958,6 +986,15 @@ impl ProjectSidebar {
                         disabled: false,
                     });
                     if expanded {
+                        if let Some(root) = &group.project_root {
+                            rows.push(Row {
+                                disabled: self.creating.is_some(),
+                                ..row(
+                                    Action::NewRemote(groups.host.clone(), Some(root.clone())),
+                                    "+ New project session",
+                                )
+                            });
+                        }
                         let listed = self.remote_sessions.get(&selected);
                         let entries =
                             listed.map_or(group.preview.as_slice(), |page| page.entries.as_slice());
@@ -1708,6 +1745,29 @@ pub(crate) fn handle_event(
         Action::RemotePage(host, target, after) => {
             sidebar.read_remote_directory(tx, host, target, after)
         }
+        Action::NewRemote(host, project_root) => {
+            if sidebar.creating.is_some() {
+                return true;
+            }
+            let session = sidebar
+                .remote_creation
+                .as_ref()
+                .filter(|(pending_host, root, _)| pending_host == &host && root == &project_root)
+                .map_or_else(Uuid::now_v7, |(_, _, session)| *session);
+            let control = TuiControl::CreateRemoteSession {
+                host: host.clone(),
+                project_root: project_root.clone(),
+                session,
+            };
+            match tx.map(|tx| tx.send_tracked(control)) {
+                Some(Ok(Some(ticket))) => {
+                    sidebar.creating = Some(ticket.request_id);
+                    sidebar.remote_creation = Some((host, project_root, session));
+                    sidebar.error = None;
+                }
+                _ => sidebar.error = Some("Session creation is unavailable".into()),
+            }
+        }
         Action::Refresh => sidebar.request(tx, None),
         Action::Expand(id) => {
             if !id.is_empty() && !sidebar.expanded.remove(&id) {
@@ -1722,6 +1782,9 @@ pub(crate) fn handle_event(
             }),
         ),
         Action::New(fingerprint) => {
+            if sidebar.creating.is_some() {
+                return true;
+            }
             match tx.map(|tx| tx.send_tracked(TuiControl::NewProjectSession { fingerprint })) {
                 Some(Ok(Some(ticket))) => {
                     sidebar.creating = Some(ticket.request_id);

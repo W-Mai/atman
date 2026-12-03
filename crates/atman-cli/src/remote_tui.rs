@@ -8,9 +8,9 @@ use atman_proto::{
     InlineImage, SessionId,
     conversation::{ReadConversationRequest, ReadConversationResponse},
     flows::{
-        ControlFlowRequest, FlowAddress, FlowControl, FlowCursor, FlowRequest, InputStatusRequest,
-        ListFlowsRequest, ReadFlowEventsRequest, SessionRequest, SubmitFlowRequest,
-        SubmittedUserContent,
+        BootstrapSessionRequest, ControlFlowRequest, CreateSessionRequest, FlowAddress,
+        FlowControl, FlowCursor, FlowRequest, InputStatusRequest, ListFlowsRequest,
+        ReadFlowEventsRequest, SessionRequest, SubmitFlowRequest, SubmittedUserContent,
     },
     hosts::HostDescription,
     interactions::FlowInteractionReply,
@@ -761,6 +761,50 @@ async fn control(
             } => {
                 navigate(request.replies, host, session, None, placement);
             }
+            TuiControl::CreateRemoteSession {
+                host,
+                project_root,
+                session,
+            } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let command = create_session(host, project_root, session)
+                        .await
+                        .unwrap_or_else(|error| TuiCommand::NewSessionFailed {
+                            request: request.ticket.request_id,
+                            error: format!("{error:#}"),
+                        });
+                    let _ = replies.send(command);
+                });
+            }
+            TuiControl::NewSession => {
+                let ViewAddress::Remote { host, .. } = &binding.flow else {
+                    continue;
+                };
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let (client, host, source) = (
+                    clients.borrow().clone(),
+                    host.clone(),
+                    flow.session_id.clone(),
+                );
+                tokio::spawn(async move {
+                    let result = async {
+                        let origin = client
+                            .open_session(SessionRequest { session_id: source })
+                            .await?;
+                        create_session(host, origin.project_root, request.ticket.request_id).await
+                    }
+                    .await;
+                    let _ = replies.send(result.unwrap_or_else(|error| TuiCommand::Toast {
+                        message: format!("{error:#}"),
+                        level: NoteLevel::Error,
+                    }));
+                });
+            }
             TuiControl::FocusFlow {
                 flow: ViewAddress::Remote { host, flow },
                 placement,
@@ -1182,6 +1226,55 @@ pub(crate) async fn open_session(
     placement: atman_tui::control::FlowPlacement,
 ) -> Result<TuiCommand> {
     open_flow(host, session, None, placement).await
+}
+
+pub(crate) async fn create_session(
+    host: RemoteHost,
+    project_root: Option<String>,
+    session: Uuid,
+) -> Result<TuiCommand> {
+    let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let created = client
+        .create_session(CreateSessionRequest {
+            session_id: SessionId(session),
+            title: "New session".into(),
+            project_root,
+        })
+        .await
+        .with_context(|| format!("Create Session {session} on {}", host.alias))?;
+    let instance = match created.default_flow {
+        Some(instance) => instance,
+        None => {
+            client
+                .bootstrap_session(BootstrapSessionRequest {
+                    session_id: created.session_id,
+                    expected_catalog: created.catalog,
+                })
+                .await
+                .with_context(|| format!("Prepare Session {session} on {}", host.alias))?
+                .flow
+                .instance_id
+        }
+    };
+    let attachment = attach(
+        &host.alias,
+        Some(session),
+        Some(host.profile),
+        Some(instance),
+    )
+    .await
+    .with_context(|| format!("Open newly created Session {session} on {}", host.alias))?;
+    let flow = attachment
+        .control_tx
+        .as_ref()
+        .and_then(|sender| sender.binding())
+        .context("Remote view has no control binding")?
+        .flow
+        .clone();
+    Ok(TuiCommand::SessionCreated {
+        flow,
+        attachment: Box::new(attachment),
+    })
 }
 
 pub(crate) async fn open_flow(

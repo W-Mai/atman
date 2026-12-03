@@ -2353,7 +2353,7 @@ pub(crate) async fn run_frames(
                         && ticket.as_ref().is_some_and(|ticket| app.app.project_sidebar.lock().unwrap().creation_finished(ticket.request_id, None));
                     let cmd = match cmd {
                         TuiCommand::SessionCreated { flow, attachment } => {
-                            app.app.project_sidebar.lock().unwrap().request(handle.control_tx.as_ref(), None);
+                            app.app.project_sidebar.lock().unwrap().refresh_after_creation(handle.control_tx.as_ref(), &flow);
                             TuiCommand::FocusFlow {
                             flow,
                             placement: if focus_picker { FlowPlacement::Main } else { views.active_placement() },
@@ -2460,13 +2460,13 @@ fn apply_view_command(
     command: TuiCommand,
     control_tx: Option<&crate::ControlSender>,
 ) {
-    if matches!(&command, TuiCommand::SessionCreated { .. })
+    if let TuiCommand::SessionCreated { flow, .. } = &command
         && let Some(ticket) = ticket
     {
         let mut sidebar = app.app.project_sidebar.lock().unwrap();
         app.wm.modals.project_picker.created(Some(ticket));
         sidebar.creation_finished(ticket.request_id, None);
-        sidebar.request(control_tx, None);
+        sidebar.refresh_after_creation(control_tx, flow);
     }
     match command {
         TuiCommand::ConversationHistory { result, finished } => {

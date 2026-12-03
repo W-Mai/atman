@@ -30,9 +30,9 @@ use atman_proto::{
         SaveWatcherResponse, WatchDirectoryPage,
     },
     flows::{
-        ControlFlowRequest, FlowRequest, InputStatusRequest, InvokeFlowRequest, ListFlowsRequest,
-        ManagementProfileView, ManagementRequest, ReadFlowEventsRequest, SessionRequest,
-        SubmitFlowRequest,
+        BootstrapSessionRequest, ControlFlowRequest, CreateSessionRequest, FlowRequest,
+        InputStatusRequest, InvokeFlowRequest, ListFlowsRequest, ManagementProfileView,
+        ManagementRequest, ReadFlowEventsRequest, SessionRequest, SubmitFlowRequest,
     },
     hosts::{
         EditHostModelDefinitionsRequest, GENERATION_HEADER, HostDescription,
@@ -60,8 +60,8 @@ use atman_proto::{
     providers::{EditHostProviderRequest, HostProviderReceipt},
     responses::{
         ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, InputStatusResponse,
-        InvokeFlowResponse, ListSessionsRequest, ListSessionsResponse, SessionView,
-        SubmitFlowResponse,
+        InvokeFlowResponse, LaunchFlowResponse, ListSessionsRequest, ListSessionsResponse,
+        SessionView, SubmitFlowResponse,
     },
     worktrees::{
         ChangeWorktree, ReadWorktreeDirectory, ReadWorktreeRegistry, WorktreeChangeResponse,
@@ -743,6 +743,42 @@ impl HttpClient {
         let response: SessionView = self.typed(Method::SessionOpen, &request).await?;
         if response.session_id != request.session_id
             || response.catalog.journal_id != request.session_id.0
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn create_session(&self, request: CreateSessionRequest) -> Result<SessionView> {
+        if request.session_id.0.is_nil() || request.title.trim().is_empty() {
+            return Err(ClientError::InvalidRequest(
+                "creation requires a Session ID and title",
+            ));
+        }
+        let response: SessionView = self.typed(Method::SessionCreate, &request).await?;
+        if response.session_id != request.session_id
+            || response.catalog.journal_id != request.session_id.0
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn bootstrap_session(
+        &self,
+        request: BootstrapSessionRequest,
+    ) -> Result<LaunchFlowResponse> {
+        if request.session_id.0.is_nil()
+            || request.expected_catalog.journal_id != request.session_id.0
+            || request.expected_catalog.sequence == 0
+        {
+            return Err(ClientError::InvalidRequest(
+                "bootstrap requires the observed Session catalog",
+            ));
+        }
+        let response: LaunchFlowResponse = self.typed(Method::SessionBootstrap, &request).await?;
+        if response.flow.session_id != request.session_id
+            || response.flow.instance_id != request.session_id.0
         {
             return Err(ClientError::ResponseSource);
         }

@@ -278,6 +278,11 @@ pub enum TuiControl {
     NewProjectSession {
         fingerprint: String,
     },
+    CreateRemoteSession {
+        host: control::RemoteHost,
+        project_root: Option<String>,
+        session: uuid::Uuid,
+    },
     CreateSession {
         request: uuid::Uuid,
         selection: Option<new_session::Selection>,

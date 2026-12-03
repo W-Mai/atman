@@ -1359,6 +1359,19 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::CreateRemoteSession { host, project_root, session } => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let command = crate::remote_tui::create_session(host, project_root, session)
+                                        .await
+                                        .unwrap_or_else(|error| TuiCommand::NewSessionFailed {
+                                            request: ticket.request_id,
+                                            error: format!("{error:#}"),
+                                        });
+                                    (replies, Ok(Navigation::Reply(Box::new(command))))
+                                });
+                                continue;
+                            }
                             TuiControl::FocusFlow { flow, placement, reuse } => {
                                 let reuse = reuse.map(|binding| {
                                     views.get(&binding.view_id)
