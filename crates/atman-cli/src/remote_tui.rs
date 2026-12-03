@@ -6,7 +6,10 @@ use anyhow::{Context, Result, ensure};
 use atman_client::{EventSubscription, FlowObservation, HttpClient};
 use atman_proto::{
     InlineImage, SessionId,
-    conversation::{ReadConversationRequest, ReadConversationResponse},
+    conversation::{
+        ConversationBefore, ConversationCapacityKind, ConversationPage, ReadConversationRequest,
+        ReadConversationResponse,
+    },
     flows::{
         BootstrapSessionRequest, ControlFlowRequest, CreateSessionRequest, FlowAddress,
         FlowControl, FlowCursor, FlowRequest, InputStatusRequest, ListFlowsRequest,
@@ -427,16 +430,8 @@ async fn capture(
 ) -> Result<(RemoteConversation, FlowCursor)> {
     let capture_conversation = async {
         tokio::try_join!(
-            client.get_flow(FlowRequest { flow: flow.clone() }),
-            client.conversation(ReadConversationRequest {
-                flow: flow.clone(),
-                before: None,
-                limit: 32,
-                include_source_parts: true,
-                include_work_diffs: false,
-                include_work_logs: false,
-                inherited_logs_after: None,
-            }),
+            async { Ok(client.get_flow(FlowRequest { flow: flow.clone() }).await?) },
+            conversation_page(client, flow, None),
         )
     };
     let (captured, context, overview, inbox) = tokio::join!(
@@ -449,19 +444,6 @@ async fn capture(
         }),
     );
     let (status, page) = captured?;
-    let page = match page {
-        ReadConversationResponse::Ready { page } => *page,
-        ReadConversationResponse::Capacity {
-            kind,
-            required_at_least,
-            allowed,
-            ..
-        } => {
-            anyhow::bail!(
-                "Remote conversation page is over capacity ({kind:?}, {required_at_least} needed, {allowed} available)"
-            );
-        }
-    };
     // The execution read can lead the conversation read. Only the latter acknowledges rendered history.
     let cursor = page.source.cursor.clone();
     let activity = execution_label(&status).to_owned();
@@ -494,6 +476,43 @@ async fn capture(
         },
         cursor,
     ))
+}
+
+async fn conversation_page(
+    client: &HttpClient,
+    flow: &FlowAddress,
+    before: Option<ConversationBefore>,
+) -> Result<ConversationPage> {
+    let mut limit = 32;
+    loop {
+        let request = ReadConversationRequest {
+            flow: flow.clone(),
+            before: before.clone(),
+            limit,
+            include_source_parts: true,
+            include_work_diffs: false,
+            include_work_logs: false,
+            inherited_logs_after: None,
+        };
+        match client.conversation(request).await? {
+            ReadConversationResponse::Ready { page } => return Ok(*page),
+            ReadConversationResponse::Capacity {
+                kind:
+                    ConversationCapacityKind::PageSourceBytes | ConversationCapacityKind::SelectionWork,
+                ..
+            } if limit > 1 => limit /= 2,
+            ReadConversationResponse::Capacity {
+                kind,
+                required_at_least,
+                allowed,
+                ..
+            } => {
+                anyhow::bail!(
+                    "Conversation page exceeds Host capacity ({kind:?}, {required_at_least} needed, {allowed} available)"
+                );
+            }
+        }
+    }
 }
 
 fn execution_label(status: &FlowObservation) -> &'static str {
@@ -637,6 +656,18 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::ReadEarlierConversation(before) if before.source.flow == flow => {
+                let client = clients.borrow().clone();
+                let flow = flow.clone();
+                tokio::spawn(async move {
+                    let result = conversation_page(&client, &flow, Some(before))
+                        .await
+                        .map_err(|error| error.to_string());
+                    let _ = request
+                        .replies
+                        .send(TuiCommand::EarlierConversation(result));
+                });
+            }
             TuiControl::ReadRemoteKnowledge(read) if read.flow == flow => {
                 let client = clients.borrow().clone();
                 tokio::spawn(async move {

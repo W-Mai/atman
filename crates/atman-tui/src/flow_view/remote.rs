@@ -5,7 +5,8 @@ use std::{collections::HashMap, io, sync::Arc, time::Instant};
 use atman_proto::{
     composer::FlowComposerResponse,
     conversation::{
-        ConversationBody, ConversationItem, ConversationItemId, ConversationPart, ConversationRole,
+        ConversationBefore, ConversationBody, ConversationItem, ConversationItemId,
+        ConversationPage, ConversationPart, ConversationRole,
     },
     flows::FlowCursor,
     live::{FlowDraftId, FlowDraftPartBody, FlowDraftSnapshot},
@@ -22,7 +23,7 @@ use uuid::Uuid;
 use super::{FlowDocument, FlowViewModel, OutputMutation};
 use crate::{
     app::{Disclosure, NoteLevel, OutputItem, OutputRevision, ToolCallStatus, ToolCallView},
-    control::ViewAddress,
+    control::{ControlTicket, ViewAddress},
     instance_view::{RemoteApprovals, RemoteConversation, RemoteGoal, RemoteWorkflow},
 };
 
@@ -31,6 +32,8 @@ pub(crate) struct RemoteDocument {
     pub(crate) address: Option<ViewAddress>,
     pub(crate) head: Option<HistoryHead>,
     tail: Option<ConversationItemId>,
+    before: Option<ConversationBefore>,
+    earlier: Option<(ControlTicket, ConversationBefore)>,
     cursor: Option<FlowCursor>,
     source: Option<atman_proto::history::HistorySource>,
     user_turns: HashMap<u64, atman_proto::history::ConversationCutoff>,
@@ -63,6 +66,96 @@ struct PreviewKey {
 }
 
 impl FlowViewModel {
+    pub(crate) fn read_earlier(&mut self, control: &crate::ControlSender) -> bool {
+        if self.remote.earlier.is_some()
+            || control.binding().map(|binding| &binding.flow) != self.remote.address.as_ref()
+        {
+            return false;
+        }
+        let Some(before) = self.remote.before.clone() else {
+            return false;
+        };
+        match control.send_tracked(crate::TuiControl::ReadEarlierConversation(before.clone())) {
+            Ok(Some(ticket)) => {
+                self.remote.earlier = Some((ticket, before));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn install_earlier(
+        &mut self,
+        ticket: Option<&ControlTicket>,
+        result: Result<ConversationPage, String>,
+    ) -> Result<bool, String> {
+        let Some((pending, boundary)) = &self.remote.earlier else {
+            return Ok(false);
+        };
+        if Some(pending) != ticket || self.remote.before.as_ref() != Some(boundary) {
+            return Ok(false);
+        }
+        let (_, boundary) = self
+            .remote
+            .earlier
+            .take()
+            .expect("validated history request");
+        let page = result?;
+        let same_branch = page.flow == boundary.source.flow
+            && page.head == boundary.head
+            && page.source.branch == boundary.source.branch;
+        let ordered = |item: ConversationItemId| (item.commit, item.fact, item.item, item.message);
+        if !same_branch
+            || page
+                .items
+                .iter()
+                .any(|item| ordered(item.id) >= ordered(boundary.item))
+            || page.before.as_ref().is_some_and(|before| {
+                before.source != page.source
+                    || before.head != page.head
+                    || page
+                        .items
+                        .first()
+                        .is_none_or(|first| before.item != first.id)
+            })
+        {
+            return Err("Host returned a different conversation page".into());
+        }
+        self.remote.before = page.before;
+        let start = self.document.len();
+        for item in &page.items {
+            self.attach_tool_results(item);
+            let anchor = self.document.len();
+            for (_, output) in items(item) {
+                self.register_calls(&output);
+                self.document.push(output);
+            }
+            self.register_user_turn(item, anchor);
+        }
+        let added = self.document.len() - start;
+        if added == 0 {
+            return Ok(false);
+        }
+        self.document.move_tail_to_front(start);
+        for index in self.remote.calls.values_mut() {
+            *index = if *index < start {
+                *index + added
+            } else {
+                *index - start
+            };
+        }
+        if let Some((_, index)) = &mut self.remote.work_anchor {
+            *index += added;
+        }
+        if let Some((_, index)) = &mut self.remote.workflow {
+            *index += added;
+        }
+        self.updated_workflows
+            .iter_mut()
+            .for_each(|index| *index += added);
+        Ok(true)
+    }
+
     pub(crate) fn remote_fork_boundary(
         &self,
         index: usize,
@@ -179,6 +272,8 @@ impl FlowViewModel {
         let mut previous = Vec::new();
         if start.is_none() {
             self.replace(Vec::new());
+            self.remote.before = remote.page.before.clone();
+            self.remote.earlier = None;
             self.remote.previews.clear();
             self.remote.work_anchor = None;
             self.remote.workflow = None;
@@ -222,21 +317,10 @@ impl FlowViewModel {
                                 && same_publication(old, &output)
                         })
                     });
-                if let OutputItem::ToolDispatch { calls } = &output {
-                    for call in calls {
-                        self.remote
-                            .calls
-                            .insert(call.id.clone(), self.document.len());
-                    }
-                }
+                self.register_calls(&output);
                 append(&mut self.document, output, prior);
             }
-            if let Some(cutoff) = &item.user_turn
-                && matches!(self.document.get(anchor), Some(OutputItem::UserTurn { .. }))
-                && let Some(revision) = self.document.revisions().get(anchor)
-            {
-                self.remote.user_turns.insert(revision.id, cutoff.clone());
-            }
+            self.register_user_turn(item, anchor);
             if let Some(work) = &item.work
                 && self
                     .remote
@@ -366,6 +450,25 @@ impl FlowViewModel {
         self.remote.workflow = Some((workflow, index));
         self.updated_workflows.push(index);
         true
+    }
+
+    fn register_calls(&mut self, output: &OutputItem) {
+        if let OutputItem::ToolDispatch { calls } = output {
+            for call in calls {
+                self.remote
+                    .calls
+                    .insert(call.id.clone(), self.document.len());
+            }
+        }
+    }
+
+    fn register_user_turn(&mut self, item: &ConversationItem, anchor: usize) {
+        if let Some(cutoff) = &item.user_turn
+            && matches!(self.document.get(anchor), Some(OutputItem::UserTurn { .. }))
+            && let Some(revision) = self.document.revisions().get(anchor)
+        {
+            self.remote.user_turns.insert(revision.id, cutoff.clone());
+        }
     }
 
     fn attach_tool_results(&mut self, item: &ConversationItem) {

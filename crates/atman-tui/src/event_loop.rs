@@ -2126,6 +2126,7 @@ pub(crate) async fn run_frames(
                 }
                 if scroll_delta < 0 {
                     app.app.scroll_up((-scroll_delta) as u32);
+                    app.app.read_earlier_at_top(handle.control_tx.as_ref());
                 } else if scroll_delta > 0 {
                     app.app.scroll_down(scroll_delta as u32);
                 }
@@ -2458,6 +2459,23 @@ fn apply_view_command(
         sidebar.refresh_after_creation(control_tx, flow);
     }
     match command {
+        TuiCommand::EarlierConversation(result) => {
+            match app.app.items.install_earlier(ticket, result) {
+                Ok(true) => {
+                    app.app.hovered_thinking_idx = None;
+                    app.app.hovered_output_node = None;
+                    app.app.items_version = app.app.items_version.wrapping_add(1);
+                    app.app.mark_visual_dirty();
+                }
+                Ok(false) => {}
+                Err(error) => app.app.push_toast(
+                    error,
+                    crate::app::NoteLevel::Warn,
+                    Duration::from_secs(4),
+                    crate::app::ToastPosition::TopRight,
+                ),
+            }
+        }
         TuiCommand::ConversationHistory { result, finished } => {
             app.app
                 .conversation_history

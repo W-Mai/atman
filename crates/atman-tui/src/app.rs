@@ -2551,6 +2551,19 @@ impl AppState {
         self.scroll_offset = self.scroll_offset.saturating_sub(rows);
     }
 
+    pub(crate) fn read_earlier_at_top(&mut self, control: Option<&crate::ControlSender>) {
+        if self.scroll_offset == 0
+            && control.is_some_and(|control| self.items.read_earlier(control))
+        {
+            self.push_toast(
+                "Loading earlier messages…",
+                NoteLevel::Info,
+                std::time::Duration::from_secs(2),
+                ToastPosition::TopRight,
+            );
+        }
+    }
+
     pub fn scroll_down(&mut self, rows: u32) {
         self.pause_tail_following();
         self.clear_work_fold_scroll_anchor();

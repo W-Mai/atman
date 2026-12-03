@@ -1412,6 +1412,7 @@ pub(crate) fn handle_key(
             } else {
                 1
             });
+            app.read_earlier_at_top(control_tx);
             *interrupt_prompt = None;
         }
         KeyAction::ScrollDown | KeyAction::PageDown => {
@@ -1436,6 +1437,7 @@ pub(crate) fn handle_key(
         }
         KeyAction::Home => {
             app.scroll_to_top();
+            app.read_earlier_at_top(control_tx);
             *interrupt_prompt = None;
         }
         KeyAction::End => {

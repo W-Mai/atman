@@ -322,6 +322,26 @@ impl FlowDocument {
         self.structure_revision = self.structure_revision.wrapping_add(1);
     }
 
+    fn move_tail_to_front(&mut self, start: usize) {
+        let added = self.len() - start;
+        self.values.rotate_right(added);
+        self.revisions.rotate_right(added);
+        self.presentations = self
+            .presentations
+            .drain()
+            .map(|(index, presentation)| {
+                let index = if index < start {
+                    index + added
+                } else {
+                    index - start
+                };
+                (index, presentation)
+            })
+            .collect();
+        self.changes.clear();
+        self.structure_revision = self.structure_revision.wrapping_add(1);
+    }
+
     pub(crate) fn remove(&mut self, index: usize) -> Option<Arc<OutputItem>> {
         if index >= self.values.len() {
             return None;

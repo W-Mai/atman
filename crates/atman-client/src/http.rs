@@ -387,6 +387,12 @@ impl HttpClient {
                     && page.source.cursor.journal_id == request.flow.instance_id
                     && page.source.branch == page.head.branch
                     && page.items.len() <= request.limit as usize
+                    && request.before.as_ref().is_none_or(|before| {
+                        page.head == before.head
+                            && page.source.branch == before.source.branch
+                            && (page.source.cursor == before.source.cursor
+                                || page.source.cursor.sequence > before.source.cursor.sequence)
+                    })
             }
             ReadConversationResponse::Capacity { flow, .. } => flow == &request.flow,
         };

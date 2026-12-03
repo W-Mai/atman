@@ -208,6 +208,7 @@ pub enum TuiControl {
     },
     RetryHostDirectory(String),
     ReadRemoteDirectory(project_hub::RemoteDirectoryRequest),
+    ReadEarlierConversation(atman_proto::conversation::ConversationBefore),
     Submit(TuiSubmission),
     UpdateTrust(atman_runtime::trust::TrustConfig),
     SetInputPreference(atman_runtime::user_input::preferences::PreferenceEdit),
@@ -612,6 +613,7 @@ pub enum TuiCommand {
         request: project_hub::RemoteDirectoryRequest,
         result: Result<project_hub::RemoteDirectoryPage, String>,
     },
+    EarlierConversation(Result<atman_proto::conversation::ConversationPage, String>),
     QueueMutationRejected(String),
     GoalSaved {
         request_id: u64,
