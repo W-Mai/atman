@@ -1193,7 +1193,8 @@ impl ModalManager {
                 }
             }
             ModalKind::HistorySearch => match self.history_search.scope {
-                crate::history_search_modal::HistorySearchScope::Session => t.accent.into(),
+                crate::history_search_modal::HistorySearchScope::Session
+                | crate::history_search_modal::HistorySearchScope::Hosts => t.accent.into(),
                 crate::history_search_modal::HistorySearchScope::Project => t.warn.into(),
             },
             _ => t.accent.into(),

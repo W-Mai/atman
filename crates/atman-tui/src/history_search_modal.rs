@@ -2,7 +2,7 @@ use crate::wm::modal::ModalAction;
 
 use crate::input::InputEditor;
 use crate::keys::KeyAction;
-use atman_proto::history::{SearchHistoryHit, SearchHistoryResponse};
+use atman_proto::history::{HostHistorySearchResponse, SearchHistoryHit, SearchHistoryResponse};
 pub use atman_runtime::history_search::HistoryHit;
 #[cfg(test)]
 pub(crate) use atman_runtime::history_search::extract_event_text;
@@ -19,6 +19,7 @@ pub enum HistoryArea {
 }
 
 pub struct HistoryHitPreview {
+    host: Option<String>,
     session_id: String,
     seq: u64,
     ts: String,
@@ -30,6 +31,7 @@ pub struct HistoryHitPreview {
 impl From<HistoryHit> for HistoryHitPreview {
     fn from(hit: HistoryHit) -> Self {
         Self {
+            host: None,
             session_id: hit.session_id,
             seq: hit.seq,
             ts: hit.ts,
@@ -43,6 +45,7 @@ impl From<HistoryHit> for HistoryHitPreview {
 impl From<SearchHistoryHit> for HistoryHitPreview {
     fn from(hit: SearchHistoryHit) -> Self {
         Self {
+            host: None,
             session_id: hit.session,
             seq: hit.sequence,
             ts: hit.time,
@@ -53,11 +56,21 @@ impl From<SearchHistoryHit> for HistoryHitPreview {
     }
 }
 
+pub enum SelectedHistoryResult {
+    Local(Result<atman_runtime::history_search::SearchResults, String>),
+    Remote {
+        alias: String,
+        result: Result<HostHistorySearchResponse, String>,
+    },
+    Finished,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HistorySearchScope {
     #[default]
     Session,
     Project,
+    Hosts,
 }
 
 impl HistorySearchScope {
@@ -65,6 +78,7 @@ impl HistorySearchScope {
         match self {
             HistorySearchScope::Session => HistorySearchScope::Project,
             HistorySearchScope::Project => HistorySearchScope::Session,
+            HistorySearchScope::Hosts => HistorySearchScope::Session,
         }
     }
 
@@ -72,6 +86,7 @@ impl HistorySearchScope {
         match self {
             HistorySearchScope::Session => "this session",
             HistorySearchScope::Project => "whole project",
+            HistorySearchScope::Hosts => "selected Hosts",
         }
     }
 }
@@ -82,6 +97,8 @@ pub struct HistorySearchModal {
     cancellation: Option<tokio_util::sync::DropGuard>,
     pending_query: String,
     host: Option<std::sync::Arc<str>>,
+    hidden_hosts: Option<std::collections::BTreeSet<String>>,
+    directory_only: bool,
     warnings: Vec<String>,
     pub open: bool,
     pub editor: InputEditor,
@@ -129,6 +146,8 @@ impl HistorySearchModal {
         self.cancel_search();
         self.pending_query.clear();
         self.host = None;
+        self.hidden_hosts = None;
+        self.directory_only = false;
         self.help_hits.clear();
         self.hovered_help = None;
         self.warnings.clear();
@@ -148,6 +167,26 @@ impl HistorySearchModal {
         self.last_input_rect = None;
         self.input_focused = true;
         self.query_scroll = 0;
+    }
+
+    pub(crate) fn open_for(
+        &mut self,
+        app: &crate::app::AppState,
+        tx: Option<&crate::ControlSender>,
+    ) {
+        self.open();
+        self.directory_only = app.conversation_closed
+            || tx.and_then(|tx| tx.binding()).is_some_and(|binding| {
+                matches!(binding.flow, crate::control::ViewAddress::Directory { .. })
+            });
+        let sidebar = app.project_sidebar.lock().unwrap();
+        self.hidden_hosts =
+            (self.directory_only || sidebar.has_configured_hosts()).then(|| sidebar.hidden_hosts());
+        if self.directory_only {
+            self.scope = HistorySearchScope::Hosts;
+        } else if self.hidden_hosts.is_none() && self.scope == HistorySearchScope::Hosts {
+            self.scope = HistorySearchScope::Session;
+        }
     }
 
     pub fn close(&mut self) {
@@ -329,6 +368,79 @@ impl HistorySearchModal {
         );
     }
 
+    pub(crate) fn receive_selected(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        batch: SelectedHistoryResult,
+    ) {
+        if !self.open
+            || self
+                .pending
+                .as_ref()
+                .is_none_or(|pending| Some(pending) != ticket)
+        {
+            return;
+        }
+        let (host, result) = match batch {
+            SelectedHistoryResult::Local(result) => (
+                "local".to_owned(),
+                result.map(|result| {
+                    (
+                        result
+                            .hits
+                            .into_iter()
+                            .map(HistoryHitPreview::from)
+                            .collect::<Vec<_>>(),
+                        result.warnings,
+                    )
+                }),
+            ),
+            SelectedHistoryResult::Remote { alias, result } => (
+                alias,
+                result.map(|result| {
+                    (
+                        result
+                            .hits
+                            .into_iter()
+                            .map(HistoryHitPreview::from)
+                            .collect::<Vec<_>>(),
+                        result.warnings,
+                    )
+                }),
+            ),
+            SelectedHistoryResult::Finished => {
+                self.last_query.clone_from(&self.pending_query);
+                self.cancel_search();
+                return;
+            }
+        };
+        match result {
+            Ok((mut hits, warnings)) => {
+                self.warnings.extend(
+                    warnings
+                        .into_iter()
+                        .map(|warning| format!("{host}: {warning}")),
+                );
+                if hits.is_empty() {
+                    return;
+                }
+                for hit in &mut hits {
+                    hit.host = Some(host.clone());
+                }
+                let first = self.results.is_empty();
+                self.results.extend(hits);
+                self.last_query.clone_from(&self.pending_query);
+                self.results_content_rect = None;
+                self.hovered_result = None;
+                if first {
+                    self.selected = 0;
+                    self.refresh_preview();
+                }
+            }
+            Err(error) => self.warnings.push(format!("{host}: {error}")),
+        }
+    }
+
     fn receive_previews(
         &mut self,
         ticket: Option<&crate::control::ControlTicket>,
@@ -362,31 +474,40 @@ impl HistorySearchModal {
         self.warnings.clear();
         self.results.clear();
         self.preview_lines.clear();
-        self.host = tx.and_then(|tx| match &tx.binding()?.flow {
-            crate::control::ViewAddress::Remote { host, .. } => Some(host.alias.clone()),
-            _ => None,
-        });
+        self.host = tx
+            .filter(|_| self.scope != HistorySearchScope::Hosts)
+            .and_then(|tx| match &tx.binding()?.flow {
+                crate::control::ViewAddress::Remote { host, .. } => Some(host.alias.clone()),
+                _ => None,
+            });
         if query.trim().is_empty() {
             self.last_query.clear();
             return;
         }
-        let request = atman_runtime::history_search::SearchRequest {
-            query: query.clone(),
-            scope: match self.scope {
-                HistorySearchScope::Session => atman_runtime::history_search::SearchScope::Session,
-                HistorySearchScope::Project => atman_runtime::history_search::SearchScope::Project,
-            },
-        };
         let cancellation = tokio_util::sync::CancellationToken::new();
         self.cancellation = Some(cancellation.clone().drop_guard());
         match tx
             .filter(|tx| tx.binding().is_some())
             .and_then(|tx| {
-                tx.send_tracked(crate::TuiControl::SearchHistory {
-                    request,
-                    cancellation,
-                })
-                .ok()
+                let command = match self.scope {
+                    HistorySearchScope::Hosts => crate::TuiControl::SearchSelectedHistory {
+                        query: query.clone(),
+                        hidden: self.hidden_hosts.clone().unwrap_or_default(),
+                        cancellation,
+                    },
+                    scope => crate::TuiControl::SearchHistory {
+                        request: atman_runtime::history_search::SearchRequest {
+                            query: query.clone(),
+                            scope: if scope == HistorySearchScope::Session {
+                                atman_runtime::history_search::SearchScope::Session
+                            } else {
+                                atman_runtime::history_search::SearchScope::Project
+                            },
+                        },
+                        cancellation,
+                    },
+                };
+                tx.send_tracked(command).ok()
             })
             .flatten()
         {
@@ -488,7 +609,15 @@ impl crate::wm::modal::ModalOverlay for HistorySearchModal {
             KeyAction::ScrollUp => self.scroll_preview(true, 3),
             KeyAction::ScrollDown => self.scroll_preview(false, 3),
             KeyAction::Tab => {
-                self.scope = self.scope.toggle();
+                if !self.directory_only {
+                    self.scope = if self.scope == HistorySearchScope::Project
+                        && self.hidden_hosts.is_some()
+                    {
+                        HistorySearchScope::Hosts
+                    } else {
+                        self.scope.toggle()
+                    };
+                }
                 self.run_search(tx);
             }
             KeyAction::Submit => {
@@ -525,7 +654,7 @@ impl crate::wm::modal::ModalOverlay for HistorySearchModal {
     fn title(&self) -> Line<'static> {
         let t = crate::theme::theme();
         let scope_color = match self.scope {
-            HistorySearchScope::Session => t.accent,
+            HistorySearchScope::Session | HistorySearchScope::Hosts => t.accent,
             HistorySearchScope::Project => t.warn,
         };
         let mut title = vec![
@@ -655,7 +784,11 @@ fn render_results_row(
         f,
         rect,
         Line::from(Span::styled(
-            "Results",
+            if modal.pending.is_some() && !modal.results.is_empty() {
+                "Results · searching…"
+            } else {
+                "Results"
+            },
             Style::default().fg(t.subtle_fg.into()),
         )),
         &t,
@@ -666,7 +799,7 @@ fn render_results_row(
         f.render_widget(para, inner);
         return;
     }
-    if modal.pending.is_some() {
+    if modal.pending.is_some() && modal.results.is_empty() {
         f.render_widget(
             Paragraph::new(crate::loading::line(
                 "Searching history…",
@@ -767,6 +900,15 @@ fn render_results_row(
                     Style::default().fg(crate::theme::theme().success.into()),
                 ),
             ];
+            if let Some(host) = &hit.host {
+                spans.insert(
+                    0,
+                    Span::styled(
+                        format!("{} · ", crate::width::truncate(host, 16)),
+                        Style::default().fg(t.accent.into()),
+                    ),
+                );
+            }
             spans.extend(highlight_snippet(&snippet, &modal.last_query));
             let item = ListItem::new(Line::from(spans));
             if modal.hovered_result == Some(index) {

@@ -41,7 +41,7 @@ mod approvals;
 mod artifact;
 mod drafts;
 mod fork;
-mod history;
+pub(crate) mod history;
 mod interactions;
 pub(crate) mod links;
 pub(crate) mod management;
@@ -67,6 +67,7 @@ pub(crate) fn local_navigation(command: &TuiControl) -> bool {
             | TuiControl::ListSessionChoices
             | TuiControl::SaveHostRegistration(_)
             | TuiControl::ReadHostRegistrations
+            | TuiControl::SearchSelectedHistory { .. }
             | TuiControl::LoadSessionDetails { .. }
             | TuiControl::LoadIndexedSessions { .. }
             | TuiControl::OpenSession(_)
@@ -995,6 +996,7 @@ async fn control(
                         scope: match search.scope {
                             SearchScope::Session => SearchHistoryScope::Session,
                             SearchScope::Project => SearchHistoryScope::Project,
+                            SearchScope::Catalog => return,
                         },
                     };
                     let result = tokio::select! {

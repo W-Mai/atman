@@ -64,7 +64,7 @@ pub struct IndexReview {
     pub preview: Vec<String>,
 }
 
-fn directories(data: &Path) -> Result<BTreeMap<PathBuf, Option<PathBuf>>> {
+pub(crate) fn directories(data: &Path) -> Result<BTreeMap<PathBuf, Option<PathBuf>>> {
     let mut directories = BTreeMap::new();
     let projects = ProjectCatalogStore::new(data).load()?.projects;
     let global = data.join("projects");

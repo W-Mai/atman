@@ -30,6 +30,7 @@ pub enum SearchScope {
     #[default]
     Session,
     Project,
+    Catalog,
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +43,7 @@ pub struct SearchRequest {
 pub enum SearchSource {
     Instance(FlowRef),
     Legacy(Uuid),
+    Catalog,
 }
 
 /// Locations retain their storage identity even when Session IDs or sequence numbers match.
@@ -188,6 +190,12 @@ pub fn search(
     let matcher = regex::RegexBuilder::new(&pattern)
         .case_insensitive(true)
         .build()?;
+    let catalog = request.scope == SearchScope::Catalog;
+    ensure!(
+        catalog == matches!(source, SearchSource::Catalog),
+        "Search scope and source do not match"
+    );
+    let mut results = SearchResults::default();
     let (current, project, mut index_dirs) = match source {
         SearchSource::Instance(flow) => {
             let read = RuntimeStore::inspect_session(data, flow.session_id.0)?;
@@ -198,7 +206,7 @@ pub fn search(
                 .find(|entry| entry.id == flow.instance_id)
                 .context("Search source Flow is no longer registered")?;
             (
-                flow.session_id.0,
+                Some(flow.session_id.0),
                 registration
                     .project
                     .as_ref()
@@ -218,7 +226,17 @@ pub fn search(
                 .as_ref()
                 .map(|root| vec![root.join(".atman")])
                 .unwrap_or_default();
-            (*id, project, indexes)
+            (Some(*id), project, indexes)
+        }
+        SearchSource::Catalog => {
+            let indexes = match crate::history_index::directories(data) {
+                Ok(directories) => directories.into_keys().collect(),
+                Err(error) => {
+                    results.warnings.push(format!("History indexes: {error}"));
+                    Vec::new()
+                }
+            };
+            (None, None, indexes)
         }
     };
     if request.scope == SearchScope::Project {
@@ -236,11 +254,10 @@ pub fn search(
     }
     index_dirs.sort();
     index_dirs.dedup();
-    let mut results = SearchResults::default();
     let mut ranked = Vec::new();
-    if matches!(source, SearchSource::Instance(_)) || request.scope == SearchScope::Project {
+    if matches!(source, SearchSource::Instance(_)) || request.scope != SearchScope::Session {
         let ids = if request.scope == SearchScope::Session {
-            vec![current]
+            current.into_iter().collect()
         } else {
             RuntimeStore::session_ids(data)?
         };
@@ -341,16 +358,25 @@ pub fn search(
                     .join("flows")
                     .join(registration.id.to_string())
                     .join("events.jsonl")
-                    .metadata()?
-                    .modified()?;
+                    .metadata()
+                    .and_then(|meta| meta.modified());
+                let activity = match activity {
+                    Ok(time) => time,
+                    Err(error) => {
+                        results
+                            .warnings
+                            .push(format!("Flow {} activity time: {error}", registration.id));
+                        continue;
+                    }
+                };
                 let rank = chrono::DateTime::<chrono::Utc>::from(activity).to_rfc3339();
                 ranked.extend(window.hits.into_iter().map(|(hit, _)| (rank.clone(), hit)));
                 retain_recent(&mut ranked);
             }
         }
     }
-    if matches!(source, SearchSource::Legacy(_)) || request.scope == SearchScope::Project {
-        let sid = current.to_string();
+    if matches!(source, SearchSource::Legacy(_)) || request.scope != SearchScope::Session {
+        let sid = current.map(|id| id.to_string());
         let mut found_index = false;
         for directory in index_dirs {
             check_cancelled(cancellation)?;
@@ -367,7 +393,9 @@ pub fn search(
                 .conn()
                 .progress_handler(1000, Some(move || cancelled.is_cancelled()));
             found_index = true;
-            let filter = (request.scope == SearchScope::Session).then_some(sid.as_str());
+            let filter = sid
+                .as_deref()
+                .filter(|_| request.scope == SearchScope::Session);
             let rows = match index.fts_search_project_events(query, filter, LIMIT) {
                 Ok(rows) => rows,
                 Err(error) => {

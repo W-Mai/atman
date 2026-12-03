@@ -29,6 +29,7 @@ fn durable(command: &TuiControl) -> bool {
         )) => false,
         TuiControl::OpenProjectDirectory { .. } => true,
         TuiControl::SearchHistory { .. }
+        | TuiControl::SearchSelectedHistory { .. }
         | TuiControl::BrowseProjectFolders { .. }
         | TuiControl::CancelProjectFolderRead { .. }
         | TuiControl::RefreshInputPreferences

@@ -340,3 +340,18 @@ pub struct SearchHistoryResponse {
     pub hits: Vec<SearchHistoryHit>,
     pub warnings: Vec<String>,
 }
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostHistorySearchRequest {
+    #[schema(max_length = 512)]
+    pub query: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostHistorySearchResponse {
+    pub query: String,
+    #[schema(max_items = 50)]
+    pub hits: Vec<SearchHistoryHit>,
+    pub warnings: Vec<String>,
+}

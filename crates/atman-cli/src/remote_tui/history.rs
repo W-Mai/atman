@@ -1,5 +1,7 @@
 //! Drive the original remote writer through the reviewed history operation.
 
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+
 use anyhow::{Context, Result, ensure};
 use atman_client::HttpClient;
 use atman_proto::{
@@ -15,7 +17,97 @@ use atman_tui::{
     TuiCommand,
     control::ControlReplies,
     conversation_history::{Command, PreparedRecovery, Response},
+    history_search_modal::SelectedHistoryResult,
 };
+use futures::StreamExt;
+use tokio_util::sync::CancellationToken;
+
+pub(crate) async fn search_selected(
+    root: PathBuf,
+    search: atman_runtime::history_search::SearchService,
+    query: String,
+    hidden: BTreeSet<String>,
+    cancellation: CancellationToken,
+    replies: &ControlReplies,
+) {
+    use atman_runtime::history_search::{SearchRequest, SearchScope, SearchSource};
+    let catalog = crate::host_catalog::HostCatalog::load().map(Arc::new);
+    if let Err(error) = &catalog {
+        let _ = replies.send(TuiCommand::SelectedHistoryResults(
+            SelectedHistoryResult::Remote {
+                alias: "Hosts".into(),
+                result: Err(format!("{error:#}")),
+            },
+        ));
+    }
+    let local = futures::stream::once(async {
+        if hidden.contains("local") {
+            return None;
+        }
+        let result = search
+            .search(
+                root,
+                SearchSource::Catalog,
+                SearchRequest {
+                    query: query.clone(),
+                    scope: SearchScope::Catalog,
+                },
+                cancellation.child_token(),
+            )
+            .await
+            .map_err(|error| format!("{error:#}"));
+        Some(SelectedHistoryResult::Local(result))
+    })
+    .filter_map(std::future::ready);
+    let remotes = match &catalog {
+        Ok(catalog) => catalog
+            .aliases()
+            .filter(|alias| !hidden.contains(*alias))
+            .map(|alias| (catalog.clone(), alias.to_owned()))
+            .collect::<Vec<_>>(),
+        Err(_) => Vec::new(),
+    };
+    let catalogs = futures::stream::iter(remotes)
+        .map(|(catalog, alias)| {
+            let query = query.clone();
+            async move {
+                let result = async {
+                    let (client, _, _) = super::connect(&catalog, &alias, None).await?;
+                    Ok::<_, anyhow::Error>(
+                        client
+                            .search_host_history(&wire::HostHistorySearchRequest { query })
+                            .await?,
+                    )
+                }
+                .await
+                .map_err(|error| format!("{error:#}"));
+                SelectedHistoryResult::Remote { alias, result }
+            }
+        })
+        .buffer_unordered(4);
+    let batches = futures::stream::select(local, catalogs);
+    tokio::pin!(batches);
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return,
+            _ = replies.closed() => return,
+            next = batches.next() => next,
+        };
+        let Some(batch) = next else {
+            break;
+        };
+        if replies
+            .send(TuiCommand::SelectedHistoryResults(batch))
+            .is_err()
+        {
+            return;
+        }
+    }
+    let _ = replies.send(TuiCommand::SelectedHistoryResults(
+        SelectedHistoryResult::Finished,
+    ));
+}
 
 pub(super) async fn dispatch(
     client: &HttpClient,

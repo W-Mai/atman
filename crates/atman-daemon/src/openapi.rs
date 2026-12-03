@@ -118,6 +118,8 @@ fn openapi_endpoint() {}
         atman_proto::history::SearchHistoryResponse,
         atman_proto::history::SearchHistoryHit,
         atman_proto::history::SearchHistoryScope,
+        atman_proto::history::HostHistorySearchRequest,
+        atman_proto::history::HostHistorySearchResponse,
         atman_proto::overview::WorkbenchGoalAction,
         atman_proto::overview::FlowGoalPanelRequest,
         atman_proto::overview::FlowGoalPanel,

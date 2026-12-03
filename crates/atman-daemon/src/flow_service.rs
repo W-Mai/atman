@@ -42,7 +42,7 @@ pub(crate) mod fork;
 pub(crate) mod goal;
 pub(crate) mod historical;
 pub(crate) mod history;
-mod history_search;
+pub(crate) mod history_search;
 mod history_wire;
 mod human;
 pub(crate) mod inbox;
@@ -1256,11 +1256,7 @@ impl Request {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::HistorySearch(request) => {
-                if request.query.trim().is_empty() || request.query.chars().count() > 512 {
-                    return Err(JsonRpcError::invalid_params(
-                        "enter a history query of up to 512 characters",
-                    ));
-                }
+                history_search::validate_query(&request.query)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
             Self::ExecutionControl(request) => {

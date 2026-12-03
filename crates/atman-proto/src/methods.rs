@@ -188,6 +188,7 @@ methods! {
     FlowLinks, FLOW_LINKS, "flow.links", Query, Some("ReadLinks"), Some("LinksPage");
     FlowWatchDirectory, FLOW_WATCH_DIRECTORY, "flow.watch_directory", Query, Some("ReadWatchDirectory"), Some("WatchDirectoryPage");
     HostWatchDirectory, HOST_WATCH_DIRECTORY, "host.watch_directory", Query, Some("ReadHostWatchDirectory"), Some("HostWatchDirectoryPage");
+    HostHistorySearch, HOST_HISTORY_SEARCH, "host.history_search", Query, Some("HostHistorySearchRequest"), Some("HostHistorySearchResponse");
     FlowWatchers, FLOW_WATCHERS, "flow.watchers", Query, Some("ReadFlowWatchers"), Some("FlowWatchersPage");
     WorktreeDirectory, WORKTREE_DIRECTORY, "worktrees.directory", Query, Some("ReadWorktreeDirectory"), Some("WorktreeDirectoryPage");
     WorktreeRegistry, WORKTREE_REGISTRY, "worktrees.registry", Query, Some("ReadWorktreeRegistry"), Some("WorktreeRegistryView");

@@ -982,6 +982,15 @@ impl Workspace {
                                     });
                                     continue;
                                 }
+                                TuiControl::SearchSelectedHistory { query, hidden, cancellation } => {
+                                    let root = scopes.root.clone();
+                                    let searches = searches.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        crate::remote_tui::history::search_selected(root, searches, query, hidden, cancellation, &replies).await;
+                                        (replies, Ok(Navigation::Applied))
+                                    });
+                                    continue;
+                                }
                                 TuiControl::NewProjectSession { fingerprint } => {
                                     let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
                                     spawn_navigation(&mut navigation, async move {

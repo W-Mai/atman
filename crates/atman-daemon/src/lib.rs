@@ -267,6 +267,30 @@ async fn dispatch_with_routing(
                 }
             }
         }
+        Method::HostHistorySearch => {
+            if let Err(error) = flow_service::authorize_operator(principal_id) {
+                return JsonRpcResponse::err(id, error);
+            }
+            let request: atman_proto::history::HostHistorySearchRequest =
+                match serde_json::from_value(req.params.unwrap_or(json!({}))) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        return JsonRpcResponse::err(
+                            id,
+                            JsonRpcError::invalid_params(error.to_string()),
+                        );
+                    }
+                };
+            if let Err(error) = flow_service::history_search::validate_query(&request.query) {
+                return JsonRpcResponse::err(id, error);
+            }
+            match flow_service::history_search::read_host(&state, request).await {
+                Ok(page) => typed_response(id, page),
+                Err(error) => {
+                    JsonRpcResponse::err(id, JsonRpcError::application(error.to_string()))
+                }
+            }
+        }
         Method::HostModelDefinitionsEdit => {
             if let Err(error) = flow_service::authorize_operator(principal_id) {
                 return JsonRpcResponse::err(id, error);

@@ -2,6 +2,18 @@ use super::*;
 use atman_proto::{flows::FlowAddress, history::*};
 
 impl HttpClient {
+    pub async fn search_host_history(
+        &self,
+        request: &HostHistorySearchRequest,
+    ) -> Result<HostHistorySearchResponse> {
+        let page: HostHistorySearchResponse =
+            self.typed(Method::HostHistorySearch, request).await?;
+        if page.query != request.query || page.hits.len() > 50 {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
     pub async fn search_history(
         &self,
         request: &SearchHistoryRequest,

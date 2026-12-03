@@ -142,6 +142,11 @@ pub enum TuiControl {
         request: atman_runtime::history_search::SearchRequest,
         cancellation: tokio_util::sync::CancellationToken,
     },
+    SearchSelectedHistory {
+        query: String,
+        hidden: std::collections::BTreeSet<String>,
+        cancellation: tokio_util::sync::CancellationToken,
+    },
     ListSessionChoices,
     ListRemoteSessionChoices {
         hidden: std::collections::BTreeSet<String>,
@@ -438,6 +443,7 @@ pub enum TuiCommand {
     RemoteHistorySearchResults {
         result: Result<atman_proto::history::SearchHistoryResponse, String>,
     },
+    SelectedHistoryResults(history_search_modal::SelectedHistoryResult),
     SessionChoices {
         result: Result<Vec<SessionPickerRow>, String>,
     },

@@ -1347,7 +1347,7 @@ impl WindowManager {
                     .open_preference(crate::settings::Preference::GitCoAuthor, app);
             }
             PaletteEntryId::SearchHistory => {
-                self.modals.history_search.open();
+                self.modals.history_search.open_for(app, control_tx);
             }
             PaletteEntryId::ToggleActivity => {
                 app.toggle_focus_activity();

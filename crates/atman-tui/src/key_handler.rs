@@ -856,6 +856,7 @@ pub(crate) fn handle_key(
                 | KeyAction::Interrupt
                 | KeyAction::HardStop
                 | KeyAction::OpenCommandPalette
+                | KeyAction::SearchHistory
                 | KeyAction::OpenProjectHub
                 | KeyAction::HelpModal
                 | KeyAction::ToggleMouseCapture
@@ -1144,7 +1145,7 @@ pub(crate) fn handle_key(
             *interrupt_prompt = None;
         }
         KeyAction::SearchHistory => {
-            app.wm.modals.history_search.open();
+            app.wm.modals.history_search.open_for(&app.app, control_tx);
             *interrupt_prompt = None;
         }
         KeyAction::Backspace => {
