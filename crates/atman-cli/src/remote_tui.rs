@@ -9,7 +9,8 @@ use atman_proto::{
     conversation::{ReadConversationRequest, ReadConversationResponse},
     flows::{
         ControlFlowRequest, FlowAddress, FlowControl, FlowCursor, FlowRequest, InputStatusRequest,
-        ReadFlowEventsRequest, SessionRequest, SubmitFlowRequest, SubmittedUserContent,
+        ListFlowsRequest, ReadFlowEventsRequest, SessionRequest, SubmitFlowRequest,
+        SubmittedUserContent,
     },
     hosts::HostDescription,
     interactions::FlowInteractionReply,
@@ -253,7 +254,11 @@ async fn capture(
             }),
         )
     };
-    let (captured, context) = tokio::join!(capture_conversation, overview::resources(client, flow));
+    let (captured, context, overview) = tokio::join!(
+        capture_conversation,
+        overview::resources(client, flow),
+        client.overview(FlowRequest { flow: flow.clone() }),
+    );
     let (status, page) = captured?;
     let page = match page {
         ReadConversationResponse::Ready { page } => *page,
@@ -275,13 +280,20 @@ async fn capture(
         status.execution.state,
         InstanceState::Open(InstanceActivity::Active(_))
     );
-    let goal = status.goal.map(|goal| goal.objective);
+    let goal = (status.history_head.as_ref() == Some(&page.head))
+        .then_some(status.goal)
+        .flatten();
+    let overview = overview
+        .ok()
+        .filter(|overview| overview.cursor == cursor || overview.cursor.sequence < cursor.sequence)
+        .map(Arc::new);
     Ok((
         RemoteConversation {
             page,
             activity,
             turn_active,
             goal,
+            overview,
             context,
             disconnected: None,
         },
@@ -556,6 +568,31 @@ async fn control(
                     result,
                 });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteFlowWorkspace {
+                host,
+                owner,
+            }) => {
+                let result = read_workspace(host, owner)
+                    .await
+                    .map(|page| Box::new(atman_tui::flow_hub::FlowHubPage::FlowWorkspace(page)))
+                    .map_err(|error| format!("{error:#}"));
+                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteFlows {
+                host,
+                session,
+                before,
+            }) => {
+                let result = read_flows(host, session, before)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::BrowseFlows(_) => {
+                let _ = request.replies.send(TuiCommand::FlowCatalog {
+                    result: Err("This directory is unavailable on the connected Host".into()),
+                });
+            }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
                     message: "This action is unavailable on the connected Host".into(),
@@ -564,6 +601,48 @@ async fn control(
             }
         }
     }
+}
+
+pub(crate) async fn read_workspace(
+    host: RemoteHost,
+    owner: atman_runtime::flow_store::FlowRef,
+) -> Result<atman_tui::flow_hub::FlowWorkspacePage> {
+    let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let details = client
+        .workspace(FlowRequest {
+            flow: FlowAddress {
+                session_id: SessionId(owner.session_id.0),
+                instance_id: owner.instance_id.0.0,
+            },
+        })
+        .await?;
+    Ok(atman_tui::flow_hub::FlowWorkspacePage {
+        owner,
+        request: None,
+        remote: Some((host, details)),
+    })
+}
+
+pub(crate) async fn read_flows(
+    host: RemoteHost,
+    session: Uuid,
+    before: Option<Uuid>,
+) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
+    let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let page = client
+        .list_flows(ListFlowsRequest {
+            session_id: SessionId(session),
+            before,
+            limit: 20,
+        })
+        .await?;
+    let title = format!("{} · Session {session}", host.alias);
+    Ok(Box::new(atman_tui::flow_hub::FlowHubPage::RemoteFlows {
+        host,
+        session,
+        title,
+        page,
+    }))
 }
 
 fn navigate(

@@ -302,6 +302,13 @@ impl crate::app::AppState {
     }
 
     pub(crate) fn workspace_action(&self) -> Option<crate::flow_hub::Action> {
+        if crate::panel_registry::EXTENDED
+            && let Some(address) = &self.items.remote.address
+        {
+            return address
+                .workspace_request()
+                .map(crate::flow_hub::Action::Load);
+        }
         self.items
             .snapshot()
             .filter(|_| crate::panel_registry::EXTENDED)

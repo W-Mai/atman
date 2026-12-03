@@ -115,12 +115,15 @@ impl ViewAddress {
     }
     pub fn directory(&self) -> crate::flow_hub::HubRequest {
         match self {
-            Self::Instance(flow) | Self::Remote { flow, .. } => {
-                crate::flow_hub::HubRequest::SessionOverview {
-                    session: flow.session_id.0,
-                    after: None,
-                }
-            }
+            Self::Instance(flow) => crate::flow_hub::HubRequest::SessionOverview {
+                session: flow.session_id.0,
+                after: None,
+            },
+            Self::Remote { host, flow } => crate::flow_hub::HubRequest::RemoteFlows {
+                host: host.clone(),
+                session: flow.session_id.0,
+                before: None,
+            },
             Self::QuestionDraft { session, .. } => crate::flow_hub::HubRequest::SessionOverview {
                 session: *session,
                 after: None,
@@ -141,6 +144,19 @@ impl ViewAddress {
         match self {
             Self::Instance(flow) => Some(flow),
             Self::Legacy { .. } | Self::QuestionDraft { .. } | Self::Remote { .. } => None,
+        }
+    }
+    pub(crate) fn workspace_request(&self) -> Option<crate::flow_hub::HubRequest> {
+        use crate::flow_hub::HubRequest;
+        match self {
+            Self::Instance(flow) => Some(HubRequest::FlowWorkspace {
+                owner: flow.clone(),
+            }),
+            Self::Remote { host, flow } => Some(HubRequest::RemoteFlowWorkspace {
+                host: host.clone(),
+                owner: flow.clone(),
+            }),
+            _ => None,
         }
     }
     pub fn label(&self) -> String {

@@ -37,6 +37,7 @@ pub enum FlowViewSource {
 
 pub enum FlowViewContent<'a> {
     Remote {
+        address: ViewAddress,
         conversation: std::sync::Arc<RemoteConversation>,
         live: RemoteLive,
     },
@@ -76,7 +77,12 @@ impl crate::flow_view::FlowViewModel {
             FlowViewContent::History { previous, document } => {
                 self.install_history(&previous, *document)
             }
-            FlowViewContent::Remote { conversation, live } => {
+            FlowViewContent::Remote {
+                address,
+                conversation,
+                live,
+            } => {
+                self.remote.address = Some(address);
                 let changed = self.sync_remote(&conversation, live.drafts)?;
                 Ok(self.sync_remote_workflow(&conversation, live.workflow) || changed)
             }
@@ -525,7 +531,19 @@ impl AppState {
             ..
         } = &view
         {
-            self.goal = remote.goal.clone();
+            self.goal = remote.goal.as_ref().map(|goal| goal.objective.clone());
+            let same_head = self.items.remote.head.as_ref() == Some(&remote.head());
+            if let Some(overview) = &remote.overview
+                && (!same_head
+                    || self.items.remote.overview.as_ref().is_none_or(|previous| {
+                        previous.planning.revision != overview.planning.revision
+                    }))
+            {
+                (self.plans, self.todos) = remote::planning(&overview.planning);
+            } else if !same_head && remote.overview.is_none() {
+                self.plans.clear();
+                self.todos.clear();
+            }
             if let Some(context) = &remote.context {
                 self.replace_context_snapshot(context.context.clone());
             }
@@ -626,6 +644,9 @@ impl AppState {
         if let Some(snapshot) = self.items.snapshot() {
             return snapshot.status.goal.clone();
         }
+        if self.items.remote.head.is_some() {
+            return self.items.remote.goal.clone();
+        }
         self.session
             .as_ref()
             .and_then(|session| session.goal_control.record())
@@ -637,6 +658,13 @@ impl AppState {
             return Some(crate::agent_presentation::GoalPresentation::for_instance(
                 snapshot,
             ));
+        }
+        if self.items.remote.head.is_some() {
+            let goal = self.items.remote.goal.as_ref()?;
+            let mut presentation =
+                crate::agent_presentation::GoalPresentation::for_record(goal, false);
+            presentation.action_label = "";
+            return Some(presentation);
         }
         let snapshot = self.session.as_ref()?.goal_control.snapshot();
         snapshot.goal.as_ref()?;

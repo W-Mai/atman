@@ -164,6 +164,7 @@ pub(super) async fn binding(
     Ok(atman_tui::flow_hub::FlowWorkspacePage {
         owner,
         request: inspected.workspace,
+        remote: None,
     })
 }
 

@@ -266,6 +266,8 @@ fn project(
         OverviewPlan {
             id: text(&plan.id),
             title: text(&plan.title),
+            created_at: Some(plan.created_at),
+            updated_at: Some(plan.updated_at),
             steps: plan
                 .steps
                 .iter()

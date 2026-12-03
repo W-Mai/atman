@@ -104,6 +104,15 @@ pub enum HubRequest {
     FlowWorkspace {
         owner: atman_runtime::flow_store::FlowRef,
     },
+    RemoteFlowWorkspace {
+        host: crate::control::RemoteHost,
+        owner: atman_runtime::flow_store::FlowRef,
+    },
+    RemoteFlows {
+        host: crate::control::RemoteHost,
+        session: Uuid,
+        before: Option<Uuid>,
+    },
     Workspaces {
         after: Option<super::WorkspaceCursor>,
     },
@@ -163,10 +172,16 @@ impl HubRequest {
                 session: *session,
                 after: None,
             },
+            Self::RemoteFlows { host, session, .. } => Self::RemoteFlows {
+                host: host.clone(),
+                session: *session,
+                before: None,
+            },
             Self::Workspaces { .. } => Self::Workspaces { after: None },
-            Self::Workspace { .. } | Self::WorkspaceRecord { .. } | Self::FlowWorkspace { .. } => {
-                self.clone()
-            }
+            Self::Workspace { .. }
+            | Self::WorkspaceRecord { .. }
+            | Self::FlowWorkspace { .. }
+            | Self::RemoteFlowWorkspace { .. } => self.clone(),
             Self::Inbox { owner, side, .. } => Self::Inbox {
                 owner: owner.clone(),
                 side: *side,
@@ -263,6 +278,12 @@ pub enum FlowHubPage {
         default_flow: Option<FlowInstanceId>,
         page: InstancePage,
         relations: Result<Vec<FlowRelation>, String>,
+    },
+    RemoteFlows {
+        host: crate::control::RemoteHost,
+        session: Uuid,
+        title: String,
+        page: atman_proto::responses::FlowListPage,
     },
     LegacyFlows {
         session: Uuid,
@@ -546,6 +567,7 @@ impl FlowHubPage {
             Self::Watchers(directory) => &directory.title,
             Self::Sessions(_) => "Sessions",
             Self::Flows { title, .. }
+            | Self::RemoteFlows { title, .. }
             | Self::LegacyFlows { title, .. }
             | Self::Relations { title, .. } => title,
         }
@@ -567,7 +589,7 @@ impl FlowHubPage {
             Self::ProcessSources { .. } => "processes",
             Self::Watchers(_) => "subscriptions",
             Self::Sessions(_) => "sessions",
-            Self::Flows { .. } | Self::LegacyFlows { .. } => "flows",
+            Self::Flows { .. } | Self::RemoteFlows { .. } | Self::LegacyFlows { .. } => "flows",
             Self::Relations { .. } => "relations",
         }
     }
@@ -596,9 +618,7 @@ impl FlowHubPage {
             Self::ControlHistory(_) => HubRequest::ControlHistory { before: None },
             Self::Management(page) => HubRequest::Management { grant: page.grant },
             Self::Overview(directory) => directory.request(None),
-            Self::FlowWorkspace(page) => HubRequest::FlowWorkspace {
-                owner: page.owner.clone(),
-            },
+            Self::FlowWorkspace(page) => page.request(),
             Self::Workspaces(_) => HubRequest::Workspaces { after: None },
             Self::Workspace(snapshot) => HubRequest::Workspace {
                 location: super::workspaces::location(snapshot),
@@ -618,6 +638,11 @@ impl FlowHubPage {
             Self::Watchers(directory) => directory.first(),
             Self::Sessions(_) => HubRequest::Sessions { before: None },
             Self::Flows { session, .. } => HubRequest::Flows {
+                session: *session,
+                before: None,
+            },
+            Self::RemoteFlows { host, session, .. } => HubRequest::RemoteFlows {
+                host: host.clone(),
                 session: *session,
                 before: None,
             },
@@ -671,6 +696,16 @@ impl FlowHubPage {
                     before: Some(before),
                 })
             }
+            Self::RemoteFlows {
+                host,
+                session,
+                page,
+                ..
+            } => page.next.map(|before| HubRequest::RemoteFlows {
+                host: host.clone(),
+                session: *session,
+                before: Some(before),
+            }),
             Self::LegacyFlows { session, next, .. } => {
                 next.clone().map(|after| HubRequest::LegacyFlows {
                     session: *session,
@@ -713,6 +748,7 @@ impl FlowHubPage {
             Self::Watchers(directory) => directory.total(),
             Self::Sessions(page) => page.total,
             Self::Flows { page, .. } => page.total,
+            Self::RemoteFlows { page, .. } => page.total,
             Self::LegacyFlows { total, .. } => *total,
             Self::Relations { relations, .. } => relations.len(),
         }
@@ -733,6 +769,56 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.rows(),
             Self::FlowWorkspace(page) => page.rows(),
             Self::Workspaces(directory) => directory.rows(),
+            Self::RemoteFlows { host, page, .. } => page
+                .instances
+                .iter()
+                .map(|row| {
+                    let address = crate::control::ViewAddress::Remote {
+                        host: host.clone(),
+                        flow: atman_runtime::flow_store::FlowRef {
+                            session_id: row.flow.session_id.0.into(),
+                            instance_id: atman_rt::FlowInstanceId(row.flow.instance_id.into()),
+                        },
+                    };
+                    let marker = if focused == Some(&address) {
+                        " · focused"
+                    } else {
+                        ""
+                    };
+                    use atman_proto::execution::FlowExecutionPhase as Phase;
+                    let status = match row.map.as_ref() {
+                        Some(node) if node.paused => "Paused",
+                        Some(node) => match node.phase {
+                            Phase::Prepared => "Prepared",
+                            Phase::Idle => "Idle",
+                            Phase::Running => "Running",
+                            Phase::Waiting => "Waiting",
+                            Phase::Finishing => "Finishing",
+                            Phase::Cancelling => "Cancelling",
+                            Phase::DetachedActive => "Detached",
+                            Phase::Interrupted => "Interrupted",
+                            Phase::Closing => "Closing",
+                            Phase::Closed => "Closed",
+                        },
+                        None if row.archived => "Archived",
+                        None if row.loaded => "Open",
+                        None => "Detached",
+                    };
+                    Row {
+                        key: RowKey::Flow(address.clone()),
+                        title: format!("{}{marker}", row.entry.as_deref().unwrap_or("Flow")),
+                        detail: row
+                            .unavailable
+                            .clone()
+                            .unwrap_or_else(|| format!("{} · {status}", row.flow.instance_id)),
+                        action: if row.unavailable.is_some() || row.historical {
+                            Action::None
+                        } else {
+                            Action::Focus(address)
+                        },
+                    }
+                })
+                .collect(),
             Self::Workspace(snapshot) => super::workspaces::resource_rows(snapshot),
             Self::WorkspaceRecord(page) => page.rows(),
             Self::Inbox(page) => super::inbox::rows(page),

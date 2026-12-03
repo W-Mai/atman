@@ -15,12 +15,14 @@ pub enum SidebarPopupKind {
 
 pub struct WorkspaceSummary<'a> {
     pub request: Option<&'a atman_runtime::flow_store::workspace::WorkspaceRequest>,
+    pub remote: Option<&'a atman_proto::overview::OverviewWorkspace>,
     pub hovered: bool,
     pub auxiliary_page: bool,
 }
 
 pub struct SidebarInputs<'a> {
     pub remote_mcp_counts: Option<(usize, usize)>,
+    pub remote_planning: Option<&'a atman_proto::overview::OverviewPlanning>,
     pub neighbor_height: u16,
     pub workspace: Option<WorkspaceSummary<'a>>,
     pub goal: Option<&'a str>,
@@ -182,7 +184,11 @@ pub fn render(
     let goal_lines = if inputs.goal_collapsed {
         2
     } else {
-        GOAL_MAX_LINES as u16 + 4 + if inputs.goal_status.is_some() { 5 } else { 0 }
+        GOAL_MAX_LINES as u16
+            + 4
+            + inputs
+                .goal_status
+                .map_or(0, |goal| if goal.action_label.is_empty() { 2 } else { 5 })
     };
     let plan_steps = inputs
         .plans
@@ -806,7 +812,9 @@ fn render_upper_content(
         .add_modifier(Modifier::BOLD);
 
     let mut lines: Vec<Line<'_>> = Vec::new();
-    let goal_has_control = inputs.goal_status.is_some();
+    let goal_has_control = inputs
+        .goal_status
+        .is_some_and(|goal| !goal.action_label.is_empty());
     let goal_preview_rows = GOAL_MAX_LINES.min(area.height.saturating_sub(if goal_has_control {
         GOAL_CONTROL_ROWS
     } else {
@@ -856,17 +864,19 @@ fn render_upper_content(
                 format!("  {}", presentation.status),
                 Style::default().fg(t.subtle_fg.into()),
             )));
-            lines.push(Line::from(""));
-            let action = Rect::new(
-                area.x + 1,
-                area.y + lines.len() as u16,
-                area.width.saturating_sub(2),
-                3,
-            );
-            if action.bottom() <= area.bottom() {
-                result.strip_rects.insert("goal-control".into(), action);
+            if goal_has_control {
+                lines.push(Line::from(""));
+                let action = Rect::new(
+                    area.x + 1,
+                    area.y + lines.len() as u16,
+                    area.width.saturating_sub(2),
+                    3,
+                );
+                if action.bottom() <= area.bottom() {
+                    result.strip_rects.insert("goal-control".into(), action);
+                }
+                lines.extend([Line::from(""), Line::from(""), Line::from("")]);
             }
-            lines.extend([Line::from(""), Line::from(""), Line::from("")]);
         }
     }
     lines.push(Line::from(""));
@@ -888,7 +898,10 @@ fn render_upper_content(
         let latest = inputs.plans.iter().max_by_key(|p| p.updated_at);
         match latest {
             Some(p) => {
-                let (done, total) = p.progress();
+                let (done, total) = inputs
+                    .remote_planning
+                    .and_then(|source| source.plan.as_ref())
+                    .map_or_else(|| p.progress(), |plan| (plan.done, plan.total));
                 format!("{plan_glyph} Plan ({done}/{total})")
             }
             None => format!("{plan_glyph} Plan"),
@@ -1025,7 +1038,15 @@ fn render_upper_content(
             .iter()
             .filter(|tt| matches!(tt.status, TodoStatus::Done))
             .count();
-        let total = inputs.todos.len();
+        let (done, total) = inputs
+            .remote_planning
+            .map_or((done, inputs.todos.len()), |source| {
+                let counts = &source.todo_counts;
+                (
+                    counts.done,
+                    counts.done + counts.cancelled + counts.in_progress + counts.pending,
+                )
+            });
         format!("{todo_glyph} Todos ({done}/{total})")
     };
     result.todo_hdr_rect = Some(Rect {
@@ -1583,8 +1604,8 @@ fn render_workspace_summary(
     } else {
         t.work_bg.into_inner()
     };
-    let (path, source) = match workspace.request {
-        Some(request) => (
+    let (path, source) = match (workspace.request, workspace.remote) {
+        (Some(request), _) => (
             request.binding.path.display().to_string(),
             match &request.source {
                 WorkspaceSource::Allocate { .. } => "Recorded · allocated".to_owned(),
@@ -1593,7 +1614,15 @@ fn render_workspace_summary(
                 }
             },
         ),
-        None => (
+        (None, Some(remote)) => (
+            remote.path.text.clone(),
+            match remote.kind {
+                atman_proto::overview::OverviewWorkspaceKind::Allocate => "Recorded · allocated",
+                atman_proto::overview::OverviewWorkspaceKind::Share => "Recorded · shared",
+            }
+            .into(),
+        ),
+        (None, None) => (
             inputs
                 .project_root
                 .unwrap_or("No project binding")

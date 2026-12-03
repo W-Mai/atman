@@ -9,10 +9,12 @@ use atman_proto::{
     },
     flows::FlowCursor,
     live::{FlowDraftId, FlowDraftPartBody, FlowDraftSnapshot},
+    overview::FlowOverviewResponse,
     responses::InputTurn,
 };
 use atman_runtime::{
     flow_store::branches::HistoryHead,
+    memory::goal::GoalRecord,
     user_input::{QuoteSnapshot, UserInputPresentation},
     workflow::NodeStatus,
 };
@@ -21,16 +23,20 @@ use uuid::Uuid;
 use super::{FlowDocument, FlowViewModel, OutputMutation};
 use crate::{
     app::{Disclosure, NoteLevel, OutputItem, OutputRevision},
+    control::ViewAddress,
     instance_view::{RemoteConversation, RemoteWorkflow},
 };
 
 #[derive(Default)]
 pub(crate) struct RemoteDocument {
+    pub(crate) address: Option<ViewAddress>,
     pub(crate) head: Option<HistoryHead>,
     tail: Option<ConversationItemId>,
     cursor: Option<FlowCursor>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
     pub(crate) composer: Option<Arc<FlowComposerResponse>>,
+    pub(crate) goal: Option<GoalRecord>,
+    pub(crate) overview: Option<Arc<FlowOverviewResponse>>,
     pub(crate) turn_active: bool,
     drafts: Option<Arc<FlowDraftSnapshot>>,
     previews: Vec<PreviewKey>,
@@ -61,6 +67,10 @@ impl FlowViewModel {
         self.updated_workflows.clear();
         let head = remote.head();
         self.remote.turn_active = remote.turn_active && remote.disconnected.is_none();
+        self.remote.goal = remote.goal.clone();
+        if self.remote.head.as_ref() != Some(&head) || remote.overview.is_some() {
+            self.remote.overview = remote.overview.clone();
+        }
         self.remote.composer = remote
             .context
             .as_ref()
@@ -583,6 +593,7 @@ mod tests {
             turn_active: true,
             context: None,
             goal: None,
+            overview: None,
             disconnected: None,
         };
         let call = Uuid::now_v7();

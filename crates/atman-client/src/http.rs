@@ -32,7 +32,7 @@ use atman_proto::{
     },
     live::{ReadFlowDraftsRequest, ReadFlowDraftsResponse},
     methods::Method,
-    overview::FlowOverviewResourcesResponse,
+    overview::{FlowOverviewResourcesResponse, FlowOverviewResponse, FlowWorkspaceDetails},
     projects::{
         ProjectDirectoryRows, ProjectDirectoryTarget, ReadProjectDirectoryRequest,
         ReadProjectDirectoryResponse,
@@ -353,6 +353,24 @@ impl HttpClient {
     pub async fn composer(&self, request: FlowComposerRequest) -> Result<FlowComposerResponse> {
         flow_identity(&request.flow)?;
         let response: FlowComposerResponse = self.typed(Method::FlowComposer, &request).await?;
+        if response.flow != request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn overview(&self, request: FlowRequest) -> Result<FlowOverviewResponse> {
+        flow_identity(&request.flow)?;
+        let response: FlowOverviewResponse = self.typed(Method::FlowOverview, &request).await?;
+        if response.flow != request.flow || response.cursor.journal_id != request.flow.instance_id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn workspace(&self, request: FlowRequest) -> Result<FlowWorkspaceDetails> {
+        flow_identity(&request.flow)?;
+        let response: FlowWorkspaceDetails = self.typed(Method::FlowWorkspace, &request).await?;
         if response.flow != request.flow {
             return Err(ClientError::ResponseSource);
         }

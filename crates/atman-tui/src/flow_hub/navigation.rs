@@ -31,6 +31,20 @@ impl Catalog {
             FlowHubPage::Flows { session, title, .. } => {
                 add(SessionTarget::Persistent(*session), title.clone());
             }
+            FlowHubPage::RemoteFlows {
+                host,
+                session,
+                title,
+                ..
+            } => {
+                add(
+                    SessionTarget::Remote {
+                        host: host.clone(),
+                        session: *session,
+                    },
+                    title.clone(),
+                );
+            }
             FlowHubPage::LegacyFlows { session, title, .. } => {
                 add(SessionTarget::Legacy(session.to_string()), title.clone());
             }

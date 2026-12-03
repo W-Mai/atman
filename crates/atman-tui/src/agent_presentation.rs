@@ -107,11 +107,15 @@ impl GoalPresentation {
                 action_label: "No goal",
             };
         };
-        let paused = goal.status == GoalStatus::Paused;
         let open = matches!(
             snapshot.status.execution.state(),
             atman_rt::InstanceState::Open(_)
         );
+        Self::for_record(goal, open)
+    }
+
+    pub(crate) fn for_record(goal: &atman_runtime::memory::goal::GoalRecord, open: bool) -> Self {
+        let paused = goal.status == GoalStatus::Paused;
         Self {
             status: if paused { "Paused" } else { "Active" }.into(),
             action: open.then_some(if paused {

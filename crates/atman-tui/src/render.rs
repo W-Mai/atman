@@ -799,14 +799,34 @@ fn render_auxiliary(
             area,
             sidebar::SidebarInputs {
                 remote_mcp_counts: app.items.remote.mcp_counts,
+                remote_planning: app
+                    .items
+                    .remote
+                    .overview
+                    .as_ref()
+                    .map(|overview| &overview.planning),
                 workspace: app
                     .items
                     .snapshot()
                     .filter(|_| crate::panel_registry::EXTENDED)
                     .map(|snapshot| sidebar::WorkspaceSummary {
                         request: snapshot.workspace.as_ref(),
+                        remote: None,
                         hovered: app.workspace_hovered,
                         auxiliary_page: app.focus_rail.page_open(),
+                    })
+                    .or_else(|| {
+                        app.items
+                            .remote
+                            .overview
+                            .as_ref()
+                            .filter(|_| crate::panel_registry::EXTENDED)
+                            .map(|overview| sidebar::WorkspaceSummary {
+                                request: None,
+                                remote: overview.workspace.as_ref(),
+                                hovered: app.workspace_hovered,
+                                auxiliary_page: app.focus_rail.page_open(),
+                            })
                     }),
                 neighbor_height: app
                     .items

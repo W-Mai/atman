@@ -8,9 +8,16 @@ use atman_proto::{
         ConversationBody, ConversationPage, ConversationRole, ConversationUsageLocator,
     },
     live::FlowDraftSnapshot,
+    overview::{FlowOverviewResponse, OverviewPlanning, OverviewTodoStatus},
 };
 use atman_runtime::{
-    flow_store::branches::HistoryHead, projection::workflow::WorkflowProjection,
+    flow_store::branches::HistoryHead,
+    memory::{
+        MemoryId,
+        plan::{Plan, PlanStep},
+        todo::{Todo, TodoStatus},
+    },
+    projection::workflow::WorkflowProjection,
     provider::ReasoningSelection,
 };
 use tokio::sync::watch;
@@ -23,7 +30,8 @@ pub struct RemoteConversation {
     pub page: ConversationPage,
     pub activity: String,
     pub turn_active: bool,
-    pub goal: Option<String>,
+    pub goal: Option<atman_runtime::memory::goal::GoalRecord>,
+    pub overview: Option<Arc<FlowOverviewResponse>>,
     pub context: Option<RemoteResources>,
     pub disconnected: Option<String>,
 }
@@ -64,6 +72,48 @@ pub(crate) fn reasoning_selection(choice: &ComposerReasoning) -> Option<Reasonin
             ReasoningSelection::BudgetTokens { tokens: *tokens }
         }
     })
+}
+
+pub(super) fn planning(planning: &OverviewPlanning) -> (Vec<Plan>, Vec<Todo>) {
+    let plans = planning
+        .plan
+        .iter()
+        .map(|plan| Plan {
+            id: plan.id.text.clone(),
+            title: plan.title.text.clone(),
+            // Older hosts omit dates. Only one plan is projected, so the fallback never orders two plans.
+            created_at: plan.created_at.unwrap_or(chrono::DateTime::UNIX_EPOCH),
+            updated_at: plan.updated_at.unwrap_or(chrono::DateTime::UNIX_EPOCH),
+            steps: plan
+                .steps
+                .iter()
+                .map(|step| PlanStep {
+                    index: step.index,
+                    text: step.text.text.clone(),
+                    done: step.done,
+                    done_at: None,
+                })
+                .collect(),
+        })
+        .collect();
+    let todos = planning
+        .todos
+        .iter()
+        .map(|todo| Todo {
+            id: MemoryId(todo.id),
+            where_: todo.where_.text.clone(),
+            why: todo.why.text.clone(),
+            how: todo.how.text.clone(),
+            expected_result: todo.expected_result.text.clone(),
+            status: match todo.status {
+                OverviewTodoStatus::Pending => TodoStatus::Pending,
+                OverviewTodoStatus::InProgress => TodoStatus::InProgress,
+                OverviewTodoStatus::Done => TodoStatus::Done,
+                OverviewTodoStatus::Cancelled => TodoStatus::Cancelled,
+            },
+        })
+        .collect();
+    (plans, todos)
 }
 
 impl RemoteConversation {
@@ -117,6 +167,7 @@ impl RemoteSource {
     pub(super) fn current(&mut self) -> FlowViewContent<'static> {
         self.delivered = true;
         FlowViewContent::Remote {
+            address: self.address.clone(),
             conversation: self.latest.borrow_and_update().clone(),
             live: self
                 .live_open

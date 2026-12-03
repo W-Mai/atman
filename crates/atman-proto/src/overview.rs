@@ -122,6 +122,10 @@ pub struct OverviewPlanning {
 pub struct OverviewPlan {
     pub id: OverviewText,
     pub title: OverviewText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
     pub steps: Vec<OverviewPlanStep>,
     pub done: usize,
     pub total: usize,

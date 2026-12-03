@@ -2033,6 +2033,16 @@ impl scopes::Scopes {
             HubRequest::FlowWorkspace { owner } => {
                 FlowHubPage::FlowWorkspace(workspaces::binding(&self.catalog, owner).await?)
             }
+            HubRequest::RemoteFlowWorkspace { host, owner } => {
+                FlowHubPage::FlowWorkspace(crate::remote_tui::read_workspace(host, owner).await?)
+            }
+            HubRequest::RemoteFlows {
+                host,
+                session,
+                before,
+            } => {
+                return crate::remote_tui::read_flows(host, session, before).await;
+            }
             HubRequest::Workspaces { after } => FlowHubPage::Workspaces(
                 workspaces::directory(&self.catalog, self.root.clone(), after).await?,
             ),

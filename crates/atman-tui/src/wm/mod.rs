@@ -1174,20 +1174,23 @@ impl WindowManager {
                     );
                 }
             }
+            PaletteEntryId::OpenWorkspace => {
+                if let Some(request) = control_tx
+                    .and_then(|tx| tx.binding())
+                    .and_then(|binding| binding.flow.workspace_request())
+                {
+                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(request));
+                }
+            }
             PaletteEntryId::OpenFlowLinks
             | PaletteEntryId::OpenWatchHub
-            | PaletteEntryId::OpenWorkspace
             | PaletteEntryId::OpenInbox => {
                 if let Some(flow) = control_tx
                     .and_then(|tx| tx.binding())
                     .and_then(|binding| binding.flow.instance())
                 {
                     app.open_flow_hub = Some(crate::flow_hub::Action::Load(
-                        if id == PaletteEntryId::OpenWorkspace {
-                            crate::flow_hub::HubRequest::FlowWorkspace {
-                                owner: flow.clone(),
-                            }
-                        } else if id == PaletteEntryId::OpenInbox {
+                        if id == PaletteEntryId::OpenInbox {
                             crate::flow_hub::HubRequest::Inbox {
                                 owner: flow.clone(),
                                 side: atman_runtime::flow_store::inbox_view::InboxSide::Received,

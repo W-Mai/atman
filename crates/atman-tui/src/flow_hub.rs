@@ -949,6 +949,15 @@ impl FlowHub {
             };
         }
         if key == KeyAction::Escape {
+            if let Some(FlowHubPage::FlowWorkspace(page)) = &self.page
+                && let Some((host, _)) = &page.remote
+            {
+                return Action::Load(HubRequest::RemoteFlows {
+                    host: host.clone(),
+                    session: page.owner.session_id.0,
+                    before: None,
+                });
+            }
             if matches!(
                 &self.page,
                 Some(

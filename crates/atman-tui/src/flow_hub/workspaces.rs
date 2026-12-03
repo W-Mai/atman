@@ -218,20 +218,46 @@ pub struct WorkspaceRemoval {
 pub struct FlowWorkspacePage {
     pub owner: FlowRef,
     pub request: Option<atman_runtime::flow_store::workspace::WorkspaceRequest>,
+    pub remote: Option<(
+        crate::control::RemoteHost,
+        atman_proto::overview::FlowWorkspaceDetails,
+    )>,
 }
 
 impl FlowWorkspacePage {
+    pub(super) fn request(&self) -> HubRequest {
+        match &self.remote {
+            Some((host, _)) => HubRequest::RemoteFlowWorkspace {
+                host: host.clone(),
+                owner: self.owner.clone(),
+            },
+            None => HubRequest::FlowWorkspace {
+                owner: self.owner.clone(),
+            },
+        }
+    }
+
     pub(super) fn rows(&self) -> Vec<Row> {
         use atman_runtime::flow_store::workspace::WorkspaceSource;
         let mut rows = vec![Row {
             key: RowKey::WorkspaceField("flow"),
             title: "Flow workspace".into(),
-            detail: format!(
-                "{} / {}",
-                self.owner.session_id.0, self.owner.instance_id.0.0
-            ),
+            detail: match &self.remote {
+                Some((host, _)) => format!(
+                    "{} · {} / {}",
+                    host.alias, self.owner.session_id.0, self.owner.instance_id.0.0
+                ),
+                None => format!(
+                    "{} / {}",
+                    self.owner.session_id.0, self.owner.instance_id.0.0
+                ),
+            },
             action: Action::None,
         }];
+        if let Some((host, remote)) = &self.remote {
+            rows.extend(remote_workspace_rows(host, remote.workspace.as_ref()));
+            return rows;
+        }
         if let Some(request) = &self.request {
             let binding = &request.binding;
             rows.push(Row {
@@ -292,6 +318,85 @@ impl FlowWorkspacePage {
         });
         rows
     }
+}
+
+fn remote_workspace_rows(
+    host: &crate::control::RemoteHost,
+    workspace: Option<&atman_proto::overview::WorkbenchWorkspace>,
+) -> Vec<Row> {
+    use atman_proto::overview::WorkbenchCheckout;
+
+    let field = |key, title: &str, detail| Row {
+        key: RowKey::WorkspaceField(key),
+        title: title.into(),
+        detail,
+        action: Action::None,
+    };
+    let Some(workspace) = workspace else {
+        return vec![field(
+            "binding",
+            "No managed checkout binding",
+            String::new(),
+        )];
+    };
+    let checkout = match &workspace.checkout {
+        WorkbenchCheckout::Available {
+            head,
+            branch,
+            dirty,
+        } => format!(
+            "{} · {} · {}",
+            branch
+                .as_ref()
+                .map_or("detached HEAD", |branch| branch.text.as_str()),
+            head.text,
+            if *dirty { "Dirty" } else { "Clean" },
+        ),
+        WorkbenchCheckout::Missing => "Missing".into(),
+        WorkbenchCheckout::Unregistered => "Unregistered".into(),
+        WorkbenchCheckout::Unavailable { reason } => reason.text.clone(),
+    };
+    let mut rows = vec![
+        field(
+            "binding",
+            "Recorded checkout binding",
+            workspace.path.text.clone(),
+        ),
+        field(
+            "repository",
+            "Repository",
+            workspace.repository.text.clone(),
+        ),
+        field("checkout", "Checkout", checkout),
+    ];
+    if let Some(base) = &workspace.allocation_base {
+        rows.push(field("base", "Allocation base", base.text.clone()));
+    }
+    if let Some(state) = &workspace.registry_state {
+        rows.push(field("registry", "Registry status", state.text.clone()));
+    }
+    if let Some(retained) = workspace.retained {
+        rows.push(field(
+            "retention",
+            "Retention",
+            if retained { "Retain" } else { "Automatic" }.into(),
+        ));
+    }
+    if let Some(sponsor) = &workspace.sponsor {
+        rows.push(Row {
+            key: RowKey::WorkspaceField("source"),
+            title: "Shared from".into(),
+            detail: format!("{} / {}", sponsor.session_id.0, sponsor.instance_id),
+            action: Action::Focus(crate::control::ViewAddress::Remote {
+                host: host.clone(),
+                flow: FlowRef {
+                    session_id: sponsor.session_id.0.into(),
+                    instance_id: atman_rt::FlowInstanceId(sponsor.instance_id.into()),
+                },
+            }),
+        });
+    }
+    rows
 }
 
 impl WorkspaceRecordPage {
@@ -483,6 +588,7 @@ mod tests {
         let mut page = FlowWorkspacePage {
             owner: owner.clone(),
             request: None,
+            remote: None,
         };
         assert!(
             page.rows()
@@ -578,6 +684,7 @@ mod tests {
             Ok(Box::new(FlowHubPage::FlowWorkspace(FlowWorkspacePage {
                 owner: owner.clone(),
                 request: None,
+                remote: None,
             }))),
         );
         // A property larger than a viewport must remain readable through the same row action.
