@@ -47,6 +47,10 @@ pub(crate) struct RemoteDocument {
     user_turns: HashMap<u64, atman_proto::history::ConversationCutoff>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
     pub(crate) composer: Option<Arc<FlowComposerResponse>>,
+    pub(crate) question_models: Option<(
+        String,
+        Arc<atman_proto::questions::QuestionModelOptionsResponse>,
+    )>,
     pub(crate) goal: Option<Arc<RemoteGoal>>,
     pub(crate) overview: Option<Arc<FlowOverviewResponse>>,
     pub(crate) inbox: Option<Arc<atman_proto::inbox::ReadFlowInboxResponse>>,

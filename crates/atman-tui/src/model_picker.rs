@@ -10,6 +10,8 @@ use crate::keys::KeyAction;
 use crate::model_browser::{BrowserAction, BrowserRow, BrowserRowKind, ModelBrowser};
 use crate::settings_form::{Action, render_action, render_record};
 
+type QuestionModels = std::sync::Arc<atman_proto::questions::QuestionModelOptionsResponse>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelSwitchRequest {
     pub request_id: u64,
@@ -38,6 +40,7 @@ pub struct ModelPicker {
         crate::flow_view::DocumentIdentity,
         Option<std::sync::Arc<atman_proto::composer::FlowComposerResponse>>,
     )>,
+    question: Option<(crate::flow_view::DocumentIdentity, Option<QuestionModels>)>,
     more_rect: Rect,
 }
 
@@ -46,6 +49,7 @@ impl ModelPicker {
         if self.pending.is_none() {
             self.composer = None;
             self.remote = None;
+            self.question = None;
         }
         let current = self.settings.models().model_info("smart").name;
         self.open_with_model(Some(&current));
@@ -70,14 +74,37 @@ impl ModelPicker {
                 .head
                 .as_ref()
                 .map(|_| (app.items.identity(), app.items.remote.composer.clone()));
+            self.question = app
+                .question
+                .as_ref()
+                .filter(|question| {
+                    question.remote_host.is_some()
+                        && !matches!(question.phase(), crate::quick_ask::Phase::Kept(_))
+                })
+                .map(|_| {
+                    let models = app
+                        .items
+                        .remote
+                        .question_models
+                        .as_ref()
+                        .map(|(_, models)| models.clone());
+                    (app.items.identity(), models)
+                });
         }
         let current = self
-            .remote
+            .question
             .as_ref()
-            .and_then(|(_, composer)| match &composer.as_ref()?.model {
+            .and_then(|(_, models)| Some(&models.as_ref()?.model))
+            .or_else(|| {
+                self.remote
+                    .as_ref()
+                    .and_then(|(_, composer)| Some(&composer.as_ref()?.model))
+            })
+            .and_then(|model| match model {
                 atman_proto::composer::ComposerModelState::Ready { key, .. } => Some(key.clone()),
                 _ => None,
             })
+            .or_else(|| app.question.as_ref().map(|ask| ask.selected_model()))
             .or_else(|| app.input_model().map(|(_, model, _)| model));
         self.open_with_model(current.as_deref());
     }
@@ -88,7 +115,11 @@ impl ModelPicker {
 
     pub(crate) fn matches_view(&mut self, app: &crate::app::AppState) -> bool {
         let remote_document = self.remote.as_ref().map(|(document, _)| document);
-        if remote_document
+        if self
+            .question
+            .as_ref()
+            .map(|(document, _)| document)
+            .or(remote_document)
             .or(self.composer.as_ref())
             .is_some_and(|document| document != &app.items.identity() || app.items.is_archive())
         {
@@ -100,7 +131,38 @@ impl ModelPicker {
     }
 
     pub(crate) fn has_remote_source(&self) -> bool {
-        self.remote.is_some()
+        self.remote.is_some() || self.question.is_some()
+    }
+
+    pub(crate) fn refresh_question_catalog(&mut self, app: &crate::app::AppState) {
+        if let Some((document, displayed)) = &mut self.question
+            && document == &app.items.identity()
+        {
+            *displayed = app
+                .items
+                .remote
+                .question_models
+                .as_ref()
+                .map(|(_, models)| models.clone());
+            self.catalog_changed();
+        }
+    }
+
+    pub(crate) fn can_select_question_model(&self, app: &crate::app::AppState, key: &str) -> bool {
+        let Some((document, Some(displayed))) = &self.question else {
+            return false;
+        };
+        document == &app.items.identity()
+            && app
+                .items
+                .remote
+                .question_models
+                .as_ref()
+                .is_some_and(|(_, current)| std::sync::Arc::ptr_eq(displayed, current))
+            && displayed
+                .catalog
+                .as_ref()
+                .is_some_and(|catalog| catalog.rows.iter().any(|row| row.key == key))
     }
 
     pub(crate) fn remote_selection(
@@ -175,7 +237,7 @@ impl ModelPicker {
             },
             &t,
         );
-        let waiting = self.remote.is_none() && self.settings.initial_loading();
+        let waiting = !self.has_remote_source() && self.settings.initial_loading();
         let title = if waiting || self.pending.is_some() {
             format!(
                 "{} {}",
@@ -189,7 +251,7 @@ impl ModelPicker {
             Paragraph::new(title).style(Style::default().fg(t.subtle_fg.into())),
             Rect::new(body.x + 1, body.y, body.width.saturating_sub(4), 1),
         );
-        if waiting || (self.remote.is_none() && self.settings.failure().is_some()) {
+        if waiting || (!self.has_remote_source() && self.settings.failure().is_some()) {
             return;
         }
         self.render_search(frame, Rect::new(body.x, body.y + 1, body.width, 1), &t);
@@ -288,35 +350,44 @@ impl ModelPicker {
     }
 
     fn refresh(&mut self, current: Option<&str>) {
-        let mut rows = match &self.remote {
-            Some((_, composer)) => composer
+        let remote = if let Some((_, question)) = &self.question {
+            question
                 .as_ref()
-                .and_then(|composer| {
-                    let catalog = composer.catalog.as_ref()?;
-                    let selectable = composer.edit_revisions.is_some();
-                    Some(
-                        catalog
-                            .rows
-                            .iter()
-                            .map(|row| BrowserRow {
-                                kind: if row.alias {
-                                    BrowserRowKind::Alias
-                                } else {
-                                    BrowserRowKind::Model
-                                },
-                                label: if row.alias {
-                                    format!("{:<10} → {}", row.key, row.model)
-                                } else {
-                                    format!("{} / {}", row.provider, row.model)
-                                },
-                                value: row.key.clone(),
-                                selectable,
-                            })
-                            .collect(),
-                    )
+                .and_then(|models| Some((models.catalog.as_ref()?, true)))
+        } else {
+            self.remote.as_ref().and_then(|(_, composer)| {
+                let composer = composer.as_ref()?;
+                Some((
+                    composer.catalog.as_ref()?,
+                    composer.edit_revisions.is_some(),
+                ))
+            })
+        };
+        let mut rows = if self.has_remote_source() {
+            remote
+                .map(|(catalog, selectable)| {
+                    catalog
+                        .rows
+                        .iter()
+                        .map(|row| BrowserRow {
+                            kind: if row.alias {
+                                BrowserRowKind::Alias
+                            } else {
+                                BrowserRowKind::Model
+                            },
+                            label: if row.alias {
+                                format!("{:<10} → {}", row.key, row.model)
+                            } else {
+                                format!("{} / {}", row.provider, row.model)
+                            },
+                            value: row.key.clone(),
+                            selectable,
+                        })
+                        .collect()
                 })
-                .unwrap_or_default(),
-            None => self.local_rows(),
+                .unwrap_or_default()
+        } else {
+            self.local_rows()
         };
         rows.sort_by(|a, b| {
             (a.kind != BrowserRowKind::Alias, &a.label)

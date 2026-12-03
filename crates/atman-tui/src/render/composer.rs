@@ -531,7 +531,19 @@ fn render_controls(
         heading_right = heading_right.saturating_sub(4).max(top.x);
     }
     let history = app.items.is_archive();
-    let model = if app.items.remote.head.is_some() {
+    let model = if let Some(question) = app
+        .question
+        .as_ref()
+        .filter(|ask| ask.remote_host.is_some())
+    {
+        let name = question.selected_model();
+        let short = name
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or(&name)
+            .to_owned();
+        Some((short, name))
+    } else if app.items.remote.head.is_some() {
         let name = &app.context.model;
         (!name.is_empty()).then(|| {
             let short = name

@@ -506,6 +506,10 @@ pub enum TuiCommand {
     TrustUpdateResult(Result<atman_runtime::trust::TrustConfig, String>),
     InputPreferenceResult(Result<(), String>),
     RemoteComposerSnapshot(std::sync::Arc<atman_proto::composer::FlowComposerResponse>),
+    RemoteQuestionModels {
+        question: uuid::Uuid,
+        models: std::sync::Arc<atman_proto::questions::QuestionModelOptionsResponse>,
+    },
     OpenThemePicker,
     OpenModelPicker,
     ModelSwitchResult {

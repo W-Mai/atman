@@ -2546,6 +2546,21 @@ fn apply_view_command(
                 app.app.mark_visual_dirty();
             }
         }
+        TuiCommand::RemoteQuestionModels { question, models } => {
+            if app.app.question.as_ref().is_some_and(|ask| {
+                ask.id == question
+                    && ask.remote_host.is_some()
+                    && !matches!(ask.phase(), crate::quick_ask::Phase::Kept(_))
+            }) {
+                app.app.items.remote.question_models =
+                    Some((uuid::Uuid::new_v4().to_string(), models));
+                app.wm
+                    .modals
+                    .model_picker
+                    .refresh_question_catalog(&app.app);
+                app.app.mark_visual_dirty();
+            }
+        }
         TuiCommand::InputPreferenceResult(result) => {
             let Some(ticket) = ticket else {
                 return;

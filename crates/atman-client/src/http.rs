@@ -78,8 +78,9 @@ use atman_proto::{
         QuestionFollowupStatusRequest, QuestionFollowupStatusResponse,
         QuestionKeepInstalledRequest, QuestionKeepRequest, QuestionKeepResponse,
         QuestionKeepStatusRequest, QuestionModelCheckRequest, QuestionModelCheckResponse,
-        QuestionRefreshRequest, QuestionRefreshResponse, QuestionStatusRequest,
-        QuestionStatusResponse, QuestionStopRequest, QuestionStopResponse, QuestionTranscriptState,
+        QuestionModelOptionsRequest, QuestionModelOptionsResponse, QuestionRefreshRequest,
+        QuestionRefreshResponse, QuestionStatusRequest, QuestionStatusResponse,
+        QuestionStopRequest, QuestionStopResponse, QuestionTranscriptState,
         ReadQuestionObservationRequest, ReadQuestionObservationResponse, StartQuestionRequest,
         StartQuestionResponse,
     },
@@ -624,6 +625,19 @@ impl HttpClient {
         let response: QuestionModelCheckResponse =
             self.typed(Method::QuestionModelCheck, request).await?;
         if response.question != request.question || response.checked != request.expected {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn question_model_options(
+        &self,
+        request: &QuestionModelOptionsRequest,
+    ) -> Result<QuestionModelOptionsResponse> {
+        flow_identity(&request.flow)?;
+        let response: QuestionModelOptionsResponse =
+            self.typed(Method::QuestionModelOptions, request).await?;
+        if response.flow != request.flow || response.question != request.question {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

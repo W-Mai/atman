@@ -2,8 +2,12 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use atman_client::HttpClient;
-use atman_proto::{flows::FlowAddress, questions::*};
-use atman_runtime::flow_store::FlowRef;
+use atman_proto::{
+    composer::{ComposerModelState, ComposerReasoning},
+    flows::FlowAddress,
+    questions::*,
+};
+use atman_runtime::{flow_store::FlowRef, provider::ReasoningSelection};
 use atman_tui::{
     RemoteQuestionView, TuiCommand, TuiControl, TuiHandle, TuiSubmission,
     app::NoteLevel,
@@ -96,12 +100,9 @@ pub(super) fn open(
         atman_tui::settings::SettingsSource::unavailable("Question uses the source Host's model"),
         None,
     )?;
-    let (context, view) = watch::channel(atman_runtime::ContextSnapshot {
-        model: origin.ask.selected_model(),
-        ..Default::default()
-    });
-    handle.context_rx = Some(view);
-    tokio::spawn(draft(origin, binding, incoming, context));
+    let (models, updates) = mpsc::unbounded_channel();
+    handle.cmd_rx = Some(updates);
+    tokio::spawn(draft(origin, binding, incoming, models));
     Ok(handle)
 }
 
@@ -109,8 +110,9 @@ async fn draft(
     origin: Origin,
     binding: ViewBinding,
     mut incoming: mpsc::UnboundedReceiver<BoundControl>,
-    _context: watch::Sender<atman_runtime::ContextSnapshot>,
+    models: mpsc::UnboundedSender<TuiCommand>,
 ) {
+    publish_models(&origin, None, &models).await;
     let mut accepted = None;
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
@@ -158,6 +160,37 @@ async fn draft(
                 });
                 break;
             }
+            TuiControl::Question(Command::SwitchModel {
+                request_id,
+                model,
+                effort,
+            }) if accepted.is_none() => {
+                let result = async {
+                    let requested = effort.is_some();
+                    let options = model_options(&origin, None, model.clone(), effort).await?;
+                    let ComposerModelState::Ready {
+                        model: resolved,
+                        reasoning,
+                        ..
+                    } = &options.model
+                    else {
+                        bail!("Model is unavailable on the source Host");
+                    };
+                    if requested && let Some(error) = &reasoning.error {
+                        bail!("{error}");
+                    }
+                    let resolved = resolved.clone();
+                    origin.ask.set_model(resolved.clone());
+                    send_models(&origin, options, &models);
+                    Ok::<_, anyhow::Error>(resolved)
+                }
+                .await;
+                let _ = request.replies.send(TuiCommand::ModelSwitchResult {
+                    request_id,
+                    model,
+                    result: result.map_err(|error| error.to_string()),
+                });
+            }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
                     message: "This action is unavailable for the Question draft".into(),
@@ -166,6 +199,61 @@ async fn draft(
             }
         }
     }
+}
+
+async fn publish_models(
+    origin: &Origin,
+    target: Option<&QuestionTarget>,
+    updates: &mpsc::UnboundedSender<TuiCommand>,
+) {
+    if let Ok(models) = model_options(origin, target, origin.ask.selected_model(), None).await {
+        send_models(origin, models, updates);
+    }
+}
+
+fn send_models(
+    origin: &Origin,
+    models: QuestionModelOptionsResponse,
+    updates: &mpsc::UnboundedSender<TuiCommand>,
+) {
+    let _ = updates.send(TuiCommand::RemoteQuestionModels {
+        question: origin.ask.id,
+        models: Arc::new(models),
+    });
+}
+
+async fn model_options(
+    origin: &Origin,
+    target: Option<&QuestionTarget>,
+    model: String,
+    effort: Option<ReasoningSelection>,
+) -> Result<QuestionModelOptionsResponse> {
+    let client = origin.clients.borrow().clone();
+    Ok(client
+        .question_model_options(&QuestionModelOptionsRequest {
+            flow: origin.flow.clone(),
+            question: target.cloned(),
+            model,
+            reasoning: effort.map(|selection| match selection {
+                ReasoningSelection::ProviderDefault => ComposerReasoning::ProviderDefault,
+                ReasoningSelection::Disabled => ComposerReasoning::Disabled,
+                ReasoningSelection::Auto { execution_mode } => ComposerReasoning::Auto {
+                    execution_mode: execution_mode.map(|mode| mode.to_string()),
+                },
+                ReasoningSelection::Effort {
+                    effort,
+                    execution_mode,
+                } => ComposerReasoning::Effort {
+                    effort: effort.to_string(),
+                    execution_mode: execution_mode.map(|mode| mode.to_string()),
+                },
+                ReasoningSelection::BudgetTokens { tokens } => {
+                    ComposerReasoning::BudgetTokens { tokens }
+                }
+            }),
+            catalog_query: Some(String::new()),
+        })
+        .await?)
 }
 
 async fn start(
@@ -275,8 +363,10 @@ async fn install_launch(origin: &Origin, binding: &ViewBinding, launch: &Launch)
             },
         };
         let (tx, incoming) = mpsc::unbounded_channel();
-        let handle =
+        let mut handle =
             TuiHandle::from_remote_question(origin.ask.clone(), latest, binding.clone(), tx, None)?;
+        let (models, commands) = mpsc::unbounded_channel();
+        handle.cmd_rx = Some(commands);
         tokio::spawn(observe(
             origin.clients.clone(),
             launch.target.clone(),
@@ -288,6 +378,7 @@ async fn install_launch(origin: &Origin, binding: &ViewBinding, launch: &Launch)
             binding,
             launch.target.clone(),
             incoming,
+            models,
         ));
         Ok::<_, anyhow::Error>(handle)
     }
@@ -439,7 +530,9 @@ async fn live(
     binding: ViewBinding,
     target: QuestionTarget,
     mut incoming: mpsc::UnboundedReceiver<BoundControl>,
+    models: mpsc::UnboundedSender<TuiCommand>,
 ) {
+    publish_models(&origin, Some(&target), &models).await;
     let mut keeping = None;
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
@@ -548,6 +641,7 @@ async fn live(
                         })
                         .await?;
                     origin.ask.set_model(response.model.clone());
+                    publish_models(&origin, Some(&target), &models).await;
                     Ok::<_, anyhow::Error>(response.model)
                 }
                 .await;

@@ -1163,15 +1163,17 @@ impl AppState {
     pub(crate) fn remote_reasoning(
         &self,
     ) -> Option<(&str, &str, &atman_proto::composer::ComposerReasoningState)> {
-        let composer = self.items.remote.composer.as_ref()?;
-        let atman_proto::composer::ComposerModelState::Ready { key, reasoning, .. } =
-            &composer.model
-        else {
+        let (model, revision) = if let Some((revision, models)) = &self.items.remote.question_models
+        {
+            (&models.model, revision.as_str())
+        } else {
+            let composer = self.items.remote.composer.as_ref()?;
+            (&composer.model, composer.revision.as_str())
+        };
+        let atman_proto::composer::ComposerModelState::Ready { key, reasoning, .. } = model else {
             return None;
         };
-        reasoning
-            .available
-            .then_some((key, &composer.revision, reasoning))
+        reasoning.available.then_some((key, revision, reasoning))
     }
 
     pub(crate) fn input_model(

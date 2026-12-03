@@ -677,6 +677,16 @@ impl ModalManager {
         if let Some(request) = self.model_picker.take_switch_request() {
             let dispatched = tx.is_some_and(|tx| {
                 let command = if app.question.is_some() {
+                    if app
+                        .question
+                        .as_ref()
+                        .is_some_and(|ask| ask.remote_host.is_some())
+                        && !self
+                            .model_picker
+                            .can_select_question_model(app, &request.model)
+                    {
+                        return false;
+                    }
                     crate::TuiControl::Question(crate::quick_ask::Command::SwitchModel {
                         request_id: request.request_id,
                         model: request.model.clone(),
