@@ -36,6 +36,21 @@ pub struct ListSessionsRequest {
 #[serde(transparent)]
 pub struct ListSessionsResponse(pub Vec<SessionSummary>);
 
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadHostSessions {
+    pub before: Option<SessionId>,
+    #[schema(minimum = 1, maximum = 50)]
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostSessionsPage {
+    pub sessions: Vec<SessionSummary>,
+    pub next: Option<SessionId>,
+    pub total: usize,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct SessionView {
     pub session_id: SessionId,

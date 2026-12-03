@@ -63,9 +63,9 @@ use atman_proto::{
     },
     providers::{EditHostProviderRequest, HostProviderReceipt},
     responses::{
-        ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, InputStatusResponse,
-        InvokeFlowResponse, LaunchFlowResponse, ListSessionsRequest, ListSessionsResponse,
-        SessionView, SubmitFlowResponse,
+        ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, HostSessionsPage,
+        InputStatusResponse, InvokeFlowResponse, LaunchFlowResponse, ListSessionsRequest,
+        ListSessionsResponse, ReadHostSessions, SessionView, SubmitFlowResponse,
     },
     worktrees::{
         ChangeHostWorktree, ChangeWorktree, HostWorktreeChangeResponse, HostWorktreeDirectoryPage,
@@ -955,6 +955,33 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(result)
+    }
+
+    pub async fn host_sessions(&self, request: ReadHostSessions) -> Result<HostSessionsPage> {
+        limit(request.limit, 50)?;
+        let page: HostSessionsPage = self.typed(Method::HostSessions, &request).await?;
+        let ordered = page
+            .sessions
+            .windows(2)
+            .all(|pair| pair[0].id.0 > pair[1].id.0);
+        if !ordered
+            || page.sessions.len() > request.limit
+            || page.sessions.len() > page.total
+            || page.sessions.iter().any(|row| {
+                row.id.0.is_nil()
+                    || request
+                        .before
+                        .as_ref()
+                        .is_some_and(|before| row.id.0 >= before.0)
+            })
+            || page
+                .next
+                .as_ref()
+                .is_some_and(|next| page.sessions.last().is_none_or(|row| row.id != *next))
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
     }
 
     pub async fn get_flow(&self, request: FlowRequest) -> Result<FlowObservation> {

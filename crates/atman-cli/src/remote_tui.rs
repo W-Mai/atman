@@ -41,6 +41,7 @@ mod interactions;
 pub(crate) mod links;
 mod model;
 mod overview;
+pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod watchers;
 mod workflow;
@@ -1012,6 +1013,14 @@ async fn control(
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });
                 });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedSessions(read)) => {
+                tokio::spawn(async move {
+                    let result = sessions::read_selected(read, None)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             TuiControl::BrowseFlows(
                 read @ (atman_tui::flow_hub::HubRequest::Workspaces { .. }
                 | atman_tui::flow_hub::HubRequest::Workspace { .. }
@@ -1074,6 +1083,20 @@ async fn control(
                     .await
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::Flows { session, before }) => {
+                tokio::spawn(async move {
+                    let result = async {
+                        let catalog = atman_runtime::flow_runtime::catalog::SessionCatalog::new(
+                            None,
+                            Some(atman_runtime::storage::data_dir()?),
+                        );
+                        crate::peer_repl::directory::flows(&catalog, session, before).await
+                    }
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteFlowDetails {
                 source,

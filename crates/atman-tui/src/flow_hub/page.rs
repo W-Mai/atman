@@ -142,6 +142,7 @@ pub enum HubRequest {
         after: Option<super::WorkspaceCursor>,
     },
     SelectedWorktrees(super::SelectedWorktreeRequest),
+    SelectedSessions(super::SelectedSessionsRequest),
     RemoteWorktrees(super::RemoteWorktreesRequest),
     Workspace {
         location: super::WorkspaceLocation,
@@ -246,6 +247,7 @@ impl HubRequest {
             Self::Workspaces { .. } => Self::Workspaces { after: None },
             Self::RemoteWorktrees(request) => Self::RemoteWorktrees(request.first()),
             Self::SelectedWorktrees(request) => Self::SelectedWorktrees(request.first()),
+            Self::SelectedSessions(request) => Self::SelectedSessions(request.first()),
             Self::Workspace { .. }
             | Self::WorkspaceRecord { .. }
             | Self::FlowWorkspace { .. }
@@ -316,6 +318,40 @@ impl HubRequest {
     }
 }
 
+pub(super) fn session_row(row: &SessionRow) -> Row {
+    let request = match &row.target {
+        target if row.cleanup_pending => Some(HubRequest::SessionRemoval {
+            session: target.clone(),
+        }),
+        SessionTarget::Persistent(session) => Some(HubRequest::Flows {
+            session: *session,
+            before: None,
+        }),
+        SessionTarget::Indexed(source) => Some(HubRequest::IndexedHistory {
+            source: source.clone(),
+        }),
+        SessionTarget::Legacy(id) => {
+            Uuid::parse_str(id)
+                .ok()
+                .map(|session| HubRequest::LegacyFlows {
+                    session,
+                    after: None,
+                })
+        }
+        SessionTarget::Remote { host, session } => Some(HubRequest::RemoteFlows {
+            host: host.clone(),
+            session: *session,
+            before: None,
+        }),
+    };
+    Row {
+        key: RowKey::Session(row.target.clone()),
+        title: row.title.clone(),
+        detail: row.detail.clone(),
+        action: request.map_or(Action::None, Action::Load),
+    }
+}
+
 fn indexed_rows(page: &atman_runtime::history_index::IndexReview) -> Vec<Row> {
     vec![
         Row {
@@ -382,6 +418,7 @@ pub enum FlowHubPage {
     },
     Watchers(super::WatchDirectory),
     Sessions(SessionDirectory),
+    SelectedSessions(super::SelectedSessionsPage),
     Flows {
         session: Uuid,
         title: String,
@@ -604,6 +641,7 @@ pub(super) enum RowKey {
     WatchCatalogOwner(crate::control::ViewAddress),
     WatchCatalogFailure(String, String),
     Session(SessionTarget),
+    SessionHostFailure(String),
     Flow(crate::control::ViewAddress),
     Relation {
         id: Uuid,
@@ -698,6 +736,12 @@ impl FlowHubPage {
                 _ => None,
             });
         }
+        if let Self::SelectedSessions(directory) = self {
+            return directory.append(match previous {
+                Some(Self::SelectedSessions(old)) => Some(old),
+                _ => None,
+            });
+        }
         if let Self::Watchers(directory) = self {
             return directory.append(match previous {
                 Some(Self::Watchers(old)) => Some(old),
@@ -786,6 +830,7 @@ impl FlowHubPage {
             Self::ProcessSources { .. } | Self::RemoteProcessSources { .. } => "Processes",
             Self::Watchers(directory) => &directory.title,
             Self::Sessions(_) => "Sessions",
+            Self::SelectedSessions(_) => "Sessions / Selected Hosts",
             Self::Flows { title, .. }
             | Self::RemoteFlows { title, .. }
             | Self::LegacyFlows { title, .. }
@@ -810,7 +855,7 @@ impl FlowHubPage {
             Self::Inbox(_) | Self::RemoteInbox { .. } => "deliveries",
             Self::ProcessSources { .. } | Self::RemoteProcessSources { .. } => "processes",
             Self::Watchers(_) => "subscriptions",
-            Self::Sessions(_) => "sessions",
+            Self::Sessions(_) | Self::SelectedSessions(_) => "sessions",
             Self::Flows { .. } | Self::RemoteFlows { .. } | Self::LegacyFlows { .. } => "flows",
             Self::Relations { .. } | Self::SelectedHostLinks(_) => "relations",
         }
@@ -878,6 +923,7 @@ impl FlowHubPage {
             },
             Self::Watchers(directory) => directory.first(),
             Self::Sessions(_) => HubRequest::Sessions { before: None },
+            Self::SelectedSessions(directory) => directory.first(),
             Self::Flows { session, .. } => HubRequest::Flows {
                 session: *session,
                 before: None,
@@ -916,6 +962,7 @@ impl FlowHubPage {
                 .map(|after| HubRequest::Workspaces { after: Some(after) }),
             Self::RemoteWorktrees(page) => page.next(),
             Self::SelectedWorktrees(directory) => directory.next(),
+            Self::SelectedSessions(directory) => directory.next(),
             Self::Workspace(_) | Self::WorkspaceRecord(_) => None,
             Self::Inbox(page) => page.next.clone().map(|before| HubRequest::Inbox {
                 owner: page.owner.clone(),
@@ -996,6 +1043,7 @@ impl FlowHubPage {
             Self::RemoteProcessSources { sources, .. } => sources.len(),
             Self::Watchers(directory) => directory.total(),
             Self::Sessions(page) => page.total,
+            Self::SelectedSessions(directory) => directory.total(),
             Self::Flows { page, .. } => page.total,
             Self::RemoteFlows { page, .. } => page.total,
             Self::LegacyFlows { total, .. } => *total,
@@ -1120,43 +1168,7 @@ impl FlowHubPage {
             Self::Sessions(page) => page
                 .sessions
                 .iter()
-                .map(|row| {
-                    let request = match &row.target {
-                        target if row.cleanup_pending => Some(HubRequest::SessionRemoval {
-                            session: target.clone(),
-                        }),
-                        SessionTarget::Persistent(session) => Some(HubRequest::Flows {
-                            session: *session,
-                            before: None,
-                        }),
-                        SessionTarget::Indexed(source) => Some(HubRequest::IndexedHistory {
-                            source: source.clone(),
-                        }),
-                        SessionTarget::Legacy(id) => {
-                            Uuid::parse_str(id)
-                                .ok()
-                                .map(|session| HubRequest::LegacyFlows {
-                                    session,
-                                    after: None,
-                                })
-                        }
-                        SessionTarget::Remote { .. } => None,
-                    };
-                    let action = match &row.target {
-                        SessionTarget::Remote { host, session } => Action::OpenRemoteSession {
-                            host: host.clone(),
-                            session: *session,
-                            placement: crate::control::FlowPlacement::Main,
-                        },
-                        _ => request.map_or(Action::None, Action::Load),
-                    };
-                    Row {
-                        key: RowKey::Session(row.target.clone()),
-                        title: row.title.clone(),
-                        detail: row.detail.clone(),
-                        action,
-                    }
-                })
+                .map(session_row)
                 .chain(std::iter::once(Row {
                     key: RowKey::Overview,
                     title: "All flows".into(),
@@ -1170,6 +1182,7 @@ impl FlowHubPage {
                     action: Action::Load(HubRequest::Management { grant: None }),
                 }))
                 .collect(),
+            Self::SelectedSessions(directory) => directory.rows(),
             Self::Flows {
                 default_flow, page, ..
             } => page

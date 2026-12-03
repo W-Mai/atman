@@ -5,14 +5,38 @@ use std::{io, path::Path};
 use anyhow::{Result, ensure};
 use atman_runtime::{
     flow_runtime::catalog::{SessionCatalog, SessionSummary},
-    flow_store::{RuntimeStore, SessionRemoval},
+    flow_store::{FlowInstanceId, RuntimeStore, SessionRemoval},
     session_meta::SessionMeta,
 };
 use atman_tui::{
-    flow_hub::{SessionDirectory, SessionRemovalRequest, SessionRow},
+    flow_hub::{FlowHubPage, PAGE_SIZE, SessionDirectory, SessionRemovalRequest, SessionRow},
     project_hub::SessionTarget,
 };
 use uuid::Uuid;
+
+pub(crate) async fn flows(
+    catalog: &SessionCatalog,
+    session: Uuid,
+    before: Option<FlowInstanceId>,
+) -> Result<Box<FlowHubPage>> {
+    let overview = catalog.overview(session).await?;
+    let page = catalog
+        .instances(session, before, PAGE_SIZE, |_| Ok(()))
+        .await?;
+    Ok(Box::new(FlowHubPage::Flows {
+        session,
+        title: overview
+            .summary
+            .title
+            .unwrap_or_else(|| session.to_string()),
+        default_flow: overview.summary.default_flow,
+        page,
+        relations: catalog
+            .relations(session)
+            .await
+            .map_err(|error| error.to_string()),
+    }))
+}
 
 fn order(target: &SessionTarget) -> (String, u8, std::path::PathBuf) {
     match target {
@@ -65,7 +89,7 @@ fn legacy_row(root: &Path, id: String) -> SessionRow {
     }
 }
 
-pub(super) async fn sessions(
+pub(crate) async fn sessions(
     catalog: &SessionCatalog,
     root: &Path,
     before: Option<SessionTarget>,

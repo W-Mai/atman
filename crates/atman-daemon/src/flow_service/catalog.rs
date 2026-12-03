@@ -13,6 +13,29 @@ use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub(crate) async fn host_sessions(
+    state: &DaemonState,
+    request: atman_proto::responses::ReadHostSessions,
+) -> Result<atman_proto::responses::HostSessionsPage> {
+    let page = super::overview::catalog(state)
+        .page(request.before.map(|id| id.0), request.limit, |_| Ok(true))
+        .await?;
+    Ok(atman_proto::responses::HostSessionsPage {
+        sessions: page
+            .sessions
+            .into_iter()
+            .map(|summary_view| {
+                summary(SessionOverview {
+                    summary: summary_view,
+                    default_goal: None,
+                })
+            })
+            .collect(),
+        next: page.next.map(SessionId),
+        total: page.total,
+    })
+}
+
 pub(super) async fn input_status(
     state: &DaemonState,
     request: atman_proto::flows::InputStatusRequest,

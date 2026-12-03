@@ -235,6 +235,7 @@ methods! {
     RunFlow, RUN_FLOW, "run_flow", Command, Some("RunFlowRequest"), Some("RunFlowResponse");
     CancelRun, CANCEL_RUN, "cancel_run", Command, Some("CancelRunRequest"), Some("CancelRunResponse");
     ListSessions, LIST_SESSIONS, "list_sessions", Query, Some("ListSessionsRequest"), Some("ListSessionsResponse");
+    HostSessions, HOST_SESSIONS, "host.sessions", Query, Some("ReadHostSessions"), Some("HostSessionsPage");
     RenameSession, RENAME_SESSION, "rename_session", Command, None, Some("SessionSummary");
     ResolvePrompt, RESOLVE_PROMPT, "resolve_prompt", Command, Some("ResolvePromptRequest"), Some("ResolvePromptResponse");
     ListPermissionRequests, LIST_PERMISSION_REQUESTS, "list_permission_requests", Command, Some("ListPermissionRequestsRequest"), Some("ListPermissionRequestsResponse");

@@ -6,7 +6,7 @@ mod controls;
 mod conversation_history;
 use atman_runtime::user_input::preferences::PreferenceEdit;
 use controls::spawn_navigation;
-mod directory;
+pub(crate) mod directory;
 mod interactions;
 mod new_session;
 mod project_picker;
@@ -2194,6 +2194,13 @@ impl scopes::Scopes {
                 )
                 .await;
             }
+            HubRequest::SelectedSessions(read) => {
+                return crate::remote_tui::sessions::read_selected(
+                    read,
+                    Some((&self.catalog, self.root.clone())),
+                )
+                .await;
+            }
             HubRequest::Workspace { location } => {
                 FlowHubPage::Workspace(workspaces::inspect(location).await?)
             }
@@ -2235,25 +2242,7 @@ impl scopes::Scopes {
                 FlowHubPage::SessionRemoval(self.continuation_removal(owner).await?)
             }
             HubRequest::Flows { session, before } => {
-                let overview = self.catalog.overview(session).await?;
-                let page = self
-                    .catalog
-                    .instances(session, before, PAGE_SIZE, |_| Ok(()))
-                    .await?;
-                FlowHubPage::Flows {
-                    session,
-                    title: overview
-                        .summary
-                        .title
-                        .unwrap_or_else(|| session.to_string()),
-                    default_flow: overview.summary.default_flow,
-                    page,
-                    relations: self
-                        .catalog
-                        .relations(session)
-                        .await
-                        .map_err(|error| error.to_string()),
-                }
+                return directory::flows(&self.catalog, session, before).await;
             }
             HubRequest::LegacyFlows { session, after } => {
                 let root = self.root.clone();

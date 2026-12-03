@@ -165,6 +165,26 @@ async fn dispatch_with_routing(
         return response;
     }
     match method {
+        Method::HostSessions => {
+            if let Err(error) = flow_service::authorize_operator(principal_id) {
+                return JsonRpcResponse::err(id, error);
+            }
+            let request = match serde_json::from_value(req.params.unwrap_or(json!({}))) {
+                Ok(request) => request,
+                Err(error) => {
+                    return JsonRpcResponse::err(
+                        id,
+                        JsonRpcError::invalid_params(error.to_string()),
+                    );
+                }
+            };
+            match flow_service::catalog::host_sessions(&state, request).await {
+                Ok(page) => typed_response(id, page),
+                Err(error) => {
+                    JsonRpcResponse::err(id, JsonRpcError::application(error.to_string()))
+                }
+            }
+        }
         Method::HostLinks => {
             if let Err(error) = flow_service::authorize_operator(principal_id) {
                 return JsonRpcResponse::err(id, error);

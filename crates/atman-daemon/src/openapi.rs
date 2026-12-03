@@ -446,6 +446,8 @@ fn openapi_endpoint() {}
         atman_proto::projects::WorkspaceOpenFailure,
         atman_proto::responses::ListSessionsRequest,
         atman_proto::responses::ListSessionsResponse,
+        atman_proto::responses::ReadHostSessions,
+        atman_proto::responses::HostSessionsPage,
         atman_proto::responses::SessionView,
         atman_proto::responses::SchedulingView,
         atman_proto::responses::BindFlowResponse,

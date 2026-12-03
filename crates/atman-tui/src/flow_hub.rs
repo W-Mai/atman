@@ -44,7 +44,9 @@ mod release;
 mod removal;
 pub use removal::{SessionRemovalPage, SessionRemovalRequest};
 mod search;
+mod sessions_selected;
 mod settings;
+pub use sessions_selected::{SelectedSessionCursor, SelectedSessionsPage, SelectedSessionsRequest};
 pub use settings::{
     HostDefinitionSelection, HostMcpSelection, HostProviderSelection, SaveHostDefinition,
     SaveHostMcp, SaveHostProvider, SettingsHost, SettingsPage,
@@ -914,6 +916,7 @@ impl FlowHub {
             Some(
                 FlowHubPage::Relations { .. }
                     | FlowHubPage::SelectedHostLinks(_)
+                    | FlowHubPage::SelectedSessions(_)
                     | FlowHubPage::Overview(_)
                     | FlowHubPage::Watchers(_)
                     | FlowHubPage::ProcessSources { .. }
@@ -1389,7 +1392,10 @@ impl FlowHub {
                     .cloned()
                     .map_or(Action::None, Action::Load);
             }
-            KeyAction::Save if matches!(self.page, Some(FlowHubPage::Overview(_))) => {
+            KeyAction::Save
+                if self.hidden_catalog_hosts.is_none()
+                    && matches!(self.page, Some(FlowHubPage::Overview(_))) =>
+            {
                 return if matches!(&self.page, Some(FlowHubPage::Overview(directory)) if directory.session.is_some())
                 {
                     Action::Load(HubRequest::Overview { after: None })
@@ -1399,7 +1405,17 @@ impl FlowHub {
                         .map_or(Action::None, Action::Load)
                 };
             }
-            KeyAction::Save => return Action::Load(HubRequest::Sessions { before: None }),
+            KeyAction::Save => {
+                return Action::Load(self.hidden_catalog_hosts.as_ref().map_or(
+                    HubRequest::Sessions { before: None },
+                    |hidden| {
+                        HubRequest::SelectedSessions(SelectedSessionsRequest {
+                            hidden: hidden.clone(),
+                            after: None,
+                        })
+                    },
+                ));
+            }
             KeyAction::OpenRelations => {
                 return match self.page.as_ref() {
                     Some(FlowHubPage::Overview(_)) => match self.focus() {
@@ -1956,7 +1972,9 @@ impl FlowHub {
             (
                 self.sessions,
                 if is_overview {
-                    if matches!(&self.page, Some(FlowHubPage::Overview(directory)) if directory.session.is_some())
+                    if self.hidden_catalog_hosts.is_some() {
+                        "\nSessions ^S"
+                    } else if matches!(&self.page, Some(FlowHubPage::Overview(directory)) if directory.session.is_some())
                     {
                         "\nAll sessions ^S"
                     } else {

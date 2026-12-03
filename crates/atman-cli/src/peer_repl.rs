@@ -44,7 +44,7 @@ mod prompts;
 mod rpc;
 mod scopes;
 mod tui;
-pub(crate) use tui::workspaces;
+pub(crate) use tui::{directory, workspaces};
 
 const PAGE: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 const YIELD: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
