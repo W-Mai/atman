@@ -195,20 +195,10 @@ impl Attachment {
             .presentation
             .as_ref()
             .map_or(submission.text.as_str(), |value| value.prompt.as_str());
-        let (command, body) = authored
-            .trim_start()
-            .split_once(char::is_whitespace)
-            .unwrap_or((authored.trim(), ""));
-        let delivery = if command.eq_ignore_ascii_case("!course-correct") {
-            DeliveryMode::CourseCorrect
-        } else if command.eq_ignore_ascii_case("!redirect") {
-            DeliveryMode::Redirect
-        } else if command.eq_ignore_ascii_case("!nudge") {
-            DeliveryMode::AtBoundary
-        } else {
-            DeliveryMode::NextTurn
-        };
-        if delivery.at_model_boundary() || delivery == DeliveryMode::Redirect {
+        let (delivery, body) = submission
+            .intervention()
+            .unwrap_or((DeliveryMode::NextTurn, ""));
+        if delivery != DeliveryMode::NextTurn {
             anyhow::ensure!(
                 !body.trim().is_empty()
                     || (delivery == DeliveryMode::AtBoundary

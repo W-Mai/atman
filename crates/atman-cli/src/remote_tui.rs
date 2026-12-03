@@ -8,8 +8,8 @@ use atman_proto::{
     InlineImage, SessionId,
     conversation::{ReadConversationRequest, ReadConversationResponse},
     flows::{
-        FlowAddress, FlowCursor, FlowRequest, InputStatusRequest, ReadFlowEventsRequest,
-        SessionRequest, SubmitFlowRequest, SubmittedUserContent,
+        ControlFlowRequest, FlowAddress, FlowControl, FlowCursor, FlowRequest, InputStatusRequest,
+        ReadFlowEventsRequest, SessionRequest, SubmitFlowRequest, SubmittedUserContent,
     },
     hosts::HostDescription,
     interactions::FlowInteractionReply,
@@ -19,7 +19,7 @@ use atman_proto::{
     },
 };
 use atman_rt::{InstanceActivity, InstanceState, TurnPhase};
-use atman_runtime::message::ImageData;
+use atman_runtime::{flow_store::inbox::DeliveryMode, message::ImageData};
 use atman_tui::{
     RemoteConversation, TuiCommand, TuiControl, TuiHandle, TuiSubmission,
     app::NoteLevel,
@@ -254,11 +254,16 @@ async fn capture(
     // The execution read can lead the conversation read. Only the latter acknowledges rendered history.
     let cursor = page.source.cursor.clone();
     let activity = execution_label(&status).to_owned();
+    let turn_active = matches!(
+        status.execution.state,
+        InstanceState::Open(InstanceActivity::Active(_))
+    );
     let goal = status.goal.map(|goal| goal.objective);
     Ok((
         RemoteConversation {
             page,
             activity,
+            turn_active,
             goal,
             context,
             disconnected: None,
@@ -387,6 +392,18 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::CancelFlow | TuiControl::HardStop => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let client = clients.borrow().clone();
+                if let Err(error) = cancel(&client, &flow, request.ticket.request_id).await {
+                    let _ = replies.send(TuiCommand::Toast {
+                        message: format!("{error:#}"),
+                        level: NoteLevel::Error,
+                    });
+                }
+            }
             TuiControl::FormSubmit {
                 request_id,
                 form_id,
@@ -542,6 +559,9 @@ async fn submit(
     ticket: &atman_tui::control::ControlTicket,
     submission: TuiSubmission,
 ) -> Result<()> {
+    if submission.control_command() == Some(":cancel") {
+        return cancel(client, flow, ticket.request_id).await;
+    }
     ensure!(
         submission.control_command().is_none(),
         "This command is unavailable on the connected Host"
@@ -554,6 +574,10 @@ async fn submit(
             version: head.version.get(),
         })
         .context("Wait for the remote conversation to load before sending")?;
+    let (delivery, body) = match submission.intervention() {
+        Some((delivery, body)) => (delivery, Some(body.to_owned())),
+        None => (DeliveryMode::NextTurn, None),
+    };
     let (text, quote) = match submission.presentation {
         Some(presentation) => (
             presentation.prompt,
@@ -574,18 +598,27 @@ async fn submit(
             )),
         })
         .collect::<Result<_>>()?;
+    let invocation = if delivery == DeliveryMode::NextTurn {
+        submission
+            .reasoning
+            .into_iter()
+            .map(|reasoning| ("effort".into(), reasoning.to_string().into()))
+            .collect()
+    } else {
+        Default::default()
+    };
     let request = SubmitFlowRequest {
         flow: flow.clone(),
         request_id: ticket.request_id,
         expected_head: Some(expected_head),
         user: SubmittedUserContent {
-            text,
+            text: body.unwrap_or(text),
             quote,
             images,
         },
-        invocation: Default::default(),
+        invocation,
     };
-    match client.submit(request).await {
+    match client.submit_with_delivery(request, delivery).await {
         Ok(_) => Ok(()),
         // An accepted request may lose its original response while the owner retains the input.
         Err(error @ atman_client::ClientError::Transport(_)) => {
@@ -603,4 +636,18 @@ async fn submit(
         }
         Err(error) => Err(error.into()),
     }
+}
+
+async fn cancel(client: &HttpClient, flow: &FlowAddress, request_id: Uuid) -> Result<()> {
+    let state = client.get_flow(FlowRequest { flow: flow.clone() }).await?;
+    client
+        .control(ControlFlowRequest {
+            flow: flow.clone(),
+            request_id,
+            expected_revision: state.execution.revision,
+            action: FlowControl::CancelTurn,
+            pause_key: None,
+        })
+        .await?;
+    Ok(())
 }

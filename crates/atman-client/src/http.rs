@@ -35,6 +35,7 @@ use atman_proto::{
         InvokeFlowResponse, SessionView, SubmitFlowResponse,
     },
 };
+use atman_runtime::flow_store::inbox::DeliveryMode;
 use eventsource_stream::Eventsource;
 use futures::{StreamExt, TryStreamExt};
 use serde::{Serialize, de::DeserializeOwned};
@@ -204,13 +205,28 @@ impl HttpClient {
     }
 
     pub async fn submit(&self, request: SubmitFlowRequest) -> Result<SubmitFlowResponse> {
+        self.submit_with_delivery(request, DeliveryMode::NextTurn)
+            .await
+    }
+
+    pub async fn submit_with_delivery(
+        &self,
+        request: SubmitFlowRequest,
+        delivery: DeliveryMode,
+    ) -> Result<SubmitFlowResponse> {
         flow_identity(&request.flow)?;
         if request.request_id.is_nil() {
             return Err(ClientError::InvalidRequest(
                 "request identity must not be nil",
             ));
         }
-        let response: SubmitFlowResponse = self.typed(Method::FlowSubmit, &request).await?;
+        let method = match delivery {
+            DeliveryMode::NextTurn => Method::FlowSubmit,
+            DeliveryMode::AtBoundary => Method::FlowNudge,
+            DeliveryMode::CourseCorrect => Method::FlowCourseCorrect,
+            DeliveryMode::Redirect => Method::FlowRedirect,
+        };
+        let response: SubmitFlowResponse = self.typed(method, &request).await?;
         if response.flow != request.flow
             || response.request_id != request.request_id
             || response.acceptance.receipt.journal_id != request.flow.instance_id

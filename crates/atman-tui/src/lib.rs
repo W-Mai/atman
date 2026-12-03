@@ -729,6 +729,28 @@ pub struct TuiSubmission {
 }
 
 impl TuiSubmission {
+    pub fn intervention(&self) -> Option<(atman_runtime::flow_store::inbox::DeliveryMode, &str)> {
+        use atman_runtime::flow_store::inbox::DeliveryMode;
+        let authored = self
+            .presentation
+            .as_ref()
+            .map_or(self.text.as_str(), |value| value.prompt.as_str());
+        let (command, body) = authored
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .unwrap_or((authored.trim(), ""));
+        let delivery = if command.eq_ignore_ascii_case("!course-correct") {
+            DeliveryMode::CourseCorrect
+        } else if command.eq_ignore_ascii_case("!redirect") {
+            DeliveryMode::Redirect
+        } else if command.eq_ignore_ascii_case("!nudge") {
+            DeliveryMode::AtBoundary
+        } else {
+            return None;
+        };
+        Some((delivery, body))
+    }
+
     /// Read control intent from the authored prompt, independently of quoted context.
     pub fn control_command(&self) -> Option<&str> {
         let prompt = self

@@ -2477,7 +2477,7 @@ impl AppState {
             &self.flow_names,
             &builtins,
             crate::completion::INTERJECTIONS,
-            self.streaming,
+            self.streaming || self.items.remote.turn_active,
         );
         self.popup.set(candidates);
     }

@@ -23,6 +23,7 @@ use crate::{
 pub struct RemoteConversation {
     pub page: ConversationPage,
     pub activity: String,
+    pub turn_active: bool,
     pub goal: Option<String>,
     pub context: Option<RemoteResources>,
     pub disconnected: Option<String>,
@@ -79,6 +80,7 @@ pub(crate) struct RemoteDocument {
     pub(crate) head: Option<HistoryHead>,
     tail: Option<ConversationItemId>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
+    pub(crate) turn_active: bool,
 }
 
 impl FlowViewModel {
@@ -109,6 +111,7 @@ impl FlowViewModel {
             }
         }
         self.remote.head = Some(head);
+        self.remote.turn_active = remote.turn_active && remote.disconnected.is_none();
         if let Some(resources) = &remote.context {
             self.remote.mcp_counts = resources.mcp_counts;
         }
