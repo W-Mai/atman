@@ -3055,6 +3055,13 @@ fn apply_view_command(
                 .unwrap()
                 .remote_edit(ticket, result);
         }
+        TuiCommand::RemoteKnowledgeReview(result) => {
+            app.app
+                .knowledge_state
+                .lock()
+                .unwrap()
+                .install_review(ticket, result);
+        }
         TuiCommand::ConfessionHistoryResult {
             request_id,
             id,

@@ -343,6 +343,7 @@ pub enum TuiControl {
     },
     ReadRemoteKnowledge(atman_proto::knowledge::FlowKnowledgeRequest),
     EditRemoteKnowledge(atman_proto::knowledge::EditKnowledgeRequest),
+    OrganizeRemoteKnowledge(atman_proto::knowledge::KnowledgeOrganizationRequest),
     ReloadRules {
         request_id: uuid::Uuid,
     },
@@ -573,6 +574,7 @@ pub enum TuiCommand {
     },
     RemoteKnowledgePage(Result<atman_proto::knowledge::FlowKnowledgePage, String>),
     RemoteKnowledgeEdited(Result<(), String>),
+    RemoteKnowledgeReview(Result<atman_proto::knowledge::KnowledgeOrganizationPage, String>),
     ConfessionHistoryResult {
         request_id: uuid::Uuid,
         id: atman_runtime::memory::MemoryId,

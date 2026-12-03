@@ -663,6 +663,25 @@ async fn control(
                     let _ = replies.send(TuiCommand::RemoteKnowledgeEdited(result));
                 });
             }
+            TuiControl::OrganizeRemoteKnowledge(review) if review.flow == flow => {
+                use atman_proto::knowledge::KnowledgeOrganizationAction;
+                let client = clients.borrow().clone();
+                tokio::spawn(async move {
+                    let replies = if matches!(review.action, KnowledgeOrganizationAction::Inspect) {
+                        request.replies
+                    } else {
+                        let Some(replies) = request.replies.begin_publication() else {
+                            return;
+                        };
+                        replies
+                    };
+                    let result = client
+                        .organize_knowledge(&review)
+                        .await
+                        .map_err(|error| error.to_string());
+                    let _ = replies.send(TuiCommand::RemoteKnowledgeReview(result));
+                });
+            }
             TuiControl::RemoteMcp(command) => {
                 let replies = request.replies;
                 let (client, flow, refresh) =

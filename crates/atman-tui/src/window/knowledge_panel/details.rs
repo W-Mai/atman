@@ -296,7 +296,11 @@ impl Request {
                     "{}\nRule: {}\nID: {}\n\nCategory: {}\n\nReason: {}\n\nRelated: {}\n\nSpace: select/deselect",
                     confession
                         .map(|view| view.confession.trigger.as_str())
-                        .unwrap_or("Unknown confession"),
+                        .unwrap_or_else(|| if p.title.is_empty() {
+                            "Unknown confession"
+                        } else {
+                            &p.title
+                        }),
                     confession
                         .map(|view| view.confession.rule_violated.as_str())
                         .unwrap_or(""),

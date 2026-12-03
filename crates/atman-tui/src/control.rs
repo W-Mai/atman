@@ -17,6 +17,10 @@ fn durable(command: &TuiControl) -> bool {
         TuiControl::RemoteMcp(command) => {
             matches!(command, crate::mcp_manager::remote::Command::Reload)
         }
+        TuiControl::OrganizeRemoteKnowledge(request) => !matches!(
+            request.action,
+            atman_proto::knowledge::KnowledgeOrganizationAction::Inspect
+        ),
         TuiControl::Question(
             crate::quick_ask::Command::Open(_) | crate::quick_ask::Command::SwitchModel { .. },
         ) => false,

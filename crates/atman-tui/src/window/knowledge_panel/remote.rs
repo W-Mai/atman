@@ -19,7 +19,7 @@ use crate::{
 
 #[derive(Clone)]
 pub(super) struct Scope {
-    binding: ViewBinding,
+    pub binding: ViewBinding,
     pub flow: FlowAddress,
     pub store: String,
 }
@@ -49,6 +49,7 @@ pub(super) struct State {
     pub pending: Option<(ControlTicket, FlowKnowledgeRequest)>,
     pub error: Option<(FlowKnowledgeRequest, String)>,
     pub saving: Option<(ControlTicket, Edit)>,
+    pub review: super::organization::Review,
 }
 
 pub(super) enum Edit {
@@ -74,6 +75,7 @@ impl State {
             pending: None,
             error: None,
             saving: None,
+            review: Default::default(),
         })
     }
 

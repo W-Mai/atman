@@ -1,8 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use atman_proto::knowledge::FlowKnowledgePage;
+use atman_proto::knowledge::{
+    FlowKnowledgePage, KnowledgeOrganizationOutcome, KnowledgeOrganizationPage,
+};
 mod details;
+mod organization;
 mod projection;
 mod remote;
 use std::sync::{Arc, Mutex};
@@ -71,10 +74,14 @@ impl KnowledgeState {
             || self.loading
             || self.applying
             || self.archiving
-            || self
-                .remote
-                .as_ref()
-                .is_some_and(|remote| remote.saving.is_some())
+            || self.remote.as_ref().is_some_and(|remote| {
+                remote.saving.is_some()
+                    || remote
+                        .review
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(_, writes)| *writes)
+            })
     }
 
     pub(crate) fn bind_remote(&mut self, tx: Option<&crate::ControlSender>) -> bool {
@@ -82,7 +89,8 @@ impl KnowledgeState {
         if self.remote.as_ref().map(|remote| &remote.binding)
             != remote.as_ref().map(|remote| &remote.binding)
         {
-            self.remote = remote;
+            crate::render_work::discard(std::mem::replace(&mut self.remote, remote));
+            self.replace_proposals(Vec::new());
         }
         self.remote.is_some()
     }
@@ -315,6 +323,9 @@ pub struct KnowledgePanelContent {
     remote_offset: usize,
     remote_detail_offset: usize,
     displayed_catalog: Option<Arc<FlowKnowledgePage>>,
+    displayed_review: Option<Arc<KnowledgeOrganizationPage>>,
+    remote_review_revision: Option<uuid::Uuid>,
+    select_all_remote: bool,
 }
 
 impl KnowledgePanelContent {
@@ -358,11 +369,26 @@ impl KnowledgePanelContent {
             remote_offset: 0,
             remote_detail_offset: 0,
             displayed_catalog: None,
+            displayed_review: None,
+            remote_review_revision: None,
+            select_all_remote: false,
         }
     }
 
     fn filtered_indices(&self, state: &KnowledgeState) -> projection::Indices {
         if let Some(remote) = &state.remote {
+            if self.tab == 2 {
+                let current = self
+                    .displayed_review
+                    .as_ref()
+                    .zip(remote.review.page.as_ref())
+                    .is_some_and(|(shown, page)| {
+                        Arc::ptr_eq(shown, page)
+                            && page.query == self.search.buf()
+                            && page.offset == self.remote_offset
+                    });
+                return projection::Indices::All(if current { state.proposals.len() } else { 0 });
+            }
             let count = self
                 .displayed_catalog
                 .as_ref()
@@ -461,7 +487,11 @@ impl KnowledgePanelContent {
         self.search_focused = false;
         self.clear_geometry();
         if self.state.lock().unwrap().remote.is_some() {
-            self.remote_action(name);
+            if self.tab == 2 || name == "Organize" {
+                self.organize_remote(name);
+            } else {
+                self.remote_action(name);
+            }
             return;
         }
         if let Some(confirm) = self.archive_confirm.take() {
@@ -898,10 +928,12 @@ impl WindowComponent for KnowledgePanelContent {
             || state.loading
             || state.applying
             || state.archiving
-            || state
-                .remote
-                .as_ref()
-                .is_some_and(|remote| remote.pending.is_some() || remote.saving.is_some())
+            || state.remote.as_ref().is_some_and(|remote| {
+                remote.pending.is_some()
+                    || remote.saving.is_some()
+                    || (self.tab == 2
+                        && (remote.review.pending.is_some() || remote.review.watching()))
+            })
             || (self.tab == 0 && self.show_history && state.history_request.is_some())
     }
 
@@ -945,8 +977,7 @@ impl WindowComponent for KnowledgePanelContent {
         if self.compact && self.detail_open {
             tab_names[self.tab] = "‹ List";
         }
-        let tab_count = if is_remote { 2 } else { 3 };
-        self.tab = self.tab.min(tab_count - 1);
+        let tab_count = 3;
         let tab_width = area.width.saturating_sub((tab_count - 1) as u16) / tab_count as u16;
         for (index, name) in tab_names.into_iter().take(tab_count).enumerate() {
             let x = area.x + index as u16 * (tab_width + 1);
@@ -1034,7 +1065,10 @@ impl WindowComponent for KnowledgePanelContent {
             Paragraph::new(hint).style(Style::default().fg(t.subtle_fg.into()).bg(surface)),
             Rect::new(area.x, area.y + 3 + search_rows, area.width, hint_rows),
         );
-        let (indices, remote_detail) = if let Some(remote) = &mut state.remote {
+        let review_visible = is_remote && self.tab == 2;
+        let (indices, remote_detail) = if review_visible {
+            (self.prepare_review(&mut state), None)
+        } else if let Some(remote) = &mut state.remote {
             self.prepare_remote(remote)
         } else {
             (
@@ -1046,6 +1080,20 @@ impl WindowComponent for KnowledgePanelContent {
         };
         let actions: &[&str] = if self.archive_confirm.is_some() {
             &["Confirm Archive", "Cancel Archive"]
+        } else if review_visible {
+            match self.displayed_review.as_ref().map(|page| &page.outcome) {
+                Some(KnowledgeOrganizationOutcome::Generating { .. }) => &["Stop"],
+                Some(KnowledgeOrganizationOutcome::Applying) => &["Applying…"],
+                Some(KnowledgeOrganizationOutcome::Review { .. }) => &[
+                    "Select All",
+                    "Apply",
+                    "Organize",
+                    "Refresh",
+                    "Previous",
+                    "Next",
+                ],
+                _ => &["Organize", "Refresh"],
+            }
         } else if is_remote {
             match (self.tab, self.compact && self.detail_open) {
                 (0, true) => &[
@@ -1055,12 +1103,14 @@ impl WindowComponent for KnowledgePanelContent {
                     "Earlier detail",
                     "More detail",
                     "Refresh",
+                    "Organize",
                 ],
                 (0, false) => &[
                     "Edit",
                     "Archive",
                     "History",
                     "Refresh",
+                    "Organize",
                     "Previous",
                     "Next",
                     "Earlier detail",
@@ -1171,62 +1221,71 @@ impl WindowComponent for KnowledgePanelContent {
             .skip(self.scroll as usize)
             .take((list_area.height / row_height) as usize)
         {
-            let (label, metadata) = if let Some(catalog) = &self.displayed_catalog {
-                let row = &catalog.rows[index];
-                let label = if self.tab == 1 {
-                    row.id.clone()
+            let (label, metadata) =
+                if let Some(catalog) = self.displayed_catalog.as_ref().filter(|_| self.tab != 2) {
+                    let row = &catalog.rows[index];
+                    let label = if self.tab == 1 {
+                        row.id.clone()
+                    } else {
+                        row.title.clone()
+                    };
+                    let metadata = if self.tab == 1 {
+                        format!("{} · {}", row.scope, row.title)
+                    } else {
+                        row.scope.clone()
+                    };
+                    (label, metadata)
                 } else {
-                    row.title.clone()
+                    match self.tab {
+                        0 => {
+                            let view = &state.confessions[index];
+                            (
+                                view.confession.trigger.clone(),
+                                format!(
+                                    "{} · {}",
+                                    view.category.as_deref().unwrap_or("Uncategorized"),
+                                    view.confession.created_at.format("%Y-%m-%d")
+                                ),
+                            )
+                        }
+                        1 => {
+                            let rule = &state.rules[index];
+                            (
+                                rule.name.clone(),
+                                format!("{} · {}", rule.scope, rule.description),
+                            )
+                        }
+                        _ => {
+                            let proposal = &state.proposals[index];
+                            let trigger = state
+                                .confessions
+                                .iter()
+                                .find(|view| view.confession.id == proposal.id)
+                                .map(|view| view.confession.trigger.as_str())
+                                .unwrap_or_else(|| {
+                                    if proposal.title.is_empty() {
+                                        "Unknown confession"
+                                    } else {
+                                        &proposal.title
+                                    }
+                                });
+                            (
+                                format!(
+                                    "{} {}",
+                                    if self.select_all_remote
+                                        != self.selected_proposals.contains(&proposal.id)
+                                    {
+                                        "[x]"
+                                    } else {
+                                        "[ ]"
+                                    },
+                                    trigger
+                                ),
+                                proposal.category.clone(),
+                            )
+                        }
+                    }
                 };
-                let metadata = if self.tab == 1 {
-                    format!("{} · {}", row.scope, row.title)
-                } else {
-                    row.scope.clone()
-                };
-                (label, metadata)
-            } else {
-                match self.tab {
-                    0 => {
-                        let view = &state.confessions[index];
-                        (
-                            view.confession.trigger.clone(),
-                            format!(
-                                "{} · {}",
-                                view.category.as_deref().unwrap_or("Uncategorized"),
-                                view.confession.created_at.format("%Y-%m-%d")
-                            ),
-                        )
-                    }
-                    1 => {
-                        let rule = &state.rules[index];
-                        (
-                            rule.name.clone(),
-                            format!("{} · {}", rule.scope, rule.description),
-                        )
-                    }
-                    _ => {
-                        let proposal = &state.proposals[index];
-                        let trigger = state
-                            .confessions
-                            .iter()
-                            .find(|view| view.confession.id == proposal.id)
-                            .map(|view| view.confession.trigger.as_str())
-                            .unwrap_or("Unknown confession");
-                        (
-                            format!(
-                                "{} {}",
-                                if self.selected_proposals.contains(&proposal.id) {
-                                    "[x]"
-                                } else {
-                                    "[ ]"
-                                },
-                                trigger
-                            ),
-                            proposal.category.clone(),
-                        )
-                    }
-                }
-            };
             let rect = Rect::new(
                 list_area.x,
                 list_area.y + (row - self.scroll as usize) as u16 * row_height,
@@ -1286,8 +1345,11 @@ impl WindowComponent for KnowledgePanelContent {
             self.row_rects.push((row, rect));
         }
         let remote_state = state.remote.as_ref();
-        let pending =
-            remote_state.is_some_and(|remote| remote.pending.is_some() || remote.saving.is_some());
+        let pending = remote_state.is_some_and(|remote| {
+            remote.pending.is_some()
+                || remote.saving.is_some()
+                || (review_visible && remote.review.pending.is_some())
+        });
         let detail_ready = remote_detail
             .as_ref()
             .and_then(|detail| detail.confession.as_ref());
@@ -1310,14 +1372,16 @@ impl WindowComponent for KnowledgePanelContent {
         let request = details::Request::capture(
             &state,
             self.tab,
-            (!is_remote).then(|| indices.get(self.selected)).flatten(),
+            (!is_remote || review_visible)
+                .then(|| indices.get(self.selected))
+                .flatten(),
             self.show_history,
             self.archive_confirm.as_ref(),
             self.filter.borrow().is_pending(),
         );
         let remote_error =
             remote_state.and_then(|remote| remote.error.as_ref().map(|(_, error)| error.as_str()));
-        let request = if is_remote {
+        let request = if is_remote && !review_visible {
             request.remote(remote_detail.clone(), pending, remote_error)
         } else {
             request
@@ -1339,7 +1403,15 @@ impl WindowComponent for KnowledgePanelContent {
             1,
         );
         let filter_error = self.filter.borrow().error().map(str::to_owned);
-        let status_text = if is_remote {
+        let status_text = if review_visible {
+            let remote = remote_state.unwrap();
+            let status = remote.review.status(remote.catalog.as_deref());
+            if pending || remote.review.watching() {
+                format!("{} {status}", crate::loading::glyph(ctx.animation_frame))
+            } else {
+                status
+            }
+        } else if is_remote {
             if pending {
                 format!(
                     "{} Loading from Host…",
@@ -1406,7 +1478,26 @@ impl WindowComponent for KnowledgePanelContent {
         );
         for (name, label, mut rect) in buttons {
             rect.y += status.bottom();
-            let disabled = if is_remote {
+            let disabled = if review_visible {
+                let review = self.displayed_review.as_ref();
+                pending
+                    || match name {
+                        "Previous" => review.is_none_or(|page| page.offset == 0),
+                        "Next" => !review.is_some_and(|page| {
+                            matches!(&page.outcome,
+                        KnowledgeOrganizationOutcome::Review { matches, rows, .. }
+                        if !rows.is_empty() && page.offset + rows.len() < *matches)
+                        }),
+                        "Apply" => !review.is_some_and(|page| {
+                            matches!(&page.outcome,
+                        KnowledgeOrganizationOutcome::Review { total, .. }
+                        if if self.select_all_remote { *total > self.selected_proposals.len() }
+                           else { !self.selected_proposals.is_empty() })
+                        }),
+                        "Applying…" => true,
+                        _ => false,
+                    }
+            } else if is_remote {
                 pending
                     || match name {
                         "Edit" => !editable,
@@ -1657,7 +1748,9 @@ impl WindowComponent for KnowledgePanelContent {
                     self.show_history = false;
                     self.remote_detail_offset = 0;
                     self.search_focused = false;
-                    if self.tab == 2 {
+                    if self.tab == 2 && is_remote {
+                        self.organize_remote("Select");
+                    } else if self.tab == 2 {
                         let state = self.state.lock().unwrap();
                         if let Some(index) = self.filtered_indices(&state).get(self.selected) {
                             let id = state.proposals[index].id.clone();
@@ -1823,7 +1916,7 @@ impl WindowComponent for KnowledgePanelContent {
             KeyAction::Char('e') if self.tab == 0 => self.action("Edit"),
             KeyAction::Char('x') if self.tab == 0 => self.action("Archive"),
             KeyAction::Char('h') if self.tab == 0 => self.action("History"),
-            KeyAction::Char('o') if !is_remote => self.action("Organize"),
+            KeyAction::Char('o') => self.action("Organize"),
             KeyAction::Char('[') if is_remote => self.action("Previous"),
             KeyAction::Char(']') if is_remote => self.action("Next"),
             KeyAction::Char('{') if is_remote => self.action("Earlier detail"),
@@ -1846,7 +1939,7 @@ impl WindowComponent for KnowledgePanelContent {
                 self.clear_geometry();
             }
             KeyAction::CursorRight | KeyAction::Tab => {
-                self.tab = (self.tab + 1).min(if is_remote { 1 } else { 2 });
+                self.tab = (self.tab + 1).min(2);
                 self.remote_offset = 0;
                 self.remote_detail_offset = 0;
                 self.selected = 0;
@@ -1882,7 +1975,11 @@ impl WindowComponent for KnowledgePanelContent {
             CloseOutcome::Block("Discard or save the confession edit first".into())
         } else {
             let mut state = self.state.lock().unwrap();
-            if state.loading {
+            if let Some(remote) = &mut state.remote {
+                if remote.review.watching() {
+                    remote.review.cancel(self.control_tx.as_ref());
+                }
+            } else if state.loading {
                 state.loading = false;
                 state.organize_request = state.organize_request.wrapping_add(1);
                 drop(state);

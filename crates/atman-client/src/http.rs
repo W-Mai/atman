@@ -53,7 +53,8 @@ use atman_proto::{
     },
     knowledge::{
         EditKnowledgeRequest, FlowKnowledgePage, FlowKnowledgeRequest, KnowledgeChange,
-        KnowledgeReceipt,
+        KnowledgeOrganizationAction, KnowledgeOrganizationOutcome, KnowledgeOrganizationPage,
+        KnowledgeOrganizationRequest, KnowledgeReceipt,
     },
     live::{ReadFlowDraftsRequest, ReadFlowDraftsResponse},
     mcp_browser::{
@@ -624,6 +625,40 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn organize_knowledge(
+        &self,
+        request: &KnowledgeOrganizationRequest,
+    ) -> Result<KnowledgeOrganizationPage> {
+        flow_identity(&request.flow)?;
+        let page: KnowledgeOrganizationPage =
+            self.typed(Method::FlowKnowledgeOrganize, request).await?;
+        let mismatch = match request.action {
+            KnowledgeOrganizationAction::Inspect => false,
+            KnowledgeOrganizationAction::Generate { request, .. } => page.request != Some(request),
+            KnowledgeOrganizationAction::Apply { revision, .. }
+            | KnowledgeOrganizationAction::Cancel { revision } => page.revision != revision,
+        };
+        let invalid_rows = match &page.outcome {
+            KnowledgeOrganizationOutcome::Review {
+                total,
+                matches,
+                rows,
+            } => *matches > *total || rows.len() != matches.saturating_sub(page.offset).min(25),
+            _ => false,
+        };
+        if mismatch
+            || invalid_rows
+            || page.revision.is_nil()
+            || page.flow != request.flow
+            || page.store != request.store
+            || page.offset != request.offset
+            || page.query != request.query
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
     }
 
     pub async fn composer(&self, request: FlowComposerRequest) -> Result<FlowComposerResponse> {
