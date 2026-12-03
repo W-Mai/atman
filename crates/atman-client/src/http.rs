@@ -402,6 +402,59 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub async fn conversation_artifact(
+        &self,
+        request: &atman_proto::conversation::ReadConversationArtifactRequest,
+    ) -> Result<atman_proto::conversation::ReadConversationArtifactResponse> {
+        use atman_proto::conversation::ReadConversationArtifactResponse as Reply;
+        flow_identity(&request.locator.source.flow)?;
+        let reply = self
+            .typed(Method::FlowConversationArtifact, request)
+            .await?;
+        let valid = match &reply {
+            Reply::Ready {
+                locator,
+                content,
+                offset,
+                next_offset,
+                total_bytes,
+                has_more,
+            } => {
+                **locator == request.locator
+                    && *offset == request.offset
+                    && offset.checked_add(content.len()) == Some(*next_offset)
+                    && content.len() <= request.limit as usize
+                    && *next_offset <= *total_bytes
+                    && *has_more == (*next_offset < *total_bytes)
+                    && (!*has_more || *next_offset > *offset)
+            }
+            Reply::Verifying {
+                locator,
+                verified_bytes,
+                total_bytes,
+            } => **locator == request.locator && verified_bytes <= total_bytes,
+            _ => true,
+        };
+        valid.then_some(reply).ok_or(ClientError::ResponseSource)
+    }
+
+    pub async fn recorded_message(
+        &self,
+        request: &atman_proto::conversation::ReadRecordedMessageRequest,
+    ) -> Result<atman_proto::conversation::ReadConversationMessageResponse> {
+        use atman_proto::conversation::ReadConversationMessageResponse as Reply;
+        flow_identity(&request.locator.source.flow)?;
+        let reply = self.typed(Method::FlowRecordedMessage, request).await?;
+        if let Reply::Ready {
+            locator, position, ..
+        } = &reply
+            && (**locator != request.locator || position.part != request.position.part)
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(reply)
+    }
+
     pub async fn drafts(&self, request: ReadFlowDraftsRequest) -> Result<ReadFlowDraftsResponse> {
         flow_identity(&request.flow)?;
         let response = self.typed(Method::FlowDrafts, &request).await?;

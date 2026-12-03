@@ -5,8 +5,9 @@ use std::{collections::HashMap, io, sync::Arc, time::Instant};
 use atman_proto::{
     composer::FlowComposerResponse,
     conversation::{
-        ConversationBefore, ConversationBody, ConversationItem, ConversationItemId,
-        ConversationPage, ConversationPart, ConversationRole,
+        ConversationArtifactLocator, ConversationBefore, ConversationBody, ConversationItem,
+        ConversationItemId, ConversationMessageLocator, ConversationPage, ConversationPart,
+        ConversationRole,
     },
     flows::FlowCursor,
     live::{FlowDraftId, FlowDraftPartBody, FlowDraftSnapshot},
@@ -25,6 +26,7 @@ use crate::{
     app::{Disclosure, NoteLevel, OutputItem, OutputRevision, ToolCallStatus, ToolCallView},
     control::{ControlTicket, ViewAddress},
     instance_view::{RemoteApprovals, RemoteConversation, RemoteGoal, RemoteWorkflow},
+    window::output_panel::remote::{Source as ToolOutputSource, Target as ToolOutputTarget},
 };
 
 #[derive(Default)]
@@ -50,6 +52,7 @@ pub(crate) struct RemoteDocument {
     workflow: Option<(Arc<RemoteWorkflow>, usize)>,
     workflow_count: usize,
     calls: HashMap<String, usize>,
+    tool_outputs: HashMap<String, ToolOutputTarget>,
 }
 
 impl RemoteDocument {
@@ -124,7 +127,7 @@ impl FlowViewModel {
         self.remote.before = page.before;
         let start = self.document.len();
         for item in &page.items {
-            self.attach_tool_results(item);
+            self.attach_tool_results(item, &page.source, &page.head);
             let anchor = self.document.len();
             for (_, output) in items(item) {
                 self.register_calls(&output);
@@ -279,6 +282,7 @@ impl FlowViewModel {
             self.remote.workflow = None;
             self.remote.workflow_count = 0;
             self.remote.calls.clear();
+            self.remote.tool_outputs.clear();
             self.remote.user_turns.clear();
         } else {
             let tail = self.document.take_tail(preview_start);
@@ -289,7 +293,7 @@ impl FlowViewModel {
                 .collect();
         }
         for item in fresh {
-            self.attach_tool_results(item);
+            self.attach_tool_results(item, &remote.page.source, &remote.page.head);
             let anchor = self.document.len();
             for (ordinals, output) in items(item) {
                 let prior = drafts
@@ -471,7 +475,22 @@ impl FlowViewModel {
         }
     }
 
-    fn attach_tool_results(&mut self, item: &ConversationItem) {
+    pub(crate) fn remote_tool_output(&self, index: usize, key: &str) -> Option<ToolOutputTarget> {
+        let OutputItem::ToolDispatch { calls } = self.document.get(index)? else {
+            return None;
+        };
+        if !calls.iter().any(|call| call.id == key) {
+            return None;
+        }
+        self.remote.tool_outputs.get(key).cloned()
+    }
+
+    fn attach_tool_results(
+        &mut self,
+        item: &ConversationItem,
+        source: &atman_proto::history::HistorySource,
+        head: &atman_proto::history::HistoryHead,
+    ) {
         let ConversationBody::Message {
             role: ConversationRole::Tool,
             parts,
@@ -480,30 +499,85 @@ impl FlowViewModel {
         else {
             return;
         };
-        for part in parts {
+        for (index, part) in parts.iter().enumerate() {
             let ConversationPart::ToolResult {
                 failed,
                 call_key,
                 preview,
                 preview_truncated,
+                artifact,
+                recorded_bytes,
                 ..
             } = part
             else {
                 continue;
             };
-            let detail = preview.as_ref().map(|preview| {
-                Arc::new(OutputItem::SystemNote {
-                    text: if *preview_truncated {
-                        format!("{preview}\n…")
+            let target = item
+                .source_parts
+                .as_ref()
+                .and_then(|parts| parts.get(index))
+                .copied()
+                .flatten()
+                .and_then(|part| {
+                    if let Some(artifact) = artifact
+                        && let Ok(part) = u32::try_from(part)
+                    {
+                        Some(ToolOutputTarget {
+                            source: ToolOutputSource::Artifact(ConversationArtifactLocator {
+                                source: source.clone(),
+                                head: head.clone(),
+                                item: item.id,
+                                part,
+                                id: artifact.id.clone(),
+                            }),
+                            bytes: artifact.bytes,
+                            failed: *failed,
+                        })
+                    } else if let Some(bytes) = recorded_bytes {
+                        Some(ToolOutputTarget {
+                            source: ToolOutputSource::Recorded {
+                                locator: ConversationMessageLocator {
+                                    source: source.clone(),
+                                    head: head.clone(),
+                                    item: item.id,
+                                },
+                                part,
+                            },
+                            bytes: *bytes,
+                            failed: *failed,
+                        })
                     } else {
-                        preview.clone()
-                    },
-                    level: if *failed {
-                        NoteLevel::Error
-                    } else {
-                        NoteLevel::Info
-                    },
-                })
+                        None
+                    }
+                });
+            let detail = (preview.is_some() || target.is_some()).then(|| {
+                let preview = preview.as_deref().unwrap_or_default();
+                let text = if *preview_truncated {
+                    format!("{preview}\n…")
+                } else {
+                    preview.to_owned()
+                };
+                let item = if target.is_some() {
+                    OutputItem::FsDetail {
+                        view: crate::app::FsDetail::Raw {
+                            tool: "Tool output".into(),
+                            path: None,
+                            content: text,
+                            is_error: *failed,
+                        },
+                        expanded: false,
+                    }
+                } else {
+                    OutputItem::SystemNote {
+                        text,
+                        level: if *failed {
+                            NoteLevel::Error
+                        } else {
+                            NoteLevel::Info
+                        },
+                    }
+                };
+                Arc::new(item)
             });
             let attached = call_key
                 .as_ref()
@@ -523,7 +597,26 @@ impl FlowViewModel {
                     )
                 })
                 .unwrap_or(false);
-            if !attached && let Some(detail) = detail {
+            if let Some(target) = target {
+                let key = if attached {
+                    call_key.clone().expect("linked tool result")
+                } else {
+                    let key = format!(
+                        "tool-output:{}:{}:{}:{}:{index}",
+                        item.id.commit, item.id.fact, item.id.item, item.id.message,
+                    );
+                    let mut call = tool(key.clone(), "Tool output".into(), Some(""));
+                    call.status = if *failed {
+                        ToolCallStatus::Error
+                    } else {
+                        ToolCallStatus::Ok
+                    };
+                    call.detail = detail;
+                    self.push(OutputItem::ToolDispatch { calls: vec![call] });
+                    key
+                };
+                self.remote.tool_outputs.insert(key, target);
+            } else if !attached && let Some(detail) = detail {
                 self.push(Arc::unwrap_or_clone(detail));
             }
         }

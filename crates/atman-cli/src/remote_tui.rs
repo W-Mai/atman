@@ -37,6 +37,7 @@ use uuid::Uuid;
 use crate::host_catalog::HostCatalog;
 
 mod approvals;
+mod artifact;
 mod drafts;
 mod fork;
 mod history;
@@ -656,6 +657,10 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::ReadRemoteToolOutput(read) if read.target.source.flow() == &flow => {
+                let client = clients.borrow().clone();
+                tokio::spawn(artifact::read(client, read));
+            }
             TuiControl::ReadEarlierConversation(before) if before.source.flow == flow => {
                 let client = clients.borrow().clone();
                 let flow = flow.clone();

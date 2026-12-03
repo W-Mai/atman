@@ -209,6 +209,7 @@ pub enum TuiControl {
     RetryHostDirectory(String),
     ReadRemoteDirectory(project_hub::RemoteDirectoryRequest),
     ReadEarlierConversation(atman_proto::conversation::ConversationBefore),
+    ReadRemoteToolOutput(window::output_panel::remote::Read),
     Submit(TuiSubmission),
     UpdateTrust(atman_runtime::trust::TrustConfig),
     SetInputPreference(atman_runtime::user_input::preferences::PreferenceEdit),

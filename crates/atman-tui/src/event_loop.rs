@@ -1710,6 +1710,7 @@ pub(crate) async fn run_frames(
                                         } else if !app.open_tool_output_panel(
                                             panel_idx,
                                             tool_use_id,
+                                            handle.control_tx.as_ref(),
                                         ) {
                                             app.app.toggle_tool_call_content(
                                                 panel_idx,

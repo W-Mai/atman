@@ -1,4 +1,5 @@
 pub(crate) mod preparation;
+pub mod remote;
 
 use std::sync::Arc;
 
@@ -15,12 +16,14 @@ use crate::wm::component::{
 pub struct OutputPanelContent {
     snapshot: Option<Arc<OutputItem>>,
     item_index: usize,
+    item_id: Option<u64>,
     tool_use_id: String,
     scroll: u32,
     selection_projection: Option<crate::selection::VisibleSelectionProjection>,
     preparation: preparation::Preparation,
     retry_rect: Option<Rect>,
     retry_hover: bool,
+    remote: Option<remote::Output>,
 }
 
 impl OutputPanelContent {
@@ -28,12 +31,14 @@ impl OutputPanelContent {
         Self {
             snapshot: None,
             item_index,
+            item_id: None,
             tool_use_id,
             scroll: 0,
             selection_projection: None,
             preparation: preparation::Preparation::default(),
             retry_rect: None,
             retry_hover: false,
+            remote: None,
         }
     }
 
@@ -43,20 +48,33 @@ impl OutputPanelContent {
         panel.snapshot = Some(Arc::from(item));
         panel
     }
+
+    pub(crate) fn installed(item_index: usize, item_id: u64, tool_use_id: String) -> Self {
+        let mut panel = Self::new(item_index, tool_use_id);
+        panel.item_id = Some(item_id);
+        panel
+    }
+
+    pub(crate) fn remote(target: remote::Target, controls: crate::ControlSender) -> Self {
+        let mut panel = Self::new(0, String::new());
+        panel.remote = Some(remote::Output::new(target, controls));
+        panel
+    }
 }
 
 impl WindowComponent for OutputPanelContent {
     fn has_active_animation(&self) -> bool {
-        self.preparation.is_animating()
+        self.preparation.is_animating() || self.remote.as_ref().is_some_and(remote::Output::pending)
     }
 
     fn render_content(&mut self, area: Rect, frame: &mut Frame, ctx: &RenderCtx) -> Vec<HitRegion> {
-        self.preparation.bind_scope(if self.snapshot.is_some() {
-            None
-        } else {
-            ctx.items.source_identity()
-        });
-        let area = Rect::new(
+        self.preparation
+            .bind_scope(if self.snapshot.is_some() || self.remote.is_some() {
+                None
+            } else {
+                ctx.items.source_identity()
+            });
+        let mut area = Rect::new(
             area.x.saturating_add(1),
             area.y,
             area.width.saturating_sub(2),
@@ -67,6 +85,38 @@ impl WindowComponent for OutputPanelContent {
         self.retry_rect = None;
         if area.is_empty() {
             return Vec::new();
+        }
+        if let Some(remote) = &mut self.remote {
+            if let Some(page) = remote.consume() {
+                preparation::discard(self.snapshot.replace(page));
+                self.preparation.clear();
+                self.scroll = 0;
+            }
+            remote.footer(
+                frame,
+                Rect {
+                    y: area.bottom() - 1,
+                    height: 1,
+                    ..area
+                },
+            );
+            area.height -= 1;
+        }
+        if area.is_empty() {
+            return Vec::new();
+        }
+        if self.snapshot.is_none()
+            && let Some(id) = self.item_id
+        {
+            let Some(index) = ctx
+                .item_revisions
+                .iter()
+                .position(|revision| revision.id == id)
+            else {
+                self.preparation.clear();
+                return Vec::new();
+            };
+            self.item_index = index;
         }
         let Some(_) = self.snapshot.as_deref().or_else(|| {
             let OutputItem::ToolDispatch { calls } = ctx.items.get(self.item_index)? else {
@@ -81,7 +131,14 @@ impl WindowComponent for OutputPanelContent {
             return Vec::new();
         };
         let key = preparation::Key {
-            revision: if self.snapshot.is_some() {
+            revision: if let Some(remote) = &self.remote {
+                crate::app::OutputRevision {
+                    semantic: remote.revision,
+                    layout: remote.revision,
+                    source_generation: remote.revision,
+                    ..Default::default()
+                }
+            } else if self.snapshot.is_some() {
                 Default::default()
             } else {
                 ctx.item_revisions
@@ -165,6 +222,34 @@ impl WindowComponent for OutputPanelContent {
 
     fn handle_event(&mut self, event: &WmEvent, _ctx: &mut EventCtx) -> WmEventResult {
         use crossterm::event::{MouseButton, MouseEventKind};
+        if let Some(remote) = &mut self.remote
+            && let WmEvent::Mouse(mouse) = event
+            && remote.mouse(mouse)
+        {
+            return WmEventResult::Consumed(Vec::new());
+        }
+        if let Some(remote) = &mut self.remote
+            && let WmEvent::Key(key) = event
+        {
+            let handled = match key {
+                crate::keys::KeyAction::Char('[') => {
+                    remote.previous();
+                    true
+                }
+                crate::keys::KeyAction::Char(']') => {
+                    remote.next();
+                    true
+                }
+                crate::keys::KeyAction::Char('r' | 'R') if remote.error.is_some() => {
+                    remote.retry();
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                return WmEventResult::Consumed(Vec::new());
+            }
+        }
         if let WmEvent::Mouse(mouse) = event {
             self.retry_hover = self
                 .retry_rect

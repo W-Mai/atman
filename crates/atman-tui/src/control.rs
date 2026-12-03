@@ -34,6 +34,7 @@ fn durable(command: &TuiControl) -> bool {
         | TuiControl::RefreshInputPreferences
         | TuiControl::ReadRemoteDirectory(_)
         | TuiControl::ReadEarlierConversation(_)
+        | TuiControl::ReadRemoteToolOutput(_)
         | TuiControl::ListSessionChoices
         | TuiControl::ListRemoteSessionChoices { .. }
         | TuiControl::LoadSessionDetails { .. }

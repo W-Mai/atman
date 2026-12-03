@@ -318,16 +318,32 @@ impl UiState {
         }
     }
 
-    pub fn open_tool_output_panel(&mut self, item_idx: usize, tool_use_id: &str) -> bool {
-        let Some(item) = self.app.items.tool_detail(item_idx, tool_use_id) else {
+    pub fn open_tool_output_panel(
+        &mut self,
+        item_idx: usize,
+        tool_use_id: &str,
+        controls: Option<&crate::ControlSender>,
+    ) -> bool {
+        let remote = controls.zip(self.app.items.remote_tool_output(item_idx, tool_use_id));
+        let item = self.app.items.tool_detail(item_idx, tool_use_id);
+        if remote.is_none() && item.is_none() {
+            return false;
+        }
+        let Some(id) = self
+            .app
+            .items
+            .revisions()
+            .get(item_idx)
+            .map(|revision| revision.id)
+        else {
             return false;
         };
-        let title = match &item {
-            crate::app::OutputItem::DiffPreview { title, .. } => title.clone(),
-            crate::app::OutputItem::FsDetail { view, .. } => view.title(),
+        let title = match item {
+            Some(crate::app::OutputItem::DiffPreview { title, .. }) => title.clone(),
+            Some(crate::app::OutputItem::FsDetail { view, .. }) => view.title(),
             _ => "Tool output".to_string(),
         };
-        let item_id = format!("tool-output:{item_idx}:{tool_use_id}");
+        let item_id = format!("tool-output:{id}:{tool_use_id}");
         let canvas = self.app.maximized_canvas();
         let window_id = self.wm.open_with_size(
             &item_id,
@@ -347,13 +363,14 @@ impl UiState {
             .panels
             .iter_mut()
             .find(|panel| panel.id == window_id)
+            && panel.content.is_none()
         {
-            panel.content = Some(Box::new(
-                crate::window::output_panel::OutputPanelContent::new(
-                    item_idx,
-                    tool_use_id.to_string(),
-                ),
-            ));
+            use crate::window::output_panel::OutputPanelContent;
+            let content = match remote {
+                Some((controls, target)) => OutputPanelContent::remote(target, controls.clone()),
+                None => OutputPanelContent::installed(item_idx, id, tool_use_id.to_string()),
+            };
+            panel.content = Some(Box::new(content));
         }
         true
     }
