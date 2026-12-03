@@ -78,6 +78,21 @@ pub struct ReadWatchDirectory {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadHostWatchDirectory {
+    pub after: Option<WatchDirectoryPosition>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostWatchDirectoryPage {
+    pub next: Option<WatchDirectoryPosition>,
+    pub inspected: usize,
+    pub total_sessions: usize,
+    pub owners: Vec<WatcherDirectoryOwner>,
+    pub failures: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct WatchDirectoryPage {
     pub flow: FlowAddress,
     pub next: Option<WatchDirectoryPosition>,

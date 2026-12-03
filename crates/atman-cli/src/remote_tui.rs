@@ -114,6 +114,32 @@ async fn project_result(catalog: &HostCatalog, alias: String) -> TuiCommand {
     TuiCommand::HostDirectory { alias, result }
 }
 
+fn catalog_targets<Cursor: Clone>(
+    catalog: &HostCatalog,
+    hidden: &BTreeSet<String>,
+    after: &[(atman_tui::flow_hub::CatalogHost, Cursor)],
+) -> Vec<(String, Option<Uuid>, Option<Cursor>)> {
+    use atman_tui::flow_hub::CatalogHost;
+    if after.is_empty() {
+        return catalog
+            .aliases()
+            .filter(|alias| !hidden.contains(*alias))
+            .map(|alias| (alias.to_owned(), None, None))
+            .collect();
+    }
+    after
+        .iter()
+        .filter_map(|(source, cursor)| match source {
+            CatalogHost::Remote(host) if !hidden.contains(host.alias.as_ref()) => Some((
+                host.alias.to_string(),
+                Some(host.profile),
+                Some(cursor.clone()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 async fn connect(
     catalog: &HostCatalog,
     alias: &str,
@@ -1021,6 +1047,30 @@ async fn control(
                     let result = links::read_selected(read, None)
                         .await
                         .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedWatchCatalog(
+                read,
+            )) => {
+                tokio::spawn(async move {
+                    let result = watchers::read_selected(read, None)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::Watchers { owner }) => {
+                tokio::spawn(async move {
+                    let result = async {
+                        let catalog = atman_runtime::flow_runtime::catalog::SessionCatalog::new(
+                            None,
+                            Some(atman_runtime::storage::data_dir()?),
+                        );
+                        watchers::read_local(&catalog, owner).await
+                    }
+                    .await
+                    .map_err(|error| format!("{error:#}"));
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });
                 });
             }

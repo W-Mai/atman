@@ -3,7 +3,7 @@ use atman_proto::directories::*;
 use atman_runtime::{
     flow_runtime::{
         FlowWorker,
-        catalog::{FlowCatalogCursor, FlowCatalogEntry},
+        catalog::{FlowCatalogCursor, FlowCatalogEntry, SessionCatalog},
         host::RuntimeHost,
         peer::PeerTarget,
     },
@@ -117,9 +117,31 @@ pub(super) async fn watch_directory(
     state: &DaemonState,
     request: ReadWatchDirectory,
 ) -> Result<Value> {
-    let page = overview::catalog(state)
+    let page = read_host_watch_directory(&overview::catalog(state), request.after).await?;
+    Ok(serde_json::to_value(WatchDirectoryPage {
+        flow: request.flow,
+        next: page.next,
+        inspected: page.inspected,
+        total_sessions: page.total_sessions,
+        owners: page.owners,
+        failures: page.failures,
+    })?)
+}
+
+pub(crate) async fn host_watch_directory(
+    state: &DaemonState,
+    request: ReadHostWatchDirectory,
+) -> Result<HostWatchDirectoryPage> {
+    read_host_watch_directory(&overview::catalog(state), request.after).await
+}
+
+pub async fn read_host_watch_directory(
+    catalog: &SessionCatalog,
+    after: Option<WatchDirectoryPosition>,
+) -> Result<HostWatchDirectoryPage> {
+    let page = catalog
         .watch_page(
-            request.after.map(|cursor| FlowCatalogCursor {
+            after.map(|cursor| FlowCatalogCursor {
                 session_id: cursor.session_id,
                 before: cursor.before.map(|id| atman_rt::FlowInstanceId(id.into())),
             }),
@@ -128,8 +150,7 @@ pub(super) async fn watch_directory(
             |_| Ok(()),
         )
         .await?;
-    let mut response = WatchDirectoryPage {
-        flow: request.flow,
+    let mut response = HostWatchDirectoryPage {
         next: page.next.map(|cursor| WatchDirectoryPosition {
             session_id: cursor.session_id,
             before: cursor.before.map(|id| id.0.0),
@@ -175,7 +196,7 @@ pub(super) async fn watch_directory(
             }
         }
     }
-    Ok(serde_json::to_value(response)?)
+    Ok(response)
 }
 
 pub(super) async fn watchers(state: &DaemonState, request: ReadFlowWatchers) -> Result<Value> {

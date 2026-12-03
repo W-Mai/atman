@@ -100,12 +100,15 @@ impl Section {
     fn action(self, focused: &ViewAddress) -> Action {
         match self {
             Self::Flows => Action::Load(focused.directory()),
-            Self::Watches => focused.instance().map_or(Action::None, |owner| {
-                Action::Load(HubRequest::WatchCatalog {
-                    owner: owner.clone(),
-                    after: None,
-                })
-            }),
+            Self::Watches => focused.instance().map_or_else(
+                || focused.watch_request().map_or(Action::None, Action::Load),
+                |owner| {
+                    Action::Load(HubRequest::WatchCatalog {
+                        owner: owner.clone(),
+                        after: None,
+                    })
+                },
+            ),
             Self::Worktrees => Action::Load(HubRequest::Workspaces { after: None }),
         }
     }

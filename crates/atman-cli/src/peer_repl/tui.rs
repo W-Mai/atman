@@ -2169,6 +2169,9 @@ impl scopes::Scopes {
             HubRequest::SelectedHostLinks(read) => {
                 return crate::remote_tui::links::read_selected(read, Some(&self.catalog)).await;
             }
+            HubRequest::SelectedWatchCatalog(read) => {
+                return crate::remote_tui::watchers::read_selected(read, Some(&self.catalog)).await;
+            }
             read @ (HubRequest::RemoteWatchers { .. }
             | HubRequest::RemoteWatchCatalog { .. }
             | HubRequest::RemoteProcessSources { .. }) => {
@@ -2222,19 +2225,7 @@ impl scopes::Scopes {
                 FlowHubPage::ProcessSources { owner, sources }
             }
             HubRequest::Watchers { owner } => {
-                let inspected = self.catalog.inspect_flow(&owner, |_| Ok(())).await?;
-                FlowHubPage::Watchers(atman_tui::flow_hub::WatchDirectory::flow(
-                    owner,
-                    atman_runtime::flow_runtime::catalog::WatchCatalogSnapshot {
-                        title: inspected.descriptor.content.title().into(),
-                        cursor: inspected
-                            .journal
-                            .cursor
-                            .ok_or_else(|| anyhow::anyhow!("flow journal has no creation"))?,
-                        trailing_bytes: inspected.journal.trailing_bytes,
-                        records: inspected.watchers,
-                    },
-                ))
+                return crate::remote_tui::watchers::read_local(&self.catalog, owner).await;
             }
             HubRequest::Sessions { before } => FlowHubPage::Sessions(
                 directory::sessions(&self.catalog, &self.root, before, PAGE_SIZE).await?,

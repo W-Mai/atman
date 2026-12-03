@@ -12,7 +12,7 @@ use atman_runtime::flow_store::{
     relation::{FlowRelation, RelationKind},
 };
 use atman_tui::flow_hub::{
-    FlowHubPage, LinkBatch, LinkHost, RelationProgress, RelationRange, RemoteLinksSource,
+    CatalogHost, FlowHubPage, LinkBatch, RelationProgress, RelationRange, RemoteLinksSource,
     SelectedLinksPage, SelectedLinksRequest,
 };
 use futures::StreamExt;
@@ -76,28 +76,11 @@ pub(crate) async fn read_selected(
 ) -> Result<Box<FlowHubPage>> {
     let catalog = HostCatalog::load()?;
     let first = request.after.is_empty();
-    let remote = if first {
-        catalog
-            .aliases()
-            .filter(|alias| !request.hidden.contains(*alias))
-            .map(|alias| (alias.to_owned(), None, None))
-            .collect::<Vec<_>>()
-    } else {
-        request
-            .after
-            .iter()
-            .filter_map(|(source, cursor)| match source {
-                LinkHost::Remote(host) => {
-                    Some((host.alias.to_string(), Some(host.profile), Some(*cursor)))
-                }
-                LinkHost::Local => None,
-            })
-            .collect()
-    };
+    let remote = super::catalog_targets(&catalog, &request.hidden, &request.after);
     let local_cursor = request
         .after
         .iter()
-        .find_map(|(source, cursor)| (*source == LinkHost::Local).then_some(*cursor));
+        .find_map(|(source, cursor)| (*source == CatalogHost::Local).then_some(*cursor));
     let local_selected = !request.hidden.contains("local") && (first || local_cursor.is_some());
     let local = async {
         if !local_selected {
@@ -115,7 +98,7 @@ pub(crate) async fn read_selected(
                         .host_links(atman_proto::directories::ReadHostLinks { before })
                         .await?;
                     Ok(LinkBatch {
-                        source: LinkHost::Remote(host),
+                        source: CatalogHost::Remote(host),
                         relations: page.links.into_iter().map(project).collect(),
                         progress: RelationProgress {
                             scanned: page.inspected,
@@ -158,7 +141,7 @@ async fn read_local(catalog: Option<&SessionCatalog>, before: Option<Uuid>) -> R
     };
     let page = catalog.relation_page(before, 8, |_| Ok(true)).await?;
     let mut batch = LinkBatch {
-        source: LinkHost::Local,
+        source: CatalogHost::Local,
         relations: Vec::new(),
         progress: RelationProgress {
             scanned: page.sessions.len(),

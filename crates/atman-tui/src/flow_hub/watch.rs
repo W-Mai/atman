@@ -26,7 +26,7 @@ use ratatui::{
 use uuid::Uuid;
 
 use super::{
-    Action,
+    Action, SelectedWatchPage, SelectedWatchRequest, WatchOrigin,
     page::{Row, RowKey},
 };
 use crate::{
@@ -102,6 +102,7 @@ enum Scope {
         after: Option<WatchDirectoryPosition>,
         page: WatchDirectoryPage,
     },
+    Selected(SelectedWatchPage),
 }
 
 impl WatchDirectory {
@@ -128,8 +129,20 @@ impl WatchDirectory {
     pub(super) fn global(&self) -> bool {
         matches!(
             self.scope,
-            Scope::Catalog { .. } | Scope::RemoteCatalog { .. }
+            Scope::Catalog { .. } | Scope::RemoteCatalog { .. } | Scope::Selected(_)
         )
+    }
+
+    pub fn selected(page: SelectedWatchPage) -> Self {
+        Self {
+            owner: page.request.origin.flow(),
+            title: "WatchHub / Selected Hosts".into(),
+            scope: Scope::Selected(page),
+        }
+    }
+
+    pub(super) fn is_selected_catalog(&self) -> bool {
+        matches!(self.scope, Scope::Selected(_))
     }
 
     pub fn remote_flow(
@@ -167,8 +180,25 @@ impl WatchDirectory {
         }
     }
 
-    pub(super) fn toggle_scope(&self) -> super::HubRequest {
+    pub(super) fn toggle_scope(
+        &self,
+        hidden: Option<&std::collections::BTreeSet<String>>,
+    ) -> super::HubRequest {
+        if let Some(hidden) = hidden
+            && !self.global()
+        {
+            let origin = self.remote().map_or_else(
+                || WatchOrigin::Local(self.owner.clone()),
+                |owner| WatchOrigin::Remote(owner.clone()),
+            );
+            return super::HubRequest::SelectedWatchCatalog(SelectedWatchRequest {
+                origin,
+                hidden: hidden.clone(),
+                after: Vec::new(),
+            });
+        }
         match &self.scope {
+            Scope::Selected(page) => page.request.origin.request(),
             Scope::RemoteFlow { owner, .. } => super::HubRequest::RemoteWatchCatalog {
                 owner: owner.clone(),
                 after: None,
@@ -186,6 +216,7 @@ impl WatchDirectory {
 
     pub(super) fn first(&self) -> super::HubRequest {
         match &self.scope {
+            Scope::Selected(page) => return page.first(),
             Scope::RemoteFlow { owner, .. } => return owner.request(),
             Scope::RemoteCatalog { owner, .. } => {
                 return super::HubRequest::RemoteWatchCatalog {
@@ -209,6 +240,7 @@ impl WatchDirectory {
 
     pub(super) fn next(&self) -> Option<super::HubRequest> {
         match &self.scope {
+            Scope::Selected(page) => page.next(),
             Scope::Catalog { page, .. } => {
                 page.next
                     .clone()
@@ -236,6 +268,12 @@ impl WatchDirectory {
     }
 
     pub(super) fn append(&mut self, previous: Option<&mut Self>) -> Result<(), String> {
+        if let Scope::Selected(page) = &mut self.scope {
+            return page.append(previous.and_then(|previous| match &mut previous.scope {
+                Scope::Selected(previous) => Some(previous),
+                _ => None,
+            }));
+        }
         if let Scope::RemoteFlow {
             owner,
             before: Some(before),
@@ -323,7 +361,7 @@ impl WatchDirectory {
                 } if actual == owner => Some(snapshot),
                 _ => None,
             }),
-            Scope::RemoteFlow { .. } | Scope::RemoteCatalog { .. } => None,
+            Scope::RemoteFlow { .. } | Scope::RemoteCatalog { .. } | Scope::Selected(_) => None,
         }
     }
 
@@ -353,6 +391,7 @@ impl WatchDirectory {
 
     pub(super) fn total(&self) -> usize {
         match &self.scope {
+            Scope::Selected(page) => page.total(),
             Scope::Flow(snapshot) => snapshot.records.len(),
             Scope::RemoteFlow { page, .. } => page.records.len(),
             Scope::RemoteCatalog { page, .. } => page.owners.iter().map(|owner| owner.total).sum(),
@@ -372,6 +411,7 @@ impl WatchDirectory {
 
     pub(super) fn status(&self, matches: usize, compact: bool) -> String {
         match &self.scope {
+            Scope::Selected(page) => page.status(matches),
             Scope::RemoteFlow { .. } => {
                 format!("{} subscriptions · {matches} matches", self.total())
             }
@@ -420,6 +460,7 @@ impl WatchDirectory {
 
     pub(super) fn rows(&self) -> Vec<Row> {
         match &self.scope {
+            Scope::Selected(page) => page.rows(),
             Scope::Flow(snapshot) => rows(&self.owner, snapshot, None),
             Scope::RemoteFlow { owner, page, .. } => page.records.iter().map(|row| {
                 let (kind, status, source, condition) = remote_summary(row);

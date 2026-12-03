@@ -25,9 +25,9 @@ use atman_proto::{
         ReadConversationUsageRequest, ReadConversationWorkflowGraphResponse,
     },
     directories::{
-        CancelWatcherRequest, CancelWatcherResponse, FlowWatchersPage, HostLinksPage, LinksPage,
-        ReadFlowWatchers, ReadHostLinks, ReadLinks, ReadWatchDirectory, SaveWatcherRequest,
-        SaveWatcherResponse, WatchDirectoryPage,
+        CancelWatcherRequest, CancelWatcherResponse, FlowWatchersPage, HostLinksPage,
+        HostWatchDirectoryPage, LinksPage, ReadFlowWatchers, ReadHostLinks, ReadHostWatchDirectory,
+        ReadLinks, ReadWatchDirectory, SaveWatcherRequest, SaveWatcherResponse, WatchDirectoryPage,
     },
     flows::{
         BootstrapSessionRequest, ControlFlowRequest, CreateSessionRequest, FlowRequest,
@@ -671,6 +671,26 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn host_watch_directory(
+        &self,
+        request: ReadHostWatchDirectory,
+    ) -> Result<HostWatchDirectoryPage> {
+        let page: HostWatchDirectoryPage = self.typed(Method::HostWatchDirectory, &request).await?;
+        if page
+            .next
+            .as_ref()
+            .is_some_and(|next| Some(next) == request.after.as_ref())
+            || page.owners.len() > page.inspected
+            || page
+                .owners
+                .iter()
+                .any(|owner| flow_identity(&owner.owner).is_err())
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
     }
 
     pub async fn save_watcher(&self, request: SaveWatcherRequest) -> Result<SaveWatcherResponse> {

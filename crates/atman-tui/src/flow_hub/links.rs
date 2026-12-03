@@ -12,12 +12,12 @@ use super::{
 use crate::control::RemoteHost;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LinkHost {
+pub enum CatalogHost {
     Local,
     Remote(RemoteHost),
 }
 
-impl LinkHost {
+impl CatalogHost {
     pub fn alias(&self) -> &str {
         match self {
             Self::Local => "local",
@@ -29,11 +29,11 @@ impl LinkHost {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectedLinksRequest {
     pub hidden: BTreeSet<String>,
-    pub after: Vec<(LinkHost, Uuid)>,
+    pub after: Vec<(CatalogHost, Uuid)>,
 }
 
 pub struct LinkBatch {
-    pub source: LinkHost,
+    pub source: CatalogHost,
     pub relations: Vec<FlowRelation>,
     pub progress: RelationProgress,
 }
@@ -137,8 +137,8 @@ impl SelectedLinksPage {
             .iter()
             .flat_map(|batch| {
                 let host = match &batch.source {
-                    LinkHost::Local => None,
-                    LinkHost::Remote(host) => Some(host),
+                    CatalogHost::Local => None,
+                    CatalogHost::Remote(host) => Some(host),
                 };
                 batch
                     .relations

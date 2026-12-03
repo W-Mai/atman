@@ -474,6 +474,8 @@ fn openapi_endpoint() {}
         atman_proto::directories::LinksPage,
         atman_proto::directories::ReadWatchDirectory,
         atman_proto::directories::WatchDirectoryPage,
+        atman_proto::directories::ReadHostWatchDirectory,
+        atman_proto::directories::HostWatchDirectoryPage,
         atman_proto::directories::ReadFlowWatchers,
         atman_proto::directories::FlowWatchersPage,
         atman_proto::directories::CancelWatcherRequest,

@@ -181,6 +181,7 @@ pub enum HubRequest {
         owner: super::RemoteWatchOwner,
         after: Option<atman_proto::directories::WatchDirectoryPosition>,
     },
+    SelectedWatchCatalog(super::SelectedWatchRequest),
     Sessions {
         before: Option<SessionTarget>,
     },
@@ -275,6 +276,7 @@ impl HubRequest {
                 owner: owner.clone(),
                 after: None,
             },
+            Self::SelectedWatchCatalog(request) => Self::SelectedWatchCatalog(request.first()),
             Self::Sessions { .. } => Self::Sessions { before: None },
             Self::Flows { session, .. } => Self::Flows {
                 session: *session,
@@ -596,6 +598,8 @@ pub(super) enum RowKey {
         host: crate::control::RemoteHost,
         reason: String,
     },
+    WatchCatalogOwner(crate::control::ViewAddress),
+    WatchCatalogFailure(String, String),
     Session(SessionTarget),
     Flow(crate::control::ViewAddress),
     Relation {

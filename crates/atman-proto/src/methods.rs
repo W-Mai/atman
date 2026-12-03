@@ -176,6 +176,7 @@ methods! {
     FlowInbox, FLOW_INBOX, "flow.inbox", Query, Some("ReadFlowInboxRequest"), Some("ReadFlowInboxResponse");
     FlowLinks, FLOW_LINKS, "flow.links", Query, Some("ReadLinks"), Some("LinksPage");
     FlowWatchDirectory, FLOW_WATCH_DIRECTORY, "flow.watch_directory", Query, Some("ReadWatchDirectory"), Some("WatchDirectoryPage");
+    HostWatchDirectory, HOST_WATCH_DIRECTORY, "host.watch_directory", Query, Some("ReadHostWatchDirectory"), Some("HostWatchDirectoryPage");
     FlowWatchers, FLOW_WATCHERS, "flow.watchers", Query, Some("ReadFlowWatchers"), Some("FlowWatchersPage");
     WorktreeDirectory, WORKTREE_DIRECTORY, "worktrees.directory", Query, Some("ReadWorktreeDirectory"), Some("WorktreeDirectoryPage");
     WorktreeRegistry, WORKTREE_REGISTRY, "worktrees.registry", Query, Some("ReadWorktreeRegistry"), Some("WorktreeRegistryView");

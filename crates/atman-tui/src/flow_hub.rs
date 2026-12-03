@@ -29,9 +29,11 @@ mod create;
 pub use create::WatchDefinition;
 mod inbox;
 mod links;
-pub use links::{LinkBatch, LinkHost, SelectedLinksPage, SelectedLinksRequest};
+pub use links::{CatalogHost, LinkBatch, SelectedLinksPage, SelectedLinksRequest};
+pub use watch_selected::{SelectedWatchPage, SelectedWatchRequest, WatchBatch, WatchOrigin};
 mod management;
 mod navigation;
+mod watch_selected;
 pub use management::{ManagementPage, ManagementSelection};
 mod overview;
 pub use overview::OverviewDirectory;
@@ -150,7 +152,7 @@ pub(crate) enum Action {
 
 #[derive(Default)]
 pub(crate) struct FlowHub {
-    pub(crate) link_hosts: Option<std::collections::BTreeSet<String>>,
+    pub(crate) hidden_catalog_hosts: Option<std::collections::BTreeSet<String>>,
     edit_host_definition: Option<settings::SettingsEditor>,
     relation_picker: Option<relation_filter::Picker>,
     filter_button: Rect,
@@ -317,6 +319,8 @@ impl History {
                     .unwrap_or_default()
             };
             let previous = std::mem::replace(hub, next);
+            hub.hidden_catalog_hosts
+                .clone_from(&previous.hidden_catalog_hosts);
             if !leaving_picker {
                 self.save(previous);
             }
@@ -1257,12 +1261,15 @@ impl FlowHub {
                 let Some(FlowHubPage::Watchers(directory)) = &self.page else {
                     unreachable!()
                 };
-                return Action::Load(directory.toggle_scope());
+                return Action::Load(directory.toggle_scope(self.hidden_catalog_hosts.as_ref()));
             }
             KeyAction::CoursePrefill if matches!(self.page, Some(FlowHubPage::Watchers(_))) => {
                 let Some(FlowHubPage::Watchers(directory)) = &self.page else {
                     unreachable!()
                 };
+                if directory.is_selected_catalog() {
+                    return Action::None;
+                }
                 let draft = directory.remote().map_or_else(
                     || create::Draft::new(directory.owner.clone()),
                     |owner| create::Draft::new_remote(owner.clone()),
@@ -1277,7 +1284,7 @@ impl FlowHub {
                 let Some(FlowHubPage::Relations { focus, range, .. }) = &self.page else {
                     unreachable!()
                 };
-                if let Some(hidden) = &self.link_hosts
+                if let Some(hidden) = &self.hidden_catalog_hosts
                     && *range == RelationRange::Session
                 {
                     return Action::Load(HubRequest::SelectedHostLinks(SelectedLinksRequest {
@@ -1804,6 +1811,7 @@ impl FlowHub {
             Some(FlowHubPage::Relations { .. } | FlowHubPage::SelectedHostLinks(_))
         );
         let is_watchers = matches!(self.page, Some(FlowHubPage::Watchers(_)));
+        let is_selected_watchers = matches!(&self.page, Some(FlowHubPage::Watchers(directory)) if directory.is_selected_catalog());
         let is_workspaces = matches!(
             self.page,
             Some(
@@ -1889,16 +1897,17 @@ impl FlowHub {
         } else {
             Rect::default()
         };
-        self.graph_button = if (picking || is_flows || is_relations || is_watchers)
-            && self
-                .edit_management
-                .as_ref()
-                .is_none_or(management::Draft::allows_overview)
-        {
-            Rect::new(content.x, content.y + 5, width / 2 - 1, 3)
-        } else {
-            Rect::default()
-        };
+        self.graph_button =
+            if (picking || is_flows || is_relations || (is_watchers && !is_selected_watchers))
+                && self
+                    .edit_management
+                    .as_ref()
+                    .is_none_or(management::Draft::allows_overview)
+            {
+                Rect::new(content.x, content.y + 5, width / 2 - 1, 3)
+            } else {
+                Rect::default()
+            };
         let mut toolbar_height = 3;
         if navigation && (is_flows || is_relations || is_watchers || is_inbox) {
             if !is_relations && !is_overview {
@@ -1951,7 +1960,7 @@ impl FlowHub {
                 } else if is_relations {
                     if matches!(self.page, Some(FlowHubPage::SelectedHostLinks(_))) {
                         "\nSession Ctrl+B"
-                    } else if self.link_hosts.is_some()
+                    } else if self.hidden_catalog_hosts.is_some()
                         && matches!(
                             self.page,
                             Some(FlowHubPage::Relations {
@@ -2018,6 +2027,8 @@ impl FlowHub {
                     if matches!(&self.page, Some(FlowHubPage::Watchers(directory)) if directory.global())
                     {
                         "\nThis Flow Ctrl+G"
+                    } else if self.hidden_catalog_hosts.is_some() {
+                        "\nHosts Ctrl+G"
                     } else {
                         "\nGlobal Ctrl+G"
                     }
@@ -2646,7 +2657,9 @@ impl FlowHub {
                 Rect::new(content.x, footer + 4, width, 1),
             );
         }
-        if let Some(FlowHubPage::Watchers(directory)) = &self.page {
+        if let Some(FlowHubPage::Watchers(directory)) = &self.page
+            && !directory.is_selected_catalog()
+        {
             frame.render_widget(
                 Paragraph::new(format!(
                     "New recipient: {}",
@@ -2678,6 +2691,8 @@ impl FlowHub {
                 "↑↓ select · Enter inspect / focus · Ctrl+O float · Esc back"
             } else if is_inbox {
                 "↑↓ select · Enter details · Tab side · Esc back"
+            } else if is_selected_watchers {
+                "↑↓ select · Enter inspect · Ctrl+G this Flow · Esc back"
             } else if is_watchers {
                 "↑↓ select · Enter details · Ctrl+B new · Ctrl+G scope · Esc back"
             } else if matches!(self.page, Some(FlowHubPage::Sessions(_))) {

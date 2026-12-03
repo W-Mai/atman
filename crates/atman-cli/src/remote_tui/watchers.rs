@@ -3,12 +3,112 @@
 use anyhow::{Context, Result, bail, ensure};
 use atman_client::HttpClient;
 use atman_proto::directories::{
-    CancelWatcherRequest, ReadFlowWatchers, ReadWatchDirectory, SaveWatcherRequest,
+    CancelWatcherRequest, ReadFlowWatchers, ReadHostWatchDirectory, ReadWatchDirectory,
+    SaveWatcherRequest,
 };
-use atman_tui::flow_hub::{FlowHubPage, HubRequest, RemoteWatchOwner, WatchDirectory};
+use atman_runtime::{
+    flow_runtime::catalog::{SessionCatalog, WatchCatalogSnapshot},
+    flow_store::FlowRef,
+};
+use atman_tui::flow_hub::{
+    CatalogHost, FlowHubPage, HubRequest, RemoteWatchOwner, SelectedWatchPage,
+    SelectedWatchRequest, WatchBatch, WatchDirectory,
+};
+use futures::StreamExt;
 use uuid::Uuid;
 
 use super::{HostCatalog, connect};
+
+pub(crate) async fn read_local(
+    catalog: &SessionCatalog,
+    owner: FlowRef,
+) -> Result<Box<FlowHubPage>> {
+    let inspected = catalog.inspect_flow(&owner, |_| Ok(())).await?;
+    Ok(Box::new(FlowHubPage::Watchers(WatchDirectory::flow(
+        owner,
+        WatchCatalogSnapshot {
+            title: inspected.descriptor.content.title().into(),
+            cursor: inspected
+                .journal
+                .cursor
+                .context("Flow journal has no creation")?,
+            trailing_bytes: inspected.journal.trailing_bytes,
+            records: inspected.watchers,
+        },
+    ))))
+}
+
+pub(crate) async fn read_selected(
+    request: SelectedWatchRequest,
+    local: Option<&SessionCatalog>,
+) -> Result<Box<FlowHubPage>> {
+    let catalog = HostCatalog::load()?;
+    let remotes = super::catalog_targets(&catalog, &request.hidden, &request.after);
+    let local_cursor = request
+        .after
+        .iter()
+        .find_map(|(source, cursor)| (*source == CatalogHost::Local).then_some(cursor.clone()));
+    let local_selected =
+        !request.hidden.contains("local") && (request.after.is_empty() || local_cursor.is_some());
+    let local = async {
+        if !local_selected {
+            return None;
+        }
+        let result: Result<WatchBatch> = async {
+            let fallback;
+            let catalog = match local {
+                Some(catalog) => catalog,
+                None => {
+                    fallback = SessionCatalog::new(None, Some(atman_runtime::storage::data_dir()?));
+                    &fallback
+                }
+            };
+            Ok(WatchBatch {
+                source: CatalogHost::Local,
+                page: atman_daemon::read_host_watch_directory(catalog, local_cursor).await?,
+            })
+        }
+        .await;
+        Some(("local".to_owned(), result))
+    };
+    let remotes = futures::stream::iter(remotes)
+        .map(|(alias, profile, after)| {
+            let catalog = &catalog;
+            async move {
+                let result = async {
+                    let (client, host, _) = connect(catalog, &alias, profile).await?;
+                    let page = client
+                        .host_watch_directory(ReadHostWatchDirectory { after })
+                        .await?;
+                    Ok(WatchBatch {
+                        source: CatalogHost::Remote(host),
+                        page,
+                    })
+                }
+                .await;
+                (alias, result)
+            }
+        })
+        .buffer_unordered(4)
+        .collect::<Vec<_>>();
+    let (local, mut results) = tokio::join!(local, remotes);
+    results.extend(local);
+    results.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    let mut page = SelectedWatchPage {
+        request,
+        batches: Vec::new(),
+        failures: Vec::new(),
+    };
+    for (alias, result) in results {
+        match result {
+            Ok(batch) => page.batches.push(batch),
+            Err(error) => page.failures.push((alias, format!("{error:#}"))),
+        }
+    }
+    Ok(Box::new(FlowHubPage::Watchers(WatchDirectory::selected(
+        page,
+    ))))
+}
 
 pub(crate) async fn browse(request: HubRequest) -> Result<Box<FlowHubPage>> {
     let owner = match &request {

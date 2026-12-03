@@ -721,7 +721,7 @@ pub(crate) async fn run_frames(
                     .open(action, binding.flow.directory());
                 {
                     let sidebar = app.app.project_sidebar.lock().unwrap();
-                    opened.link_hosts = sidebar
+                    opened.hidden_catalog_hosts = sidebar
                         .has_configured_hosts()
                         .then(|| sidebar.hidden_hosts());
                 }
