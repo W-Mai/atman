@@ -300,14 +300,8 @@ impl ProjectSidebar {
     }
 
     pub(crate) fn open_host_filter(&mut self, tx: Option<&ControlSender>) {
-        let opened_drawer = self.area.is_empty();
-        if opened_drawer {
-            self.toggle(tx);
-        }
         self.focused = true;
-        let mut filter = host_filter::HostFilter::default();
-        filter.opened_drawer = opened_drawer;
-        self.host_filter = Some(filter);
+        self.host_filter = Some(host_filter::HostFilter::default());
         self.registrations_read = tx.and_then(|tx| {
             tx.send_tracked(TuiControl::ReadHostRegistrations)
                 .ok()
@@ -725,7 +719,7 @@ impl ProjectSidebar {
             self.area = Rect::new(canvas.x, canvas.y, canvas.width.min(30), canvas.height);
             canvas
         } else {
-            self.focused = false;
+            self.focused = self.host_filter.is_some();
             canvas
         }
     }
@@ -1432,6 +1426,33 @@ impl ProjectSidebar {
         current: Option<&SessionTarget>,
         animation_frame: u32,
     ) {
+        self.render_projects(frame, current, animation_frame);
+        if self.host_filter.is_none() {
+            return;
+        }
+        let hidden = self.hidden_hosts();
+        let anchor = self
+            .control_hits
+            .iter()
+            .find_map(|(rect, action)| (*action == Action::OpenHostFilter).then_some(*rect))
+            .unwrap_or(self.reveal_hosts);
+        let x = if self.area.is_empty() {
+            anchor.right() + 1
+        } else {
+            self.area.x + 1
+        };
+        if let Some(filter) = &mut self.host_filter {
+            let hosts = std::iter::once("local".to_owned()).chain(self.hosts.keys().cloned());
+            filter.render(frame, Rect { x, ..anchor }, hosts, &hidden);
+        }
+    }
+
+    fn render_projects(
+        &mut self,
+        frame: &mut Frame,
+        current: Option<&SessionTarget>,
+        animation_frame: u32,
+    ) {
         self.hits.clear();
         self.control_hits.clear();
         if self.area.is_empty() {
@@ -1459,7 +1480,7 @@ impl ProjectSidebar {
                         ),
                     rect,
                 );
-                if icon == "H" && hovered {
+                if icon == "H" && hovered && self.host_filter.is_none() {
                     let hint = Rect::new(rect.right(), rect.y + 1, 7, 1).intersection(frame.area());
                     crate::sanitize_widget_edges(frame, hint);
                     frame.render_widget(
@@ -1481,14 +1502,7 @@ impl ProjectSidebar {
             crate::surface::block(crate::surface::Role::ProjectRail),
             self.area,
         );
-        if self.host_filter.is_some() {
-            let hidden = self.hidden_hosts();
-            let hosts = std::iter::once("local".to_owned()).chain(self.hosts.keys().cloned());
-            if let Some(filter) = &mut self.host_filter {
-                filter.render(frame, self.area, hosts, &hidden);
-            }
-            return;
-        }
+        let focused = self.focused && self.host_filter.is_none();
         let rows = self.rows();
         if !rows
             .iter()
@@ -1532,7 +1546,7 @@ impl ProjectSidebar {
             let rect = Rect::new(self.area.x + position.x, y, position.width, position.height);
             let bg = crate::settings_form::record_background(
                 &t,
-                self.focused && self.selected.as_ref() == Some(&row.action),
+                focused && self.selected.as_ref() == Some(&row.action),
                 self.hover.as_ref() == Some(&row.action),
             );
             frame.render_widget(
@@ -1696,7 +1710,7 @@ impl ProjectSidebar {
                     .intersection(rect);
                     let background = crate::settings_form::record_background(
                         &t,
-                        self.focused && self.selected.as_ref() == Some(action),
+                        focused && self.selected.as_ref() == Some(action),
                         self.hover.as_ref() == Some(action),
                     );
                     frame.render_widget(
@@ -1717,22 +1731,32 @@ impl ProjectSidebar {
                     .keys()
                     .filter(|host| !self.host_hidden(host))
                     .count();
-            let label = if visible == total {
-                " Hosts ▾ ".into()
+            let chevron = if self.host_filter.is_some() {
+                "▴"
             } else {
-                format!(" Hosts {visible}/{total} ▾ ")
+                "▾"
+            };
+            let label = if visible == total {
+                format!(" Hosts {chevron} ")
+            } else {
+                format!(" Hosts {visible}/{total} {chevron} ")
             };
             let width = (crate::width::width(&label) as u16).min(self.area.width - 13);
             let rect = Rect::new(self.area.right() - width - 4, self.area.y + 1, width, 1);
             let action = Action::OpenHostFilter;
-            let bg = crate::settings_form::record_background(
-                &t,
-                false,
-                self.hover.as_ref() == Some(&action),
-            );
+            let active = self.host_filter.is_some() || self.hover.as_ref() == Some(&action);
+            let bg = crate::settings_form::record_background(&t, false, active);
             frame.render_widget(
-                Paragraph::new(crate::width::truncate(&label, usize::from(width)))
-                    .style(Style::default().fg(t.heading.into()).bg(bg)),
+                Paragraph::new(crate::width::truncate(&label, usize::from(width))).style(
+                    Style::default()
+                        .fg(if active {
+                            t.heading
+                        } else {
+                            t.project_title_fg
+                        }
+                        .into())
+                        .bg(bg),
+                ),
                 rect,
             );
             self.control_hits.push((rect, action));
@@ -1845,7 +1869,9 @@ impl ProjectSidebar {
                             .iter()
                             .find(|(rect, _)| rect.contains((mouse.column, mouse.row).into()))
                         {
-                            self.selected = Some(action.clone());
+                            if *action != Action::OpenHostFilter {
+                                self.selected = Some(action.clone());
+                            }
                             return Some(action.clone());
                         }
                         if let Some((_, row)) = self
@@ -2080,15 +2106,8 @@ pub(crate) fn handle_event(
             }
         }
         Action::CloseHostFilter => {
-            if sidebar
-                .host_filter
-                .take()
-                .is_some_and(|filter| filter.opened_drawer)
-            {
-                sidebar.hide();
-            } else {
-                sidebar.focused = false;
-            }
+            sidebar.host_filter = None;
+            sidebar.focused = false;
         }
         Action::ShowAllHosts => {
             sidebar.hidden_hosts.clear();
@@ -2330,14 +2349,24 @@ mod tests {
                 })
             };
             assert_eq!(sidebar.event(&click(open)), Some(Action::OpenHostFilter));
+            let projects = sidebar.area;
             sidebar.open_host_filter(None);
             terminal.draw(|frame| draw(frame, &mut sidebar)).unwrap();
-            assert!((0..sidebar.area.height).any(|y| {
-                let row: String = (0..sidebar.area.width)
-                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
-                    .collect();
-                row.contains("Add host")
-            }));
+            assert_eq!(sidebar.area, projects);
+            let painted: Vec<String> = (0..24)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                        .collect()
+                })
+                .collect();
+            assert!(painted.iter().any(|row| row.contains("Add host")));
+            assert!(
+                painted
+                    .iter()
+                    .all(|row| !row.contains("Show all") && !row.contains("Search hosts"))
+            );
+            assert_eq!(sidebar.event(&click(open)), Some(Action::CloseHostFilter));
         }
     }
     use atman_runtime::project_catalog::ProjectRecord;

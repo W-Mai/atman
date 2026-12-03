@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Clear, Paragraph},
 };
 
 use super::Action;
@@ -14,9 +14,9 @@ use crate::{input::InputEditor, keys::map as map_key, settings_form, theme::Them
 
 #[derive(Default)]
 pub(super) struct HostFilter {
-    pub(super) opened_drawer: bool,
     search: InputEditor,
     selected: usize,
+    keyboard_selection: bool,
     painted: Vec<String>,
     hits: Vec<(Rect, Action)>,
     search_hit: Option<(Rect, usize)>,
@@ -28,20 +28,31 @@ impl HostFilter {
     pub(super) fn render(
         &mut self,
         frame: &mut Frame,
-        area: Rect,
+        anchor: Rect,
         hosts: impl Iterator<Item = String>,
         hidden: &BTreeSet<String>,
     ) {
-        self.area = area;
         self.hits.clear();
         self.search_hit = None;
-        if area.width < 12 || area.height < 5 {
+        let mut hosts: Vec<_> = hosts.collect();
+        let total = hosts.len();
+        let show_search = total > 5 || !self.search.buf().is_empty();
+        let show_all = hosts.iter().any(|host| hidden.contains(host));
+        let chrome = 4 + u16::from(total > 5);
+        let canvas = frame.area();
+        let room = anchor
+            .y
+            .saturating_sub(canvas.y)
+            .max(canvas.bottom().saturating_sub(anchor.bottom()))
+            .saturating_sub(1);
+        let height = (total.min(8) as u16 + chrome).min(room.max(5));
+        let area = crate::input_reasoning::floating_rect(canvas, anchor, 26, height);
+        self.area = area;
+        if area.width < 14 || area.height <= chrome {
             self.painted.clear();
             return;
         }
-        let mut hosts: Vec<_> = hosts.collect();
-        let visible = hosts.iter().filter(|host| !hidden.contains(*host)).count();
-        let total = hosts.len();
+
         let query = self.search.buf().trim().to_ascii_lowercase();
         let selected = self.painted.get(self.selected).cloned();
         hosts.retain(|host| host.to_ascii_lowercase().contains(&query));
@@ -50,33 +61,115 @@ impl HostFilter {
             .unwrap_or(self.selected.min(hosts.len().saturating_sub(1)));
 
         let theme = crate::theme::theme();
+        crate::sanitize_widget_edges(frame, area);
+        frame.render_widget(Clear, area);
+        frame.render_widget(crate::surface::block(crate::surface::Role::Overlay), area);
         let row = |y| Rect::new(area.x + 1, area.y + y, area.width - 2, 1);
-        let header = row(1);
-        self.button(
-            frame,
-            Rect { width: 3, ..header },
-            " ‹ ",
-            Action::CloseHostFilter,
-            &theme,
-        );
-        frame.render_widget(
-            Paragraph::new(" Hosts").style(
-                Style::default()
-                    .fg(theme.project_title_fg.into())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Rect::new(header.x + 3, header.y, header.width - 3, 1),
-        );
-        let count = format!("{visible}/{total} ");
-        let count_w = crate::width::width(&count) as u16;
-        if header.width > count_w + 9 {
-            frame.render_widget(
-                Paragraph::new(count).style(Style::default().fg(theme.meta_fg.into())),
-                Rect::new(header.right() - count_w, header.y, count_w, 1),
-            );
+        if show_search {
+            self.render_search(frame, row(1), &theme);
         }
 
-        let search = row(2);
+        let list_y = 1 + u16::from(show_search);
+        let capacity = usize::from(area.height - chrome);
+        let offset = self.selected.saturating_add(1).saturating_sub(capacity);
+        for (index, host) in hosts.iter().enumerate().skip(offset).take(capacity) {
+            let rect = row(list_y + (index - offset) as u16);
+            let remote = host != "local";
+            let body = Rect {
+                width: rect.width - if remote { 6 } else { 0 },
+                ..rect
+            };
+            let hovered = self.pointer.is_some_and(|point| body.contains(point));
+            let background = settings_form::render_record(
+                frame,
+                body,
+                self.keyboard_selection && index == self.selected,
+                hovered,
+                &theme,
+            );
+            let (mark, color) = if hidden.contains(host) {
+                ("○", theme.meta_fg)
+            } else {
+                ("✓", theme.accent)
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(format!("{mark} "), Style::default().fg(color.into())),
+                    Span::styled(
+                        crate::width::truncate(host, usize::from(body.width.saturating_sub(4))),
+                        Style::default().fg(theme.work_action_fg.into()),
+                    ),
+                ]))
+                .style(Style::default().bg(background)),
+                Rect::new(body.x + 1, body.y, body.width - 2, 1),
+            );
+            self.hits.push((body, Action::HostFilter(host.clone())));
+            if remote {
+                for (column, label, action) in [
+                    (body.right(), " ✎ ", Action::EditHost(host.clone())),
+                    (body.right() + 3, " × ", Action::RemoveHost(host.clone())),
+                ] {
+                    self.button(
+                        frame,
+                        Rect::new(column, body.y, 3, 1),
+                        label,
+                        action,
+                        &theme,
+                    );
+                }
+            }
+        }
+        if hosts.is_empty() {
+            frame.render_widget(
+                Paragraph::new(" No matching hosts")
+                    .style(Style::default().fg(theme.meta_fg.into())),
+                row(list_y),
+            );
+        }
+        self.painted = hosts;
+
+        let footer = row(area.height - 2);
+        let add_width = if show_all {
+            footer.width / 2
+        } else {
+            footer.width
+        };
+        self.button(
+            frame,
+            Rect {
+                width: add_width,
+                ..footer
+            },
+            " + Add host ",
+            Action::AddHost,
+            &theme,
+        );
+        if show_all {
+            self.button(
+                frame,
+                Rect::new(footer.x + add_width, footer.y, footer.width - add_width, 1),
+                " Show all ",
+                Action::ShowAllHosts,
+                &theme,
+            );
+        }
+        if list_y + (capacity as u16) < area.height - 2
+            && let Some(action) = self.pointer.and_then(|point| self.action_at(point))
+        {
+            let label = match action {
+                Action::EditHost(host) => format!(" Edit {host}"),
+                Action::RemoveHost(host) => format!(" Remove {host}"),
+                _ => return,
+            };
+            frame.render_widget(
+                Paragraph::new(crate::width::truncate(&label, usize::from(footer.width)))
+                    .style(Style::default().fg(theme.meta_fg.into())),
+                row(area.height - 3),
+            );
+        }
+    }
+
+    fn render_search(&mut self, frame: &mut Frame, search: Rect, theme: &Theme) {
         let value = Rect::new(search.x + 3, search.y, search.width - 4, 1);
         let cursor = self.search.cursor_display_col();
         let offset = cursor.saturating_sub(usize::from(value.width - 1));
@@ -92,118 +185,17 @@ impl HostFilter {
                     crate::width::trim_display_offset(text, offset, usize::from(value.width)),
                     Style::default().fg(foreground.into()),
                 ),
-            ]))
-            .style(Style::default().bg(theme.work_detail_bg.into())),
+            ])),
             search,
         );
         self.search_hit = Some((value, offset));
-        let caret = value.x
-            + cursor
-                .saturating_sub(offset)
-                .min(usize::from(value.width - 1)) as u16;
-        frame.buffer_mut()[(caret, value.y)]
-            .set_style(Style::default().add_modifier(Modifier::UNDERLINED));
-
-        let actions = row(3);
-        let split = actions.width / 2;
-        self.button(
-            frame,
-            Rect {
-                width: split,
-                ..actions
-            },
-            " + Add host ",
-            Action::AddHost,
-            &theme,
-        );
-        self.button(
-            frame,
-            Rect::new(actions.x + split, actions.y, actions.width - split, 1),
-            " Show all ",
-            Action::ShowAllHosts,
-            &theme,
-        );
-
-        let list_y = 5.min(area.height - 1);
-        let capacity = usize::from(area.height.saturating_sub(list_y + 1));
-        let offset = self.selected.saturating_add(1).saturating_sub(capacity);
-        for (index, host) in hosts.iter().enumerate().skip(offset).take(capacity) {
-            let rect = row(list_y + (index - offset) as u16);
-            let action = Action::HostFilter(host.clone());
-            let body_width = if host == "local" {
-                rect.width
-            } else {
-                rect.width - 6
-            };
-            let body = Rect {
-                width: body_width,
-                ..rect
-            };
-            let hovered = self.pointer.is_some_and(|point| body.contains(point));
-            let background =
-                settings_form::record_background(&theme, index == self.selected, hovered);
-            let shown = !hidden.contains(host);
-            let glyph = if shown { "▣" } else { "□" };
-            let alias = crate::width::truncate(host, usize::from(body_width.saturating_sub(4)));
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(
-                        format!(" {glyph} "),
-                        Style::default()
-                            .fg(if shown { theme.accent } else { theme.meta_fg }.into()),
-                    ),
-                    Span::styled(alias, Style::default().fg(theme.tinted_fg.into())),
-                ]))
-                .style(Style::default().bg(background)),
-                body,
-            );
-            self.hits.push((body, action));
-            if host != "local" {
-                for (column, label, action) in [
-                    (body.right(), " ✎ ", Action::EditHost(host.clone())),
-                    (body.right() + 3, " × ", Action::RemoveHost(host.clone())),
-                ] {
-                    self.button(
-                        frame,
-                        Rect::new(column, rect.y, 3, 1),
-                        label,
-                        action,
-                        &theme,
-                    );
-                }
-            }
-        }
-        if hosts.is_empty() && capacity > 0 {
-            frame.render_widget(
-                Paragraph::new(" No matching hosts")
-                    .style(Style::default().fg(theme.meta_fg.into())),
-                row(list_y),
-            );
-        }
-        self.painted = hosts;
-
-        if area.height > 5 {
-            let action = self.pointer.and_then(|point| self.action_at(point));
-            let hint = match action {
-                Some(Action::EditHost(host)) => format!(" Edit {host}"),
-                Some(Action::RemoveHost(host)) => format!(" Remove {host}"),
-                Some(Action::HostFilter(host)) => {
-                    format!(
-                        " {} {host}",
-                        if hidden.contains(host) {
-                            "Show"
-                        } else {
-                            "Hide"
-                        }
-                    )
-                }
-                Some(Action::CloseHostFilter) => " Back to Projects".into(),
-                _ => " Space toggle · Esc back".into(),
-            };
-            frame.render_widget(
-                Paragraph::new(hint).style(Style::default().fg(theme.meta_fg.into())),
-                row(area.height - 1),
-            );
+        if !self.search.buf().is_empty() {
+            let caret = value.x
+                + cursor
+                    .saturating_sub(offset)
+                    .min(usize::from(value.width - 1)) as u16;
+            frame.buffer_mut()[(caret, value.y)]
+                .set_style(Style::default().add_modifier(Modifier::UNDERLINED));
         }
     }
 
@@ -220,7 +212,12 @@ impl HostFilter {
             Paragraph::new(crate::width::truncate(label, usize::from(rect.width))).style(
                 Style::default()
                     .bg(settings_form::record_background(theme, false, hovered))
-                    .fg(if hovered { theme.accent } else { theme.heading }.into()),
+                    .fg(if hovered {
+                        theme.heading
+                    } else {
+                        theme.meta_fg
+                    }
+                    .into()),
             ),
             rect,
         );
@@ -251,11 +248,18 @@ impl HostFilter {
                     .selected_remote()
                     .map_or(Action::Consume, |host| Action::RemoveHost(host.to_owned())),
                 KeyCode::Up => {
+                    self.keyboard_selection = true;
                     self.selected = self.selected.saturating_sub(1);
                     Action::Consume
                 }
                 KeyCode::Down => {
+                    self.keyboard_selection = true;
                     self.selected = (self.selected + 1).min(self.painted.len().saturating_sub(1));
+                    Action::Consume
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.search.clear();
+                    self.reset_rows();
                     Action::Consume
                 }
                 KeyCode::Char(' ') => self
@@ -289,6 +293,7 @@ impl HostFilter {
                             if let Action::HostFilter(host) = &action
                                 && let Some(index) = self.painted.iter().position(|row| row == host)
                             {
+                                self.keyboard_selection = false;
                                 self.selected = index;
                             }
                             return action;
@@ -304,10 +309,12 @@ impl HostFilter {
                         }
                     }
                     MouseEventKind::ScrollDown if self.pointer.is_some() => {
+                        self.keyboard_selection = true;
                         self.selected =
                             (self.selected + 1).min(self.painted.len().saturating_sub(1));
                     }
                     MouseEventKind::ScrollUp if self.pointer.is_some() => {
+                        self.keyboard_selection = true;
                         self.selected = self.selected.saturating_sub(1);
                     }
                     _ => {}
