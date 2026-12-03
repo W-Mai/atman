@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use crate::host_catalog::HostCatalog;
 
+pub(crate) mod activity;
 mod approvals;
 mod artifact;
 mod drafts;
@@ -68,6 +69,7 @@ pub(crate) fn local_navigation(command: &TuiControl) -> bool {
             | TuiControl::SaveHostRegistration(_)
             | TuiControl::ReadHostRegistrations
             | TuiControl::SearchSelectedHistory { .. }
+            | TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedActivity(_))
             | TuiControl::LoadSessionDetails { .. }
             | TuiControl::LoadIndexedSessions { .. }
             | TuiControl::OpenSession(_)

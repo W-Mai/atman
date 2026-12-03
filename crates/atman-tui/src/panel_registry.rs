@@ -24,6 +24,7 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
             | HubRequest::LegacyFlows { .. }
             | HubRequest::SessionProject { .. }
             | HubRequest::RemoteSessionProject { .. }
+            | HubRequest::SelectedActivity(_)
             | HubRequest::ContinuationRemoval { .. }
             | HubRequest::SessionRemoval { .. },
         )

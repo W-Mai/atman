@@ -1301,6 +1301,24 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub async fn host_activity(
+        &self,
+        request: &atman_proto::activity::HostActivityRequest,
+    ) -> Result<atman_proto::activity::HostActivityPage> {
+        let page: atman_proto::activity::HostActivityPage =
+            self.typed(Method::HostActivity, request).await?;
+        if page.after != request.after
+            || page.entries.len() > 32
+            || (page.next.is_some() && page.next == request.after)
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        for row in &page.entries {
+            flow_identity(&row.flow)?;
+        }
+        Ok(page)
+    }
+
     pub async fn host_watch_directory(
         &self,
         request: ReadHostWatchDirectory,

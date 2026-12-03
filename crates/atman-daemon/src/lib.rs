@@ -105,6 +105,7 @@ pub mod unix;
 mod web;
 
 pub use embedded::{EmbeddedRpcServer, SharedHostServices, SharedPrompts};
+pub use flow_service::activity::read_host_activity;
 pub use flow_service::directories::read_host_watch_directory;
 pub use flow_service::operator_session::OperatorSession;
 pub use flow_service::{
@@ -285,6 +286,26 @@ async fn dispatch_with_routing(
                 return JsonRpcResponse::err(id, error);
             }
             match flow_service::history_search::read_host(&state, request).await {
+                Ok(page) => typed_response(id, page),
+                Err(error) => {
+                    JsonRpcResponse::err(id, JsonRpcError::application(error.to_string()))
+                }
+            }
+        }
+        Method::HostActivity => {
+            if let Err(error) = flow_service::authorize_operator(principal_id) {
+                return JsonRpcResponse::err(id, error);
+            }
+            let request = match serde_json::from_value(req.params.unwrap_or(json!({}))) {
+                Ok(request) => request,
+                Err(error) => {
+                    return JsonRpcResponse::err(
+                        id,
+                        JsonRpcError::invalid_params(error.to_string()),
+                    );
+                }
+            };
+            match flow_service::activity::host_activity(&state, request).await {
                 Ok(page) => typed_response(id, page),
                 Err(error) => {
                     JsonRpcResponse::err(id, JsonRpcError::application(error.to_string()))

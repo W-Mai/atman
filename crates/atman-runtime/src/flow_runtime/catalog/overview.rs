@@ -42,7 +42,69 @@ pub enum OverviewExecution {
     Unavailable { reason: String },
 }
 
+pub struct ActivityCatalogSnapshot {
+    pub title: String,
+    pub archived: bool,
+    pub recorded_state: FlowInstance<AtmanUuid>,
+    pub execution: OverviewExecution,
+    pub awaits_user: bool,
+}
+
 impl SessionCatalog {
+    pub async fn activity_page(
+        &self,
+        cursor: Option<FlowCatalogCursor>,
+        limit: usize,
+        awaits_user: impl Fn(&crate::flow_runtime::FlowWorker) -> bool + Sync,
+    ) -> io::Result<FlowCatalogPage<ActivityCatalogSnapshot>> {
+        let awaits_user = &awaits_user;
+        self.scan_page_observed(
+            cursor,
+            limit,
+            |_| Ok(true),
+            |_| Ok(()),
+            |flow, session| {
+                Ok(ActivityCatalogSnapshot {
+                    title: flow.descriptor.content.title().into(),
+                    archived: session
+                        .archived_flows
+                        .contains(&flow.descriptor.address.instance_id),
+                    recorded_state: flow.state,
+                    execution: OverviewExecution::Detached,
+                    awaits_user: false,
+                })
+            },
+            |owner, mut snapshot| async move {
+                snapshot.execution = self.observe_execution(&owner).await;
+                if matches!(snapshot.execution, OverviewExecution::Loaded { .. }) {
+                    snapshot.awaits_user = self
+                        .attached(owner.session_id.0)?
+                        .and_then(|session| session.loaded_flow(&owner.instance_id))
+                        .is_some_and(|worker| awaits_user(&worker));
+                }
+                Ok(snapshot)
+            },
+        )
+        .await
+    }
+
+    async fn observe_execution(&self, owner: &FlowRef) -> OverviewExecution {
+        match self.attached(owner.session_id.0) {
+            Ok(Some(session)) => match session.describe_loaded_flow(&owner.instance_id).await {
+                Ok(Some(observed)) => OverviewExecution::Loaded {
+                    state: observed.state,
+                },
+                Ok(None) => OverviewExecution::Detached,
+                Err(error) => OverviewExecution::Unavailable {
+                    reason: error.to_string(),
+                },
+            },
+            Ok(None) => OverviewExecution::Detached,
+            Err(error) => OverviewExecution::Unavailable {
+                reason: error.to_string(),
+            },
+        }
+    }
     /// Observe the loaded Flow's own context without reopening a cold execution owner.
     pub fn flow_context<T>(
         &self,
@@ -159,23 +221,7 @@ impl SessionCatalog {
                 })
             },
             |owner, mut snapshot| async move {
-                snapshot.execution = match self.attached(owner.session_id.0) {
-                    Ok(Some(session)) => {
-                        match session.describe_loaded_flow(&owner.instance_id).await {
-                            Ok(Some(observed)) => OverviewExecution::Loaded {
-                                state: observed.state,
-                            },
-                            Ok(None) => OverviewExecution::Detached,
-                            Err(error) => OverviewExecution::Unavailable {
-                                reason: error.to_string(),
-                            },
-                        }
-                    }
-                    Ok(None) => OverviewExecution::Detached,
-                    Err(error) => OverviewExecution::Unavailable {
-                        reason: error.to_string(),
-                    },
-                };
+                snapshot.execution = self.observe_execution(&owner).await;
                 if let Some(host) = &self.host
                     && let Some(view) = host.management_view().await
                     && view.unavailable.is_none()

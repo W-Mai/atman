@@ -34,6 +34,7 @@ pub(crate) mod catalog;
 pub(crate) mod events;
 mod execution;
 pub(crate) use execution::launch_run;
+pub(crate) mod activity;
 pub(crate) mod composer;
 pub(crate) mod controls;
 mod conversation;

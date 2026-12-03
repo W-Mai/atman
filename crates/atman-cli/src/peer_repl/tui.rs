@@ -991,6 +991,14 @@ impl Workspace {
                                     });
                                     continue;
                                 }
+                                TuiControl::BrowseFlows(request @ atman_tui::flow_hub::HubRequest::SelectedActivity(_)) => {
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.browse(request).await.map(Navigation::Catalog);
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
                                 TuiControl::NewProjectSession { fingerprint } => {
                                     let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
                                     spawn_navigation(&mut navigation, async move {
@@ -2369,6 +2377,9 @@ impl scopes::Scopes {
                     Some((&self.catalog, self.root.clone())),
                 )
                 .await;
+            }
+            HubRequest::SelectedActivity(read) => {
+                return crate::remote_tui::activity::read_selected(read, &self.catalog).await;
             }
             HubRequest::SelectedManagement { hidden } => {
                 return crate::remote_tui::management::read_selected(hidden, true).await;

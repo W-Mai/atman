@@ -154,6 +154,7 @@ pub enum HubRequest {
     },
     SelectedWorktrees(super::SelectedWorktreeRequest),
     SelectedSessions(super::SelectedSessionsRequest),
+    SelectedActivity(super::ActivityRequest),
     RemoteSessions {
         host: crate::control::RemoteHost,
         before: Option<atman_proto::SessionId>,
@@ -265,6 +266,7 @@ impl HubRequest {
             Self::RemoteWorktrees(request) => Self::RemoteWorktrees(request.first()),
             Self::SelectedWorktrees(request) => Self::SelectedWorktrees(request.first()),
             Self::SelectedSessions(request) => Self::SelectedSessions(request.first()),
+            Self::SelectedActivity(request) => Self::SelectedActivity(request.first()),
             Self::RemoteSessions { host, .. } => Self::RemoteSessions {
                 host: host.clone(),
                 before: None,
@@ -442,6 +444,7 @@ pub enum FlowHubPage {
     Watchers(super::WatchDirectory),
     Sessions(SessionDirectory),
     SelectedSessions(super::SelectedSessionsPage),
+    SelectedActivity(super::ActivityPage),
     RemoteSessions {
         host: crate::control::RemoteHost,
         title: String,
@@ -771,6 +774,12 @@ impl FlowHubPage {
                 _ => None,
             });
         }
+        if let Self::SelectedActivity(directory) = self {
+            return directory.append(match previous {
+                Some(Self::SelectedActivity(old)) => Some(old),
+                _ => None,
+            });
+        }
         if let Self::Watchers(directory) = self {
             return directory.append(match previous {
                 Some(Self::Watchers(old)) => Some(old),
@@ -862,6 +871,7 @@ impl FlowHubPage {
             Self::Watchers(directory) => &directory.title,
             Self::Sessions(_) => "Sessions",
             Self::SelectedSessions(_) => "Sessions / Selected Hosts",
+            Self::SelectedActivity(_) => "Activity / Selected Hosts",
             Self::RemoteSessions { title, .. } => title,
             Self::Flows { title, .. }
             | Self::RemoteFlows { title, .. }
@@ -879,7 +889,7 @@ impl FlowHubPage {
             Self::ControlHistory(_) => "batches",
             Self::Management(_) | Self::RemoteManagement(_) => "details",
             Self::SelectedManagement(_) => "Hosts",
-            Self::Overview(_) => "flows",
+            Self::Overview(_) | Self::SelectedActivity(_) => "flows",
             Self::FlowWorkspace(_) => "details",
             Self::Workspaces(_) | Self::SelectedWorktrees(_) => "sources",
             Self::RemoteWorktrees(_) => "worktrees",
@@ -967,6 +977,7 @@ impl FlowHubPage {
             Self::Watchers(directory) => directory.first(),
             Self::Sessions(_) => HubRequest::Sessions { before: None },
             Self::SelectedSessions(directory) => directory.first(),
+            Self::SelectedActivity(directory) => directory.first(),
             Self::RemoteSessions { host, .. } => HubRequest::RemoteSessions {
                 host: host.clone(),
                 before: None,
@@ -1010,6 +1021,7 @@ impl FlowHubPage {
             Self::RemoteWorktrees(page) => page.next(),
             Self::SelectedWorktrees(directory) => directory.next(),
             Self::SelectedSessions(directory) => directory.next(),
+            Self::SelectedActivity(directory) => directory.next(),
             Self::RemoteSessions {
                 host, directory, ..
             } => match directory.next.as_ref()? {
@@ -1105,6 +1117,7 @@ impl FlowHubPage {
             Self::Watchers(directory) => directory.total(),
             Self::Sessions(page) => page.total,
             Self::SelectedSessions(directory) => directory.total(),
+            Self::SelectedActivity(directory) => directory.total(),
             Self::RemoteSessions { directory, .. } => directory.total,
             Self::Flows { page, .. } => page.total,
             Self::RemoteFlows { page, .. } => page.total,
@@ -1247,6 +1260,7 @@ impl FlowHubPage {
                 }))
                 .collect(),
             Self::SelectedSessions(directory) => directory.rows(),
+            Self::SelectedActivity(directory) => directory.rows(focused),
             Self::RemoteSessions { directory, .. } => {
                 directory.sessions.iter().map(session_row).collect()
             }

@@ -7,6 +7,33 @@ use crate::{
 };
 
 impl FlowWorker {
+    /// Check the original User queues without copying private request bodies.
+    pub fn awaits_user(
+        &self,
+        forms: impl IntoIterator<Item = std::sync::Arc<crate::session::FormRegistry>>,
+    ) -> bool {
+        let context = self.context();
+        let inbox = context.deferred_form_inbox();
+        let Some(head) = inbox.history_head() else {
+            return false;
+        };
+        let waiting = std::iter::once(context.forms())
+            .chain(forms)
+            .any(|registry| {
+                !registry
+                    .inspect_for_flow(&inbox, &head, 1, |_, _| ())
+                    .is_empty()
+            })
+            || self.inspect_compact_review(&head, |_| ()).is_some()
+            || context
+                .permission_broker()
+                .inspect_user_queue(&context.id().to_string(), 1, |requests, groups| {
+                    !requests.is_empty() || !groups.is_empty()
+                })
+                .unwrap_or(true);
+        waiting && inbox.history_head().as_ref() == Some(&head)
+    }
+
     /// Observe the current review from the history selection used to prepare its summary.
     pub fn inspect_compact_review<T>(
         &self,

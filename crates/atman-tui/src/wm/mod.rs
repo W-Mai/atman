@@ -1075,6 +1075,7 @@ impl WindowManager {
                     | PaletteEntryId::OpenWorktrees
                     | PaletteEntryId::OpenWorkspace
                     | PaletteEntryId::ToggleActivity
+                    | PaletteEntryId::OpenHostActivity
                     | PaletteEntryId::OpenManagement
                     | PaletteEntryId::SwitchSession
                     | PaletteEntryId::NewSession
@@ -1351,6 +1352,17 @@ impl WindowManager {
             }
             PaletteEntryId::ToggleActivity => {
                 app.toggle_focus_activity();
+            }
+            PaletteEntryId::OpenHostActivity => {
+                let sidebar = app.project_sidebar.lock().unwrap();
+                app.open_flow_hub = Some(crate::flow_hub::Action::Load(
+                    crate::flow_hub::HubRequest::SelectedActivity(
+                        crate::flow_hub::ActivityRequest {
+                            hidden: sidebar.hidden_hosts(),
+                            after: Vec::new(),
+                        },
+                    ),
+                ));
             }
             PaletteEntryId::ManageProviders => {
                 self.modals.provider_manager.toggle();
