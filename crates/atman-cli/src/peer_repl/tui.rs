@@ -563,18 +563,48 @@ pub(super) async fn interact_remote(
     requested: Option<Uuid>,
 ) -> Result<Option<Uuid>> {
     let (controls, input) = mpsc::unbounded_channel();
-    let mut handle =
-        crate::remote_tui::attach(alias, requested, None, None, controls.clone()).await?;
     let (updates, receiver) = mpsc::unbounded_channel();
+    let (mut handle, service) =
+        match crate::remote_tui::attach(alias, requested, None, None, controls.clone()).await {
+            Ok(handle) => {
+                crate::remote_tui::discover_projects(updates.clone());
+                (handle, None)
+            }
+            Err(error) => {
+                let handle = TuiHandle::from_projects(alias, controls.clone());
+                let binding = handle
+                    .control_tx
+                    .as_ref()
+                    .and_then(|tx| tx.binding())
+                    .expect("Projects binding")
+                    .clone();
+                let _ = updates.send(TuiCommand::Toast {
+                    message: format!("{alias}: {error:#}"),
+                    level: atman_tui::app::NoteLevel::Error,
+                });
+                (
+                    handle,
+                    Some(ViewServices {
+                        question: None,
+                        new_session: None,
+                        planning: None,
+                        historical_directory: None,
+                        binding,
+                        project: None,
+                        commands: updates,
+                        execution: None,
+                    }),
+                )
+            }
+        };
     handle.cmd_rx = Some(receiver);
-    crate::remote_tui::discover_projects(updates);
     Workspace {
         scopes,
         controls,
         input,
         forms: Arc::default(),
         handle,
-        service: None,
+        service,
     }
     .run(None, Vec::new())
     .await
@@ -1170,6 +1200,10 @@ impl Workspace {
                                     }
                                     ViewAddress::Instance(flow) => SearchSource::Instance(flow.clone()),
                                     ViewAddress::Legacy { session, .. } => SearchSource::Legacy(*session),
+                                    ViewAddress::Directory { .. } => {
+                                        let _ = replies.send(TuiCommand::HistorySearchResults { result: Err("Open a Session to search its history".into()) });
+                                        continue;
+                                    }
                                     ViewAddress::QuestionDraft { .. } => {
                                         let _ = replies.send(TuiCommand::HistorySearchResults { result: Err("Question draft has no history".into()) });
                                         continue;
@@ -1568,7 +1602,7 @@ impl Workspace {
         }
         Ok(exited.try_recv().ok().and_then(|flow| match flow {
             ViewAddress::Remote { .. } => None,
-            flow => Some(flow.session_id()),
+            flow => flow.session_id(),
         }))
     }
 }
@@ -2457,6 +2491,7 @@ impl scopes::Scopes {
         forms: Arc<atman_runtime::session::FormRegistry>,
     ) -> Result<Navigation> {
         let flow = match &address {
+            ViewAddress::Directory { .. } => anyhow::bail!("Projects has no Flow to open"),
             ViewAddress::Remote { host, flow } => {
                 let command = crate::remote_tui::open_flow(
                     host.clone(),

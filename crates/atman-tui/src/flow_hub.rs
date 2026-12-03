@@ -623,7 +623,7 @@ impl FlowHub {
                         } else {
                             row.title.to_lowercase().contains(term)
                                 || row.detail.to_lowercase().contains(term)
-                                || matches!(&row.key, page::RowKey::Flow(address) if address.session_id().to_string().contains(term) || address.instance().is_some_and(|flow| flow.instance_id.to_string().contains(term)))
+                                || matches!(&row.key, page::RowKey::Flow(address) if address.session_id().is_some_and(|id| id.to_string().contains(term)) || address.instance().is_some_and(|flow| flow.instance_id.to_string().contains(term)))
                                 || matches!(&row.action, Action::Inspect { body, .. } if body.to_lowercase().contains(term))
                         }
                     })

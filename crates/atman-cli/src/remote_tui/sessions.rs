@@ -111,12 +111,12 @@ pub(crate) async fn removal(host: RemoteHost, session: uuid::Uuid) -> Result<Box
 
 pub(crate) async fn remove(
     request: SessionRemovalRequest,
-    current: SessionTarget,
+    current: Option<SessionTarget>,
     replies: &ControlReplies,
 ) -> Result<Box<FlowHubPage>> {
     let target = request.target();
     ensure!(
-        target != current,
+        current.as_ref() != Some(&target),
         "Cannot delete the current session; switch to another session first"
     );
     let SessionRemovalRequest::Remote {

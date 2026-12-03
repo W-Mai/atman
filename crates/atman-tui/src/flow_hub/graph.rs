@@ -78,7 +78,9 @@ impl Layout {
                     Group::Unavailable
                 } else {
                     match &row.key {
-                        RowKey::Flow(address) => Group::Session(address.session_id()),
+                        RowKey::Flow(address) => address
+                            .session_id()
+                            .map_or(Group::Unavailable, Group::Session),
                         RowKey::OverviewFailure(_) => Group::Unavailable,
                         _ => unreachable!("overview row"),
                     }

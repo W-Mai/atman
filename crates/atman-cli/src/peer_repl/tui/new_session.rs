@@ -196,7 +196,9 @@ impl scopes::Scopes {
                 };
                 (config, catalog.project.map(|p| p.root().to_owned()))
             }
-            ViewAddress::Legacy { .. } => (startup_config.clone(), view.project.clone()),
+            ViewAddress::Legacy { .. } | ViewAddress::Directory { .. } => {
+                (startup_config.clone(), view.project.clone())
+            }
         };
         let directory = if let Some(worker) = &view.worker {
             worker

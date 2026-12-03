@@ -329,11 +329,16 @@ async fn finish_test_attachment(
 fn refresh_session_name(ui: &mut UiState, handle: &mut TuiHandle) {
     if let Some(rx) = &mut handle.session_name_rx {
         let name = rx.borrow_and_update().clone();
-        if let Some(binding) = handle.control_tx.as_ref().and_then(|tx| tx.binding()) {
+        if let Some(target) = handle
+            .control_tx
+            .as_ref()
+            .and_then(|tx| tx.binding())
+            .and_then(|binding| binding.flow.session_target())
+        {
             ui.wm
                 .modals
                 .session_switcher
-                .name_changed(&binding.flow.session_target(), name.as_deref());
+                .name_changed(&target, name.as_deref());
         }
         ui.app.session_name = name.clone();
         handle.session_name = name;
@@ -542,26 +547,36 @@ pub(crate) async fn run_frames(
     let mut copy_changes = clipboard_copies.work.subscribe();
     let mut render_changes = crate::render_work::subscribe();
     let mut control_changes = app.app.host_controls.subscribe();
-    let persistent = handle.flow_view.is_some();
-    let mut views = Workspace::new(&handle);
-    if let Some(crate::control::ViewAddress::Remote { host, .. }) = handle
+    let initial = handle
         .control_tx
         .as_ref()
         .and_then(|control| control.binding())
-        .map(|binding| &binding.flow)
-    {
+        .map(|binding| &binding.flow);
+    let directory = matches!(initial, Some(crate::control::ViewAddress::Directory { .. }));
+    let persistent = handle.flow_view.is_some() || directory;
+    let mut views = Workspace::new(&handle);
+    let startup_host = match initial {
+        Some(crate::control::ViewAddress::Remote { host, .. }) => Some(&host.alias),
+        Some(crate::control::ViewAddress::Directory { host }) => Some(host),
+        _ => None,
+    };
+    if let Some(alias) = startup_host {
         app.app
             .project_sidebar
             .lock()
             .unwrap()
-            .reveal_startup_host(host.alias.to_string());
+            .reveal_startup_host(alias.to_string());
     }
-    views.observe_focus(&mut app, &handle);
-    app.app
-        .project_sidebar
-        .lock()
-        .unwrap()
-        .request(handle.control_tx.as_ref(), None);
+    if directory {
+        views.open_initial_projects(&mut app, &handle);
+    } else {
+        views.observe_focus(&mut app, &handle);
+        app.app
+            .project_sidebar
+            .lock()
+            .unwrap()
+            .request(handle.control_tx.as_ref(), None);
+    }
     let mut hub: Option<crate::flow_hub::FlowHub> = None;
     let (mut key_events, _reader_guard) = spawn_event_reader();
     let mut input_closed = false;
@@ -774,7 +789,7 @@ pub(crate) async fn run_frames(
                         hub.render_in(f, area, flow);
                         app.app.project_sidebar.lock().unwrap().render(
                             f,
-                            Some(&flow.session_target()),
+                            flow.session_target().as_ref(),
                             app.app.animation_frame,
                         );
                         app.wm.render(f, area, &mut app.app);
@@ -2410,7 +2425,7 @@ pub(crate) async fn run_frames(
                             refresh_navigation_progress(&mut app.app, None, false);
                             match views.focus_with_navigation(&mut hub, &mut app, &mut editor, &mut handle, ViewKey { flow: flow.clone(), placement }, views::FocusSource::Host(Some(attachment))).await {
                                 Ok(()) => { interrupt_prompt = None; }
-                                Err(error) => app.app.push_toast(format!("Input accepted in session {}; opening view failed: {error}", flow.session_id()), crate::app::NoteLevel::Error, Duration::from_secs(10), crate::app::ToastPosition::BottomRight),
+                                Err(error) => app.app.push_toast(format!("Input accepted. Could not open {}: {error}", flow.label()), crate::app::NoteLevel::Error, Duration::from_secs(10), crate::app::ToastPosition::BottomRight),
                             }
                         }
                         TuiCommand::FocusFlow { flow, placement, attachment } => {
@@ -2691,10 +2706,12 @@ fn apply_view_command(
             if app.wm.modals.form_modal.owns_session_reply(ticket) =>
         {
             app.wm.modals.form_modal.close();
-            app.app.push_note(
-                format!("Session {} created", flow.session_id()),
-                crate::app::NoteLevel::Info,
-            );
+            if let Some(session) = flow.session_id() {
+                app.app.push_note(
+                    format!("Session {session} created"),
+                    crate::app::NoteLevel::Info,
+                );
+            }
         }
         TuiCommand::NewSessionLocations(_) => {}
         TuiCommand::HistorySearchResults { result } => {
@@ -2797,7 +2814,9 @@ fn apply_view_command(
             {
                 if tx
                     .binding()
-                    .is_some_and(|binding| binding.flow.session_target() == change.selection.target)
+                    .and_then(|binding| binding.flow.session_target())
+                    .as_ref()
+                    == Some(&change.selection.target)
                 {
                     app.app.session_name.clone_from(&change.title);
                 }
@@ -2844,12 +2863,14 @@ fn apply_view_command(
                 .is_some_and(|pending| Some(&pending.ticket) == ticket)
             {
                 app.app.submission_result(editor, ticket, Ok(()));
-                app.app.push_toast(
-                    format!("Input accepted in continued session {}", flow.session_id()),
-                    crate::app::NoteLevel::Info,
-                    Duration::from_secs(10),
-                    crate::app::ToastPosition::BottomRight,
-                );
+                if let Some(session) = flow.session_id() {
+                    app.app.push_toast(
+                        format!("Input accepted in continued session {session}"),
+                        crate::app::NoteLevel::Info,
+                        Duration::from_secs(10),
+                        crate::app::ToastPosition::BottomRight,
+                    );
+                }
             }
         }
         TuiCommand::AttachmentImported { result } => {
@@ -2886,11 +2907,14 @@ fn apply_view_command(
                 .open_preference(crate::settings::Preference::ProjectStorage, &mut app.app);
         }
         TuiCommand::SessionNameUpdated(name) => {
-            if let Some(binding) = control_tx.and_then(|tx| tx.binding()) {
+            if let Some(target) = control_tx
+                .and_then(|tx| tx.binding())
+                .and_then(|binding| binding.flow.session_target())
+            {
                 app.wm
                     .modals
                     .session_switcher
-                    .name_changed(&binding.flow.session_target(), Some(&name));
+                    .name_changed(&target, Some(&name));
             }
             app.app.session_name = Some(name);
             if app.wm.modals.session_switcher.open && app.app.items.flow().is_none() {
@@ -4921,12 +4945,12 @@ mod session_placement_tests {
                 let mut hub = crate::flow_hub::FlowHub::default();
                 let action = if legacy {
                     crate::flow_hub::Action::OpenLegacySession {
-                        session: flow.session_id(),
+                        session: flow.session_id().unwrap(),
                         placement,
                     }
                 } else {
                     crate::flow_hub::Action::OpenSession {
-                        session: flow.session_id(),
+                        session: flow.session_id().unwrap(),
                         placement,
                     }
                 };

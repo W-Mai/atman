@@ -394,7 +394,9 @@ impl Workspace {
         }
         let mut output = handle.live_output.as_ref().map(|reader| reader.subscribe());
         let snapshot = output.as_mut().map(|reader| reader.preview_snapshot());
-        if let Some(binding) = handle.control_tx.as_ref().and_then(|tx| tx.binding()) {
+        if let Some(binding) = handle.control_tx.as_ref().and_then(|tx| tx.binding())
+            && let Some(session) = binding.flow.session_id()
+        {
             if let ViewAddress::Remote { host, flow } = &binding.flow
                 && let Some(preferences) = &ui.app.preferences
             {
@@ -407,7 +409,6 @@ impl Workspace {
                     },
                 );
             }
-            let session = binding.flow.session_id();
             if let Some((owner, directory)) = &handle.project_session
                 && binding.flow.instance().is_some()
                 && session == owner.id()
@@ -466,7 +467,7 @@ impl Workspace {
                 .as_ref()
                 .and_then(|tx| tx.binding())
                 .cloned(),
-            main: key,
+            main: key.filter(|key| !matches!(key.flow, ViewAddress::Directory { .. })),
             views: HashMap::new(),
             windows: vec![],
             closed_windows: HashMap::new(),
@@ -919,6 +920,15 @@ impl Workspace {
         self.main.is_none() && self.windows.is_empty() && self.active.is_some()
     }
 
+    pub fn open_initial_projects(&mut self, ui: &mut UiState, handle: &TuiHandle) {
+        self.sidebar = ui.app.project_sidebar.clone();
+        ui.app.conversation_closed = true;
+        self.sidebar
+            .lock()
+            .unwrap()
+            .toggle(handle.control_tx.as_ref());
+    }
+
     fn show_navigation(&mut self, ui: &mut UiState, handle: &TuiHandle) {
         ui.app.conversation_closed = true;
         ui.app.flow_loading = None;
@@ -962,7 +972,7 @@ impl Workspace {
         else {
             return Ok(());
         };
-        let belongs = |key: &ViewKey| key.flow.session_target() == *target;
+        let belongs = |key: &ViewKey| key.flow.session_target().as_ref() == Some(target);
         let active_closes = self.active.as_ref().is_some_and(belongs);
         let fallback = self
             .focus_history
@@ -970,12 +980,9 @@ impl Workspace {
             .rev()
             .find(|key| {
                 !belongs(key)
-                    && self
-                        .sidebar
-                        .lock()
-                        .unwrap()
-                        .open_flow(&key.flow.session_target())
-                        .is_some()
+                    && key.flow.session_target().is_some_and(|target| {
+                        self.sidebar.lock().unwrap().open_flow(&target).is_some()
+                    })
             })
             .cloned();
         if active_closes && let Some(key) = fallback {
@@ -995,7 +1002,9 @@ impl Workspace {
             self.main = None;
         }
         self.focus_history.retain(|key| !belongs(key));
-        self.previews.remove(&session_id);
+        if let Some(session_id) = session_id {
+            self.previews.remove(&session_id);
+        }
         self.sidebar.lock().unwrap().close(target);
         self.geometry = None;
         if self.navigation_only() {
@@ -1042,8 +1051,18 @@ impl Workspace {
             crate::render::ComposerLayout::hide(&mut ui.app);
             frame.render_widget(ratatui::widgets::Clear, self.canvas);
             frame.render_widget(
-                Paragraph::new("Projects · Ctrl+L")
-                    .style(Style::default().fg(crate::theme::theme().project_meta_fg.into())),
+                Paragraph::new(
+                    if let Some(ViewKey {
+                        flow: ViewAddress::Directory { host },
+                        ..
+                    }) = &self.active
+                    {
+                        format!("{host} · Projects")
+                    } else {
+                        "Projects · Ctrl+L".into()
+                    },
+                )
+                .style(Style::default().fg(crate::theme::theme().project_meta_fg.into())),
                 Rect::new(
                     self.canvas.x + 2,
                     self.canvas.y + 2,
@@ -1227,7 +1246,7 @@ impl Workspace {
             frame,
             self.active
                 .as_ref()
-                .map(|key| key.flow.session_target())
+                .and_then(|key| key.flow.session_target())
                 .as_ref(),
             ui.app.animation_frame,
         );
@@ -1948,7 +1967,7 @@ mod tests {
                 &mut ui,
                 &mut editor,
                 &mut handle,
-                &first.flow.session_target(),
+                &first.flow.session_target().unwrap(),
             )
             .await
             .unwrap();
@@ -1973,7 +1992,7 @@ mod tests {
                 &mut ui,
                 &mut editor,
                 &mut handle,
-                &second.flow.session_target(),
+                &second.flow.session_target().unwrap(),
             )
             .await
             .unwrap();
@@ -2000,7 +2019,7 @@ mod tests {
                 &mut ui,
                 &mut editor,
                 &mut handle,
-                &first.flow.session_target(),
+                &first.flow.session_target().unwrap(),
             )
             .await
             .unwrap();
@@ -2012,7 +2031,7 @@ mod tests {
                 .project_sidebar
                 .lock()
                 .unwrap()
-                .open_flow(&first.flow.session_target())
+                .open_flow(&first.flow.session_target().unwrap())
                 .is_none()
         );
         let mut terminal = ratatui::Terminal::new(TestBackend::new(140, 45)).unwrap();
@@ -2034,7 +2053,7 @@ mod tests {
                 &mut ui,
                 &mut editor,
                 &mut handle,
-                &first.flow.session_target(),
+                &first.flow.session_target().unwrap(),
             )
             .await
             .unwrap();
@@ -2055,7 +2074,7 @@ mod tests {
                 .project_sidebar
                 .lock()
                 .unwrap()
-                .open_flow(&second.flow.session_target())
+                .open_flow(&second.flow.session_target().unwrap())
                 .is_some(),
             "closing one floating window retains Session membership"
         );
@@ -2091,7 +2110,7 @@ mod tests {
         dispatch_hub_action(
             &mut hub,
             crate::flow_hub::Action::OpenSession {
-                session: binding.flow.session_id(),
+                session: binding.flow.session_id().unwrap(),
                 placement: crate::control::FlowPlacement::Main,
             },
             handle.control_tx.as_ref().unwrap(),
@@ -2196,7 +2215,7 @@ mod tests {
         dispatch_hub_action(
             &mut hub,
             crate::flow_hub::Action::OpenSession {
-                session: c.flow.session_id(),
+                session: c.flow.session_id().unwrap(),
                 placement: crate::control::FlowPlacement::Main,
             },
             handle.control_tx.as_ref().unwrap(),
@@ -2375,7 +2394,7 @@ mod tests {
         next.revision += 1;
         next.view_id = uuid::Uuid::now_v7();
         let replacement = || {
-            let session = original.flow.session_id();
+            let session = original.flow.session_id().unwrap();
             let view =
                 LegacyHistory::inspect(&directory.path().join(format!("{session}.jsonl")), session)
                     .unwrap()

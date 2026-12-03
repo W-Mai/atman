@@ -304,7 +304,7 @@ impl ProjectSidebar {
             project.map(|root| root.to_string_lossy().into_owned()),
         );
         for open in &mut self.opened {
-            if open.flow.session_target() == SessionTarget::Persistent(session) {
+            if open.flow.session_target() == Some(SessionTarget::Persistent(session)) {
                 open.pin_when_resolved = true;
             }
         }
@@ -317,7 +317,7 @@ impl ProjectSidebar {
 
     pub(crate) fn close(&mut self, target: &SessionTarget) {
         self.opened
-            .retain(|session| session.flow.session_target() != *target);
+            .retain(|session| session.flow.session_target().as_ref() != Some(target));
         if let SessionTarget::Remote { host, session } = target {
             self.remote_status.remove(&(host.clone(), *session));
         }
@@ -349,7 +349,7 @@ impl ProjectSidebar {
     pub(crate) fn open_flow(&self, target: &SessionTarget) -> Option<&ViewAddress> {
         self.opened
             .iter()
-            .find(|session| session.flow.session_target() == *target)
+            .find(|session| session.flow.session_target().as_ref() == Some(target))
             .map(|session| &session.flow)
     }
 
@@ -361,11 +361,13 @@ impl ProjectSidebar {
         let Some(binding) = handle.control_tx.as_ref().and_then(|tx| tx.binding()) else {
             return;
         };
-        let target = binding.flow.session_target();
+        let Some(target) = binding.flow.session_target() else {
+            return;
+        };
         let index = self
             .opened
             .iter()
-            .position(|session| session.flow.session_target() == target)
+            .position(|session| session.flow.session_target().as_ref() == Some(&target))
             .unwrap_or_else(|| {
                 self.opened.push(OpenSession {
                     flow: binding.flow.clone(),
@@ -471,7 +473,9 @@ impl ProjectSidebar {
 
     fn resolve_opened(&mut self) {
         for session in &mut self.opened {
-            let target = session.flow.session_target();
+            let Some(target) = session.flow.session_target() else {
+                continue;
+            };
             let membership = match &target {
                 SessionTarget::Persistent(id) => self.memberships.get(id),
                 _ => None,
@@ -1182,7 +1186,7 @@ impl ProjectSidebar {
                     let opened = self
                         .opened
                         .iter()
-                        .find(|open| open.flow.session_target() == session.target);
+                        .find(|open| open.flow.session_target().as_ref() == Some(&session.target));
                     rows.push(Row {
                         action: Action::Session(id.clone(), session.target.clone()),
                         label: opened
@@ -2298,7 +2302,8 @@ mod tests {
             .binding()
             .unwrap()
             .flow
-            .session_target();
+            .session_target()
+            .unwrap();
         sidebar.focused(&handle, None);
         sidebar.layout(Rect::new(0, 0, 140, 45));
         let mut terminal =

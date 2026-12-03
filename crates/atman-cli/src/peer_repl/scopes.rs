@@ -349,10 +349,10 @@ impl Scopes {
     pub async fn remove_session(
         self: &Arc<Self>,
         request: atman_tui::flow_hub::SessionRemovalRequest,
-        current: atman_tui::project_hub::SessionTarget,
+        current: Option<atman_tui::project_hub::SessionTarget>,
     ) -> Result<()> {
         ensure!(
-            request.target() != current,
+            current.as_ref() != Some(&request.target()),
             "Cannot delete the current session; switch to another session first"
         );
         let scopes = self.clone();
@@ -905,7 +905,7 @@ mod tests {
         let error = scopes
             .remove_session(
                 request,
-                atman_tui::project_hub::SessionTarget::Persistent(id),
+                Some(atman_tui::project_hub::SessionTarget::Persistent(id)),
             )
             .await
             .unwrap_err();

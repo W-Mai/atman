@@ -54,7 +54,7 @@ pub(super) fn large(rows: &[Row]) -> bool {
 fn fields(row: &Row) -> Vec<String> {
     let mut fields = vec![row.title.to_lowercase(), row.detail.to_lowercase()];
     if let super::page::RowKey::Flow(address) = &row.key {
-        fields.push(address.session_id().to_string());
+        fields.extend(address.session_id().map(|id| id.to_string()));
         if let Some(flow) = address.instance() {
             fields.push(flow.instance_id.to_string());
         }

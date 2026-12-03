@@ -131,7 +131,7 @@ impl scopes::Scopes {
                 }
                 Err(error) => selected.unavailable = Some(error.to_string()),
             }
-            row.is_current = selected.target == current.session_target();
+            row.is_current = current.session_target().as_ref() == Some(&selected.target);
             rows.push(row);
         }
         let root = self.root.clone();

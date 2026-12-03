@@ -491,7 +491,7 @@ pub(crate) async fn session_choices(
                                     });
                                 Some(atman_tui::SessionPickerRow {
                                     id: format!("{alias}:{}:{session}", host.profile),
-                                    is_current: &target == current,
+                                    is_current: current.as_ref() == Some(&target),
                                     name: (!row.title.is_empty()).then_some(row.title),
                                     project: row.project_root,
                                     message_count: 0,

@@ -236,6 +236,18 @@ pub(crate) async fn read_progress_changed(
 }
 
 impl TuiHandle {
+    pub fn from_projects(
+        host: &str,
+        commands: tokio::sync::mpsc::UnboundedSender<BoundControl>,
+    ) -> Self {
+        let binding = ViewBinding {
+            view_id: uuid::Uuid::now_v7(),
+            revision: 1,
+            flow: ViewAddress::Directory { host: host.into() },
+        };
+        Self::history_view(None, binding, commands, None, None)
+    }
+
     pub fn from_remote_question(
         question: crate::quick_ask::QuickAsk,
         latest: tokio::sync::watch::Receiver<std::sync::Arc<RemoteQuestionView>>,
@@ -393,7 +405,11 @@ impl TuiHandle {
         title: Option<String>,
         project: Option<String>,
     ) -> Self {
-        let session_id = binding.flow.session_id().to_string();
+        let session_id = binding
+            .flow
+            .session_id()
+            .map(|id| id.to_string())
+            .unwrap_or_default();
         let (sender, replies) = ControlSender::for_flow(binding, commands);
         Self {
             quick_ask: None,

@@ -2127,7 +2127,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
     let scopes = Arc::new(scopes::Scopes::new(dir.path(), initial));
     let project_reply = crate::tui_projects::request(
         dir.path().to_owned(),
-        atman_tui::project_hub::SessionTarget::Persistent(ids[0]),
+        Some(atman_tui::project_hub::SessionTarget::Persistent(ids[0])),
         None,
         Some(ConfigHub::from_config_dir(dir.path().join("config-0"))),
         Some(&scopes.catalog),

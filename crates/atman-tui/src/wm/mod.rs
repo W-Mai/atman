@@ -368,7 +368,7 @@ impl WindowManager {
             if let Some(binding) = control_tx.and_then(|tx| tx.binding()) {
                 let current = binding.flow.session_target();
                 for row in directory.sessions.values_mut().flatten() {
-                    row.is_current = row.target == current;
+                    row.is_current = current.as_ref() == Some(&row.target);
                 }
             }
             panel.content = Some(Box::new(

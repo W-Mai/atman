@@ -339,7 +339,7 @@ impl QuickAsk {
     ) -> bool {
         destination.view_id == ticket.binding.view_id
             && ticket.binding.revision.checked_add(1) == Some(destination.revision)
-            && destination.flow.session_id() == self.source.flow.session_id.0
+            && destination.flow.session_id() == Some(self.source.flow.session_id.0)
             && self.bound_flow(&destination.flow).is_some()
             && self.bound_flow(&destination.flow) != Some(&self.source.flow)
             && match (kind, self.phase()) {
@@ -402,7 +402,7 @@ pub(crate) mod tests {
         assert!(question.address().instance().is_none());
         assert_eq!(
             question.address().session_id(),
-            question.source.flow.session_id.0
+            Some(question.source.flow.session_id.0)
         );
         let mut advanced = question.source.clone();
         advanced.cursor.sequence += 1;

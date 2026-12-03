@@ -199,7 +199,11 @@ impl SessionSwitcher {
             self.native = true;
             self.project = app.project_root.clone();
             let remote_view = tx.binding().is_some_and(|binding| {
-                matches!(binding.flow, crate::control::ViewAddress::Remote { .. })
+                matches!(
+                    binding.flow,
+                    crate::control::ViewAddress::Remote { .. }
+                        | crate::control::ViewAddress::Directory { .. }
+                )
             });
             let sidebar = app.project_sidebar.lock().unwrap();
             self.hidden_hosts = sidebar.hidden_hosts();
@@ -223,7 +227,7 @@ impl SessionSwitcher {
                 row.is_current = !app.conversation_closed
                     && row.selection.as_ref().is_some_and(|selection| {
                         tx.binding().is_some_and(|binding| {
-                            selection.target == binding.flow.session_target()
+                            binding.flow.session_target().as_ref() == Some(&selection.target)
                         })
                     });
             }

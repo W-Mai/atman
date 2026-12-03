@@ -16,7 +16,7 @@ use atman_tui::project_hub::{
 
 pub(crate) async fn request(
     root: PathBuf,
-    current: SessionTarget,
+    current: Option<SessionTarget>,
     project: Option<PathBuf>,
     config: Option<ConfigHub>,
     native: Option<&SessionCatalog>,
@@ -56,7 +56,7 @@ pub(crate) async fn request(
 
 async fn directory(
     root: PathBuf,
-    current: SessionTarget,
+    current: Option<SessionTarget>,
     config: Option<ConfigHub>,
     native: Option<&SessionCatalog>,
     publication: Option<atman_tui::control::ControlReplies>,
@@ -96,7 +96,7 @@ async fn directory(
     let (legacy_root, legacy_current) = (root.clone(), current.clone());
     let include_indexed = native.is_none();
     directory.sessions = crate::tui_panels::read_only(move || -> Result<_> {
-        let mut grouped = legacy_sessions(&legacy_root, &legacy_current)?;
+        let mut grouped = legacy_sessions(&legacy_root, legacy_current.as_ref())?;
         for session in if include_indexed {
             atman_runtime::history_index::discover(&legacy_root)?
         } else {
@@ -164,7 +164,7 @@ async fn directory(
                     updated_time: activity,
                     preview: None,
                     goal: view.default_goal,
-                    is_current: SessionTarget::Persistent(id) == current,
+                    is_current: current.as_ref() == Some(&SessionTarget::Persistent(id)),
                 });
         }
     }
@@ -184,7 +184,7 @@ fn activity_label(time: Option<std::time::SystemTime>) -> String {
 
 fn legacy_sessions(
     root: &Path,
-    current: &SessionTarget,
+    current: Option<&SessionTarget>,
 ) -> Result<std::collections::HashMap<String, Vec<ProjectSession>>> {
     let mut grouped: std::collections::HashMap<String, Vec<ProjectSession>> = Default::default();
     let entries = match std::fs::read_dir(root.join("sessions")) {
@@ -228,7 +228,7 @@ fn legacy_sessions(
                 updated_at: activity_label(activity),
                 updated_time: activity,
                 goal: atman_runtime::memory::goal::GoalStore::at(&path).get().ok(),
-                is_current: &SessionTarget::Legacy(id) == current,
+                is_current: current == Some(&SessionTarget::Legacy(id)),
             });
     }
     Ok(grouped)
@@ -276,7 +276,7 @@ mod tests {
         ] {
             let directory = directory(
                 data.path().to_owned(),
-                current.clone(),
+                Some(current.clone()),
                 None,
                 Some(&catalog),
                 None,
@@ -317,7 +317,7 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         let reply = request(
             data.path().to_owned(),
-            SessionTarget::Legacy("legacy-saved".into()),
+            Some(SessionTarget::Legacy("legacy-saved".into())),
             Some(project.clone()),
             Some(config.clone()),
             None,

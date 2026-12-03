@@ -79,6 +79,10 @@ pub enum FlowPlacement {
 /// A display destination. Original history addresses carry no execution authority or persistent instance identity.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum ViewAddress {
+    /// Projects navigation without an attached Session or execution owner.
+    Directory {
+        host: std::sync::Arc<str>,
+    },
     Instance(FlowRef),
     Remote {
         host: RemoteHost,
@@ -109,25 +113,22 @@ impl From<FlowRef> for ViewAddress {
 }
 
 impl ViewAddress {
-    pub fn session_target(&self) -> crate::project_hub::SessionTarget {
-        match self {
-            Self::Instance(flow) => {
-                crate::project_hub::SessionTarget::Persistent(flow.session_id.0)
-            }
-            Self::Remote { host, flow } => crate::project_hub::SessionTarget::Remote {
+    pub fn session_target(&self) -> Option<crate::project_hub::SessionTarget> {
+        use crate::project_hub::SessionTarget;
+        Some(match self {
+            Self::Directory { .. } => return None,
+            Self::Instance(flow) => SessionTarget::Persistent(flow.session_id.0),
+            Self::Remote { host, flow } => SessionTarget::Remote {
                 host: host.clone(),
                 session: flow.session_id.0,
             },
-            Self::QuestionDraft { session, .. } => {
-                crate::project_hub::SessionTarget::Persistent(*session)
-            }
-            Self::Legacy { session, .. } => {
-                crate::project_hub::SessionTarget::Legacy(session.to_string())
-            }
-        }
+            Self::QuestionDraft { session, .. } => SessionTarget::Persistent(*session),
+            Self::Legacy { session, .. } => SessionTarget::Legacy(session.to_string()),
+        })
     }
     pub fn directory(&self) -> crate::flow_hub::HubRequest {
         match self {
+            Self::Directory { .. } => crate::flow_hub::HubRequest::Sessions { before: None },
             Self::Instance(flow) => crate::flow_hub::HubRequest::SessionOverview {
                 session: flow.session_id.0,
                 after: None,
@@ -222,16 +223,17 @@ impl ViewAddress {
             _ => HubRequest::Workspaces { after: None },
         }
     }
-    pub fn session_id(&self) -> Uuid {
+    pub fn session_id(&self) -> Option<Uuid> {
         match self {
-            Self::Instance(flow) | Self::Remote { flow, .. } => flow.session_id.0,
-            Self::Legacy { session, .. } | Self::QuestionDraft { session, .. } => *session,
+            Self::Directory { .. } => None,
+            Self::Instance(flow) | Self::Remote { flow, .. } => Some(flow.session_id.0),
+            Self::Legacy { session, .. } | Self::QuestionDraft { session, .. } => Some(*session),
         }
     }
     pub fn instance(&self) -> Option<&FlowRef> {
         match self {
             Self::Instance(flow) => Some(flow),
-            Self::Legacy { .. } | Self::QuestionDraft { .. } | Self::Remote { .. } => None,
+            _ => None,
         }
     }
     pub(crate) fn workspace_request(&self) -> Option<crate::flow_hub::HubRequest> {
@@ -249,6 +251,7 @@ impl ViewAddress {
     }
     pub fn label(&self) -> String {
         match self {
+            Self::Directory { host } => format!("{host} · Projects"),
             Self::Instance(flow) => format!("Flow {}", flow.instance_id),
             Self::Remote { host, flow } => format!("{} · Flow {}", host.alias, flow.instance_id),
             Self::QuestionDraft { .. } => "Quick Ask".into(),

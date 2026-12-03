@@ -31,6 +31,7 @@ impl scopes::Scopes {
             return Ok(flow);
         }
         let source = match address {
+            ViewAddress::Directory { .. } => bail!("Projects has no history to continue"),
             ViewAddress::Remote { .. } => bail!("Use the original Host to continue remote history"),
             ViewAddress::QuestionDraft { .. } => {
                 bail!("Question draft is not historical continuation")
@@ -148,7 +149,7 @@ pub(super) async fn interact_history(
             continue;
         }
         if matches!(text, ":quit" | ":q" | ":exit") {
-            return Ok(address.session_id());
+            return address.session_id().context("History has no Session");
         }
         if text.starts_with(':') {
             crate::render_note(&mut printer, "History controls cannot start execution. Enter a message to continue, or :q to exit.".into());
@@ -177,7 +178,7 @@ pub(super) async fn interact_history(
             ),
         }
     }
-    Ok(address.session_id())
+    address.session_id().context("History has no Session")
 }
 
 #[cfg(test)]
