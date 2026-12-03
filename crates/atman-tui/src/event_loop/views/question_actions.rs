@@ -17,14 +17,25 @@ fn source(ui: &UiState) -> Result<SourceSelection> {
         .context("Open a loaded executable conversation before asking")
 }
 
+fn source_host(ui: &UiState) -> Option<&crate::control::RemoteHost> {
+    if let Some(question) = &ui.app.question {
+        return question.remote_host.as_ref();
+    }
+    match &ui.app.items.remote.address {
+        Some(ViewAddress::Remote { host, .. }) => Some(host),
+        _ => None,
+    }
+}
+
 pub(super) fn running(ui: &UiState) -> bool {
-    ui.app.items.snapshot().is_some_and(|snapshot| {
-        matches!(
-            snapshot.status.execution.state(),
-            atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(_))
-                | atman_rt::InstanceState::Closing { active: Some(_) }
-        )
-    })
+    ui.app.items.remote.turn_active
+        || ui.app.items.snapshot().is_some_and(|snapshot| {
+            matches!(
+                snapshot.status.execution.state(),
+                atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(_))
+                    | atman_rt::InstanceState::Closing { active: Some(_) }
+            )
+        })
 }
 
 impl Workspace {
@@ -145,17 +156,20 @@ impl Workspace {
         let observations: Vec<_> = std::iter::once(&*ui)
             .chain(self.views.values().map(|view| &view.ui))
             .filter(|view| view.app.question.is_none())
-            .filter_map(|view| source(view).ok())
+            .filter_map(|view| {
+                source(view)
+                    .ok()
+                    .map(|source| (source_host(view).cloned(), source))
+            })
             .collect();
         for view in std::iter::once(ui).chain(self.views.values_mut().map(|view| &mut view.ui)) {
             let Some(question) = &view.app.question else {
                 continue;
             };
             let captured = question.captured_source();
-            let next = match observations
-                .iter()
-                .find(|source| source.flow == captured.flow)
-            {
+            let next = match observations.iter().find_map(|(host, source)| {
+                (host == &question.remote_host && source.flow == captured.flow).then_some(source)
+            }) {
                 Some(source) if source.branch != captured.branch => SourceState::BranchChanged,
                 Some(source)
                     if source.cursor != captured.cursor
@@ -195,12 +209,11 @@ impl Workspace {
     ) -> Result<()> {
         anyhow::ensure!(ui.app.question_open.is_none(), "Question window is opening");
         let source = selected_source.map_or_else(|| source(ui), Ok)?;
+        let host = source_host(ui).cloned();
+        let same_source =
+            |question: &QuickAsk| question.has_source(&source) && question.remote_host == host;
         if !fresh {
-            if handle
-                .quick_ask
-                .as_ref()
-                .is_some_and(|question| question.has_source(&source))
-            {
+            if handle.quick_ask.as_ref().is_some_and(same_source) {
                 if let Some(selection) = selection {
                     append_quote(editor, &selection);
                 }
@@ -213,10 +226,7 @@ impl Workspace {
                 .chain(self.views.keys())
                 .find(|key| {
                     self.views.get(*key).is_some_and(|view| {
-                        view.handle
-                            .quick_ask
-                            .as_ref()
-                            .is_some_and(|question| question.has_source(&source))
+                        view.handle.quick_ask.as_ref().is_some_and(same_source)
                             && !view.ui.app.question_discarded
                     })
                 })
@@ -236,15 +246,23 @@ impl Workspace {
             .app
             .question_requested
             .as_ref()
-            .filter(|question| !fresh && selection.is_none() && question.has_source(&source))
+            .filter(|question| !fresh && selection.is_none() && same_source(question))
         {
             Some(question) => question.clone(),
             None => {
-                let (_, model, _) = ui
-                    .app
-                    .input_model()
-                    .context("Select a model before asking")?;
-                let question = QuickAsk::new(source, model);
+                let model = if let Some(composer) = &ui.app.items.remote.composer {
+                    match &composer.model {
+                        atman_proto::composer::ComposerModelState::Ready { model, .. } => {
+                            Some(model.clone())
+                        }
+                        _ => None,
+                    }
+                } else {
+                    ui.app.input_model().map(|(_, model, _)| model)
+                }
+                .context("Select a model before asking")?;
+                let mut question = QuickAsk::new(source, model);
+                question.remote_host = host;
                 question.initialize(
                     ui.app.input_reasoning.clone(),
                     selection,
@@ -298,9 +316,12 @@ impl Workspace {
             .as_ref()
             .context("Question opening ownership is missing")?;
         anyhow::ensure!(
-            attachment.quick_ask.as_ref().is_some_and(
-                |attached| attached.id == question.id && attached.has_source(&question.source)
-            ),
+            attachment
+                .quick_ask
+                .as_ref()
+                .is_some_and(|attached| attached.id == question.id
+                    && attached.has_source(&question.source)
+                    && attached.remote_host == question.remote_host),
             "Question attachment changed source"
         );
         let binding = attachment
@@ -413,7 +434,7 @@ impl Workspace {
                     .rev()
                     .chain(self.views.keys())
                     .find(|key| {
-                        key.flow.instance() == Some(&question.source.flow)
+                        question.bound_flow(&key.flow) == Some(&question.source.flow)
                             && self
                                 .views
                                 .get(*key)

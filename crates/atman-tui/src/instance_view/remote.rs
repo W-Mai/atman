@@ -199,6 +199,49 @@ pub struct RemoteSource {
     delivered: bool,
 }
 
+#[derive(Clone)]
+pub struct RemoteQuestionView {
+    pub position: atman_proto::questions::QuestionPosition,
+    pub batches: Arc<Vec<Arc<atman_proto::questions::QuestionTranscriptBatch>>>,
+    pub drafts: Option<Arc<atman_proto::questions::QuestionDraftSnapshot>>,
+    pub running: bool,
+    pub disconnected: Option<String>,
+}
+
+pub struct RemoteQuestionSource {
+    pub(super) address: ViewAddress,
+    latest: watch::Receiver<Arc<RemoteQuestionView>>,
+    delivered: bool,
+}
+
+impl RemoteQuestionSource {
+    pub(super) fn new(
+        address: ViewAddress,
+        latest: watch::Receiver<Arc<RemoteQuestionView>>,
+    ) -> Self {
+        Self {
+            address,
+            latest,
+            delivered: false,
+        }
+    }
+
+    pub(super) fn current(&mut self) -> FlowViewContent<'static> {
+        self.delivered = true;
+        FlowViewContent::RemoteQuestion {
+            address: self.address.clone(),
+            view: self.latest.borrow_and_update().clone(),
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> io::Result<FlowViewContent<'static>> {
+        if self.delivered {
+            self.latest.changed().await.map_err(io::Error::other)?;
+        }
+        Ok(self.current())
+    }
+}
+
 impl RemoteSource {
     pub(super) fn new(
         address: ViewAddress,

@@ -1,0 +1,865 @@
+use std::{sync::Arc, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+use atman_client::HttpClient;
+use atman_proto::{flows::FlowAddress, questions::*};
+use atman_runtime::flow_store::FlowRef;
+use atman_tui::{
+    RemoteQuestionView, TuiCommand, TuiControl, TuiHandle, TuiSubmission,
+    app::NoteLevel,
+    control::{BoundControl, ControlReplies, RemoteHost, ViewAddress, ViewBinding},
+    quick_ask::{Command, HandoffKind, Operation, QuickAsk, Retry},
+};
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+#[derive(Clone)]
+struct Origin {
+    host: RemoteHost,
+    clients: watch::Receiver<HttpClient>,
+    flow: FlowAddress,
+    ask: QuickAsk,
+}
+
+struct Launch {
+    target: QuestionTarget,
+    receipt: QuestionStartReceipt,
+    delivery: ControlReplies,
+    request: Uuid,
+}
+
+#[derive(Clone)]
+pub(super) struct KeepInstall {
+    pub binding: ViewBinding,
+    pub request: Uuid,
+    target: QuestionTarget,
+    receipt: QuestionKeepReceipt,
+    ask: QuickAsk,
+}
+
+impl KeepInstall {
+    pub async fn confirm(&self, client: &HttpClient) -> Result<()> {
+        let request = QuestionKeepInstalledRequest {
+            question: self.target.clone(),
+            keep_request_id: self.request,
+            installed: self.receipt.destination.clone(),
+        };
+        let reply = client.question_keep_installed(&request).await?;
+        ensure!(
+            matches!(reply.keep, QuestionKeepState::Installed { receipt } if *receipt == self.receipt),
+            "Host did not confirm the installed Question"
+        );
+        self.ask.set_retry(None);
+        Ok(())
+    }
+
+    pub fn retry(&self) {
+        self.ask.set_retry(Some(Retry::Handoff {
+            kind: HandoffKind::Keep,
+            request_id: self.request,
+        }));
+    }
+}
+
+struct PendingKeep {
+    command: QuestionKeepRequest,
+    delivery: ControlReplies,
+    receipt: Option<QuestionKeepReceipt>,
+}
+
+pub(super) fn open(
+    host: &RemoteHost,
+    clients: watch::Receiver<HttpClient>,
+    flow: &FlowAddress,
+    ask: QuickAsk,
+) -> Result<TuiHandle> {
+    ensure!(
+        ask.remote_host.as_ref() == Some(host) && wire_flow(&ask.source.flow) == *flow,
+        "Quick Ask requires the original displayed Host and Flow"
+    );
+    let origin = Origin {
+        host: host.clone(),
+        clients,
+        flow: flow.clone(),
+        ask,
+    };
+    let binding = ViewBinding {
+        view_id: Uuid::now_v7(),
+        revision: 1,
+        flow: origin.ask.address(),
+    };
+    let (tx, incoming) = mpsc::unbounded_channel();
+    let mut handle = TuiHandle::from_question_draft(
+        origin.ask.clone(),
+        binding.clone(),
+        tx,
+        atman_tui::settings::SettingsSource::unavailable("Question uses the source Host's model"),
+        None,
+    )?;
+    let (context, view) = watch::channel(atman_runtime::ContextSnapshot {
+        model: origin.ask.selected_model(),
+        ..Default::default()
+    });
+    handle.context_rx = Some(view);
+    tokio::spawn(draft(origin, binding, incoming, context));
+    Ok(handle)
+}
+
+async fn draft(
+    origin: Origin,
+    binding: ViewBinding,
+    mut incoming: mpsc::UnboundedReceiver<BoundControl>,
+    _context: watch::Sender<atman_runtime::ContextSnapshot>,
+) {
+    let mut accepted = None;
+    while let Some(request) = incoming.recv().await {
+        if request.ticket.binding != binding {
+            continue;
+        }
+        match request.command {
+            TuiControl::Submit(submission) if accepted.is_none() => {
+                let Some(delivery) = request.replies.begin_publication() else {
+                    continue;
+                };
+                match start(
+                    &origin,
+                    request.ticket.request_id,
+                    submission,
+                    delivery.clone(),
+                )
+                .await
+                {
+                    Ok(launch) => {
+                        install_launch(&origin, &binding, &launch).await;
+                        accepted = Some(launch);
+                    }
+                    Err(error) => {
+                        let _ = delivery.send(TuiCommand::SubmissionResult {
+                            result: Err(format!("{error:#}")),
+                        });
+                    }
+                }
+            }
+            TuiControl::Question(Command::Retry(Retry::Handoff {
+                kind: HandoffKind::Launch,
+                request_id,
+            })) => {
+                if let Some(launch) = accepted
+                    .as_ref()
+                    .filter(|launch| launch.request == request_id)
+                {
+                    install_launch(&origin, &binding, launch).await;
+                }
+            }
+            TuiControl::Question(Command::Operate(Operation::Discard, _)) if accepted.is_none() => {
+                let _ = request.replies.send(TuiCommand::QuestionOperationResult {
+                    operation: Operation::Discard,
+                    result: Ok(None),
+                });
+                break;
+            }
+            _ => {
+                let _ = request.replies.send(TuiCommand::Toast {
+                    message: "This action is unavailable for the Question draft".into(),
+                    level: NoteLevel::Info,
+                });
+            }
+        }
+    }
+}
+
+async fn start(
+    origin: &Origin,
+    request: Uuid,
+    submission: TuiSubmission,
+    delivery: ControlReplies,
+) -> Result<Launch> {
+    ensure!(
+        submission.control_command().is_none() && submission.intervention().is_none(),
+        "Enter a question before sending"
+    );
+    let client = origin.clients.borrow().clone();
+    let identity = QuestionIdentity {
+        source: origin.flow.clone(),
+        question_id: origin.ask.id,
+        request_id: request,
+    };
+    let status = client
+        .question_status(&QuestionStatusRequest {
+            identity: identity.clone(),
+            owner_generation: None,
+        })
+        .await?;
+    let owner_generation = status
+        .owner_generation
+        .context("The source Session is unavailable")?;
+    let active = super::conversation_page(&client, &origin.flow, None).await?;
+    ensure!(
+        active.head.branch == *origin.ask.source.branch.as_uuid(),
+        "The source branch changed. Open a new Quick Ask"
+    );
+    let effort = submission.reasoning.as_ref().map(ToString::to_string);
+    let start = StartQuestionRequest {
+        identity: identity.clone(),
+        owner_generation,
+        expected_head: active.head,
+        observed: active.source,
+        user: super::submission_content(submission, None)?,
+        model: origin.ask.selected_model(),
+        effort,
+    };
+    let receipt = match client.start_question(&start).await {
+        Ok(response) => response.receipt,
+        Err(error @ atman_client::ClientError::Transport(_)) => {
+            let status = client
+                .question_status(&QuestionStatusRequest {
+                    identity: identity.clone(),
+                    owner_generation: Some(owner_generation),
+                })
+                .await?;
+            match status.attempt {
+                QuestionStartState::Accepted { receipt } => *receipt,
+                _ => return Err(error.into()),
+            }
+        }
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        receipt.source.flow == origin.flow
+            && receipt.source.branch == *origin.ask.source.branch.as_uuid(),
+        "Host started a Question from a different source"
+    );
+    origin
+        .ask
+        .captured(atman_runtime::flow_store::source_capture::SourceSelection {
+            flow: origin.ask.source.flow.clone(),
+            branch: receipt.source.branch.into(),
+            cursor: core_receipt(&receipt.source.cursor),
+        });
+    Ok(Launch {
+        target: QuestionTarget {
+            identity,
+            owner_generation,
+            host_generation: receipt.launch.host_generation,
+        },
+        receipt,
+        delivery,
+        request,
+    })
+}
+
+async fn install_launch(origin: &Origin, binding: &ViewBinding, launch: &Launch) {
+    let result = async {
+        let mut projection = Capture::default();
+        let client = origin.clients.borrow().clone();
+        projection
+            .read_through(&client, &launch.target, &launch.receipt.accepted)
+            .await?;
+        let view = projection
+            .snapshot()
+            .context("Host has not published the accepted question")?;
+        let (updates, latest) = watch::channel(Arc::new(view));
+        let flow = core_flow(&FlowAddress {
+            session_id: origin.flow.session_id.clone(),
+            instance_id: launch.receipt.launch.flow_id,
+        });
+        let binding = ViewBinding {
+            view_id: binding.view_id,
+            revision: binding
+                .revision
+                .checked_add(1)
+                .context("Question binding exhausted")?,
+            flow: ViewAddress::Remote {
+                host: origin.host.clone(),
+                flow,
+            },
+        };
+        let (tx, incoming) = mpsc::unbounded_channel();
+        let handle =
+            TuiHandle::from_remote_question(origin.ask.clone(), latest, binding.clone(), tx, None)?;
+        tokio::spawn(observe(
+            origin.clients.clone(),
+            launch.target.clone(),
+            updates,
+            projection,
+        ));
+        tokio::spawn(live(
+            origin.clone(),
+            binding,
+            launch.target.clone(),
+            incoming,
+        ));
+        Ok::<_, anyhow::Error>(handle)
+    }
+    .await;
+    let command = match result {
+        Ok(attachment) => TuiCommand::QuestionHandoff {
+            request_id: launch.request,
+            kind: HandoffKind::Launch,
+            attachment: Box::new(attachment),
+        },
+        Err(error) => TuiCommand::QuestionHandoffFailed {
+            request_id: launch.request,
+            kind: HandoffKind::Launch,
+            error: format!("{error:#}"),
+        },
+    };
+    let _ = launch.delivery.send(command);
+}
+
+#[derive(Default)]
+struct Capture {
+    position: Option<QuestionPosition>,
+    batches: Arc<Vec<Arc<QuestionTranscriptBatch>>>,
+    drafts: Option<Arc<QuestionDraftSnapshot>>,
+    running: bool,
+}
+
+impl Capture {
+    fn snapshot(&self) -> Option<RemoteQuestionView> {
+        Some(RemoteQuestionView {
+            position: self.position.clone()?,
+            batches: self.batches.clone(),
+            drafts: self.drafts.clone(),
+            running: self.running,
+            disconnected: None,
+        })
+    }
+
+    async fn read_through(
+        &mut self,
+        client: &HttpClient,
+        target: &QuestionTarget,
+        accepted: &QuestionPosition,
+    ) -> Result<()> {
+        loop {
+            let more = self.read(client, target, false).await?;
+            if self
+                .position
+                .as_ref()
+                .is_some_and(|current| covers(current, accepted))
+            {
+                return Ok(());
+            }
+            ensure!(
+                more,
+                "Question transcript has not reached its accepted input"
+            );
+        }
+    }
+
+    async fn read(
+        &mut self,
+        client: &HttpClient,
+        target: &QuestionTarget,
+        wait: bool,
+    ) -> Result<bool> {
+        let observed = client
+            .observe_question(&ReadQuestionObservationRequest {
+                page: ReadQuestionTranscriptRequest {
+                    identity: target.identity.clone(),
+                    owner_generation: target.owner_generation,
+                    host_generation: target.host_generation,
+                    after: self.position.clone(),
+                    limit: 32,
+                    wait,
+                },
+                known: self.drafts.as_ref().map(|drafts| drafts.edition.clone()),
+            })
+            .await?;
+        let QuestionTranscriptState::Ready {
+            batches,
+            next,
+            has_more,
+        } = observed.page.transcript
+        else {
+            bail!("Question transcript is unavailable on the original Host");
+        };
+        let mut previous = self.position.as_ref();
+        for batch in &batches {
+            ensure!(
+                previous
+                    .is_none_or(|last| batch.receipt.sequence > last.sequence
+                        && covers(&batch.receipt, last)),
+                "Host returned a discontinuous Question transcript"
+            );
+            previous = Some(&batch.receipt);
+        }
+        ensure!(
+            next.as_ref() == previous,
+            "Question page ended at a different publication"
+        );
+        if !batches.is_empty() {
+            Arc::make_mut(&mut self.batches).extend(batches.into_iter().map(Arc::new));
+        }
+        self.position = next;
+        if let Some(drafts) = observed.drafts {
+            self.running = drafts.active.is_some();
+            self.drafts = Some(Arc::new(drafts));
+        }
+        Ok(has_more)
+    }
+}
+
+async fn observe(
+    clients: watch::Receiver<HttpClient>,
+    target: QuestionTarget,
+    updates: watch::Sender<Arc<RemoteQuestionView>>,
+    mut capture: Capture,
+) {
+    loop {
+        let client = clients.borrow().clone();
+        let next = tokio::select! {
+            _ = updates.closed() => return,
+            next = capture.read(&client, &target, true) => next,
+        };
+        match next {
+            Ok(_) => {
+                if let Some(view) = capture.snapshot() {
+                    updates.send_replace(Arc::new(view));
+                }
+            }
+            Err(error) => {
+                updates.send_modify(|view| {
+                    let view = Arc::make_mut(view);
+                    view.disconnected = Some(error.to_string());
+                    view.running = false;
+                });
+                tokio::select! {
+                    _ = updates.closed() => return,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            }
+        }
+    }
+}
+
+async fn live(
+    origin: Origin,
+    binding: ViewBinding,
+    target: QuestionTarget,
+    mut incoming: mpsc::UnboundedReceiver<BoundControl>,
+) {
+    let mut keeping = None;
+    while let Some(request) = incoming.recv().await {
+        if request.ticket.binding != binding {
+            continue;
+        }
+        let client = origin.clients.borrow().clone();
+        match request.command {
+            TuiControl::Question(Command::Installed {
+                kind: HandoffKind::Launch,
+                ..
+            }) => {}
+            TuiControl::Submit(submission) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = followup(
+                    &client,
+                    &origin.ask,
+                    &target,
+                    request.ticket.request_id,
+                    submission,
+                )
+                .await;
+                let _ = replies.send(TuiCommand::SubmissionResult {
+                    result: result.map_err(|error| format!("{error:#}")),
+                });
+            }
+            TuiControl::CancelFlow | TuiControl::HardStop => {
+                if let Err(error) = stop(&client, &target, request.ticket.request_id).await {
+                    let _ = request.replies.send(TuiCommand::Toast {
+                        message: error.to_string(),
+                        level: NoteLevel::Warn,
+                    });
+                }
+            }
+            TuiControl::Question(Command::Operate(Operation::Keep, _)) if keeping.is_none() => {
+                let Some(delivery) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let Some(expected) = origin.ask.remote_position() else {
+                    let _ = delivery.send(TuiCommand::QuestionOperationResult {
+                        operation: Operation::Keep,
+                        result: Err("Wait for the Question transcript".into()),
+                    });
+                    continue;
+                };
+                let mut pending = PendingKeep {
+                    command: QuestionKeepRequest {
+                        question: target.clone(),
+                        keep_request_id: request.ticket.request_id,
+                        expected,
+                    },
+                    delivery,
+                    receipt: None,
+                };
+                if keep(&origin, &binding, &client, &mut pending).await {
+                    keeping = Some(pending);
+                }
+            }
+            TuiControl::Question(Command::Retry(Retry::Handoff {
+                kind: HandoffKind::Keep,
+                request_id,
+            })) => {
+                if keeping
+                    .as_ref()
+                    .is_some_and(|pending| pending.command.keep_request_id == request_id)
+                    && let Some(mut pending) = keeping.take()
+                    && keep(&origin, &binding, &client, &mut pending).await
+                {
+                    keeping = Some(pending);
+                }
+            }
+            TuiControl::Question(Command::Operate(Operation::Refresh, effort)) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = refresh(
+                    &client,
+                    &origin,
+                    &target,
+                    request.ticket.request_id,
+                    effort.map(|value| value.to_string()),
+                )
+                .await;
+                let _ = replies.send(TuiCommand::QuestionOperationResult {
+                    operation: Operation::Refresh,
+                    result: result.map(Some).map_err(|error| format!("{error:#}")),
+                });
+            }
+            TuiControl::Question(Command::SwitchModel {
+                request_id,
+                model,
+                effort,
+            }) => {
+                let result = async {
+                    let expected = origin
+                        .ask
+                        .remote_position()
+                        .context("Wait for the Question transcript")?;
+                    let response = client
+                        .question_model_check(&QuestionModelCheckRequest {
+                            question: target.clone(),
+                            expected,
+                            model: model.clone(),
+                            effort: effort.map(|value| value.to_string()),
+                        })
+                        .await?;
+                    origin.ask.set_model(response.model.clone());
+                    Ok::<_, anyhow::Error>(response.model)
+                }
+                .await;
+                let _ = request.replies.send(TuiCommand::ModelSwitchResult {
+                    request_id,
+                    model,
+                    result: result.map_err(|error| error.to_string()),
+                });
+            }
+            TuiControl::Question(Command::Operate(Operation::Discard, _)) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result =
+                    discard(&client, &origin.ask, &target, request.ticket.request_id).await;
+                let done = result.is_ok();
+                let _ = replies.send(TuiCommand::QuestionOperationResult {
+                    operation: Operation::Discard,
+                    result: result.map(|()| None).map_err(|error| error.to_string()),
+                });
+                if done {
+                    break;
+                }
+            }
+            _ => {
+                let _ = request.replies.send(TuiCommand::Toast {
+                    message: "This action is unavailable for the remote Question".into(),
+                    level: NoteLevel::Info,
+                });
+            }
+        }
+    }
+}
+
+async fn keep(
+    origin: &Origin,
+    binding: &ViewBinding,
+    client: &HttpClient,
+    pending: &mut PendingKeep,
+) -> bool {
+    let request_id = pending.command.keep_request_id;
+    let result = async {
+        if pending.receipt.is_none() {
+            let status = QuestionKeepStatusRequest {
+                question: pending.command.question.clone(),
+                keep_request_id: request_id,
+            };
+            let mut reply = match client.keep_question(&pending.command).await {
+                Ok(reply) => reply,
+                Err(atman_client::ClientError::Transport(_)) => {
+                    origin.ask.set_retention_pending(true);
+                    client.question_keep_status(&status).await?
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let receipt = tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    match reply.keep {
+                        QuestionKeepState::Published { receipt }
+                        | QuestionKeepState::Installed { receipt } => {
+                            origin.ask.set_retention_pending(true);
+                            return Ok(*receipt);
+                        }
+                        QuestionKeepState::Pending => origin.ask.set_retention_pending(true),
+                        QuestionKeepState::Unseen => bail!("Host has not confirmed retention"),
+                        QuestionKeepState::Retired => {
+                            origin.ask.set_retention_pending(false);
+                            bail!("Host retired the Question before retention");
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    reply = client.question_keep_status(&status).await?;
+                }
+            })
+            .await
+            .context("Question retention is still pending")??;
+            ensure!(
+                receipt.source == pending.command.expected
+                    && receipt.flow.session_id == origin.flow.session_id
+                    && receipt.destination.journal_id == receipt.flow.instance_id
+                    && receipt.flow.instance_id == receipt.source.flow_id,
+                "Retained Question publication differs from the observed source"
+            );
+            origin
+                .ask
+                .set_retention(atman_runtime::flow_store::retention::RetentionReceipt {
+                    request: request_id,
+                    flow: core_flow(&receipt.flow),
+                    source: atman_runtime::flow_store::position::TransientPosition {
+                        host_generation: receipt.source.host_generation,
+                        flow_id: receipt.source.flow_id,
+                        sequence: receipt.source.sequence,
+                        digest: receipt.source.digest.clone(),
+                    },
+                    destination: core_receipt(&receipt.destination),
+                    outputs_digest: receipt.outputs_digest.clone(),
+                });
+            pending.receipt = Some(receipt);
+        }
+        let receipt = pending.receipt.clone().expect("validated retention");
+        let destination = ViewBinding {
+            view_id: binding.view_id,
+            revision: binding
+                .revision
+                .checked_add(1)
+                .context("Question binding exhausted")?,
+            flow: ViewAddress::Remote {
+                host: origin.host.clone(),
+                flow: core_flow(&receipt.flow),
+            },
+        };
+        let install = KeepInstall {
+            binding: destination,
+            request: request_id,
+            target: pending.command.question.clone(),
+            receipt: receipt.clone(),
+            ask: origin.ask.clone(),
+        };
+        let mut attachment = super::attach_with_keep(
+            &origin.host.alias,
+            Some(receipt.flow.session_id.0),
+            Some(origin.host.profile),
+            Some(receipt.flow.instance_id),
+            Some(install),
+        )
+        .await?;
+        attachment.quick_ask = Some(origin.ask.clone());
+        Ok::<_, anyhow::Error>(attachment)
+    }
+    .await;
+    let retain = result.is_ok() || origin.ask.retention_pending();
+    let command = match result {
+        Ok(attachment) => TuiCommand::QuestionHandoff {
+            request_id,
+            kind: HandoffKind::Keep,
+            attachment: Box::new(attachment),
+        },
+        Err(error) if retain => TuiCommand::QuestionHandoffFailed {
+            request_id,
+            kind: HandoffKind::Keep,
+            error: format!("{error:#}"),
+        },
+        Err(error) => TuiCommand::QuestionOperationResult {
+            operation: Operation::Keep,
+            result: Err(format!("{error:#}")),
+        },
+    };
+    let _ = pending.delivery.send(command);
+    retain
+}
+
+async fn refresh(
+    client: &HttpClient,
+    origin: &Origin,
+    target: &QuestionTarget,
+    request: Uuid,
+    effort: Option<String>,
+) -> Result<atman_runtime::flow_store::source_capture::SourceSelection> {
+    let expected = origin
+        .ask
+        .remote_position()
+        .context("Wait for the Question transcript")?;
+    let source = super::conversation_page(client, &origin.flow, None).await?;
+    ensure!(
+        source.head.branch == *origin.ask.source.branch.as_uuid(),
+        "The original source branch is no longer selected"
+    );
+    let response = client
+        .refresh_question(&QuestionRefreshRequest {
+            question: target.clone(),
+            refresh_request_id: request,
+            expected,
+            source_head: source.head,
+            observed_source: source.source,
+            model: origin.ask.selected_model(),
+            effort,
+        })
+        .await?;
+    Ok(atman_runtime::flow_store::source_capture::SourceSelection {
+        flow: origin.ask.source.flow.clone(),
+        branch: response.receipt.source.branch.into(),
+        cursor: core_receipt(&response.receipt.source.cursor),
+    })
+}
+
+async fn followup(
+    client: &HttpClient,
+    ask: &QuickAsk,
+    target: &QuestionTarget,
+    id: Uuid,
+    submission: TuiSubmission,
+) -> Result<()> {
+    if submission.control_command() == Some(":cancel") {
+        return stop(client, target, id).await;
+    }
+    ensure!(
+        submission.control_command().is_none() && submission.intervention().is_none(),
+        "Enter a question before sending"
+    );
+    let observed = ask
+        .remote_position()
+        .context("Wait for Quick Ask to load before following up")?;
+    let effort = submission.reasoning.as_ref().map(ToString::to_string);
+    match client
+        .followup_question(&QuestionFollowupRequest {
+            question: target.clone(),
+            followup_request_id: id,
+            observed,
+            user: super::submission_content(submission, None)?,
+            model: ask.selected_model(),
+            effort,
+        })
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error @ atman_client::ClientError::Transport(_)) => {
+            let status = client
+                .question_followup_status(&QuestionFollowupStatusRequest {
+                    question: target.clone(),
+                    followup_request_id: id,
+                })
+                .await?;
+            if matches!(status.followup, QuestionFollowupState::Observed { .. }) {
+                Ok(())
+            } else {
+                Err(error.into())
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn stop(client: &HttpClient, target: &QuestionTarget, id: Uuid) -> Result<()> {
+    let state = client
+        .question_execution(&QuestionExecutionRequest {
+            question: target.clone(),
+            stop_request_id: None,
+        })
+        .await?;
+    let QuestionExecutionState::Observed { observation } = state.execution else {
+        bail!("Question is unavailable");
+    };
+    let lease = observation
+        .stoppable
+        .context("Question does not have an active turn to stop")?;
+    client
+        .stop_question(&QuestionStopRequest {
+            question: target.clone(),
+            stop_request_id: id,
+            expected_revision: observation.revision,
+            lease,
+        })
+        .await?;
+    Ok(())
+}
+
+async fn discard(
+    client: &HttpClient,
+    ask: &QuickAsk,
+    target: &QuestionTarget,
+    id: Uuid,
+) -> Result<()> {
+    let observed = ask
+        .remote_position()
+        .context("Wait for the Question to load before discarding it")?;
+    let request = QuestionDiscardRequest {
+        question: target.clone(),
+        discard_request_id: id,
+        observed,
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state = client.discard_question(&request).await?;
+            match state.discard {
+                QuestionDiscardState::Discarded => break Ok(()),
+                QuestionDiscardState::Draining => {
+                    tokio::time::sleep(Duration::from_millis(100)).await
+                }
+                _ => bail!("Host did not confirm that the Question was discarded"),
+            }
+        }
+    })
+    .await
+    .context("Host did not finish discarding the Question")?
+}
+
+fn covers(position: &QuestionPosition, earlier: &QuestionPosition) -> bool {
+    position.host_generation == earlier.host_generation
+        && position.flow_id == earlier.flow_id
+        && (position.sequence > earlier.sequence || position == earlier)
+}
+
+fn wire_flow(flow: &FlowRef) -> FlowAddress {
+    FlowAddress {
+        session_id: atman_proto::SessionId(flow.session_id.0),
+        instance_id: flow.instance_id.0.0,
+    }
+}
+
+fn core_flow(flow: &FlowAddress) -> FlowRef {
+    FlowRef {
+        session_id: flow.session_id.0.into(),
+        instance_id: atman_rt::FlowInstanceId(flow.instance_id.into()),
+    }
+}
+
+fn core_receipt(
+    cursor: &atman_proto::flows::FlowCursor,
+) -> atman_runtime::event_log::journal::CommitReceipt {
+    atman_runtime::event_log::journal::CommitReceipt {
+        journal_id: cursor.journal_id,
+        sequence: cursor.sequence,
+        digest: cursor.digest.clone(),
+    }
+}

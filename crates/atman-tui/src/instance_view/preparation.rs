@@ -56,6 +56,16 @@ impl Drop for ViewPreparation {
 }
 
 impl FlowViewSource {
+    pub(crate) fn prepare_question_handoff(self) -> Self {
+        if !matches!(self, Self::Remote(_)) {
+            return self;
+        }
+        let limit = PREPARATION_LIMIT
+            .get_or_init(|| Arc::new(Semaphore::new(2)))
+            .clone();
+        self.prepare_with_limit(None, None, true, limit)
+    }
+
     pub(crate) fn prepare_initial(
         self,
         session: Option<Arc<Session>>,

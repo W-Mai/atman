@@ -28,7 +28,7 @@ pub mod workflow;
 pub use control::ControlSender;
 pub use instance_view::{
     FlowViewContent, FlowViewSource, RemoteApprovals, RemoteConversation, RemoteGoal, RemoteLive,
-    RemoteResources, RemoteWorkflow,
+    RemoteQuestionView, RemoteResources, RemoteWorkflow,
 };
 mod directional_selector;
 mod flow_activity;

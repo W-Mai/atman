@@ -4,7 +4,7 @@ use atman_runtime::flow_store::{FlowRef, source_capture::SourceSelection};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-use crate::control::{ControlTicket, ViewAddress, ViewBinding};
+use crate::control::{ControlTicket, RemoteHost, ViewAddress, ViewBinding};
 
 pub(crate) mod presentation;
 
@@ -72,6 +72,7 @@ struct State {
     retention_pending: bool,
     retry: Option<Retry>,
     retrying: bool,
+    remote_position: Option<atman_proto::questions::QuestionPosition>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,6 +95,7 @@ pub struct QuickAsk {
     pub source: SourceSelection,
     /// A resolved model identifier, never an alias whose global binding can change.
     pub model: String,
+    pub remote_host: Option<RemoteHost>,
     state: Arc<Mutex<State>>,
 }
 
@@ -115,14 +117,24 @@ impl QuickAsk {
                 retention_pending: false,
                 retry: None,
                 retrying: false,
+                remote_position: None,
             })),
             source,
             model,
+            remote_host: None,
         }
     }
 
     pub fn phase(&self) -> Phase {
         self.state.lock().unwrap().phase.clone()
+    }
+
+    pub fn remote_position(&self) -> Option<atman_proto::questions::QuestionPosition> {
+        self.state.lock().unwrap().remote_position.clone()
+    }
+
+    pub(crate) fn observe_remote(&self, position: atman_proto::questions::QuestionPosition) {
+        self.state.lock().unwrap().remote_position = Some(position);
     }
     pub fn retry(&self) -> Option<Retry> {
         self.state.lock().unwrap().retry
@@ -265,7 +277,21 @@ impl QuickAsk {
                 session: self.source.flow.session_id.0,
                 id: self.id,
             },
-            Phase::Transient(flow) | Phase::Kept(flow) => flow.into(),
+            Phase::Transient(flow) | Phase::Kept(flow) => match &self.remote_host {
+                Some(host) => ViewAddress::Remote {
+                    host: host.clone(),
+                    flow,
+                },
+                None => flow.into(),
+            },
+        }
+    }
+
+    pub(crate) fn bound_flow<'a>(&self, address: &'a ViewAddress) -> Option<&'a FlowRef> {
+        match (&self.remote_host, address) {
+            (Some(host), ViewAddress::Remote { host: bound, flow }) if host == bound => Some(flow),
+            (None, ViewAddress::Instance(flow)) => Some(flow),
+            _ => None,
         }
     }
 
@@ -314,12 +340,12 @@ impl QuickAsk {
         destination.view_id == ticket.binding.view_id
             && ticket.binding.revision.checked_add(1) == Some(destination.revision)
             && destination.flow.session_id() == self.source.flow.session_id.0
-            && destination.flow.instance().is_some()
-            && destination.flow.instance() != Some(&self.source.flow)
+            && self.bound_flow(&destination.flow).is_some()
+            && self.bound_flow(&destination.flow) != Some(&self.source.flow)
             && match (kind, self.phase()) {
                 (HandoffKind::Launch, Phase::Draft) => destination.flow != self.address(),
                 (HandoffKind::Keep, Phase::Transient(flow)) => {
-                    destination.flow.instance() == Some(&flow)
+                    self.bound_flow(&destination.flow) == Some(&flow)
                 }
                 _ => false,
             }

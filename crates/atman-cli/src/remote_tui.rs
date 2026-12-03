@@ -47,6 +47,7 @@ pub(crate) mod management;
 mod mcp;
 mod model;
 mod overview;
+mod question;
 pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod watchers;
@@ -178,6 +179,16 @@ pub(crate) fn attach<'a>(
     expected_profile: Option<Uuid>,
     requested_flow: Option<Uuid>,
 ) -> futures::future::BoxFuture<'a, Result<TuiHandle>> {
+    attach_with_keep(alias, requested, expected_profile, requested_flow, None)
+}
+
+fn attach_with_keep<'a>(
+    alias: &'a str,
+    requested: Option<Uuid>,
+    expected_profile: Option<Uuid>,
+    requested_flow: Option<Uuid>,
+    keep: Option<question::KeepInstall>,
+) -> futures::future::BoxFuture<'a, Result<TuiHandle>> {
     Box::pin(async move {
         let (client, host, description) =
             connect(&HostCatalog::load()?, alias, expected_profile).await?;
@@ -196,7 +207,7 @@ pub(crate) fn attach<'a>(
             session_id: session.session_id,
             instance_id,
         };
-        let binding = ViewBinding {
+        let mut binding = ViewBinding {
             view_id: Uuid::now_v7(),
             revision: 1,
             flow: ViewAddress::Remote {
@@ -207,6 +218,13 @@ pub(crate) fn attach<'a>(
                 },
             },
         };
+        if let Some(retention) = &keep {
+            ensure!(
+                retention.binding.flow == binding.flow,
+                "Retained Question address changed"
+            );
+            binding = retention.binding.clone();
+        }
         let (initial, cursor) = capture(&client, &flow, 0).await?;
         let (projection, view) = watch::channel(Arc::new(initial));
         let (live_updates, live) = watch::channel(RemoteLive::default());
@@ -256,6 +274,7 @@ pub(crate) fn attach<'a>(
             refresh,
             approval_view,
             inbox_page,
+            keep,
         ));
         Ok(handle)
     })
@@ -651,12 +670,64 @@ async fn control(
     refresh: mpsc::Sender<()>,
     approval_view: watch::Receiver<RemoteLive>,
     inbox_page: watch::Sender<usize>,
+    mut keep: Option<question::KeepInstall>,
 ) {
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
             continue;
         }
         match request.command {
+            TuiControl::Question(atman_tui::quick_ask::Command::Installed {
+                kind: atman_tui::quick_ask::HandoffKind::Keep,
+                request_id,
+            })
+            | TuiControl::Question(atman_tui::quick_ask::Command::Retry(
+                atman_tui::quick_ask::Retry::Handoff {
+                    kind: atman_tui::quick_ask::HandoffKind::Keep,
+                    request_id,
+                },
+            )) => {
+                if let Some(retention) = keep
+                    .as_ref()
+                    .filter(|retention| retention.request == request_id)
+                {
+                    let Some(replies) = request.replies.begin_publication() else {
+                        continue;
+                    };
+                    let client = clients.borrow().clone();
+                    match retention.confirm(&client).await {
+                        Ok(()) => {
+                            keep = None;
+                        }
+                        Err(error) => {
+                            retention.retry();
+                            let _ = replies.send(TuiCommand::Toast {
+                                message: format!(
+                                    "Question is saved; Host confirmation can be retried. {error:#}"
+                                ),
+                                level: NoteLevel::Warn,
+                            });
+                        }
+                    }
+                }
+            }
+            TuiControl::Question(atman_tui::quick_ask::Command::Open(ask)) => {
+                let ViewAddress::Remote { host, .. } = &binding.flow else {
+                    continue;
+                };
+                let result = question::open(host, clients.clone(), &flow, ask);
+                let command = match result {
+                    Ok(attachment) => TuiCommand::QuestionOpened {
+                        request_id: request.ticket.request_id,
+                        attachment: Box::new(attachment),
+                    },
+                    Err(error) => TuiCommand::QuestionOpenFailed {
+                        request_id: request.ticket.request_id,
+                        error: error.to_string(),
+                    },
+                };
+                let _ = request.replies.send(command);
+            }
             TuiControl::EditRemoteComposer(edit) if edit.flow == flow => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
@@ -1844,6 +1915,45 @@ async fn submit(
         Some((delivery, body)) => (delivery, Some(body.to_owned())),
         None => (DeliveryMode::NextTurn, None),
     };
+    let invocation = if delivery == DeliveryMode::NextTurn {
+        submission
+            .reasoning
+            .iter()
+            .map(|reasoning| ("effort".into(), reasoning.to_string().into()))
+            .collect()
+    } else {
+        Default::default()
+    };
+    let request = SubmitFlowRequest {
+        flow: flow.clone(),
+        request_id: ticket.request_id,
+        expected_head: Some(expected_head),
+        user: submission_content(submission, body)?,
+        invocation,
+    };
+    match client.submit_with_delivery(request, delivery).await {
+        Ok(_) => Ok(()),
+        Err(error @ atman_client::ClientError::Transport(_)) => {
+            let observed = client
+                .input_status(InputStatusRequest {
+                    flow: flow.clone(),
+                    request_id: ticket.request_id,
+                })
+                .await;
+            if observed.is_ok_and(|result| result.observation.is_some()) {
+                return Ok(());
+            }
+            Err(error)
+                .with_context(|| format!("Could not confirm submission {}", ticket.request_id))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn submission_content(
+    submission: TuiSubmission,
+    body: Option<String>,
+) -> Result<SubmittedUserContent> {
     let (text, quote) = match submission.presentation {
         Some(presentation) => (
             presentation.prompt,
@@ -1864,44 +1974,11 @@ async fn submit(
             )),
         })
         .collect::<Result<_>>()?;
-    let invocation = if delivery == DeliveryMode::NextTurn {
-        submission
-            .reasoning
-            .into_iter()
-            .map(|reasoning| ("effort".into(), reasoning.to_string().into()))
-            .collect()
-    } else {
-        Default::default()
-    };
-    let request = SubmitFlowRequest {
-        flow: flow.clone(),
-        request_id: ticket.request_id,
-        expected_head: Some(expected_head),
-        user: SubmittedUserContent {
-            text: body.unwrap_or(text),
-            quote,
-            images,
-        },
-        invocation,
-    };
-    match client.submit_with_delivery(request, delivery).await {
-        Ok(_) => Ok(()),
-        // An accepted request may lose its original response while the owner retains the input.
-        Err(error @ atman_client::ClientError::Transport(_)) => {
-            let observed = client
-                .input_status(InputStatusRequest {
-                    flow: flow.clone(),
-                    request_id: ticket.request_id,
-                })
-                .await;
-            if observed.is_ok_and(|result| result.observation.is_some()) {
-                return Ok(());
-            }
-            Err(error)
-                .with_context(|| format!("Could not confirm submission {}", ticket.request_id))
-        }
-        Err(error) => Err(error.into()),
-    }
+    Ok(SubmittedUserContent {
+        text: body.unwrap_or(text),
+        quote,
+        images,
+    })
 }
 
 async fn cancel(client: &HttpClient, flow: &FlowAddress, request_id: Uuid) -> Result<()> {

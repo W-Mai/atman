@@ -320,6 +320,17 @@ impl FlowViewModel {
         self.instance.cursor.as_ref()
     }
 
+    pub(crate) fn observed_flow(&self) -> Option<&FlowRef> {
+        match &self.remote.address {
+            Some(crate::control::ViewAddress::Remote { flow, .. }) => Some(flow),
+            _ => self.flow(),
+        }
+    }
+
+    pub(crate) fn observed_position(&self) -> Option<&FlowPosition> {
+        self.remote.position.as_ref().or_else(|| self.cursor())
+    }
+
     pub(crate) fn has_work_input(&self) -> bool {
         self.instance.work_input
     }
@@ -420,6 +431,19 @@ impl FlowViewModel {
     ) -> Option<atman_runtime::flow_store::source_capture::SourceSelection> {
         if self.is_archive() {
             return None;
+        }
+        if let Some(crate::control::ViewAddress::Remote { flow, .. }) = &self.remote.address
+            && let Some(source) = self.remote.durable_source()
+        {
+            return Some(atman_runtime::flow_store::source_capture::SourceSelection {
+                flow: flow.clone(),
+                branch: source.branch.into(),
+                cursor: atman_runtime::event_log::journal::CommitReceipt {
+                    journal_id: source.cursor.journal_id,
+                    sequence: source.cursor.sequence,
+                    digest: source.cursor.digest.clone(),
+                },
+            });
         }
         Some(atman_runtime::flow_store::source_capture::SourceSelection {
             flow: self.flow()?.clone(),

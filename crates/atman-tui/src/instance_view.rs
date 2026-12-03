@@ -16,6 +16,8 @@ pub use preparation::ViewPreparation;
 mod live;
 pub use live::LiveSource;
 mod remote;
+use remote::RemoteQuestionSource;
+pub use remote::RemoteQuestionView;
 pub(crate) use remote::reasoning_selection;
 pub use remote::{
     RemoteApprovals, RemoteConversation, RemoteGoal, RemoteLive, RemoteResources, RemoteSource,
@@ -28,6 +30,7 @@ pub enum FlowViewSource {
     Preparing(Box<ViewPreparation>),
     Live(Box<LiveSource>),
     Remote(RemoteSource),
+    RemoteQuestion(RemoteQuestionSource),
     Archive {
         view: Box<FlowView>,
         delivered: bool,
@@ -43,6 +46,10 @@ pub enum FlowViewContent<'a> {
         address: ViewAddress,
         conversation: std::sync::Arc<RemoteConversation>,
         live: RemoteLive,
+    },
+    RemoteQuestion {
+        address: ViewAddress,
+        view: std::sync::Arc<RemoteQuestionView>,
     },
     Initial {
         document: Box<crate::flow_view::FlowViewModel>,
@@ -89,6 +96,9 @@ impl crate::flow_view::FlowViewModel {
                 let changed = self.sync_remote(&conversation, live.drafts)?;
                 Ok(self.sync_remote_workflow(&conversation, live.workflow) || changed)
             }
+            FlowViewContent::RemoteQuestion { address, view } => {
+                self.sync_remote_question(address, &view)
+            }
             FlowViewContent::Instance(view) => self.sync_view(view, output),
             FlowViewContent::Materialized { view, tools } => self.sync_materialized(view, tools),
             FlowViewContent::Legacy(view) => self.sync_legacy(view, output),
@@ -132,6 +142,7 @@ impl FlowViewSource {
             Self::Preparing(preparation) => preparation.address.clone(),
             Self::Live(reader) => reader.address().clone().into(),
             Self::Remote(source) => source.address.clone(),
+            Self::RemoteQuestion(source) => source.address.clone(),
             Self::Archive { view, .. } => view.transcript().flow().clone().into(),
             Self::Legacy { view, .. } => ViewAddress::Legacy {
                 session: view.session_id(),
@@ -160,6 +171,7 @@ impl FlowViewSource {
             Self::Preparing(_) => Err(io::Error::other("view source is already preparing")),
             Self::Live(reader) => reader.next(false).await,
             Self::Remote(source) => source.next().await,
+            Self::RemoteQuestion(source) => source.next().await,
             Self::Archive { view, delivered } if !*delivered => {
                 *delivered = true;
                 Ok(FlowViewContent::Instance(view))
@@ -184,6 +196,7 @@ impl FlowViewSource {
             Self::Preparing(_) => Err(io::Error::other("view source is already preparing")),
             Self::Live(reader) => reader.next(true).await,
             Self::Remote(source) => Ok(source.current()),
+            Self::RemoteQuestion(source) => Ok(source.current()),
             Self::Archive { view, delivered } => {
                 *delivered = true;
                 Ok(FlowViewContent::Instance(view))
@@ -199,6 +212,7 @@ impl FlowViewSource {
         match self {
             Self::Live(reader) => reader.current(),
             Self::Remote(source) => Ok(source.current()),
+            Self::RemoteQuestion(source) => Ok(source.current()),
             Self::Archive { view, .. } => Ok(FlowViewContent::Instance(view)),
             Self::Legacy { view, .. } => Ok(FlowViewContent::Legacy(view)),
             Self::Preparing(_) => Err(io::Error::other("view is still preparing")),
@@ -222,6 +236,35 @@ pub(crate) async fn read_progress_changed(
 }
 
 impl TuiHandle {
+    pub fn from_remote_question(
+        question: crate::quick_ask::QuickAsk,
+        latest: tokio::sync::watch::Receiver<std::sync::Arc<RemoteQuestionView>>,
+        binding: ViewBinding,
+        commands: tokio::sync::mpsc::UnboundedSender<BoundControl>,
+        project: Option<String>,
+    ) -> io::Result<Self> {
+        let position = latest.borrow().position.clone();
+        if question
+            .bound_flow(&binding.flow)
+            .is_none_or(|flow| flow.instance_id.0.0 != position.flow_id)
+        {
+            return Err(io::Error::other(
+                "remote question source does not match its view",
+            ));
+        }
+        let source =
+            FlowViewSource::RemoteQuestion(RemoteQuestionSource::new(binding.flow.clone(), latest))
+                .prepare_initial(None, None, true);
+        let mut handle = Self::history_view(
+            Some(source),
+            binding,
+            commands,
+            Some("Quick Ask".into()),
+            project,
+        );
+        handle.quick_ask = Some(question);
+        Ok(handle)
+    }
     pub fn from_remote(
         latest: tokio::sync::watch::Receiver<std::sync::Arc<RemoteConversation>>,
         live: tokio::sync::watch::Receiver<RemoteLive>,
@@ -589,6 +632,21 @@ impl AppState {
         }
         if let FlowViewContent::Initial { history, .. } = &mut view {
             self.prepared_input_history = Some(std::mem::take(history));
+        }
+        if let FlowViewContent::RemoteQuestion { view, .. } = &view {
+            if let Some(question) = &self.question {
+                question.observe_remote(view.position.clone());
+            }
+            self.status_notes.insert(
+                "flow".into(),
+                view.disconnected.clone().unwrap_or_else(|| {
+                    if view.running {
+                        "Running".into()
+                    } else {
+                        "Idle".into()
+                    }
+                }),
+            );
         }
         let output = self.session.as_ref().map(|session| session.output_store());
         let before = self.items.revision_clock();

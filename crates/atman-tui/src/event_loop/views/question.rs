@@ -136,6 +136,9 @@ impl Workspace {
         if let Some(sender) = &mut attachment.control_tx {
             sender.bind_work(self.control_work.clone());
         }
+        if let Some(source) = attachment.flow_view.take() {
+            attachment.flow_view = Some(source.prepare_question_handoff());
+        }
         prepare_attachment_source(&mut attachment);
         self.questions.pending.insert(
             ticket.binding.view_id,
@@ -307,26 +310,25 @@ impl Workspace {
         }
         let mut pending = self.questions.pending.remove(&owner)?;
         let (document, history) = pending.prepared.take()?.ok()?;
-        if document.flow() != binding.flow.instance() {
+        if document.observed_flow() != question.bound_flow(&binding.flow) {
             pending.prepared = Some(Err("Question document does not match destination".into()));
             self.questions.pending.insert(owner, pending);
             return None;
         }
-        let retained = match (pending.kind, document.cursor()) {
+        let retained = match (pending.kind, document.observed_position()) {
             (
                 HandoffKind::Launch,
                 Some(atman_runtime::flow_store::position::FlowPosition::Transient { transient }),
-            ) => binding
-                .flow
-                .instance()
+            ) => question
+                .bound_flow(&binding.flow)
                 .is_some_and(|flow| transient.flow_id == flow.instance_id.0.0),
             (
                 HandoffKind::Keep,
                 Some(atman_runtime::flow_store::position::FlowPosition::Durable(cursor)),
             ) => question.retention().is_some_and(|receipt| {
-                binding.flow.instance() == Some(&receipt.flow)
+                question.bound_flow(&binding.flow) == Some(&receipt.flow)
                     && &receipt.destination == cursor
-                    && ui.app.items.cursor().is_some_and(|position| {
+                    && ui.app.items.observed_position().is_some_and(|position| {
                         matches!(position,
                         atman_runtime::flow_store::position::FlowPosition::Transient { transient }
                             if transient == &receipt.source)
@@ -342,7 +344,19 @@ impl Workspace {
             return None;
         }
         let mut question = handle.quick_ask.clone()?;
-        question.installed(pending.kind, binding.flow.instance()?.clone());
+        if matches!(pending.kind, HandoffKind::Launch)
+            && question.remote_host.is_some()
+            && let Some(atman_runtime::flow_store::position::FlowPosition::Transient { transient }) =
+                document.observed_position()
+        {
+            question.observe_remote(atman_proto::questions::QuestionPosition {
+                host_generation: transient.host_generation,
+                flow_id: transient.flow_id,
+                sequence: transient.sequence,
+                digest: transient.digest.clone(),
+            });
+        }
+        question.installed(pending.kind, question.bound_flow(&binding.flow)?.clone());
         if pending.kind == HandoffKind::Launch {
             ui.app
                 .submission_result(editor, Some(&pending.ticket), Ok(()));

@@ -15,7 +15,10 @@ use atman_proto::{
     responses::InputTurn,
 };
 use atman_runtime::{
-    flow_store::branches::HistoryHead,
+    flow_store::{
+        branches::HistoryHead,
+        position::{FlowPosition, TransientPosition},
+    },
     user_input::{QuoteSnapshot, UserInputPresentation},
     workflow::NodeStatus,
 };
@@ -25,7 +28,9 @@ use super::{FlowDocument, FlowViewModel, OutputMutation};
 use crate::{
     app::{Disclosure, NoteLevel, OutputItem, OutputRevision, ToolCallStatus, ToolCallView},
     control::{ControlTicket, ViewAddress},
-    instance_view::{RemoteApprovals, RemoteConversation, RemoteGoal, RemoteWorkflow},
+    instance_view::{
+        RemoteApprovals, RemoteConversation, RemoteGoal, RemoteQuestionView, RemoteWorkflow,
+    },
     window::output_panel::remote::{Source as ToolOutputSource, Target as ToolOutputTarget},
 };
 
@@ -37,6 +42,7 @@ pub(crate) struct RemoteDocument {
     before: Option<ConversationBefore>,
     earlier: Option<(ControlTicket, ConversationBefore)>,
     cursor: Option<FlowCursor>,
+    pub(super) position: Option<FlowPosition>,
     source: Option<atman_proto::history::HistorySource>,
     user_turns: HashMap<u64, atman_proto::history::ConversationCutoff>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
@@ -47,6 +53,7 @@ pub(crate) struct RemoteDocument {
     pub(crate) approvals: Option<Arc<RemoteApprovals>>,
     pub(crate) turn_active: bool,
     drafts: Option<Arc<FlowDraftSnapshot>>,
+    question_drafts: Option<Arc<atman_proto::questions::QuestionDraftSnapshot>>,
     previews: Vec<PreviewKey>,
     work_anchor: Option<(InputTurn, usize)>,
     workflow: Option<(Arc<RemoteWorkflow>, usize)>,
@@ -56,6 +63,10 @@ pub(crate) struct RemoteDocument {
 }
 
 impl RemoteDocument {
+    pub(super) fn durable_source(&self) -> Option<&atman_proto::history::HistorySource> {
+        self.source.as_ref()
+    }
+
     pub(super) fn has_drafts(&self) -> bool {
         !self.previews.is_empty()
     }
@@ -127,7 +138,7 @@ impl FlowViewModel {
         self.remote.before = page.before;
         let start = self.document.len();
         for item in &page.items {
-            self.attach_tool_results(item, &page.source, &page.head);
+            self.attach_tool_results(item, Some((&page.source, &page.head)));
             let anchor = self.document.len();
             for (_, output) in items(item) {
                 self.register_calls(&output);
@@ -248,6 +259,13 @@ impl FlowViewModel {
             return Ok(false);
         }
         self.remote.cursor = Some(cursor.clone());
+        self.remote.position = Some(FlowPosition::Durable(
+            atman_runtime::event_log::journal::CommitReceipt {
+                journal_id: cursor.journal_id,
+                sequence: cursor.sequence,
+                digest: cursor.digest.clone(),
+            },
+        ));
         self.remote.source = Some(remote.page.source.clone());
         let current = &self.remote;
         let drafts = drafts.filter(|drafts| covers(cursor, &drafts.after));
@@ -293,7 +311,7 @@ impl FlowViewModel {
                 .collect();
         }
         for item in fresh {
-            self.attach_tool_results(item, &remote.page.source, &remote.page.head);
+            self.attach_tool_results(item, Some((&remote.page.source, &remote.page.head)));
             let anchor = self.document.len();
             for (ordinals, output) in items(item) {
                 let prior = drafts
@@ -359,6 +377,99 @@ impl FlowViewModel {
         crate::render_work::discard(previous);
         self.remote.drafts = drafts;
         self.remote.tail = remote.page.items.last().map(|item| item.id);
+        Ok(true)
+    }
+
+    pub(crate) fn sync_remote_question(
+        &mut self,
+        address: ViewAddress,
+        view: &RemoteQuestionView,
+    ) -> io::Result<bool> {
+        let position = FlowPosition::Transient {
+            transient: TransientPosition {
+                host_generation: view.position.host_generation,
+                flow_id: view.position.flow_id,
+                sequence: view.position.sequence,
+                digest: view.position.digest.clone(),
+            },
+        };
+        let previous = self.remote.position.as_ref();
+        if previous.is_some_and(|previous| {
+            !previous.same_history(&position) || previous.sequence() > position.sequence()
+        }) {
+            return Err(io::Error::other(
+                "remote question observation changed source",
+            ));
+        }
+        self.remote.address = Some(address);
+        self.remote.turn_active = view.running && view.disconnected.is_none();
+        if previous == Some(&position)
+            && self.remote.question_drafts.as_ref().map(Arc::as_ptr)
+                == view.drafts.as_ref().map(Arc::as_ptr)
+        {
+            return Ok(false);
+        }
+        let sequence = previous.map_or(0, FlowPosition::sequence);
+        let tail = self
+            .document
+            .take_tail(self.document.len() - self.remote.previews.len());
+        let mut old = std::mem::take(&mut self.remote.previews)
+            .into_iter()
+            .zip(tail)
+            .map(Some)
+            .collect::<Vec<_>>();
+        let drafts = view.drafts.as_ref().filter(|drafts| {
+            drafts.after.host_generation == view.position.host_generation
+                && drafts.after.flow_id == view.position.flow_id
+                && (drafts.after == view.position || drafts.after.sequence < view.position.sequence)
+        });
+        for batch in view
+            .batches
+            .iter()
+            .filter(|batch| batch.receipt.sequence > sequence)
+        {
+            for item in &batch.items {
+                self.attach_tool_results(item, None);
+                for (ordinals, output) in items(item) {
+                    let prior = drafts.and_then(|drafts| {
+                        let work = item.work.as_ref()?;
+                        let publication = work.publication?;
+                        let handoff = drafts.handoffs.iter().find(|handoff| {
+                            handoff.item == item.id
+                                && handoff.receipt == batch.receipt
+                                && handoff.lease == work.lease
+                                && handoff.publication == publication
+                        })?;
+                        take_preview(&mut old, |key, previous| {
+                            key.lease == handoff.lease
+                                && key.run == handoff.run
+                                && handoff.parts.iter().any(|part| {
+                                    part.live == key.part && part.published_parts == ordinals
+                                })
+                                && same_publication(previous, &output)
+                        })
+                    });
+                    self.register_calls(&output);
+                    append(&mut self.document, output, prior);
+                }
+            }
+        }
+        if let Some(drafts) = drafts
+            && let Some(active) = &drafts.active
+        {
+            for (key, output) in call_previews(
+                active,
+                &active.flow,
+                drafts.calls.iter().chain(drafts.final_answer.iter()),
+            ) {
+                let prior = take_preview(&mut old, |previous, _| *previous == key);
+                append(&mut self.document, output, prior);
+                self.remote.previews.push(key);
+            }
+        }
+        self.remote.question_drafts = view.drafts.clone();
+        self.remote.position = Some(position);
+        crate::render_work::discard(old);
         Ok(true)
     }
 
@@ -488,8 +599,10 @@ impl FlowViewModel {
     fn attach_tool_results(
         &mut self,
         item: &ConversationItem,
-        source: &atman_proto::history::HistorySource,
-        head: &atman_proto::history::HistoryHead,
+        scope: Option<(
+            &atman_proto::history::HistorySource,
+            &atman_proto::history::HistoryHead,
+        )>,
     ) {
         let ConversationBody::Message {
             role: ConversationRole::Tool,
@@ -512,44 +625,39 @@ impl FlowViewModel {
             else {
                 continue;
             };
-            let target = item
-                .source_parts
-                .as_ref()
-                .and_then(|parts| parts.get(index))
-                .copied()
-                .flatten()
-                .and_then(|part| {
-                    if let Some(artifact) = artifact
-                        && let Ok(part) = u32::try_from(part)
-                    {
-                        Some(ToolOutputTarget {
-                            source: ToolOutputSource::Artifact(ConversationArtifactLocator {
+            let target = scope.and_then(|(source, head)| {
+                let part = item.source_parts.as_ref()?.get(index)?.as_ref().copied()?;
+                if let Some(artifact) = artifact
+                    && let Ok(part) = u32::try_from(part)
+                {
+                    Some(ToolOutputTarget {
+                        source: ToolOutputSource::Artifact(ConversationArtifactLocator {
+                            source: source.clone(),
+                            head: head.clone(),
+                            item: item.id,
+                            part,
+                            id: artifact.id.clone(),
+                        }),
+                        bytes: artifact.bytes,
+                        failed: *failed,
+                    })
+                } else if let Some(bytes) = recorded_bytes {
+                    Some(ToolOutputTarget {
+                        source: ToolOutputSource::Recorded {
+                            locator: ConversationMessageLocator {
                                 source: source.clone(),
                                 head: head.clone(),
                                 item: item.id,
-                                part,
-                                id: artifact.id.clone(),
-                            }),
-                            bytes: artifact.bytes,
-                            failed: *failed,
-                        })
-                    } else if let Some(bytes) = recorded_bytes {
-                        Some(ToolOutputTarget {
-                            source: ToolOutputSource::Recorded {
-                                locator: ConversationMessageLocator {
-                                    source: source.clone(),
-                                    head: head.clone(),
-                                    item: item.id,
-                                },
-                                part,
                             },
-                            bytes: *bytes,
-                            failed: *failed,
-                        })
-                    } else {
-                        None
-                    }
-                });
+                            part,
+                        },
+                        bytes: *bytes,
+                        failed: *failed,
+                    })
+                } else {
+                    None
+                }
+            });
             let detail = (preview.is_some() || target.is_some()).then(|| {
                 let preview = preview.as_deref().unwrap_or_default();
                 let text = if *preview_truncated {
@@ -640,12 +748,24 @@ fn same_snapshot(
 }
 
 fn previews(snapshot: &FlowDraftSnapshot) -> Vec<(PreviewKey, OutputItem)> {
-    let mut previews = Vec::new();
     let Some(active) = &snapshot.active else {
-        return previews;
+        return Vec::new();
     };
-    for call in snapshot.calls.iter().chain(snapshot.final_answer.iter()) {
-        if &call.lease != active || call.lease.flow != snapshot.flow {
+    call_previews(
+        active,
+        &snapshot.flow,
+        snapshot.calls.iter().chain(snapshot.final_answer.iter()),
+    )
+}
+
+fn call_previews<'a>(
+    active: &InputTurn,
+    flow: &atman_proto::flows::FlowAddress,
+    calls: impl Iterator<Item = &'a atman_proto::live::FlowDraftCall>,
+) -> Vec<(PreviewKey, OutputItem)> {
+    let mut previews = Vec::new();
+    for call in calls {
+        if &call.lease != active || &call.lease.flow != flow {
             continue;
         }
         let mut parts = call.parts.iter().enumerate().peekable();

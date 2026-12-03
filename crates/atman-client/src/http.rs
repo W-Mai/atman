@@ -72,6 +72,17 @@ use atman_proto::{
         ProjectDirectoryTarget, ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
     },
     providers::{EditHostProviderRequest, HostProviderReceipt},
+    questions::{
+        QuestionDiscardRequest, QuestionDiscardResponse, QuestionExecutionRequest,
+        QuestionExecutionResponse, QuestionFollowupRequest, QuestionFollowupResponse,
+        QuestionFollowupStatusRequest, QuestionFollowupStatusResponse,
+        QuestionKeepInstalledRequest, QuestionKeepRequest, QuestionKeepResponse,
+        QuestionKeepStatusRequest, QuestionModelCheckRequest, QuestionModelCheckResponse,
+        QuestionRefreshRequest, QuestionRefreshResponse, QuestionStatusRequest,
+        QuestionStatusResponse, QuestionStopRequest, QuestionStopResponse, QuestionTranscriptState,
+        ReadQuestionObservationRequest, ReadQuestionObservationResponse, StartQuestionRequest,
+        StartQuestionResponse,
+    },
     responses::{
         ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, HostSessionsPage,
         InputStatusResponse, InvokeFlowResponse, LaunchFlowResponse, ListSessionsRequest,
@@ -397,6 +408,222 @@ impl HttpClient {
             ReadConversationResponse::Capacity { flow, .. } => flow == &request.flow,
         };
         if !valid {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn question_status(
+        &self,
+        request: &QuestionStatusRequest,
+    ) -> Result<QuestionStatusResponse> {
+        flow_identity(&request.identity.source)?;
+        let response: QuestionStatusResponse = self.typed(Method::QuestionStatus, request).await?;
+        if response.identity != request.identity
+            || request.owner_generation.is_some_and(|expected| {
+                response
+                    .owner_generation
+                    .is_some_and(|observed| observed != expected)
+            })
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn start_question(
+        &self,
+        request: &StartQuestionRequest,
+    ) -> Result<StartQuestionResponse> {
+        flow_identity(&request.identity.source)?;
+        let response: StartQuestionResponse = self.typed(Method::QuestionStart, request).await?;
+        let receipt = &response.receipt;
+        if response.identity != request.identity
+            || response.owner_generation != request.owner_generation
+            || receipt.source.flow != request.identity.source
+            || receipt.launch.host_generation != receipt.accepted.host_generation
+            || receipt.launch.flow_id != receipt.accepted.flow_id
+            || receipt.launch.sequence > receipt.accepted.sequence
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn observe_question(
+        &self,
+        request: &ReadQuestionObservationRequest,
+    ) -> Result<ReadQuestionObservationResponse> {
+        flow_identity(&request.page.identity.source)?;
+        let response: ReadQuestionObservationResponse =
+            self.typed(Method::QuestionObserve, request).await?;
+        let page = &response.page;
+        if page.identity != request.page.identity
+            || page.owner_generation != request.page.owner_generation
+            || page.host_generation != request.page.host_generation
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        if let QuestionTranscriptState::Ready { batches, next, .. } = &page.transcript
+            && (batches.len() > request.page.limit as usize
+                || batches
+                    .iter()
+                    .any(|batch| batch.receipt.host_generation != page.host_generation)
+                || next
+                    .as_ref()
+                    .is_some_and(|next| next.host_generation != page.host_generation))
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn followup_question(
+        &self,
+        request: &QuestionFollowupRequest,
+    ) -> Result<QuestionFollowupResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionFollowupResponse =
+            self.typed(Method::QuestionFollowup, request).await?;
+        if response.question != request.question
+            || response.followup_request_id != request.followup_request_id
+            || response.accepted.flow_id != request.observed.flow_id
+            || response.accepted.host_generation != request.observed.host_generation
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn question_followup_status(
+        &self,
+        request: &QuestionFollowupStatusRequest,
+    ) -> Result<QuestionFollowupStatusResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionFollowupStatusResponse =
+            self.typed(Method::QuestionFollowupStatus, request).await?;
+        if response.question != request.question
+            || response.followup_request_id != request.followup_request_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn question_execution(
+        &self,
+        request: &QuestionExecutionRequest,
+    ) -> Result<QuestionExecutionResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionExecutionResponse =
+            self.typed(Method::QuestionExecution, request).await?;
+        if response.question != request.question
+            || response.stop_request_id != request.stop_request_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn stop_question(
+        &self,
+        request: &QuestionStopRequest,
+    ) -> Result<QuestionStopResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionStopResponse = self.typed(Method::QuestionStop, request).await?;
+        if response.question != request.question
+            || response.stop_request_id != request.stop_request_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn discard_question(
+        &self,
+        request: &QuestionDiscardRequest,
+    ) -> Result<QuestionDiscardResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionDiscardResponse =
+            self.typed(Method::QuestionDiscard, request).await?;
+        if response.question != request.question
+            || response.discard_request_id != request.discard_request_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn keep_question(
+        &self,
+        request: &QuestionKeepRequest,
+    ) -> Result<QuestionKeepResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionKeepResponse = self.typed(Method::QuestionKeep, request).await?;
+        if response.question != request.question
+            || response.keep_request_id != request.keep_request_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn question_keep_status(
+        &self,
+        request: &QuestionKeepStatusRequest,
+    ) -> Result<QuestionKeepResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionKeepResponse =
+            self.typed(Method::QuestionKeepStatus, request).await?;
+        if response.question != request.question
+            || response.keep_request_id != request.keep_request_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn question_keep_installed(
+        &self,
+        request: &QuestionKeepInstalledRequest,
+    ) -> Result<QuestionKeepResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionKeepResponse =
+            self.typed(Method::QuestionKeepInstalled, request).await?;
+        if response.question != request.question
+            || response.keep_request_id != request.keep_request_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn refresh_question(
+        &self,
+        request: &QuestionRefreshRequest,
+    ) -> Result<QuestionRefreshResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionRefreshResponse =
+            self.typed(Method::QuestionRefresh, request).await?;
+        if response.question != request.question
+            || response.refresh_request_id != request.refresh_request_id
+            || response.receipt.source.flow != request.question.identity.source
+            || response.receipt.applied.flow_id != request.expected.flow_id
+            || response.receipt.applied.host_generation != request.expected.host_generation
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn question_model_check(
+        &self,
+        request: &QuestionModelCheckRequest,
+    ) -> Result<QuestionModelCheckResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionModelCheckResponse =
+            self.typed(Method::QuestionModelCheck, request).await?;
+        if response.question != request.question || response.checked != request.expected {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
