@@ -3,6 +3,7 @@
 use std::{io, sync::Arc, time::Instant};
 
 use atman_proto::{
+    composer::FlowComposerResponse,
     conversation::{
         ConversationBody, ConversationItem, ConversationItemId, ConversationPart, ConversationRole,
     },
@@ -29,6 +30,7 @@ pub(crate) struct RemoteDocument {
     tail: Option<ConversationItemId>,
     cursor: Option<FlowCursor>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
+    pub(crate) composer: Option<Arc<FlowComposerResponse>>,
     pub(crate) turn_active: bool,
     drafts: Option<Arc<FlowDraftSnapshot>>,
     previews: Vec<PreviewKey>,
@@ -59,6 +61,11 @@ impl FlowViewModel {
         self.updated_workflows.clear();
         let head = remote.head();
         self.remote.turn_active = remote.turn_active && remote.disconnected.is_none();
+        self.remote.composer = remote
+            .context
+            .as_ref()
+            .filter(|_| remote.disconnected.is_none())
+            .and_then(|resources| resources.composer.clone());
         if let Some(resources) = &remote.context {
             self.remote.mcp_counts = resources.mcp_counts;
         }

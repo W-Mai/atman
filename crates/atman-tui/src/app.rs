@@ -1122,6 +1122,17 @@ impl AppState {
     pub fn input_reasoning_choices(
         &self,
     ) -> Vec<Option<atman_runtime::provider::ReasoningSelection>> {
+        if let Some((_, _, reasoning)) = self.remote_reasoning() {
+            let mut choices = vec![None];
+            choices.extend(
+                reasoning
+                    .choices
+                    .iter()
+                    .filter_map(crate::instance_view::reasoning_selection)
+                    .map(Some),
+            );
+            return choices;
+        }
         let Some((models, _, _)) = self.input_model() else {
             return vec![None];
         };
@@ -1143,6 +1154,20 @@ impl AppState {
             choices.push(None);
         }
         choices
+    }
+
+    pub(crate) fn remote_reasoning(
+        &self,
+    ) -> Option<(&str, &str, &atman_proto::composer::ComposerReasoningState)> {
+        let composer = self.items.remote.composer.as_ref()?;
+        let atman_proto::composer::ComposerModelState::Ready { key, reasoning, .. } =
+            &composer.model
+        else {
+            return None;
+        };
+        reasoning
+            .available
+            .then_some((key, &composer.revision, reasoning))
     }
 
     pub(crate) fn input_model(
@@ -1312,6 +1337,22 @@ impl AppState {
     }
 
     fn resolve_input_reasoning(&self) -> InputReasoningResolution {
+        if let Some((_, _, reasoning)) = self.remote_reasoning() {
+            let requested = self.input_reasoning.as_ref().filter(|selected| {
+                reasoning.choices.iter().any(|choice| {
+                    crate::instance_view::reasoning_selection(choice).as_ref() == Some(*selected)
+                })
+            });
+            return InputReasoningResolution::Resolved(requested.cloned().or_else(|| {
+                reasoning
+                    .effective
+                    .as_ref()
+                    .and_then(crate::instance_view::reasoning_selection)
+            }));
+        }
+        if self.items.remote.head.is_some() {
+            return InputReasoningResolution::Resolved(None);
+        }
         let Some(models) = self.model_registry() else {
             return InputReasoningResolution::ModelUnavailable;
         };

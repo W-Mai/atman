@@ -33,6 +33,7 @@ use crate::host_catalog::HostCatalog;
 
 mod drafts;
 mod interactions;
+mod model;
 mod overview;
 mod workflow;
 
@@ -177,6 +178,7 @@ pub(crate) fn attach<'a>(
             session.project_root,
         )?;
         let (connections, clients) = watch::channel(client);
+        let (refresh, mut refresh_requested) = mpsc::channel(1);
         tokio::spawn(drafts::observe(
             clients.clone(),
             flow.clone(),
@@ -193,10 +195,10 @@ pub(crate) fn attach<'a>(
         tokio::spawn(async move {
             tokio::select! {
                 _ = projection.closed() => {},
-                _ = observe(host, &connections, &observed_flow, cursor, &projection) => {},
+                _ = observe(host, &connections, &observed_flow, cursor, &projection, &mut refresh_requested) => {},
             }
         });
-        tokio::spawn(control(clients, flow, binding, pending, incoming));
+        tokio::spawn(control(clients, flow, binding, pending, incoming, refresh));
         Ok(handle)
     })
 }
@@ -309,6 +311,7 @@ async fn observe(
     flow: &FlowAddress,
     mut cursor: FlowCursor,
     projection: &watch::Sender<Arc<RemoteConversation>>,
+    refresh: &mut mpsc::Receiver<()>,
 ) {
     let mut client = connections.borrow().clone();
     let mut resumed = None;
@@ -319,7 +322,19 @@ async fn observe(
         };
         let error = match stream {
             Ok(mut events) => loop {
-                match events.next().await {
+                let updated = tokio::select! {
+                    update = events.next() => update,
+                    Some(()) = refresh.recv() => {
+                        if let Ok((view, observed)) = capture(&client, flow).await
+                            && (observed == cursor || observed.sequence > cursor.sequence)
+                        {
+                            cursor = observed;
+                            projection.send_replace(Arc::new(view));
+                        }
+                        continue;
+                    }
+                };
+                match updated {
                     Some(Ok(batch)) => {
                         if batch.receipt.sequence <= cursor.sequence {
                             continue;
@@ -401,6 +416,7 @@ async fn control(
     binding: ViewBinding,
     pending: interactions::Interactions,
     mut incoming: mpsc::UnboundedReceiver<BoundControl>,
+    refresh: mpsc::Sender<()>,
 ) {
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
@@ -511,6 +527,33 @@ async fn control(
                 let result = submit(&client, &flow, &request.ticket, submission).await;
                 let _ = replies.send(TuiCommand::SubmissionResult {
                     result: result.map_err(|error| format!("{error:#}")),
+                });
+            }
+            TuiControl::SwitchRemoteModel {
+                request_id,
+                model,
+                expected_model,
+                expected_revision,
+            } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let client = clients.borrow().clone();
+                let result = model::switch(
+                    &client,
+                    &flow,
+                    request.ticket.request_id,
+                    &model,
+                    &expected_model,
+                    expected_revision,
+                )
+                .await
+                .map_err(|error| format!("{error:#}"));
+                let _ = refresh.try_send(());
+                let _ = replies.send(TuiCommand::ModelSwitchResult {
+                    request_id,
+                    model,
+                    result,
                 });
             }
             _ => {

@@ -78,6 +78,9 @@ impl ModalManager {
             return self.form_modal.is_loading_preference()
                 || self.form_modal.preference_read_error().is_some();
         }
+        if kind == ModalKind::ModelPicker && self.model_picker.has_remote_source() {
+            return false;
+        }
         Self::uses_settings(kind)
             && !self.settings.has_prepared_snapshot()
             && (self.settings.initial_loading() || self.settings.failure().is_some())
@@ -679,6 +682,18 @@ impl ModalManager {
                         model: request.model.clone(),
                         effort: app.input_reasoning.clone(),
                     })
+                } else if self.model_picker.has_remote_source() {
+                    let Some((expected_revision, expected_model)) =
+                        self.model_picker.remote_selection(app, &request.model)
+                    else {
+                        return false;
+                    };
+                    crate::TuiControl::SwitchRemoteModel {
+                        request_id: request.request_id,
+                        model: request.model.clone(),
+                        expected_model,
+                        expected_revision,
+                    }
                 } else {
                     crate::TuiControl::SwitchModel {
                         request_id: request.request_id,

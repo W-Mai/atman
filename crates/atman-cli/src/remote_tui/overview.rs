@@ -1,5 +1,7 @@
 //! Project the daemon's bounded resources into the existing terminal Overview.
 
+use std::sync::Arc;
+
 use atman_client::HttpClient;
 use atman_proto::{
     composer::{ComposerModelState, FlowComposerRequest},
@@ -34,23 +36,24 @@ pub(super) async fn resources(client: &HttpClient, flow: &FlowAddress) -> Option
     if let Some(mcp) = response.mcp {
         result.mcp_servers = mcp.servers.into_iter().map(server_status).collect();
     }
-    if let Ok(composer) = client
+    let composer = client
         .composer(FlowComposerRequest {
             flow: flow.clone(),
-            model: (!result.model.is_empty()).then(|| result.model.clone()),
+            model: None,
             reasoning: None,
-            catalog_query: None,
+            catalog_query: Some(String::new()),
         })
         .await
-        && let ComposerModelState::Ready {
-            model,
-            provider,
-            context_budget,
-            ..
-        } = composer.model
+        .ok();
+    if let Some(ComposerModelState::Ready {
+        model,
+        provider,
+        context_budget,
+        ..
+    }) = composer.as_ref().map(|composer| &composer.model)
     {
-        result.model = model;
-        result.provider = provider;
+        result.model = model.clone();
+        result.provider = provider.clone();
         if result.window_budget == 0 {
             result.window_budget = context_budget.unwrap_or_default();
         }
@@ -58,6 +61,7 @@ pub(super) async fn resources(client: &HttpClient, flow: &FlowAddress) -> Option
     Some(RemoteResources {
         context: result,
         mcp_counts,
+        composer: composer.map(Arc::new),
     })
 }
 

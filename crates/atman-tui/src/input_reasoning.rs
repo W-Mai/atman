@@ -28,23 +28,42 @@ const FEEDBACK: Duration = Duration::from_millis(1100);
 struct Binding {
     document: DocumentIdentity,
     model: String,
-    models: Arc<ModelRegistrySnapshot>,
+    source: BindingSource,
+}
+
+#[derive(Clone)]
+enum BindingSource {
+    Local(Arc<ModelRegistrySnapshot>),
+    Remote(String),
 }
 
 impl Binding {
     fn matches(&self, app: &AppState) -> bool {
         !app.items.is_archive()
             && self.document == app.items.identity()
-            && self.model == app.input_model_key()
-            && app
-                .model_registry()
-                .is_some_and(|models| Arc::ptr_eq(&models, &self.models))
+            && match &self.source {
+                BindingSource::Local(snapshot) => {
+                    self.model == app.input_model_key()
+                        && app
+                            .model_registry()
+                            .is_some_and(|models| Arc::ptr_eq(&models, snapshot))
+                }
+                BindingSource::Remote(expected) => app
+                    .remote_reasoning()
+                    .is_some_and(|(key, revision, _)| key == self.model && revision == expected),
+            }
     }
 
     fn same_source(&self, other: &Self) -> bool {
         self.document == other.document
             && self.model == other.model
-            && Arc::ptr_eq(&self.models, &other.models)
+            && match (&self.source, &other.source) {
+                (BindingSource::Local(left), BindingSource::Local(right)) => {
+                    Arc::ptr_eq(left, right)
+                }
+                (BindingSource::Remote(left), BindingSource::Remote(right)) => left == right,
+                _ => false,
+            }
     }
 }
 
@@ -69,25 +88,37 @@ fn label(selection: &Option<ReasoningSelection>) -> String {
 
 impl Projection {
     pub(crate) fn capture(app: &AppState) -> Self {
-        let binding = app
-            .input_model()
-            .filter(|(models, _, _)| models.model_info(&app.input_model_key()).context_budget > 0)
-            .map(|(models, _, _)| Binding {
+        let binding = if let Some((key, revision, _)) = app.remote_reasoning() {
+            Some(Binding {
                 document: app.items.identity(),
-                model: app.input_model_key(),
-                models,
-            });
+                model: key.into(),
+                source: BindingSource::Remote(revision.into()),
+            })
+        } else {
+            app.input_model()
+                .filter(|(models, _, _)| {
+                    models.model_info(&app.input_model_key()).context_budget > 0
+                })
+                .map(|(models, _, _)| Binding {
+                    document: app.items.identity(),
+                    model: app.input_model_key(),
+                    source: BindingSource::Local(models),
+                })
+        };
         let choices = app.input_reasoning_choices();
         let effective = app.input_reasoning_for_submission();
         let incompatible = binding.as_ref().is_some_and(|source| {
-            app.input_reasoning.as_ref().is_some_and(|requested| {
-                source
-                    .models
-                    .resolve_reasoning_for_model(&source.model, requested)
-                    .is_err()
-            })
+            app.input_reasoning
+                .as_ref()
+                .is_some_and(|requested| match &source.source {
+                    BindingSource::Local(models) => models
+                        .resolve_reasoning_for_model(&source.model, requested)
+                        .is_err(),
+                    BindingSource::Remote(_) => !choices.contains(&Some(requested.clone())),
+                })
         });
-        let uses_fallback = incompatible && app.input_preferences.is_some();
+        let uses_fallback =
+            incompatible && (app.input_preferences.is_some() || app.remote_reasoning().is_some());
         let domain = if uses_fallback {
             effective.as_ref()
         } else {

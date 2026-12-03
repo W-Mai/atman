@@ -283,6 +283,12 @@ pub enum TuiControl {
         request_id: u64,
         model: String,
     },
+    SwitchRemoteModel {
+        request_id: u64,
+        model: String,
+        expected_model: String,
+        expected_revision: String,
+    },
     TestProviderConnection(ProviderConnectionTestRequest),
     TestModel(ModelTestRequest),
     TermResize {

@@ -34,6 +34,10 @@ pub struct ModelPicker {
     switch_rect: Rect,
     hover: Option<Position>,
     composer: Option<crate::flow_view::DocumentIdentity>,
+    remote: Option<(
+        crate::flow_view::DocumentIdentity,
+        Option<std::sync::Arc<atman_proto::composer::FlowComposerResponse>>,
+    )>,
     more_rect: Rect,
 }
 
@@ -41,6 +45,7 @@ impl ModelPicker {
     pub fn open(&mut self) {
         if self.pending.is_none() {
             self.composer = None;
+            self.remote = None;
         }
         let current = self.settings.models().model_info("smart").name;
         self.open_with_model(Some(&current));
@@ -59,8 +64,21 @@ impl ModelPicker {
     pub(crate) fn open_for(&mut self, app: &crate::app::AppState) {
         if self.pending.is_none() {
             self.composer = None;
+            self.remote = app
+                .items
+                .remote
+                .head
+                .as_ref()
+                .map(|_| (app.items.identity(), app.items.remote.composer.clone()));
         }
-        let current = app.input_model().map(|(_, model, _)| model);
+        let current = self
+            .remote
+            .as_ref()
+            .and_then(|(_, composer)| match &composer.as_ref()?.model {
+                atman_proto::composer::ComposerModelState::Ready { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .or_else(|| app.input_model().map(|(_, model, _)| model));
         self.open_with_model(current.as_deref());
     }
 
@@ -69,9 +87,9 @@ impl ModelPicker {
     }
 
     pub(crate) fn matches_view(&mut self, app: &crate::app::AppState) -> bool {
-        if self
-            .composer
-            .as_ref()
+        let remote_document = self.remote.as_ref().map(|(document, _)| document);
+        if remote_document
+            .or(self.composer.as_ref())
             .is_some_and(|document| document != &app.items.identity() || app.items.is_archive())
         {
             self.open = false;
@@ -79,6 +97,30 @@ impl ModelPicker {
             return false;
         }
         true
+    }
+
+    pub(crate) fn has_remote_source(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    pub(crate) fn remote_selection(
+        &self,
+        app: &crate::app::AppState,
+        key: &str,
+    ) -> Option<(String, String)> {
+        let (document, displayed) = self.remote.as_ref()?;
+        let current = app.items.remote.composer.as_ref()?;
+        let composer = displayed.as_ref()?;
+        let displayed = composer.edit_revisions.as_ref()?;
+        let selected = composer
+            .catalog
+            .as_ref()?
+            .rows
+            .iter()
+            .find(|row| row.key == key)?;
+        (document == &app.items.identity()
+            && current.edit_revisions.as_ref()?.model == displayed.model)
+            .then(|| (displayed.model.clone(), selected.model.clone()))
     }
 
     pub(crate) fn render_compact(
@@ -133,7 +175,7 @@ impl ModelPicker {
             },
             &t,
         );
-        let waiting = self.settings.initial_loading();
+        let waiting = self.remote.is_none() && self.settings.initial_loading();
         let title = if waiting || self.pending.is_some() {
             format!(
                 "{} {}",
@@ -147,7 +189,7 @@ impl ModelPicker {
             Paragraph::new(title).style(Style::default().fg(t.subtle_fg.into())),
             Rect::new(body.x + 1, body.y, body.width.saturating_sub(4), 1),
         );
-        if waiting || self.settings.failure().is_some() {
+        if waiting || (self.remote.is_none() && self.settings.failure().is_some()) {
             return;
         }
         self.render_search(frame, Rect::new(body.x, body.y + 1, body.width, 1), &t);
@@ -246,6 +288,46 @@ impl ModelPicker {
     }
 
     fn refresh(&mut self, current: Option<&str>) {
+        let mut rows = match &self.remote {
+            Some((_, composer)) => composer
+                .as_ref()
+                .and_then(|composer| {
+                    let catalog = composer.catalog.as_ref()?;
+                    let selectable = composer.edit_revisions.is_some();
+                    Some(
+                        catalog
+                            .rows
+                            .iter()
+                            .map(|row| BrowserRow {
+                                kind: if row.alias {
+                                    BrowserRowKind::Alias
+                                } else {
+                                    BrowserRowKind::Model
+                                },
+                                label: if row.alias {
+                                    format!("{:<10} → {}", row.key, row.model)
+                                } else {
+                                    format!("{} / {}", row.provider, row.model)
+                                },
+                                value: row.key.clone(),
+                                selectable,
+                            })
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default(),
+            None => self.local_rows(),
+        };
+        rows.sort_by(|a, b| {
+            (a.kind != BrowserRowKind::Alias, &a.label)
+                .cmp(&(b.kind != BrowserRowKind::Alias, &b.label))
+        });
+        self.all_rows = rows;
+        self.filter_rows(current);
+        self.picked = None;
+    }
+
+    fn local_rows(&self) -> Vec<BrowserRow> {
         let enabled = self.settings.enabled_provider_names();
         let mut rows = Vec::new();
         for (name, model) in self.settings.models().all_aliases() {
@@ -276,13 +358,7 @@ impl ModelPicker {
                 });
             }
         }
-        rows.sort_by(|a, b| {
-            (a.kind != BrowserRowKind::Alias, &a.label)
-                .cmp(&(b.kind != BrowserRowKind::Alias, &b.label))
-        });
-        self.all_rows = rows;
-        self.filter_rows(current);
-        self.picked = None;
+        rows
     }
 
     fn filter_rows(&mut self, current: Option<&str>) {

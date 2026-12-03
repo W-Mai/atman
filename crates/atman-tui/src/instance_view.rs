@@ -16,6 +16,7 @@ pub use preparation::ViewPreparation;
 mod live;
 pub use live::LiveSource;
 mod remote;
+pub(crate) use remote::reasoning_selection;
 pub use remote::{RemoteConversation, RemoteLive, RemoteResources, RemoteSource, RemoteWorkflow};
 pub(crate) mod reading;
 

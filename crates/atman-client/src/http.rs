@@ -12,7 +12,10 @@ use atman_proto::{
     JsonRpcRequest, JsonRpcResponse,
     capabilities::{CapabilitiesRequest, CapabilitiesResponse},
     client::{CapabilitySet, decode_response},
-    composer::{FlowComposerRequest, FlowComposerResponse},
+    composer::{
+        ComposerPreferenceResponse, ComposerPreferenceStatusRequest, FlowComposerRequest,
+        FlowComposerResponse, SetComposerPreferenceRequest,
+    },
     conversation::{
         ConversationUsageLocator, ReadConversationRequest, ReadConversationResponse,
         ReadConversationUsageRequest, ReadConversationWorkflowGraphResponse,
@@ -351,6 +354,34 @@ impl HttpClient {
         flow_identity(&request.flow)?;
         let response: FlowComposerResponse = self.typed(Method::FlowComposer, &request).await?;
         if response.flow != request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn set_composer_preference(
+        &self,
+        request: SetComposerPreferenceRequest,
+    ) -> Result<ComposerPreferenceResponse> {
+        flow_identity(&request.flow)?;
+        let response: ComposerPreferenceResponse = self
+            .typed(Method::FlowComposerPreferenceSet, &request)
+            .await?;
+        if response.flow != request.flow || response.request_id != request.request_id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn composer_preference_status(
+        &self,
+        request: ComposerPreferenceStatusRequest,
+    ) -> Result<ComposerPreferenceResponse> {
+        flow_identity(&request.flow)?;
+        let response: ComposerPreferenceResponse = self
+            .typed(Method::FlowComposerPreferenceStatus, &request)
+            .await?;
+        if response.flow != request.flow || response.request_id != request.request_id {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

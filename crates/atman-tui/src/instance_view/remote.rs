@@ -3,12 +3,16 @@
 use std::{io, sync::Arc};
 
 use atman_proto::{
+    composer::{ComposerReasoning, FlowComposerResponse},
     conversation::{
         ConversationBody, ConversationPage, ConversationRole, ConversationUsageLocator,
     },
     live::FlowDraftSnapshot,
 };
-use atman_runtime::{flow_store::branches::HistoryHead, projection::workflow::WorkflowProjection};
+use atman_runtime::{
+    flow_store::branches::HistoryHead, projection::workflow::WorkflowProjection,
+    provider::ReasoningSelection,
+};
 use tokio::sync::watch;
 
 use super::FlowViewContent;
@@ -28,6 +32,7 @@ pub struct RemoteConversation {
 pub struct RemoteResources {
     pub context: atman_runtime::ContextSnapshot,
     pub mcp_counts: Option<(usize, usize)>,
+    pub composer: Option<Arc<FlowComposerResponse>>,
 }
 
 #[derive(Clone, Default)]
@@ -39,6 +44,26 @@ pub struct RemoteLive {
 pub struct RemoteWorkflow {
     pub locator: ConversationUsageLocator,
     pub graph: WorkflowProjection,
+}
+
+pub(crate) fn reasoning_selection(choice: &ComposerReasoning) -> Option<ReasoningSelection> {
+    Some(match choice {
+        ComposerReasoning::ProviderDefault => return None,
+        ComposerReasoning::Disabled => ReasoningSelection::Disabled,
+        ComposerReasoning::Auto { execution_mode } => ReasoningSelection::Auto {
+            execution_mode: execution_mode.as_deref().map(str::parse).transpose().ok()?,
+        },
+        ComposerReasoning::Effort {
+            effort,
+            execution_mode,
+        } => ReasoningSelection::Effort {
+            effort: effort.parse().ok()?,
+            execution_mode: execution_mode.as_deref().map(str::parse).transpose().ok()?,
+        },
+        ComposerReasoning::BudgetTokens { tokens } => {
+            ReasoningSelection::BudgetTokens { tokens: *tokens }
+        }
+    })
 }
 
 impl RemoteConversation {
