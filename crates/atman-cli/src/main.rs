@@ -543,7 +543,9 @@ async fn async_main() -> Result<()> {
     match cli.cmd {
         None => match cli.host.as_deref() {
             None | Some(host_catalog::LOCAL) => cmd_repl(cli.r#continue).await,
-            Some(host) => remote_tui::run(host, cli.r#continue.as_deref()).await,
+            Some(host) => {
+                peer_repl::run_remote(&data_dir()?, host, cli.r#continue.as_deref()).await
+            }
         },
         Some(Cmd::Acp { .. }) => unreachable!("ACP is dispatched before terminal initialization"),
         Some(Cmd::Version) => {

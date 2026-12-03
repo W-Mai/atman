@@ -54,15 +54,33 @@ pub(crate) mod watchers;
 mod workflow;
 pub(crate) mod worktrees;
 
-pub(crate) async fn run(alias: &str, requested: Option<&str>) -> Result<()> {
-    let requested = requested
-        .map(|session| session.parse::<Uuid>().context("Invalid remote Session ID"))
-        .transpose()?;
-    let mut handle = attach(alias, requested, None, None).await?;
-    let (updates, receiver) = mpsc::unbounded_channel();
-    handle.cmd_rx = Some(receiver);
-    discover_projects(updates);
-    atman_tui::run_tui(handle).await
+pub(crate) type NativeControls = mpsc::UnboundedSender<BoundControl>;
+
+pub(crate) fn local_navigation(command: &TuiControl) -> bool {
+    matches!(
+        command,
+        TuiControl::Projects(_)
+            | TuiControl::NewProjectSession { .. }
+            | TuiControl::OpenProjectDirectory { .. }
+            | TuiControl::ListSessionChoices
+            | TuiControl::LoadSessionDetails { .. }
+            | TuiControl::LoadIndexedSessions { .. }
+            | TuiControl::OpenSession(_)
+            | TuiControl::OpenLegacySession(_)
+            | TuiControl::FocusFlow {
+                flow: ViewAddress::Instance(_) | ViewAddress::Legacy { .. },
+                ..
+            }
+    )
+}
+
+pub(super) fn navigate_local(native: &NativeControls, request: BoundControl) {
+    if let Err(error) = native.send(request) {
+        let _ = error.0.replies.send(TuiCommand::Toast {
+            message: "Local workspace is unavailable".into(),
+            level: NoteLevel::Error,
+        });
+    }
 }
 
 pub(crate) fn discover_projects(updates: mpsc::UnboundedSender<TuiCommand>) {
@@ -178,8 +196,16 @@ pub(crate) fn attach<'a>(
     requested: Option<Uuid>,
     expected_profile: Option<Uuid>,
     requested_flow: Option<Uuid>,
+    native: NativeControls,
 ) -> futures::future::BoxFuture<'a, Result<TuiHandle>> {
-    attach_with_keep(alias, requested, expected_profile, requested_flow, None)
+    attach_with_keep(
+        alias,
+        requested,
+        expected_profile,
+        requested_flow,
+        native,
+        None,
+    )
 }
 
 fn attach_with_keep<'a>(
@@ -187,6 +213,7 @@ fn attach_with_keep<'a>(
     requested: Option<Uuid>,
     expected_profile: Option<Uuid>,
     requested_flow: Option<Uuid>,
+    native: NativeControls,
     keep: Option<question::KeepInstall>,
 ) -> futures::future::BoxFuture<'a, Result<TuiHandle>> {
     Box::pin(async move {
@@ -274,6 +301,7 @@ fn attach_with_keep<'a>(
             refresh,
             approval_view,
             inbox_page,
+            native,
             keep,
         ));
         Ok(handle)
@@ -670,10 +698,15 @@ async fn control(
     refresh: mpsc::Sender<()>,
     approval_view: watch::Receiver<RemoteLive>,
     inbox_page: watch::Sender<usize>,
+    native: NativeControls,
     mut keep: Option<question::KeepInstall>,
 ) {
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
+            continue;
+        }
+        if local_navigation(&request.command) {
+            navigate_local(&native, request);
             continue;
         }
         match request.command {
@@ -715,7 +748,7 @@ async fn control(
                 let ViewAddress::Remote { host, .. } = &binding.flow else {
                     continue;
                 };
-                let result = question::open(host, clients.clone(), &flow, ask);
+                let result = question::open(host, clients.clone(), &flow, ask, native.clone());
                 let command = match result {
                     Ok(attachment) => TuiCommand::QuestionOpened {
                         request_id: request.ticket.request_id,
@@ -1067,7 +1100,14 @@ async fn control(
                 session,
                 placement,
             } => {
-                navigate(request.replies, host, session, None, placement);
+                navigate(
+                    request.replies,
+                    host,
+                    session,
+                    None,
+                    placement,
+                    native.clone(),
+                );
             }
             TuiControl::RenameSessionChoice(_) | TuiControl::AutoNameSessionChoice(_) => {
                 let Some(replies) = request.replies.begin_publication() else {
@@ -1097,8 +1137,9 @@ async fn control(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
+                let native = native.clone();
                 tokio::spawn(async move {
-                    let command = create_session(host, project_root, session)
+                    let command = create_session(host, project_root, session, native)
                         .await
                         .unwrap_or_else(|error| TuiCommand::NewSessionFailed {
                             request: request.ticket.request_id,
@@ -1118,14 +1159,14 @@ async fn control(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
+                let native = native.clone();
                 tokio::spawn(async move {
-                    let command =
-                        open_management(host)
-                            .await
-                            .unwrap_or_else(|error| TuiCommand::Toast {
-                                message: format!("{error:#}"),
-                                level: NoteLevel::Error,
-                            });
+                    let command = open_management(host, native).await.unwrap_or_else(|error| {
+                        TuiCommand::Toast {
+                            message: format!("{error:#}"),
+                            level: NoteLevel::Error,
+                        }
+                    });
                     let _ = replies.send(command);
                 });
             }
@@ -1152,12 +1193,14 @@ async fn control(
                     host.clone(),
                     flow.session_id.clone(),
                 );
+                let native = native.clone();
                 tokio::spawn(async move {
                     let result = async {
                         let origin = client
                             .open_session(SessionRequest { session_id: source })
                             .await?;
-                        create_session(host, origin.project_root, request.ticket.request_id).await
+                        create_session(host, origin.project_root, request.ticket.request_id, native)
+                            .await
                     }
                     .await;
                     let _ = replies.send(result.unwrap_or_else(|error| TuiCommand::Toast {
@@ -1177,6 +1220,7 @@ async fn control(
                     flow.session_id.0,
                     Some(flow.instance_id.0.0),
                     placement,
+                    native.clone(),
                 );
             }
             TuiControl::FocusFlow {
@@ -1701,9 +1745,10 @@ fn navigate(
     session: Uuid,
     instance: Option<Uuid>,
     placement: atman_tui::control::FlowPlacement,
+    native: NativeControls,
 ) {
     tokio::spawn(async move {
-        let result = open_flow(host, session, instance, placement).await;
+        let result = open_flow(host, session, instance, placement, native).await;
         let _ = replies.send(result.unwrap_or_else(|error| TuiCommand::Toast {
             message: format!("{error:#}"),
             level: NoteLevel::Error,
@@ -1715,8 +1760,9 @@ pub(crate) async fn open_session(
     host: RemoteHost,
     session: Uuid,
     placement: atman_tui::control::FlowPlacement,
+    native: NativeControls,
 ) -> Result<TuiCommand> {
-    open_flow(host, session, None, placement).await
+    open_flow(host, session, None, placement, native).await
 }
 
 pub(crate) enum SessionNaming {
@@ -1800,6 +1846,7 @@ pub(crate) async fn create_session(
     host: RemoteHost,
     project_root: Option<String>,
     session: Uuid,
+    native: NativeControls,
 ) -> Result<TuiCommand> {
     let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
     let created = client
@@ -1818,6 +1865,7 @@ pub(crate) async fn create_session(
         Some(session),
         Some(host.profile),
         Some(instance),
+        native,
     )
     .await
     .with_context(|| format!("Open newly created Session {session} on {}", host.alias))?;
@@ -1848,7 +1896,10 @@ async fn prepare_session(client: &HttpClient, session: SessionView) -> Result<Uu
     }
 }
 
-pub(crate) async fn open_management(host: RemoteHost) -> Result<TuiCommand> {
+pub(crate) async fn open_management(
+    host: RemoteHost,
+    native: NativeControls,
+) -> Result<TuiCommand> {
     let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
     let opened = client.open_management().await?;
     ensure!(
@@ -1865,6 +1916,7 @@ pub(crate) async fn open_management(host: RemoteHost) -> Result<TuiCommand> {
         session,
         Some(instance),
         atman_tui::control::FlowPlacement::Main,
+        native,
     )
     .await
 }
@@ -1874,8 +1926,16 @@ pub(crate) async fn open_flow(
     session: Uuid,
     instance: Option<Uuid>,
     placement: atman_tui::control::FlowPlacement,
+    native: NativeControls,
 ) -> Result<TuiCommand> {
-    let attachment = attach(&host.alias, Some(session), Some(host.profile), instance).await?;
+    let attachment = attach(
+        &host.alias,
+        Some(session),
+        Some(host.profile),
+        instance,
+        native,
+    )
+    .await?;
     let flow = attachment
         .control_tx
         .as_ref()

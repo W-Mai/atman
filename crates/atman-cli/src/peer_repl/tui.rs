@@ -78,9 +78,9 @@ impl Attachment {
             input,
             forms,
             handle,
-            service,
+            service: Some(service),
         }
-        .run(terminal, notifications)
+        .run(Some(terminal), notifications)
         .await
     }
 
@@ -557,6 +557,29 @@ impl Attachment {
     }
 }
 
+pub(super) async fn interact_remote(
+    scopes: Arc<scopes::Scopes>,
+    alias: &str,
+    requested: Option<Uuid>,
+) -> Result<Option<Uuid>> {
+    let (controls, input) = mpsc::unbounded_channel();
+    let mut handle =
+        crate::remote_tui::attach(alias, requested, None, None, controls.clone()).await?;
+    let (updates, receiver) = mpsc::unbounded_channel();
+    handle.cmd_rx = Some(receiver);
+    crate::remote_tui::discover_projects(updates);
+    Workspace {
+        scopes,
+        controls,
+        input,
+        forms: Arc::default(),
+        handle,
+        service: None,
+    }
+    .run(None, Vec::new())
+    .await
+}
+
 pub(super) async fn interact_archive(
     archive: ArchivedSelection,
     scopes: Arc<scopes::Scopes>,
@@ -571,9 +594,9 @@ pub(super) async fn interact_archive(
         input,
         forms: Arc::default(),
         handle,
-        service,
+        service: Some(service),
     }
-    .run(terminal, notifications)
+    .run(Some(terminal), notifications)
     .await
 }
 
@@ -632,9 +655,9 @@ pub(super) async fn interact_legacy(
         input,
         forms: Arc::default(),
         handle,
-        service,
+        service: Some(service),
     }
-    .run(terminal, notifications)
+    .run(Some(terminal), notifications)
     .await
 }
 
@@ -686,13 +709,13 @@ struct Workspace {
     input: mpsc::UnboundedReceiver<BoundControl>,
     forms: Arc<atman_runtime::session::FormRegistry>,
     handle: TuiHandle,
-    service: ViewServices,
+    service: Option<ViewServices>,
 }
 
 impl Workspace {
     async fn run(
         self,
-        terminal: atman_tui::InheritedTerminal,
+        terminal: Option<atman_tui::InheritedTerminal>,
         notifications: Vec<atman_runtime::notify::Notification>,
     ) -> Result<Option<Uuid>> {
         let Self {
@@ -706,8 +729,11 @@ impl Workspace {
         handle
             .boot_toasts
             .extend(atman_tui::boot_animation::toasts(notifications));
-        crate::remote_tui::discover_projects(service.commands.clone());
-        let mut views = HashMap::from([(service.binding.view_id, service)]);
+        let mut views = HashMap::new();
+        if let Some(service) = service {
+            crate::remote_tui::discover_projects(service.commands.clone());
+            views.insert(service.binding.view_id, service);
+        }
         let mut question_handoffs = HashMap::<Uuid, PendingQuestionHandoff>::new();
         let mut folder_reads =
             HashMap::<(Uuid, Uuid), (Uuid, tokio_util::sync::CancellationToken)>::new();
@@ -722,7 +748,7 @@ impl Workspace {
         let (exit_view, mut exited) = oneshot::channel();
         handle.exit_view = Some(exit_view);
         let mut failure: Option<anyhow::Error> = None;
-        let ui = atman_tui::run_tui_ex(handle, Some(terminal));
+        let ui = atman_tui::run_tui_ex(handle, terminal);
         let (retire, mut retirement) = oneshot::channel::<oneshot::Sender<Option<anyhow::Error>>>();
         let (mut owner, retain) = scopes.background.prepare();
         let mut interactions = interactions::Observations::new(&scopes.prompts, &forms);
@@ -878,6 +904,132 @@ impl Workspace {
                                 views.insert(ticket.binding.view_id, *pending.destination);
                             }
                         }
+                        let attached = views.get(&ticket.binding.view_id).is_some_and(|view| view.binding == ticket.binding);
+                        // Only remote actors with the original in-process ViewBinding forward
+                        // these workspace operations. Execution controls still require a native view.
+                        let delegated = matches!(ticket.binding.flow, ViewAddress::Remote { .. } | ViewAddress::QuestionDraft { .. })
+                            && crate::remote_tui::local_navigation(&command);
+                        let command = if attached || delegated {
+                            match command {
+                                TuiControl::Projects(request) => {
+                                    let current = ticket.binding.flow.session_target();
+                                    let origin = views.get(&ticket.binding.view_id);
+                                    let project = origin.and_then(|view| view.project.clone());
+                                    let config = origin.and_then(|view| view.execution.as_ref()).map(|execution| execution.scope.config.clone());
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let command = crate::tui_projects::request(
+                                            scopes.root.clone(), current, project,
+                                            config, Some(&scopes.catalog), request, Some(replies.clone()),
+                                        ).await;
+                                        (replies, Ok(Navigation::Reply(Box::new(command))))
+                                    });
+                                    continue;
+                                }
+                                TuiControl::NewProjectSession { fingerprint } => {
+                                    let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
+                                    spawn_navigation(&mut navigation, async move {
+                                        let root = scopes.root.clone();
+                                        let result = async {
+                                            let seed = tokio::task::spawn_blocking(move || new_session::project_seed(&root, &fingerprint, ConfigHub::global()?)).await??;
+                                            scopes.create_tui_session(seed, ticket.request_id, controls, forms).await
+                                        }.await.or_else(|error: anyhow::Error| Ok(Navigation::Reply(Box::new(TuiCommand::NewSessionFailed { request: ticket.request_id, error: format!("{error:#}") }))));
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
+                                TuiControl::OpenProjectDirectory { creation, path } => {
+                                    let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.open_project_directory(path, creation, controls, forms, &replies).await
+                                            .or_else(|error| Ok(Navigation::Reply(Box::new(TuiCommand::NewSessionFailed { request: ticket.request_id, error: format!("{error:#}") }))));
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
+                                TuiControl::ListSessionChoices => {
+                                    let scopes = scopes.clone();
+                                    let current = ticket.binding.flow.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.session_choices(current).await.map_err(|error| format!("{error:#}"));
+                                        (replies, Ok(Navigation::Reply(Box::new(TuiCommand::SessionChoices { result }))))
+                                    });
+                                    continue;
+                                }
+                                TuiControl::LoadSessionDetails { source, sessions } => {
+                                    use futures::StreamExt;
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let mut reads = futures::stream::iter(sessions).map(|session| {
+                                            let scopes = scopes.clone();
+                                            async move { (session, scopes.browse_details(session).await) }
+                                        }).buffer_unordered(2);
+                                        while let Some((session, result)) = reads.next().await {
+                                            if replies.send(TuiCommand::SessionBrowseDetails { source, session, result }).is_err() { break; }
+                                        }
+                                        (replies, Ok(Navigation::Applied))
+                                    });
+                                    continue;
+                                }
+                                TuiControl::LoadIndexedSessions { source } => {
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.browse_indexed().await;
+                                        (replies, Ok(Navigation::Reply(Box::new(TuiCommand::IndexedSessions { source, result }))))
+                                    });
+                                    continue;
+                                }
+                                TuiControl::OpenLegacySession(session) => {
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.resolve_legacy_session(session).await.map(Navigation::Resolved);
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
+                                TuiControl::OpenSession(session) => {
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.resolve_default_session(session).await.map(Navigation::Resolved);
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
+                                TuiControl::FocusFlow { flow, placement, reuse } => {
+                                    let reuse = reuse.map(|binding| {
+                                        views.get(&binding.view_id)
+                                            .filter(|view| view.binding == binding && binding.flow == flow)
+                                    });
+                                    match reuse {
+                                        Some(None) => {
+                                            let _ = replies.send(TuiCommand::Toast { message: "View binding is no longer attached".into(), level: atman_tui::app::NoteLevel::Error });
+                                        }
+                                        Some(Some(selected)) if selected.can_reuse() => {
+                                            let session = selected.execution.as_ref()
+                                                .filter(|_| selected.question.is_none())
+                                                .map(|execution| execution.scope.session.clone());
+                                            spawn_navigation(&mut navigation, async move {
+                                                let result = async {
+                                                    if let Some(session) = session {
+                                                        session.refresh_input_preferences().await?;
+                                                    }
+                                                    Ok(Navigation::Reply(Box::new(TuiCommand::FocusFlow { flow, placement, attachment: None })))
+                                                }.await;
+                                                (replies, result)
+                                            });
+                                        }
+                                        _ => {
+                                            let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
+                                            spawn_navigation(&mut navigation, async move { let result = scopes.focus(flow, placement, controls, forms).await; (replies, result) });
+                                        }
+                                    }
+                                    continue;
+                                }
+                                command => command,
+                            }
+                        } else {
+                            command
+                        };
                         let Some(view) = views.get_mut(&ticket.binding.view_id).filter(|view| view.binding == ticket.binding) else {
                             let _ = replies.send(TuiCommand::SubmissionResult { result: Err("view is no longer attached to this flow".into()) });
                             continue;
@@ -935,32 +1087,6 @@ impl Workspace {
                                 });
                                 continue;
                             }
-                            TuiControl::Projects(request) => {
-                                let current = view.binding.flow.session_target();
-                                let project = view.project.clone();
-                                let config = view.execution.as_ref().map(|execution| execution.scope.config.clone());
-                                let scopes = scopes.clone();
-                                spawn_navigation(&mut navigation, async move {
-                                    let command = crate::tui_projects::request(
-                                        scopes.root.clone(), current, project,
-                                        config, Some(&scopes.catalog), request, Some(replies.clone()),
-                                    ).await;
-                                    (replies, Ok(Navigation::Reply(Box::new(command))))
-                                });
-                                continue;
-                            }
-                            TuiControl::NewProjectSession { fingerprint } => {
-                                let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
-                                spawn_navigation(&mut navigation, async move {
-                                    let root = scopes.root.clone();
-                                    let result = async {
-                                        let seed = tokio::task::spawn_blocking(move || new_session::project_seed(&root, &fingerprint, ConfigHub::global()?)).await??;
-                                        scopes.create_tui_session(seed, ticket.request_id, controls, forms).await
-                                    }.await.or_else(|error: anyhow::Error| Ok(Navigation::Reply(Box::new(TuiCommand::NewSessionFailed { request: ticket.request_id, error: format!("{error:#}") }))));
-                                    (replies, result)
-                                });
-                                continue;
-                            }
                             TuiControl::BrowseProjectFolders { picker, path } => {
                                 if detached { continue; }
                                 let key = (ticket.binding.view_id, picker);
@@ -992,15 +1118,6 @@ impl Workspace {
                                 if let Some((_, cancellation)) = folder_reads.remove(&(ticket.binding.view_id, picker)) {
                                     cancellation.cancel();
                                 }
-                                continue;
-                            }
-                            TuiControl::OpenProjectDirectory { creation, path } => {
-                                let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
-                                spawn_navigation(&mut navigation, async move {
-                                    let result = scopes.open_project_directory(path, creation, controls, forms, &replies).await
-                                        .or_else(|error| Ok(Navigation::Reply(Box::new(TuiCommand::NewSessionFailed { request: ticket.request_id, error: format!("{error:#}") }))));
-                                    (replies, result)
-                                });
                                 continue;
                             }
                             TuiControl::NewSession => {
@@ -1035,43 +1152,11 @@ impl Workspace {
                                 } else { view.new_session = None; view.planning = None; }
                                 continue;
                             }
-                            TuiControl::ListSessionChoices => {
-                                let scopes = scopes.clone();
-                                let current = view.binding.flow.clone();
-                                spawn_navigation(&mut navigation, async move {
-                                    let result = scopes.session_choices(current).await.map_err(|error| format!("{error:#}"));
-                                    (replies, Ok(Navigation::Reply(Box::new(TuiCommand::SessionChoices { result }))))
-                                });
-                                continue;
-                            }
                             TuiControl::ListRemoteSessionChoices { hidden } => {
                                 let current = view.binding.flow.clone();
                                 spawn_navigation(&mut navigation, async move {
                                     let command = crate::remote_tui::session_choices(current, hidden).await;
                                     (replies, Ok(Navigation::Reply(Box::new(command))))
-                                });
-                                continue;
-                            }
-                            TuiControl::LoadSessionDetails { source, sessions } => {
-                                use futures::StreamExt;
-                                let scopes = scopes.clone();
-                                spawn_navigation(&mut navigation, async move {
-                                    let mut reads = futures::stream::iter(sessions).map(|session| {
-                                        let scopes = scopes.clone();
-                                        async move { (session, scopes.browse_details(session).await) }
-                                    }).buffer_unordered(2);
-                                    while let Some((session, result)) = reads.next().await {
-                                        if replies.send(TuiCommand::SessionBrowseDetails { source, session, result }).is_err() { break; }
-                                    }
-                                    (replies, Ok(Navigation::Applied))
-                                });
-                                continue;
-                            }
-                            TuiControl::LoadIndexedSessions { source } => {
-                                let scopes = scopes.clone();
-                                spawn_navigation(&mut navigation, async move {
-                                    let result = scopes.browse_indexed().await;
-                                    (replies, Ok(Navigation::Reply(Box::new(TuiCommand::IndexedSessions { source, result }))))
                                 });
                                 continue;
                             }
@@ -1095,22 +1180,6 @@ impl Workspace {
                                     let result = searches.search(root, source, request, cancellation).await
                                         .map_err(|error| format!("{error:#}"));
                                     (replies, Ok(Navigation::Reply(Box::new(TuiCommand::HistorySearchResults { result }))))
-                                });
-                                continue;
-                            }
-                            TuiControl::OpenLegacySession(session) => {
-                                let scopes = scopes.clone();
-                                spawn_navigation(&mut navigation, async move {
-                                    let result = scopes.resolve_legacy_session(session).await.map(Navigation::Resolved);
-                                    (replies, result)
-                                });
-                                continue;
-                            }
-                            TuiControl::OpenSession(session) => {
-                                let scopes = scopes.clone();
-                                spawn_navigation(&mut navigation, async move {
-                                    let result = scopes.resolve_default_session(session).await.map(Navigation::Resolved);
-                                    (replies, result)
                                 });
                                 continue;
                             }
@@ -1179,8 +1248,9 @@ impl Workspace {
                             }
                             TuiControl::OpenRemoteManagement(host) => {
                                 let Some(replies) = replies.begin_publication() else { continue; };
+                                let native = controls.clone();
                                 spawn_navigation(&mut navigation, async move {
-                                    let result = crate::remote_tui::open_management(host).await
+                                    let result = crate::remote_tui::open_management(host, native).await
                                         .map(|command| Navigation::Reply(Box::new(command)));
                                     (replies, result)
                                 });
@@ -1388,8 +1458,9 @@ impl Workspace {
                                 continue;
                             }
                             TuiControl::OpenRemoteSession { host, session, placement } => {
+                                let native = controls.clone();
                                 spawn_navigation(&mut navigation, async move {
-                                    let result = crate::remote_tui::open_session(host, session, placement)
+                                    let result = crate::remote_tui::open_session(host, session, placement, native)
                                         .await.map(|command| Navigation::Reply(Box::new(command)));
                                     (replies, result)
                                 });
@@ -1397,8 +1468,9 @@ impl Workspace {
                             }
                             TuiControl::CreateRemoteSession { host, project_root, session } => {
                                 let Some(replies) = replies.begin_publication() else { continue; };
+                                let native = controls.clone();
                                 spawn_navigation(&mut navigation, async move {
-                                    let command = crate::remote_tui::create_session(host, project_root, session)
+                                    let command = crate::remote_tui::create_session(host, project_root, session, native)
                                         .await
                                         .unwrap_or_else(|error| TuiCommand::NewSessionFailed {
                                             request: ticket.request_id,
@@ -1407,35 +1479,6 @@ impl Workspace {
                                     (replies, Ok(Navigation::Reply(Box::new(command))))
                                 });
                                 continue;
-                            }
-                            TuiControl::FocusFlow { flow, placement, reuse } => {
-                                let reuse = reuse.map(|binding| {
-                                    views.get(&binding.view_id)
-                                        .filter(|view| view.binding == binding && binding.flow == flow)
-                                });
-                                match reuse {
-                                    Some(None) => Err(anyhow::anyhow!("view binding is no longer attached")),
-                                    Some(Some(selected)) if selected.can_reuse() => {
-                                        let session = selected.execution.as_ref()
-                                            .filter(|_| selected.question.is_none())
-                                            .map(|execution| execution.scope.session.clone());
-                                        spawn_navigation(&mut navigation, async move {
-                                            let result = async {
-                                                if let Some(session) = session {
-                                                    session.refresh_input_preferences().await?;
-                                                }
-                                                Ok(Navigation::Reply(Box::new(TuiCommand::FocusFlow { flow, placement, attachment: None })))
-                                            }.await;
-                                            (replies, result)
-                                        });
-                                        continue;
-                                    }
-                                    _ => {
-                                        let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
-                                        spawn_navigation(&mut navigation, async move { let result = scopes.focus(flow, placement, controls, forms).await; (replies, result) });
-                                        continue;
-                                    }
-                                }
                             }
                             command => {
                                 let Some(execution) = view.execution.as_mut() else {
@@ -1490,7 +1533,10 @@ impl Workspace {
         if let Some(error) = service_failure {
             return Err(error);
         }
-        Ok(exited.try_recv().ok().map(|flow| flow.session_id()))
+        Ok(exited.try_recv().ok().and_then(|flow| match flow {
+            ViewAddress::Remote { .. } => None,
+            flow => Some(flow.session_id()),
+        }))
     }
 }
 
@@ -2376,6 +2422,7 @@ impl scopes::Scopes {
                     flow.session_id.0,
                     Some(flow.instance_id.0.0),
                     placement,
+                    controls,
                 )
                 .await?;
                 return Ok(Navigation::Reply(Box::new(command)));

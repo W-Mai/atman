@@ -214,7 +214,7 @@ impl SessionSwitcher {
             }
             self.sync_current_project();
             self.rebuild_view();
-            if !remote_view && !self.hidden_hosts.contains("local") {
+            if !self.hidden_hosts.contains("local") {
                 self.request(tx, TuiControl::ListSessionChoices);
             }
         } else {

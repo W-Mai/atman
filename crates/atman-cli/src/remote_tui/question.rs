@@ -23,6 +23,7 @@ struct Origin {
     clients: watch::Receiver<HttpClient>,
     flow: FlowAddress,
     ask: QuickAsk,
+    native: super::NativeControls,
 }
 
 struct Launch {
@@ -76,6 +77,7 @@ pub(super) fn open(
     clients: watch::Receiver<HttpClient>,
     flow: &FlowAddress,
     ask: QuickAsk,
+    native: super::NativeControls,
 ) -> Result<TuiHandle> {
     ensure!(
         ask.remote_host.as_ref() == Some(host) && wire_flow(&ask.source.flow) == *flow,
@@ -86,6 +88,7 @@ pub(super) fn open(
         clients,
         flow: flow.clone(),
         ask,
+        native,
     };
     let binding = ViewBinding {
         view_id: Uuid::now_v7(),
@@ -116,6 +119,10 @@ async fn draft(
     let mut accepted = None;
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
+            continue;
+        }
+        if super::local_navigation(&request.command) {
+            super::navigate_local(&origin.native, request);
             continue;
         }
         match request.command {
@@ -538,6 +545,10 @@ async fn live(
         if request.ticket.binding != binding {
             continue;
         }
+        if super::local_navigation(&request.command) {
+            super::navigate_local(&origin.native, request);
+            continue;
+        }
         let client = origin.clients.borrow().clone();
         match request.command {
             TuiControl::Question(Command::Installed {
@@ -765,6 +776,7 @@ async fn keep(
             Some(receipt.flow.session_id.0),
             Some(origin.host.profile),
             Some(receipt.flow.instance_id),
+            origin.native.clone(),
             Some(install),
         )
         .await?;

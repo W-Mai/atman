@@ -115,8 +115,23 @@ fn session_redactor(
 }
 
 pub(crate) async fn run(root: &Path, requested_id: Option<Uuid>) -> Result<()> {
+    run_workspace(root, requested_id, None).await
+}
+
+pub(crate) async fn run_remote(root: &Path, alias: &str, requested: Option<&str>) -> Result<()> {
+    let requested_id = requested
+        .map(|session| session.parse::<Uuid>().context("Invalid remote Session ID"))
+        .transpose()?;
+    run_workspace(root, requested_id, Some(alias)).await
+}
+
+async fn run_workspace(
+    root: &Path,
+    requested_id: Option<Uuid>,
+    remote: Option<&str>,
+) -> Result<()> {
     let started = std::time::Instant::now();
-    let tui = crate::tui_mode_requested();
+    let tui = remote.is_some() || crate::tui_mode_requested();
     let mut terminal_guard = if tui {
         Some(atman_tui::terminal_guard::TerminalGuard::install()?)
     } else {
@@ -153,6 +168,11 @@ pub(crate) async fn run(root: &Path, requested_id: Option<Uuid>) -> Result<()> {
         None
     };
     let outcome = async {
+        if let Some(alias) = remote {
+            drop(notification_sink.take());
+            notification_sink = Some(atman_runtime::notify::ScopedSink::tui());
+            return tui::interact_remote(scopes.clone(), alias, requested_id).await;
+        }
         let setup = async {
             let id = match requested_id {
                 Some(id) => id,
