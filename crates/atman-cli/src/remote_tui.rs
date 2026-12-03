@@ -142,8 +142,13 @@ pub(crate) async fn retry_project(alias: String) -> TuiCommand {
 async fn project_result(catalog: &HostCatalog, alias: String) -> TuiCommand {
     let result = async {
         let (rpc, host, _) = connect(catalog, &alias, None).await?;
-        let (groups, next) = first_projects(&rpc).await?;
-        Ok::<_, anyhow::Error>(atman_tui::project_hub::RemoteProjects { host, groups, next })
+        let (groups, next, catalog_revision) = first_projects(&rpc).await?;
+        Ok::<_, anyhow::Error>(atman_tui::project_hub::RemoteProjects {
+            host,
+            catalog_revision,
+            groups,
+            next,
+        })
     }
     .await
     .map_err(|error| format!("{error:#}"));
@@ -473,12 +478,13 @@ async fn first_projects(
 ) -> Result<(
     Vec<atman_proto::projects::ProjectDirectoryGroup>,
     Option<ProjectListCursor>,
+    String,
 )> {
     let (page, _) = project_page(client, ProjectDirectoryTarget::Projects, None).await?;
     let ProjectDirectoryRows::Projects { projects } = page.rows else {
         anyhow::bail!("Host returned a different project directory");
     };
-    Ok((projects, page.after))
+    Ok((projects, page.after, page.catalog_revision))
 }
 
 async fn project_page(
@@ -529,6 +535,23 @@ pub(crate) async fn read_project_directory(
     .await
     .map_err(|error| format!("{error:#}"));
     TuiCommand::RemoteDirectoryPage { request, result }
+}
+
+pub(crate) async fn pin_project(
+    change: Box<atman_tui::project_hub::RemoteProjectPin>,
+) -> TuiCommand {
+    let result = async {
+        let (client, _, _) = connect(
+            &HostCatalog::load()?,
+            &change.host.alias,
+            Some(change.host.profile),
+        )
+        .await?;
+        Ok::<_, anyhow::Error>(client.set_project_pinned(&change.request).await?)
+    }
+    .await
+    .map_err(|error| format!("{error:#}"));
+    TuiCommand::RemoteProjectPinned { change, result }
 }
 
 pub(crate) async fn session_choices(
@@ -1280,6 +1303,14 @@ async fn control(
             TuiControl::ReadRemoteDirectory(read) => {
                 tokio::spawn(async move {
                     let _ = request.replies.send(read_project_directory(read).await);
+                });
+            }
+            TuiControl::SetRemoteProjectPinned(change) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let _ = replies.send(pin_project(change).await);
                 });
             }
             TuiControl::ListRemoteSessionChoices { hidden } => {

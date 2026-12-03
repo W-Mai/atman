@@ -224,6 +224,7 @@ pub enum TuiControl {
     ReadHostRegistrations,
     SaveHostRegistration(Box<host_registration::HostRegistrationChange>),
     ReadRemoteDirectory(project_hub::RemoteDirectoryRequest),
+    SetRemoteProjectPinned(Box<project_hub::RemoteProjectPin>),
     ReadEarlierConversation(atman_proto::conversation::ConversationBefore),
     ReadRemoteToolOutput(window::output_panel::remote::Read),
     Submit(TuiSubmission),
@@ -643,6 +644,10 @@ pub enum TuiCommand {
     RemoteDirectoryPage {
         request: project_hub::RemoteDirectoryRequest,
         result: Result<project_hub::RemoteDirectoryPage, String>,
+    },
+    RemoteProjectPinned {
+        change: Box<project_hub::RemoteProjectPin>,
+        result: Result<atman_proto::projects::SetProjectPinnedResponse, String>,
     },
     EarlierConversation(Result<atman_proto::conversation::ConversationPage, String>),
     QueueMutationRejected(String),

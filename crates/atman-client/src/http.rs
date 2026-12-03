@@ -70,6 +70,7 @@ use atman_proto::{
     projects::{
         EditSessionRequest, EditSessionResponse, NameSessionRequest, ProjectDirectoryRows,
         ProjectDirectoryTarget, ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
+        SetProjectPinnedRequest, SetProjectPinnedResponse,
     },
     providers::{EditHostProviderRequest, HostProviderReceipt},
     questions::{
@@ -384,6 +385,20 @@ impl HttpClient {
             }
         }
         Ok(result)
+    }
+
+    pub async fn set_project_pinned(
+        &self,
+        request: &SetProjectPinnedRequest,
+    ) -> Result<SetProjectPinnedResponse> {
+        let response: SetProjectPinnedResponse =
+            self.typed(Method::ProjectSetPinned, request).await?;
+        if response.project.fingerprint != request.fingerprint
+            || response.project.pinned != request.pinned
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
     }
 
     pub async fn conversation(

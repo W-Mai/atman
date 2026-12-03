@@ -97,6 +97,7 @@ enum Action {
     RemoveHost(String),
     RetryHost(String),
     RemoteProject(crate::control::RemoteHost, Option<String>),
+    PinRemote(Box<crate::project_hub::RemoteProjectPin>),
     NewRemote(RemoteHost, Option<String>),
     RemotePage(
         RemoteHost,
@@ -140,6 +141,7 @@ impl Action {
             Self::OpenHostFilter => "Filter Hosts · :hosts",
             Self::RetryHost(_) => "Retry loading this Host",
             Self::RemoteProject(..) => "Expand or collapse project",
+            Self::PinRemote(_) => "Update the Project pin on this Host",
             Self::RemotePage(..) => "Read the next page from this Host",
             Self::Session(..) => "Open conversation · Enter",
             Self::Panel(..) => "Open as panel · O",
@@ -216,6 +218,7 @@ pub(crate) struct ProjectSidebar {
     remote_sessions: HashMap<(RemoteHost, Option<String>), RemoteSessions>,
     remote_requests: Vec<RemoteDirectoryRequest>,
     remote_errors: Vec<(RemoteDirectoryRequest, String)>,
+    remote_pins: HashMap<RemoteHost, crate::control::ControlTicket>,
 }
 
 impl Default for ProjectSidebar {
@@ -262,6 +265,7 @@ impl Default for ProjectSidebar {
             remote_sessions: HashMap::new(),
             remote_requests: Vec::new(),
             remote_errors: Vec::new(),
+            remote_pins: HashMap::new(),
         }
     }
 }
@@ -875,6 +879,7 @@ impl ProjectSidebar {
             .retain(|request| unchanged(&request.host.alias));
         self.remote_errors
             .retain(|(request, _)| unchanged(&request.host.alias));
+        self.remote_pins.retain(|host, _| unchanged(&host.alias));
         self.expanded_remote
             .retain(|(host, _)| unchanged(&host.alias));
         for alias in registrations.keys() {
@@ -980,6 +985,7 @@ impl ProjectSidebar {
                 }
                 host.groups.extend(projects);
                 host.next = page.after;
+                host.catalog_revision = page.catalog_revision;
             }
             (
                 ProjectDirectoryTarget::Sessions { project_root },
@@ -1001,6 +1007,45 @@ impl ProjectSidebar {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn remote_pin_result(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        change: crate::project_hub::RemoteProjectPin,
+        result: Result<atman_proto::projects::SetProjectPinnedResponse, String>,
+        tx: Option<&ControlSender>,
+    ) {
+        if ticket.is_none() || self.remote_pins.get(&change.host) != ticket {
+            return;
+        }
+        self.remote_pins.remove(&change.host);
+        let alias = change.host.alias.as_ref();
+        let Some(Some(Ok(projects))) = self.hosts.get_mut(alias) else {
+            return;
+        };
+        if projects.host != change.host {
+            return;
+        }
+        match result {
+            Ok(receipt) if projects.catalog_revision == change.request.expected_revision => {
+                if let Some(record) = projects
+                    .groups
+                    .iter_mut()
+                    .filter_map(|group| group.record.as_mut())
+                    .find(|record| record.fingerprint == receipt.project.fingerprint)
+                {
+                    *record = receipt.project;
+                    projects.catalog_revision = receipt.revision;
+                    return;
+                }
+            }
+            Ok(_) => {}
+            Err(error) => self.error = Some(format!("{alias} · {error}")),
+        }
+        if let Some(tx) = tx {
+            let _ = tx.send(TuiControl::RetryHostDirectory(alias.to_owned()));
         }
     }
 
@@ -1120,10 +1165,44 @@ impl ProjectSidebar {
                             group.project_root.clone(),
                         ),
                         label: title,
-                        detail: group.project_root.clone(),
+                        detail: group.project_root.as_ref().map(|root| {
+                            if group.record.as_ref().is_some_and(|record| record.pinned) {
+                                format!("Pinned · {root}")
+                            } else {
+                                root.clone()
+                            }
+                        }),
                         disabled: false,
                     });
                     if expanded {
+                        if let Some(record) = &group.record {
+                            let pending = self.remote_pins.contains_key(&groups.host);
+                            rows.push(Row {
+                                disabled: pending,
+                                ..row(
+                                    Action::PinRemote(Box::new(
+                                        crate::project_hub::RemoteProjectPin {
+                                            host: groups.host.clone(),
+                                            request:
+                                                atman_proto::projects::SetProjectPinnedRequest {
+                                                    fingerprint: record.fingerprint.clone(),
+                                                    expected_revision: groups
+                                                        .catalog_revision
+                                                        .clone(),
+                                                    pinned: !record.pinned,
+                                                },
+                                        },
+                                    )),
+                                    if pending {
+                                        "Saving pin…"
+                                    } else if record.pinned {
+                                        "Unpin project"
+                                    } else {
+                                        "Pin project"
+                                    },
+                                )
+                            });
+                        }
                         if let Some(root) = &group.project_root {
                             rows.push(Row {
                                 disabled: self.creating.is_some(),
@@ -1942,6 +2021,19 @@ pub(crate) fn handle_event(
                     .is_ok()
             {
                 sidebar.hosts.insert(alias, None);
+            }
+        }
+        Action::PinRemote(change) => {
+            if sidebar.remote_pins.contains_key(&change.host) {
+                return true;
+            }
+            let host = change.host.clone();
+            match tx.map(|tx| tx.send_tracked(TuiControl::SetRemoteProjectPinned(change))) {
+                Some(Ok(Some(ticket))) => {
+                    sidebar.remote_pins.insert(host, ticket);
+                    sidebar.error = None;
+                }
+                _ => sidebar.error = Some(format!("{} · Project pin is unavailable", host.alias)),
             }
         }
         Action::RemoteProject(host, root) => {

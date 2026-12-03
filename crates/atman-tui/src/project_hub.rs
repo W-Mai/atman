@@ -42,8 +42,15 @@ pub struct ProjectSession {
 
 pub struct RemoteProjects {
     pub host: crate::control::RemoteHost,
+    pub catalog_revision: String,
     pub groups: Vec<atman_proto::projects::ProjectDirectoryGroup>,
     pub next: Option<atman_proto::projects::ProjectListCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteProjectPin {
+    pub host: crate::control::RemoteHost,
+    pub request: atman_proto::projects::SetProjectPinnedRequest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
