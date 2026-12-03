@@ -72,7 +72,7 @@ model = "deepseek/deepseek-v4-pro"
 
 `atman` turns coding-agent workflows into reproducible flows written in the `.at` language — atman's own DSL for wiring LLM calls, tools, approvals, and sub-agents. Instead of a single chat where the model decides what to do next, you write a `.at` flow that decides what happens next; the LLM executes what it's assigned. Every run emits a typed event trace you can replay, audit, and monitor.
 
-The managed agent template lives at [`examples/agent.at`](examples/agent.at). It demonstrates a bounded recursive loop around `llm.call`, session context, plan/todo tools, history search, retries, and tool dispatch. Run it with:
+[`examples/agent.at`](examples/agent.at) is a standalone example of the managed agent loop. It demonstrates `llm.call`, session context, planning, on-demand peer tools, retries, and tool dispatch. Run it with:
 
 ```bash
 atman run examples/agent.at --flow agent user_prompt="read Cargo.toml and list the workspace members"
