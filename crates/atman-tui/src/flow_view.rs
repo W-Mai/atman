@@ -13,11 +13,13 @@ mod items;
 mod live;
 mod messages;
 mod presentation;
+mod remote;
 pub use instance::FlowViewModel;
 pub(crate) use items::{DocumentIdentity, OutputCapture};
 pub use items::{OutputItemIter, OutputItems, OutputSnapshot};
 pub(crate) use messages::MessageVersion;
 pub use messages::SharedMessages;
+pub(crate) use remote::RemoteDocument;
 
 #[cfg(test)]
 mod instance_tests;

@@ -252,7 +252,7 @@ impl LiveDocument {
 
 impl FlowViewModel {
     pub(crate) fn has_live_output(&self) -> bool {
-        self.live.start.is_some()
+        self.live.start.is_some() || self.remote.has_drafts()
     }
 
     pub(super) fn clear_live_final_work_fold(&mut self) {

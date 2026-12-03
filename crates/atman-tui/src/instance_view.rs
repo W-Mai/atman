@@ -16,7 +16,6 @@ pub use preparation::ViewPreparation;
 mod live;
 pub use live::LiveSource;
 mod remote;
-pub(crate) use remote::RemoteDocument;
 pub use remote::{RemoteConversation, RemoteResources, RemoteSource};
 pub(crate) mod reading;
 
@@ -36,7 +35,10 @@ pub enum FlowViewSource {
 }
 
 pub enum FlowViewContent<'a> {
-    Remote(std::sync::Arc<RemoteConversation>),
+    Remote {
+        conversation: std::sync::Arc<RemoteConversation>,
+        drafts: Option<std::sync::Arc<atman_proto::live::FlowDraftSnapshot>>,
+    },
     Initial {
         document: Box<crate::flow_view::FlowViewModel>,
         history: Vec<String>,
@@ -73,7 +75,10 @@ impl crate::flow_view::FlowViewModel {
             FlowViewContent::History { previous, document } => {
                 self.install_history(&previous, *document)
             }
-            FlowViewContent::Remote(remote) => self.sync_remote(&remote),
+            FlowViewContent::Remote {
+                conversation,
+                drafts,
+            } => self.sync_remote(&conversation, drafts),
             FlowViewContent::Instance(view) => self.sync_view(view, output),
             FlowViewContent::Materialized { view, tools } => self.sync_materialized(view, tools),
             FlowViewContent::Legacy(view) => self.sync_legacy(view, output),
@@ -209,6 +214,9 @@ pub(crate) async fn read_progress_changed(
 impl TuiHandle {
     pub fn from_remote(
         latest: tokio::sync::watch::Receiver<std::sync::Arc<RemoteConversation>>,
+        drafts: tokio::sync::watch::Receiver<
+            Option<std::sync::Arc<atman_proto::live::FlowDraftSnapshot>>,
+        >,
         binding: ViewBinding,
         commands: tokio::sync::mpsc::UnboundedSender<BoundControl>,
         title: Option<String>,
@@ -233,6 +241,7 @@ impl TuiHandle {
             Some(FlowViewSource::Remote(RemoteSource::new(
                 binding.flow.clone(),
                 latest,
+                drafts,
             ))),
             binding,
             commands,
@@ -512,7 +521,11 @@ impl AppState {
         view: impl Into<FlowViewContent<'a>>,
     ) -> io::Result<()> {
         let mut view = view.into();
-        if let FlowViewContent::Remote(remote) = &view {
+        if let FlowViewContent::Remote {
+            conversation: remote,
+            ..
+        } = &view
+        {
             self.goal = remote.goal.clone();
             if let Some(context) = &remote.context {
                 self.replace_context_snapshot(context.context.clone());

@@ -24,6 +24,7 @@ use atman_proto::{
         FlowInteractionOperation, FlowInteractionReplyResponse, ReadFlowInteractionsRequest,
         ReadFlowInteractionsResponse, ReplyFlowInteractionRequest,
     },
+    live::{ReadFlowDraftsRequest, ReadFlowDraftsResponse},
     methods::Method,
     overview::FlowOverviewResourcesResponse,
     projects::{
@@ -197,6 +198,33 @@ impl HttpClient {
                     && page.items.len() <= request.limit as usize
             }
             ReadConversationResponse::Capacity { flow, .. } => flow == &request.flow,
+        };
+        if !valid {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn drafts(&self, request: ReadFlowDraftsRequest) -> Result<ReadFlowDraftsResponse> {
+        flow_identity(&request.flow)?;
+        let response = self.typed(Method::FlowDrafts, &request).await?;
+        let valid = match &response {
+            ReadFlowDraftsResponse::Ready { snapshot } => {
+                snapshot.flow == request.flow
+                    && snapshot.head == request.head
+                    && snapshot.after.journal_id == request.flow.instance_id
+                    && !snapshot.host_generation.is_nil()
+                    && !snapshot.worker_incarnation.is_nil()
+            }
+            ReadFlowDraftsResponse::Unchanged { flow, head, known } => {
+                flow == &request.flow
+                    && head == &request.head
+                    && request.known.as_ref() == Some(known)
+            }
+            ReadFlowDraftsResponse::HistoryChanged { flow, head } => {
+                flow == &request.flow && head != &request.head
+            }
+            ReadFlowDraftsResponse::Unavailable { flow } => flow == &request.flow,
         };
         if !valid {
             return Err(ClientError::ResponseSource);

@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 use crate::host_catalog::HostCatalog;
 
+mod drafts;
 mod interactions;
 mod overview;
 
@@ -164,15 +165,23 @@ pub(crate) fn attach<'a>(
         };
         let (initial, cursor) = capture(&client, &flow).await?;
         let (projection, view) = watch::channel(Arc::new(initial));
+        let (drafts, live) = watch::channel(None);
         let (controls, incoming) = mpsc::unbounded_channel();
         let mut handle = TuiHandle::from_remote(
             view.clone(),
+            live,
             binding.clone(),
             controls,
             session.title,
             session.project_root,
         )?;
         let (connections, clients) = watch::channel(client);
+        tokio::spawn(drafts::observe(
+            clients.clone(),
+            flow.clone(),
+            view.clone(),
+            drafts,
+        ));
         let pending = interactions::Interactions::start(&mut handle, clients.clone(), view);
         let observed_flow = flow.clone();
         tokio::spawn(async move {
@@ -229,7 +238,7 @@ async fn capture(
                 flow: flow.clone(),
                 before: None,
                 limit: 32,
-                include_source_parts: false,
+                include_source_parts: true,
                 include_work_diffs: false,
                 include_work_logs: false,
                 inherited_logs_after: None,
