@@ -34,6 +34,8 @@ use crate::{
     window::output_panel::remote::{Source as ToolOutputSource, Target as ToolOutputTarget},
 };
 
+mod work;
+
 #[derive(Default)]
 pub(crate) struct RemoteDocument {
     pub(crate) address: Option<ViewAddress>,
@@ -139,9 +141,11 @@ impl FlowViewModel {
         {
             return Err("Host returned a different conversation page".into());
         }
-        self.remote.before = page.before;
+        self.remote.before = page.before.clone();
         let start = self.document.len();
+        let mut work = work::rows(&page).into_iter().peekable();
         for item in &page.items {
+            self.install_work_before(&mut work, item.id);
             self.attach_tool_results(item, Some((&page.source, &page.head)));
             let anchor = self.document.len();
             for (_, output) in items(item) {
@@ -150,6 +154,7 @@ impl FlowViewModel {
             }
             self.register_user_turn(item, anchor);
         }
+        work.for_each(|row| self.install_work(row));
         let added = self.document.len() - start;
         if added == 0 {
             return Ok(false);
@@ -271,15 +276,26 @@ impl FlowViewModel {
             },
         ));
         self.remote.source = Some(remote.page.source.clone());
+        let mut work = work::rows(&remote.page)
+            .into_iter()
+            .filter(|row| start.is_none() || row.changed_since(&self.remote.tool_outputs))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .peekable();
         let current = &self.remote;
         let drafts = drafts.filter(|drafts| covers(cursor, &drafts.after));
-        if start.is_some() && fresh.is_empty() && same_snapshot(&current.drafts, &drafts) {
+        if start.is_some()
+            && fresh.is_empty()
+            && work.peek().is_none()
+            && same_snapshot(&current.drafts, &drafts)
+        {
             return Ok(false);
         }
         let previews = drafts.as_deref().map(previews).unwrap_or_default();
         let preview_start = self.document.len() - current.previews.len();
         if same_worker
             && fresh.is_empty()
+            && work.peek().is_none()
             && current
                 .previews
                 .iter()
@@ -315,6 +331,7 @@ impl FlowViewModel {
                 .collect();
         }
         for item in fresh {
+            self.install_work_before(&mut work, item.id);
             self.attach_tool_results(item, Some((&remote.page.source, &remote.page.head)));
             let anchor = self.document.len();
             for (ordinals, output) in items(item) {
@@ -368,6 +385,7 @@ impl FlowViewModel {
                 self.remote.work_anchor = Some((work.lease.clone(), anchor));
             }
         }
+        work.for_each(|row| self.install_work(row));
         self.remote.head = Some(head);
         for (key, output) in previews {
             let prior = if same_worker {
@@ -642,7 +660,7 @@ impl FlowViewModel {
                             part,
                             id: artifact.id.clone(),
                         }),
-                        bytes: artifact.bytes,
+                        bytes: Some(artifact.bytes),
                         failed: *failed,
                     })
                 } else if let Some(bytes) = recorded_bytes {
@@ -655,7 +673,7 @@ impl FlowViewModel {
                             },
                             part,
                         },
-                        bytes: *bytes,
+                        bytes: Some(*bytes),
                         failed: *failed,
                     })
                 } else {

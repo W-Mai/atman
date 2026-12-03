@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use atman_proto::{
-    conversation::{ConversationArtifactLocator, ConversationMessageLocator},
+    conversation::{
+        ConversationArtifactLocator, ConversationDiffLocator, ConversationLogLocator,
+        ConversationMessageLocator,
+    },
     flows::FlowAddress,
 };
 use ratatui::{
@@ -25,6 +28,11 @@ pub enum Source {
         locator: ConversationMessageLocator,
         part: usize,
     },
+    Diff {
+        locator: ConversationDiffLocator,
+        title: String,
+    },
+    Log(ConversationLogLocator),
 }
 
 impl Source {
@@ -32,6 +40,8 @@ impl Source {
         match self {
             Self::Artifact(locator) => &locator.source.flow,
             Self::Recorded { locator, .. } => &locator.source.flow,
+            Self::Diff { locator, .. } => &locator.source.flow,
+            Self::Log(locator) => &locator.source.flow,
         }
     }
 }
@@ -39,7 +49,7 @@ impl Source {
 #[derive(Clone)]
 pub struct Target {
     pub source: Source,
-    pub bytes: usize,
+    pub bytes: Option<usize>,
     pub failed: bool,
 }
 
@@ -54,6 +64,7 @@ pub struct Page {
     pub content: String,
     pub offset: usize,
     pub next: Option<usize>,
+    pub total: usize,
 }
 
 pub(super) struct Output {
@@ -64,6 +75,7 @@ pub(super) struct Output {
     retry: usize,
     offset: usize,
     next: Option<usize>,
+    total: usize,
     seen: Vec<usize>,
     pub(super) error: Option<String>,
     pub(super) revision: u64,
@@ -88,6 +100,7 @@ impl Output {
             retry: 0,
             offset: 0,
             next: None,
+            total: 0,
             seen: vec![0],
             error: None,
             revision: 0,
@@ -133,18 +146,30 @@ impl Output {
             Ok(Ok(page)) => {
                 self.offset = page.offset;
                 self.next = page.next;
+                self.total = page.total;
                 if !self.seen.contains(&page.offset) {
                     self.seen.push(page.offset);
                 }
                 self.revision = self.revision.wrapping_add(1);
-                Some(Arc::new(OutputItem::SystemNote {
-                    text: page.content,
-                    level: if self.target.failed {
-                        NoteLevel::Error
-                    } else {
-                        NoteLevel::Info
-                    },
-                }))
+                let output = if let Source::Diff { title, .. } = &self.target.source {
+                    OutputItem::DiffPreview {
+                        title: title.clone(),
+                        old_content: None,
+                        new_content: None,
+                        unified_diff: Some(page.content),
+                        expanded: true,
+                    }
+                } else {
+                    OutputItem::SystemNote {
+                        text: page.content,
+                        level: if self.target.failed {
+                            NoteLevel::Error
+                        } else {
+                            NoteLevel::Info
+                        },
+                    }
+                };
+                Some(Arc::new(output))
             }
             Ok(Err(error)) => {
                 self.error = Some(error);
@@ -192,8 +217,13 @@ impl Output {
         if self.pending() {
             return "Reading from Host…".into();
         }
-        let end = self.next.unwrap_or(self.target.bytes);
-        format!("Bytes {}–{end} / {}", self.offset, self.target.bytes)
+        let unit = if matches!(self.target.source, Source::Diff { .. }) {
+            "Lines"
+        } else {
+            "Bytes"
+        };
+        let end = self.next.unwrap_or(self.total);
+        format!("{unit} {}–{end} / {}", self.offset, self.total)
     }
 
     pub(super) fn footer(&mut self, frame: &mut Frame, area: Rect) {

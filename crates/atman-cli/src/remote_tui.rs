@@ -510,8 +510,8 @@ async fn conversation_page(
             before: before.clone(),
             limit,
             include_source_parts: true,
-            include_work_diffs: false,
-            include_work_logs: false,
+            include_work_diffs: true,
+            include_work_logs: true,
             inherited_logs_after: None,
         };
         match client.conversation(request).await? {
