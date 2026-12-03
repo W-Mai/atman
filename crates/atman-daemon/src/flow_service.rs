@@ -63,7 +63,7 @@ pub(crate) mod questions;
 mod suggestions;
 mod terminals;
 mod wire;
-mod worktrees;
+pub(crate) mod worktrees;
 
 pub(crate) use human::submit_device_input;
 

@@ -12,7 +12,7 @@ mod new_session;
 mod project_picker;
 mod question;
 mod session_choices;
-mod workspaces;
+pub(crate) mod workspaces;
 use atman_tui::{
     TuiCommand, TuiControl, TuiHandle, TuiSubmission,
     control::{BoundControl, ControlReplies, ViewAddress, ViewBinding},
@@ -2187,20 +2187,18 @@ impl scopes::Scopes {
             HubRequest::Workspaces { after } => FlowHubPage::Workspaces(
                 workspaces::directory(&self.catalog, self.root.clone(), after).await?,
             ),
+            HubRequest::SelectedWorktrees(read) => {
+                return crate::remote_tui::worktrees::read_selected(
+                    read,
+                    Some((&self.catalog, self.root.clone())),
+                )
+                .await;
+            }
             HubRequest::Workspace { location } => {
                 FlowHubPage::Workspace(workspaces::inspect(location).await?)
             }
             HubRequest::WorkspaceRecord { location, id } => {
-                let snapshot = workspaces::inspect(location.clone()).await?;
-                let workspace = snapshot
-                    .workspaces
-                    .into_iter()
-                    .find(|workspace| workspace.record.id == id)
-                    .context("Workspace is no longer registered; refresh the project directory")?;
-                FlowHubPage::WorkspaceRecord(Box::new(atman_tui::flow_hub::WorkspaceRecordPage {
-                    location,
-                    workspace,
-                }))
+                FlowHubPage::WorkspaceRecord(Box::new(workspaces::record(location, id).await?))
             }
             HubRequest::Inbox {
                 owner,

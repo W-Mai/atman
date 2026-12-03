@@ -213,6 +213,19 @@ async fn dispatch_with_routing(
                 }
             }
         }
+        Method::HostWorktreeDirectory
+        | Method::HostWorktreeRegistry
+        | Method::HostWorktreeChange => {
+            if let Err(error) = flow_service::authorize_operator(principal_id) {
+                return JsonRpcResponse::err(id, error);
+            }
+            match flow_service::worktrees::host_rpc(&state, method, req.params.unwrap_or(json!({})))
+                .await
+            {
+                Ok(result) => JsonRpcResponse::ok(id, result),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
         Method::HostWatchDirectory => {
             if let Err(error) = flow_service::authorize_operator(principal_id) {
                 return JsonRpcResponse::err(id, error);

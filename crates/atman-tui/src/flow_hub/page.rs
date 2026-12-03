@@ -141,6 +141,7 @@ pub enum HubRequest {
     Workspaces {
         after: Option<super::WorkspaceCursor>,
     },
+    SelectedWorktrees(super::SelectedWorktreeRequest),
     RemoteWorktrees(super::RemoteWorktreesRequest),
     Workspace {
         location: super::WorkspaceLocation,
@@ -244,6 +245,7 @@ impl HubRequest {
             },
             Self::Workspaces { .. } => Self::Workspaces { after: None },
             Self::RemoteWorktrees(request) => Self::RemoteWorktrees(request.first()),
+            Self::SelectedWorktrees(request) => Self::SelectedWorktrees(request.first()),
             Self::Workspace { .. }
             | Self::WorkspaceRecord { .. }
             | Self::FlowWorkspace { .. }
@@ -361,6 +363,7 @@ pub enum FlowHubPage {
     Overview(super::OverviewDirectory),
     FlowWorkspace(super::FlowWorkspacePage),
     Workspaces(super::WorkspaceDirectory),
+    SelectedWorktrees(super::SelectedWorktreesPage),
     RemoteWorktrees(super::RemoteWorktreesPage),
     Workspace(atman_runtime::git_workspace::WorkspaceSnapshot),
     WorkspaceRecord(Box<super::WorkspaceRecordPage>),
@@ -689,6 +692,12 @@ impl FlowHubPage {
                 _ => None,
             });
         }
+        if let Self::SelectedWorktrees(directory) = self {
+            return directory.append(match previous {
+                Some(Self::SelectedWorktrees(old)) => Some(old),
+                _ => None,
+            });
+        }
         if let Self::Watchers(directory) = self {
             return directory.append(match previous {
                 Some(Self::Watchers(old)) => Some(old),
@@ -758,6 +767,7 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.title(),
             Self::FlowWorkspace(_) => "Flow workspace",
             Self::Workspaces(_) => "Worktrees",
+            Self::SelectedWorktrees(_) => "Worktrees / Selected Hosts",
             Self::RemoteWorktrees(page) => &page.title,
             Self::Workspace(snapshot) => snapshot
                 .repository_root
@@ -793,7 +803,7 @@ impl FlowHubPage {
             Self::Management(_) => "details",
             Self::Overview(_) => "flows",
             Self::FlowWorkspace(_) => "details",
-            Self::Workspaces(_) => "sources",
+            Self::Workspaces(_) | Self::SelectedWorktrees(_) => "sources",
             Self::RemoteWorktrees(_) => "worktrees",
             Self::Workspace(_) => "worktrees",
             Self::WorkspaceRecord(_) => "details",
@@ -840,6 +850,7 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.request(None),
             Self::FlowWorkspace(page) => page.request(),
             Self::Workspaces(_) => HubRequest::Workspaces { after: None },
+            Self::SelectedWorktrees(directory) => directory.first(),
             Self::RemoteWorktrees(page) => page.first(),
             Self::Workspace(snapshot) => HubRequest::Workspace {
                 location: super::workspaces::location(snapshot),
@@ -904,6 +915,7 @@ impl FlowHubPage {
                 .clone()
                 .map(|after| HubRequest::Workspaces { after: Some(after) }),
             Self::RemoteWorktrees(page) => page.next(),
+            Self::SelectedWorktrees(directory) => directory.next(),
             Self::Workspace(_) | Self::WorkspaceRecord(_) => None,
             Self::Inbox(page) => page.next.clone().map(|before| HubRequest::Inbox {
                 owner: page.owner.clone(),
@@ -974,6 +986,7 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.page.entries.len(),
             Self::FlowWorkspace(page) => page.rows().len(),
             Self::Workspaces(directory) => directory.rows().len(),
+            Self::SelectedWorktrees(directory) => directory.total(),
             Self::RemoteWorktrees(page) => page.total(),
             Self::Workspace(snapshot) => snapshot.workspaces.len(),
             Self::WorkspaceRecord(page) => page.rows().len(),
@@ -1007,6 +1020,7 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.rows(),
             Self::FlowWorkspace(page) => page.rows(),
             Self::Workspaces(directory) => directory.rows(),
+            Self::SelectedWorktrees(directory) => directory.rows(),
             Self::RemoteWorktrees(page) => page.rows(),
             Self::RemoteFlows { host, page, .. } => page
                 .instances

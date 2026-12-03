@@ -16,6 +16,7 @@ use super::{
 };
 
 pub(super) mod remote;
+pub(super) mod selected;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct WorkspaceLocation {
@@ -258,12 +259,13 @@ impl FlowWorkspacePage {
         }];
         if let Some((host, remote)) = &self.remote {
             rows.extend(remote_workspace_rows(host, remote.workspace.as_ref()));
+            let flow = atman_proto::flows::FlowAddress {
+                session_id: atman_proto::SessionId(self.owner.session_id.0),
+                instance_id: self.owner.instance_id.0.0,
+            };
             let scope = remote::RemoteWorktreeScope {
                 host: host.clone(),
-                flow: atman_proto::flows::FlowAddress {
-                    session_id: atman_proto::SessionId(self.owner.session_id.0),
-                    instance_id: self.owner.instance_id.0.0,
-                },
+                flow: Some(flow.clone()),
             };
             if let Some(workspace) = &remote.workspace
                 && !workspace.id.truncated
@@ -273,9 +275,7 @@ impl FlowWorkspacePage {
                     title: "Inspect resource".into(),
                     detail: workspace.id.text.clone(),
                     action: Action::Load(scope.request(remote::RemoteWorktreeTarget::Record {
-                        source: atman_proto::worktrees::WorktreeSource::Flow {
-                            flow: scope.flow.clone(),
-                        },
+                        source: atman_proto::worktrees::WorktreeSource::Flow { flow },
                         id: workspace.id.text.clone(),
                     })),
                 });

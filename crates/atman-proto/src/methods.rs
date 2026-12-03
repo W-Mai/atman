@@ -181,6 +181,9 @@ methods! {
     WorktreeDirectory, WORKTREE_DIRECTORY, "worktrees.directory", Query, Some("ReadWorktreeDirectory"), Some("WorktreeDirectoryPage");
     WorktreeRegistry, WORKTREE_REGISTRY, "worktrees.registry", Query, Some("ReadWorktreeRegistry"), Some("WorktreeRegistryView");
     WorktreeChange, WORKTREE_CHANGE, "worktrees.change", Command, Some("ChangeWorktree"), Some("WorktreeChangeResponse");
+    HostWorktreeDirectory, HOST_WORKTREE_DIRECTORY, "host.worktrees_directory", Query, Some("ReadHostWorktreeDirectory"), Some("HostWorktreeDirectoryPage");
+    HostWorktreeRegistry, HOST_WORKTREE_REGISTRY, "host.worktrees_registry", Query, Some("ReadHostWorktreeRegistry"), Some("HostWorktreeRegistryView");
+    HostWorktreeChange, HOST_WORKTREE_CHANGE, "host.worktrees_change", Command, Some("ChangeHostWorktree"), Some("HostWorktreeChangeResponse");
     FlowSaveWatcher, FLOW_SAVE_WATCHER, "flow.save_watcher", Command, Some("SaveWatcherRequest"), Some("SaveWatcherResponse");
     FlowCancelWatcher, FLOW_CANCEL_WATCHER, "flow.cancel_watcher", Command, Some("CancelWatcherRequest"), Some("CancelWatcherResponse");
     FlowInboxHistory, FLOW_INBOX_HISTORY, "flow.inbox_history", Query, Some("ReadInboxHistory"), Some("InboxHistoryView");

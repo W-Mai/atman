@@ -68,8 +68,10 @@ use atman_proto::{
         SessionView, SubmitFlowResponse,
     },
     worktrees::{
-        ChangeWorktree, ReadWorktreeDirectory, ReadWorktreeRegistry, WorktreeChangeResponse,
-        WorktreeDirectoryPage, WorktreeRegistryView,
+        ChangeHostWorktree, ChangeWorktree, HostWorktreeChangeResponse, HostWorktreeDirectoryPage,
+        HostWorktreeRegistryView, ReadHostWorktreeDirectory, ReadHostWorktreeRegistry,
+        ReadWorktreeDirectory, ReadWorktreeRegistry, WorktreeChangeResponse, WorktreeDirectoryPage,
+        WorktreeRegistryView,
     },
 };
 use atman_runtime::flow_store::inbox::DeliveryMode;
@@ -569,7 +571,9 @@ impl HttpClient {
     pub async fn worktrees(&self, request: ReadWorktreeDirectory) -> Result<WorktreeDirectoryPage> {
         flow_identity(&request.flow)?;
         let page: WorktreeDirectoryPage = self.typed(Method::WorktreeDirectory, &request).await?;
-        if page.flow != request.flow || page.next.is_some() && page.next == request.after {
+        if page.flow != request.flow
+            || page.directory.next.is_some() && page.directory.next == request.after
+        {
             return Err(ClientError::ResponseSource);
         }
         Ok(page)
@@ -581,7 +585,7 @@ impl HttpClient {
     ) -> Result<WorktreeRegistryView> {
         flow_identity(&request.flow)?;
         let page: WorktreeRegistryView = self.typed(Method::WorktreeRegistry, &request).await?;
-        if page.flow != request.flow || page.location.source != request.source {
+        if page.flow != request.flow || page.registry.location.source != request.source {
             return Err(ClientError::ResponseSource);
         }
         Ok(page)
@@ -591,12 +595,48 @@ impl HttpClient {
         flow_identity(&request.flow)?;
         let response: WorktreeChangeResponse = self.typed(Method::WorktreeChange, &request).await?;
         if response.flow != request.flow
-            || response.source != request.source
-            || response.id != request.id
+            || response.receipt.source != request.operation.source
+            || response.receipt.id != request.operation.id
         {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn host_worktrees(
+        &self,
+        request: ReadHostWorktreeDirectory,
+    ) -> Result<HostWorktreeDirectoryPage> {
+        let page: HostWorktreeDirectoryPage =
+            self.typed(Method::HostWorktreeDirectory, &request).await?;
+        if page.next.is_some() && page.next == request.after {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn host_worktree_registry(
+        &self,
+        request: ReadHostWorktreeRegistry,
+    ) -> Result<HostWorktreeRegistryView> {
+        let page: HostWorktreeRegistryView =
+            self.typed(Method::HostWorktreeRegistry, &request).await?;
+        if page.location.source != request.source {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn change_host_worktree(
+        &self,
+        request: ChangeHostWorktree,
+    ) -> Result<HostWorktreeChangeResponse> {
+        let receipt: HostWorktreeChangeResponse =
+            self.typed(Method::HostWorktreeChange, &request).await?;
+        if receipt.source != request.source || receipt.id != request.id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(receipt)
     }
 
     pub async fn inbox(&self, request: ReadFlowInboxRequest) -> Result<ReadFlowInboxResponse> {

@@ -1004,6 +1004,58 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedWorktrees(read)) => {
+                tokio::spawn(async move {
+                    let result = worktrees::read_selected(read, None)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::BrowseFlows(
+                read @ (atman_tui::flow_hub::HubRequest::Workspaces { .. }
+                | atman_tui::flow_hub::HubRequest::Workspace { .. }
+                | atman_tui::flow_hub::HubRequest::WorkspaceRecord { .. }),
+            ) => {
+                tokio::spawn(async move {
+                    let result = worktrees::browse_local(read)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::SetWorkspaceRetention(_) | TuiControl::ReleaseWorkspace(_) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    use crate::peer_repl::workspaces;
+                    let result = async {
+                        let (location, id) = match request.command {
+                            TuiControl::SetWorkspaceRetention(change) => {
+                                let target = (change.location.clone(), change.expected.id.clone());
+                                workspaces::retain(*change).await?;
+                                target
+                            }
+                            TuiControl::ReleaseWorkspace(change) => {
+                                let target = (change.location.clone(), change.expected.id.clone());
+                                workspaces::release(*change).await?;
+                                target
+                            }
+                            _ => unreachable!(),
+                        };
+                        worktrees::browse_local(atman_tui::flow_hub::HubRequest::WorkspaceRecord {
+                            location,
+                            id,
+                        })
+                        .await
+                        .context("Worktree changed. Refresh to see its current state.")
+                    }
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             TuiControl::ChangeRemoteWorktree(change) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;

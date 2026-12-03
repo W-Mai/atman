@@ -202,10 +202,10 @@ impl ViewAddress {
         match self {
             Self::Remote { host, flow } => RemoteWorktreeScope {
                 host: host.clone(),
-                flow: atman_proto::flows::FlowAddress {
+                flow: Some(atman_proto::flows::FlowAddress {
                     session_id: atman_proto::SessionId(flow.session_id.0),
                     instance_id: flow.instance_id.0.0,
-                },
+                }),
             }
             .request(RemoteWorktreeTarget::Directory { after: None }),
             _ => HubRequest::Workspaces { after: None },

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use atman_proto::worktrees::*;
+use atman_proto::{JsonRpcError, methods::Method, worktrees::*};
 use atman_runtime::{
     flow_runtime::catalog::{FlowCatalogCursor, SessionCatalog, WorkspaceCatalogEntry},
     flow_store::workspace::WorkspaceRequest,
@@ -19,14 +19,23 @@ pub(super) async fn directory(
     state: &DaemonState,
     request: ReadWorktreeDirectory,
 ) -> Result<Value> {
-    let catalog = overview::catalog(state);
-    let mut page = WorktreeDirectoryPage {
+    Ok(serde_json::to_value(WorktreeDirectoryPage {
         flow: request.flow,
+        directory: read_directory(state, request.after).await?,
+    })?)
+}
+
+async fn read_directory(
+    state: &DaemonState,
+    after: Option<WorktreeScanCursor>,
+) -> Result<HostWorktreeDirectoryPage> {
+    let catalog = overview::catalog(state);
+    let mut page = HostWorktreeDirectoryPage {
         next: None,
         locations: Vec::new(),
         errors: Vec::new(),
     };
-    match request.after {
+    match after {
         Some(WorktreeScanCursor::Flows { session_id, before }) => {
             let after = session_id.map(|session_id| FlowCatalogCursor {
                 session_id,
@@ -104,14 +113,14 @@ pub(super) async fn directory(
             }
         }
     }
-    Ok(serde_json::to_value(page)?)
+    Ok(page)
 }
 
 async fn session_locations(
     state: &DaemonState,
     catalog: &SessionCatalog,
     before: Option<uuid::Uuid>,
-    page: &mut WorktreeDirectoryPage,
+    page: &mut HostWorktreeDirectoryPage,
 ) -> Result<()> {
     let result = catalog.page(before, PAGE_SIZE, |_| Ok(true)).await?;
     for row in result.sessions {
@@ -282,11 +291,20 @@ fn entry(workspace: WorkspaceInspection) -> Result<WorktreeEntry> {
 }
 
 pub(super) async fn registry(state: &DaemonState, request: ReadWorktreeRegistry) -> Result<Value> {
-    let location = resolve(state, request.source).await?;
-    let response = tokio::task::spawn_blocking(move || -> Result<WorktreeRegistryView> {
+    Ok(serde_json::to_value(WorktreeRegistryView {
+        flow: request.flow,
+        registry: read_registry(state, request.source).await?,
+    })?)
+}
+
+async fn read_registry(
+    state: &DaemonState,
+    source: WorktreeSource,
+) -> Result<HostWorktreeRegistryView> {
+    let location = resolve(state, source).await?;
+    tokio::task::spawn_blocking(move || -> Result<HostWorktreeRegistryView> {
         let snapshot = WorkspaceManager::inspect(&location.repository, &location.storage)?;
-        Ok(WorktreeRegistryView {
-            flow: request.flow,
+        Ok(HostWorktreeRegistryView {
             location: location.view(),
             registry_present: snapshot.registry_present,
             entries: snapshot
@@ -296,13 +314,22 @@ pub(super) async fn registry(state: &DaemonState, request: ReadWorktreeRegistry)
                 .collect::<Result<_>>()?,
         })
     })
-    .await??;
-    Ok(serde_json::to_value(response)?)
+    .await?
 }
 
 pub(super) async fn change(state: &DaemonState, request: ChangeWorktree) -> Result<Value> {
+    Ok(serde_json::to_value(WorktreeChangeResponse {
+        flow: request.flow,
+        receipt: change_registry(state, request.operation).await?,
+    })?)
+}
+
+async fn change_registry(
+    state: &DaemonState,
+    request: ChangeHostWorktree,
+) -> Result<HostWorktreeChangeResponse> {
     let location = resolve(state, request.source).await?;
-    let result = tokio::task::spawn_blocking(move || -> Result<WorktreeChangeResponse> {
+    tokio::task::spawn_blocking(move || -> Result<HostWorktreeChangeResponse> {
         let snapshot = WorkspaceManager::inspect(&location.repository, &location.storage)?;
         let workspace = snapshot
             .workspaces
@@ -340,14 +367,39 @@ pub(super) async fn change(state: &DaemonState, request: ChangeWorktree) -> Resu
                 )?
             }
         };
-        Ok(WorktreeChangeResponse {
-            flow: request.flow,
+        Ok(HostWorktreeChangeResponse {
             source: location.source,
             id: updated.id,
             state: updated.state,
             retained: updated.retained,
         })
     })
-    .await??;
-    Ok(serde_json::to_value(result)?)
+    .await?
+}
+
+pub(crate) async fn host_rpc(
+    state: &DaemonState,
+    method: Method,
+    params: Value,
+) -> Result<Value, JsonRpcError> {
+    use super::decode;
+    let result = match method {
+        Method::HostWorktreeDirectory => {
+            let request: ReadHostWorktreeDirectory = decode(params)?;
+            read_directory(state, request.after)
+                .await
+                .and_then(|page| Ok(serde_json::to_value(page)?))
+        }
+        Method::HostWorktreeRegistry => {
+            let request: ReadHostWorktreeRegistry = decode(params)?;
+            read_registry(state, request.source)
+                .await
+                .and_then(|page| Ok(serde_json::to_value(page)?))
+        }
+        Method::HostWorktreeChange => change_registry(state, decode(params)?)
+            .await
+            .and_then(|receipt| Ok(serde_json::to_value(receipt)?)),
+        _ => return Err(JsonRpcError::method_not_found(method.name())),
+    };
+    result.map_err(super::wire::application_error)
 }

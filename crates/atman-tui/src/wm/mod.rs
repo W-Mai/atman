@@ -1153,9 +1153,18 @@ impl WindowManager {
             }
             PaletteEntryId::OpenWorktrees => {
                 if let Some(binding) = control_tx.and_then(|tx| tx.binding()) {
-                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(
-                        binding.flow.worktrees_request(),
-                    ));
+                    let sidebar = app.project_sidebar.lock().unwrap();
+                    let request = if sidebar.has_configured_hosts() {
+                        crate::flow_hub::HubRequest::SelectedWorktrees(
+                            crate::flow_hub::SelectedWorktreeRequest {
+                                hidden: sidebar.hidden_hosts(),
+                                after: None,
+                            },
+                        )
+                    } else {
+                        binding.flow.worktrees_request()
+                    };
+                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(request));
                 } else {
                     app.push_note(
                         "Worktrees requires a persistent session",

@@ -88,6 +88,7 @@ impl Section {
             ) => Self::Watches,
             Some(
                 FlowHubPage::Workspaces(_)
+                | FlowHubPage::SelectedWorktrees(_)
                 | FlowHubPage::RemoteWorktrees(_)
                 | FlowHubPage::Workspace(_)
                 | FlowHubPage::WorkspaceRecord(_)
@@ -109,7 +110,7 @@ impl Section {
                     })
                 },
             ),
-            Self::Worktrees => Action::Load(HubRequest::Workspaces { after: None }),
+            Self::Worktrees => Action::Load(focused.worktrees_request()),
         }
     }
 }

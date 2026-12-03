@@ -61,6 +61,9 @@ pub use workspaces::remote::{
     RemoteWorktreeChange, RemoteWorktreeRemoval, RemoteWorktreeScope, RemoteWorktreeTarget,
     RemoteWorktreesPage, RemoteWorktreesRequest, RemoteWorktreesView,
 };
+pub use workspaces::selected::{
+    SelectedWorktreeCursor, SelectedWorktreeRequest, SelectedWorktreesPage,
+};
 pub use workspaces::{
     FlowWorkspacePage, WorkspaceCursor, WorkspaceDirectory, WorkspaceDirectoryEntry,
     WorkspaceFlowReference, WorkspaceLocation, WorkspaceRecordPage, WorkspaceRemoval,
@@ -916,6 +919,7 @@ impl FlowHub {
                     | FlowHubPage::ProcessSources { .. }
                     | FlowHubPage::RemoteProcessSources { .. }
                     | FlowHubPage::Workspaces(_)
+                    | FlowHubPage::SelectedWorktrees(_)
                     | FlowHubPage::RemoteWorktrees(_)
                     | FlowHubPage::Workspace(_)
                     | FlowHubPage::WorkspaceRecord(_)
@@ -1816,6 +1820,7 @@ impl FlowHub {
             self.page,
             Some(
                 FlowHubPage::Workspaces(_)
+                    | FlowHubPage::SelectedWorktrees(_)
                     | FlowHubPage::RemoteWorktrees(_)
                     | FlowHubPage::Workspace(_)
                     | FlowHubPage::WorkspaceRecord(_)

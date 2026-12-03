@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use atman_runtime::{
     flow_runtime::catalog::{SessionCatalog, WorkspaceCatalogEntry},
     git_workspace::{WorkspaceManager, WorkspaceSnapshot},
@@ -10,10 +10,10 @@ use atman_runtime::{
 };
 use atman_tui::flow_hub::{
     WorkspaceCursor, WorkspaceDirectory, WorkspaceDirectoryEntry, WorkspaceFlowReference,
-    WorkspaceLocation,
+    WorkspaceLocation, WorkspaceRecordPage,
 };
 
-pub(super) async fn directory(
+pub(crate) async fn directory(
     catalog: &SessionCatalog,
     root: PathBuf,
     after: Option<WorkspaceCursor>,
@@ -123,14 +123,27 @@ fn add_project(directory: &mut WorkspaceDirectory, root: PathBuf) {
     });
 }
 
-pub(super) async fn inspect(location: WorkspaceLocation) -> Result<WorkspaceSnapshot> {
+pub(crate) async fn inspect(location: WorkspaceLocation) -> Result<WorkspaceSnapshot> {
     Ok(crate::tui_panels::read_only(move || {
         WorkspaceManager::inspect(&location.repository, &location.storage)
     })
     .await??)
 }
 
-pub(super) async fn retain(change: atman_tui::flow_hub::WorkspaceRetention) -> Result<()> {
+pub(crate) async fn record(location: WorkspaceLocation, id: String) -> Result<WorkspaceRecordPage> {
+    let snapshot = inspect(location.clone()).await?;
+    let workspace = snapshot
+        .workspaces
+        .into_iter()
+        .find(|workspace| workspace.record.id == id)
+        .context("Workspace is no longer registered. Refresh the project directory.")?;
+    Ok(WorkspaceRecordPage {
+        location,
+        workspace,
+    })
+}
+
+pub(crate) async fn retain(change: atman_tui::flow_hub::WorkspaceRetention) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         WorkspaceManager::retain_observed(
             &change.location.repository,
@@ -143,7 +156,7 @@ pub(super) async fn retain(change: atman_tui::flow_hub::WorkspaceRetention) -> R
     Ok(())
 }
 
-pub(super) async fn release(change: atman_tui::flow_hub::WorkspaceRemoval) -> Result<()> {
+pub(crate) async fn release(change: atman_tui::flow_hub::WorkspaceRemoval) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         WorkspaceManager::release_observed(
             &change.location.repository,

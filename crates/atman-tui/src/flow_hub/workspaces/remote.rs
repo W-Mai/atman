@@ -4,7 +4,7 @@ use atman_proto::{
     flows::FlowAddress,
     overview::WorkbenchCheckout,
     worktrees::{
-        ChangeWorktree, WorktreeChange, WorktreeDirectoryPage, WorktreeRegistryView,
+        ChangeHostWorktree, HostWorktreeDirectoryPage, HostWorktreeRegistryView, WorktreeChange,
         WorktreeScanCursor, WorktreeSource,
     },
 };
@@ -18,7 +18,7 @@ use crate::flow_hub::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteWorktreeScope {
     pub host: RemoteHost,
-    pub flow: FlowAddress,
+    pub flow: Option<FlowAddress>,
 }
 
 impl RemoteWorktreeScope {
@@ -61,7 +61,7 @@ impl RemoteWorktreesRequest {
 #[derive(Clone, Debug)]
 pub struct RemoteWorktreeChange {
     pub scope: RemoteWorktreeScope,
-    pub change: ChangeWorktree,
+    pub change: ChangeHostWorktree,
 }
 
 impl RemoteWorktreeChange {
@@ -85,8 +85,8 @@ pub struct RemoteWorktreeRemoval {
 }
 
 pub enum RemoteWorktreesView {
-    Directory(WorktreeDirectoryPage),
-    Registry(WorktreeRegistryView),
+    Directory(HostWorktreeDirectoryPage),
+    Registry(HostWorktreeRegistryView),
 }
 
 pub struct RemoteWorktreesPage {
@@ -243,8 +243,7 @@ impl RemoteWorktreesPage {
                 ];
                 let request = |change| RemoteWorktreeChange {
                     scope: scope.clone(),
-                    change: ChangeWorktree {
-                        flow: scope.flow.clone(),
+                    change: ChangeHostWorktree {
                         source: source.clone(),
                         id: id.clone(),
                         observed: entry.observed.clone(),

@@ -30,6 +30,18 @@ pub struct ReadWorktreeDirectory {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct WorktreeDirectoryPage {
     pub flow: FlowAddress,
+    #[serde(flatten)]
+    pub directory: HostWorktreeDirectoryPage,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadHostWorktreeDirectory {
+    pub after: Option<WorktreeScanCursor>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostWorktreeDirectoryPage {
     pub next: Option<WorktreeScanCursor>,
     pub locations: Vec<WorktreeLocation>,
     pub errors: Vec<String>,
@@ -60,6 +72,18 @@ pub struct ReadWorktreeRegistry {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct WorktreeRegistryView {
     pub flow: FlowAddress,
+    #[serde(flatten)]
+    pub registry: HostWorktreeRegistryView,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadHostWorktreeRegistry {
+    pub source: WorktreeSource,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostWorktreeRegistryView {
     pub location: WorktreeLocation,
     pub registry_present: bool,
     pub entries: Vec<WorktreeEntry>,
@@ -89,6 +113,12 @@ pub enum WorktreeChange {
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct ChangeWorktree {
     pub flow: FlowAddress,
+    #[serde(flatten)]
+    pub operation: ChangeHostWorktree,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct ChangeHostWorktree {
     pub source: WorktreeSource,
     pub id: String,
     pub observed: String,
@@ -98,6 +128,12 @@ pub struct ChangeWorktree {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct WorktreeChangeResponse {
     pub flow: FlowAddress,
+    #[serde(flatten)]
+    pub receipt: HostWorktreeChangeResponse,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostWorktreeChangeResponse {
     pub source: WorktreeSource,
     pub id: String,
     pub state: String,
