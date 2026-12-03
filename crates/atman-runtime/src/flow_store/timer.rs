@@ -231,6 +231,7 @@ impl FlowStore {
                 id: Uuid::now_v7(),
                 accepted_at: at,
                 authored: None,
+                provider_bound: false,
                 request: request(timer, &self.descriptor.address),
             })
             .collect();

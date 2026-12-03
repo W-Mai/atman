@@ -389,6 +389,9 @@ pub struct AcceptedEnvelope {
     pub request: DeliveryRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authored: Option<AuthoredInputFingerprint>,
+    /// The owner needs a live route binding to execute this accepted input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_bound: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

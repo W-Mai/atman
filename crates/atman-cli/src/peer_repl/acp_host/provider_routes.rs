@@ -54,8 +54,8 @@ struct Routes {
 pub(crate) struct ProviderRoutes(Arc<Mutex<Option<Routes>>>);
 
 impl ProviderRoutes {
-    pub(crate) fn list(&self) -> anyhow::Result<Vec<ProviderView>> {
-        let (source, entries) = definitions()?;
+    pub(crate) fn list(&self, hub: &ConfigHub) -> anyhow::Result<Vec<ProviderView>> {
+        let (source, entries) = definitions(hub)?;
         let routes = self.0.lock().unwrap();
         let scoped = routes.as_ref().filter(|routes| routes.source == source);
         Ok(entries
@@ -77,12 +77,13 @@ impl ProviderRoutes {
 
     pub(crate) fn set(
         &self,
+        hub: &ConfigHub,
         id: String,
         protocol: Protocol,
         base_url: String,
         headers: impl IntoIterator<Item = (String, String)>,
     ) -> anyhow::Result<()> {
-        let (source, entries) = definitions()?;
+        let (source, entries) = definitions(hub)?;
         let entry = entries
             .get(&id)
             .ok_or_else(|| anyhow::anyhow!("unknown provider"))?;
@@ -96,8 +97,8 @@ impl ProviderRoutes {
         Ok(())
     }
 
-    pub(crate) fn disable(&self, id: String) -> anyhow::Result<()> {
-        let (source, entries) = definitions()?;
+    pub(crate) fn disable(&self, hub: &ConfigHub, id: String) -> anyhow::Result<()> {
+        let (source, entries) = definitions(hub)?;
         if entries.get(&id).and_then(Protocol::configured).is_some() {
             self.update(source, id, None);
         }
@@ -140,9 +141,7 @@ impl ProviderRoutes {
     }
 }
 
-fn definitions() -> anyhow::Result<(ConfigSource, BTreeMap<String, ProviderEntry>)> {
-    let hub = ConfigHub::global()
-        .map_err(|_| anyhow::anyhow!("provider configuration source is unavailable"))?;
+fn definitions(hub: &ConfigHub) -> anyhow::Result<(ConfigSource, BTreeMap<String, ProviderEntry>)> {
     let (_, config) = hub
         .provider_definitions()
         .map_err(|_| anyhow::anyhow!("could not read provider definitions"))?;

@@ -219,6 +219,9 @@ impl EntryRecipe {
                     invocation.extend(requested.clone());
                 }
                 for message in snapshot.pending.iter().filter(ordinary) {
+                    if message.id != first.id && (first.provider_bound || message.provider_bound) {
+                        break;
+                    }
                     if matches!(
                         message.request.payload,
                         InboxPayload::Invocation { .. }

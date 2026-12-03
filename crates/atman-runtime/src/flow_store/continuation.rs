@@ -326,6 +326,7 @@ mod tests {
                 id: message,
                 accepted_at: chrono::Utc::now(),
                 authored: None,
+                provider_bound: false,
                 request,
             }))])
             .unwrap();

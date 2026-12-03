@@ -61,6 +61,8 @@ pub struct InputRequest {
     pub correlation: Option<Uuid>,
     pub scope: Option<super::super::task_scope::TaskScopeRef>,
     pub payload: InputKind,
+    #[serde(skip)]
+    pub(crate) provider_bound: bool,
     editable: bool,
     resumes_interruption: bool,
 }
@@ -112,6 +114,13 @@ impl PreparedInput {
         if envelope.authored.is_some() {
             request.validate_authored_input()?;
         }
+        if envelope.provider_bound
+            && (envelope.authored.is_none() || request.delivery != DeliveryMode::NextTurn)
+        {
+            return Err(invalid(
+                "provider-bound input requires an authored new turn",
+            ));
+        }
         let payload = InputKind::from(&request.payload);
         let editable = request.is_editable_user_input();
         let content = if editable {
@@ -154,6 +163,7 @@ impl PreparedInput {
                     correlation: request.correlation,
                     scope: request.scope.clone(),
                     payload,
+                    provider_bound: envelope.provider_bound,
                     editable,
                     resumes_interruption: request.resumes_interruption(),
                 },

@@ -32,8 +32,25 @@ impl FlowStore {
     pub(crate) fn accept_authored_input(
         &mut self,
         operator: super::local_operator::LocalOperator,
+        request: super::inbox::DeliveryRequest,
+        authored: super::inbox::AuthoredInputFingerprint,
+        authorize_new: impl FnOnce(&super::inbox::DeliveryRequest) -> io::Result<()>,
+    ) -> io::Result<super::inbox::Acceptance> {
+        self.accept_authored_with_provider_binding(
+            operator,
+            request,
+            authored,
+            false,
+            authorize_new,
+        )
+    }
+
+    pub(crate) fn accept_authored_with_provider_binding(
+        &mut self,
+        operator: super::local_operator::LocalOperator,
         mut request: super::inbox::DeliveryRequest,
         authored: super::inbox::AuthoredInputFingerprint,
+        provider_bound: bool,
         authorize_new: impl FnOnce(&super::inbox::DeliveryRequest) -> io::Result<()>,
     ) -> io::Result<super::inbox::Acceptance> {
         request.validate_authored_input()?;
@@ -47,7 +64,7 @@ impl FlowStore {
         {
             return Ok(previous);
         }
-        self.accept_input_with_authored(request, Some(authored), authorize_new)
+        self.accept_input_with_authored(request, Some(authored), provider_bound, authorize_new)
     }
 
     /// Resolve the trusted namespace before the original immutable request fingerprint check.

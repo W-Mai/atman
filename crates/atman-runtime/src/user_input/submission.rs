@@ -28,6 +28,7 @@ use crate::{
         local_operator::LocalOperator,
     },
     peer_authority::{AuthorityKey, AuthorityMode, AuthorityPlan},
+    provider::ProviderOverrides,
     source_program::{SourceRoots, load_program_from_bundle},
     storage::ProjectContext,
 };
@@ -129,7 +130,7 @@ impl HumanInputService {
         authorization: Option<HumanInputAuthorization>,
     ) -> Result<Acceptance> {
         let local = authorization.is_none();
-        self.submit_scoped(operator, request, authorization, local)
+        self.submit_scoped(operator, request, authorization, local, None)
             .await
     }
 
@@ -140,7 +141,23 @@ impl HumanInputService {
         request: HumanInputRequest,
         authorization: HumanInputAuthorization,
     ) -> Result<Acceptance> {
-        self.submit_scoped(operator, request, Some(authorization), true)
+        self.submit_scoped(operator, request, Some(authorization), true, None)
+            .await
+    }
+
+    /// Submit one new turn using the authenticated editor's in-memory provider binding.
+    pub async fn submit_with_provider_routes(
+        &self,
+        operator: LocalOperator,
+        request: HumanInputRequest,
+        authorization: HumanInputAuthorization,
+        routes: Arc<ProviderOverrides>,
+    ) -> Result<Acceptance> {
+        ensure!(
+            request.delivery == DeliveryMode::NextTurn,
+            "provider binding requires a new turn"
+        );
+        self.submit_scoped(operator, request, Some(authorization), true, Some(routes))
             .await
     }
 
@@ -150,6 +167,7 @@ impl HumanInputService {
         request: HumanInputRequest,
         authorization: Option<HumanInputAuthorization>,
         local: bool,
+        provider_routes: Option<Arc<ProviderOverrides>>,
     ) -> Result<Acceptance> {
         self.validate_owner()?;
         let operation = self.host.retain_host_operation()?;
@@ -161,7 +179,7 @@ impl HumanInputService {
             let accepted = match service.accepted(operator, &request).await? {
                 Some(accepted) => accepted,
                 None => match service
-                    .submit_new(operator, &request, authorization, local)
+                    .submit_new(operator, &request, authorization, local, provider_routes)
                     .await
                 {
                     Ok(accepted) => accepted,
@@ -242,6 +260,7 @@ impl HumanInputService {
         request: &HumanInputRequest,
         authorization: Option<HumanInputAuthorization>,
         local: bool,
+        provider_routes: Option<Arc<ProviderOverrides>>,
     ) -> Result<Acceptance> {
         let authored = AuthoredInputFingerprint::for_request(&(self.worker.address(), request))?;
         if request.delivery == DeliveryMode::Redirect {
@@ -291,7 +310,15 @@ impl HumanInputService {
                         .as_ref()
                         .and_then(|settings| settings.model.as_deref()),
                 );
-            let provider = self.executor.providers.resolve_call(&model)?;
+            let provider = match &provider_routes {
+                Some(routes) => self
+                    .executor
+                    .providers
+                    .clone()
+                    .with_connection_overrides(routes.clone())
+                    .resolve_call(&model)?,
+                None => self.executor.providers.resolve_call(&model)?,
+            };
             crate::audio::validate_route(&model, provider.as_deref())?;
         }
         let mut invocation = request.invocation.clone();
@@ -344,6 +371,7 @@ impl HumanInputService {
                 },
                 authored,
                 correction_lease,
+                provider_routes,
                 move |request| match authorization {
                     Some(authorize) => authorize(&request.recipient),
                     None => Ok(()),

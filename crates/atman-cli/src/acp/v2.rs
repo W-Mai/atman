@@ -60,11 +60,7 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                     )
                     .capabilities(
                         schema::AgentCapabilities::new()
-                            .providers(
-                                initialization
-                                    .supports_provider_routes()
-                                    .then(schema::ProvidersCapabilities::new),
-                            )
+                            .providers(Some(schema::ProvidersCapabilities::new()))
                             .session(session),
                     )
                     .auth_methods(vec![config::auth_method()]),

@@ -29,8 +29,10 @@ impl FlowWorker {
         request: DeliveryRequest,
         authored: crate::flow_store::inbox::AuthoredInputFingerprint,
         correction_lease: Option<atman_rt::TurnLease<AtmanUuid>>,
+        provider_routes: Option<std::sync::Arc<crate::provider::ProviderOverrides>>,
         authorize_new: impl FnOnce(&DeliveryRequest) -> io::Result<()> + Send + 'static,
     ) -> io::Result<crate::flow_store::inbox::Acceptance> {
+        let resources = self.resources.clone();
         self.request(move |store| {
             if let Some(accepted) = store.observe_authored_input(operator, request.request_id, authored)? {
                 return Ok(accepted);
@@ -41,7 +43,11 @@ impl FlowWorker {
             {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, crate::user_input::CourseCorrectionRejection::TurnChanged));
             }
-            store.accept_authored_input(operator, request, authored, authorize_new)
+            let accepted = store.accept_authored_with_provider_binding(operator, request, authored, provider_routes.is_some(), authorize_new)?;
+            if let Some(routes) = provider_routes {
+                resources.provider_routes.lock().unwrap().insert(accepted.message_id, routes);
+            }
+            Ok(accepted)
         })
         .await
     }

@@ -33,7 +33,7 @@ use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::peer_repl::acp_host::{Host, Session};
+use crate::peer_repl::acp_host::{Host, Session, provider_routes::ProviderRoutes};
 use foreground::Foreground;
 use interactions::{ApprovalChoice, Approvals, Forms, PendingApproval};
 use observation::{Observation, Update};
@@ -195,28 +195,13 @@ struct State {
 }
 
 impl State {
-    fn supports_provider_routes(&self) -> bool {
-        !self.host.is_native()
-    }
-
-    fn provider_routes(
-        &self,
-    ) -> Result<crate::peer_repl::acp_host::provider_routes::ProviderRoutes, Error> {
-        self.check_auth()?;
-        if !self.supports_provider_routes() {
-            return Err(invalid(
-                "provider routing is unavailable on this attachment",
-            ));
-        }
-        Ok(self.host.provider_routes.clone())
-    }
-
     async fn list_providers(
         &self,
     ) -> Result<Vec<crate::peer_repl::acp_host::provider_routes::ProviderView>, Error> {
         let _operation = self.provider_operations.lock().await;
-        let routes = self.provider_routes()?;
-        tokio::task::spawn_blocking(move || routes.list())
+        self.check_auth()?;
+        let host = self.host.clone();
+        tokio::task::spawn_blocking(move || host.provider_routes.list(&host.provider_config()?))
             .await
             .map_err(runtime_error)?
             .map_err(runtime_error)
@@ -230,20 +215,27 @@ impl State {
         headers: Vec<(String, String)>,
     ) -> Result<(), Error> {
         let _operation = self.provider_operations.lock().await;
-        let routes = self.provider_routes()?;
-        tokio::task::spawn_blocking(move || routes.set(id, protocol, base_url, headers))
-            .await
-            .map_err(runtime_error)?
-            .map_err(invalid)
+        self.check_auth()?;
+        let host = self.host.clone();
+        tokio::task::spawn_blocking(move || {
+            host.provider_routes
+                .set(&host.provider_config()?, id, protocol, base_url, headers)
+        })
+        .await
+        .map_err(runtime_error)?
+        .map_err(invalid)
     }
 
     async fn disable_provider(&self, id: String) -> Result<(), Error> {
         let _operation = self.provider_operations.lock().await;
-        let routes = self.provider_routes()?;
-        tokio::task::spawn_blocking(move || routes.disable(id))
-            .await
-            .map_err(runtime_error)?
-            .map_err(runtime_error)
+        self.check_auth()?;
+        let host = self.host.clone();
+        tokio::task::spawn_blocking(move || {
+            host.provider_routes.disable(&host.provider_config()?, id)
+        })
+        .await
+        .map_err(runtime_error)?
+        .map_err(runtime_error)
     }
 
     fn check_auth(&self) -> Result<(), Error> {
@@ -346,6 +338,9 @@ impl State {
         let binding = Arc::new(Binding {
             terminals: terminals::Terminals::new(&session.worker),
             child_terminals: Default::default(),
+            provider_routes: session
+                .is_native()
+                .then(|| self.host.provider_routes.clone()),
             session,
             children,
             cursors: std::sync::Mutex::new(HashMap::new()),
@@ -467,6 +462,7 @@ fn child_session_owner(id: &str) -> Option<Uuid> {
 }
 
 struct Binding {
+    provider_routes: Option<ProviderRoutes>,
     session: Session,
     terminals: terminals::Terminals,
     child_terminals: terminals::ChildTerminals,
@@ -580,9 +576,17 @@ impl Binding {
         let presentation = PresentInput(&self.presenting_input);
         let admission = slot.session.child_token();
         let invocation = self.settings.invocation(&self.session, effort).await?;
-        let submit = self
-            .session
-            .submit(request_id, content, invocation, admission.clone());
+        let provider_routes = self
+            .provider_routes
+            .as_ref()
+            .and_then(ProviderRoutes::snapshot);
+        let submit = self.session.submit(
+            request_id,
+            content,
+            invocation,
+            provider_routes,
+            admission.clone(),
+        );
         tokio::pin!(submit);
         let acceptance = tokio::select! {
             biased;

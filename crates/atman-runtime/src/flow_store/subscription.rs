@@ -1219,6 +1219,7 @@ impl FlowStore {
                 id: Uuid::now_v7(),
                 accepted_at: at,
                 authored: None,
+                provider_bound: false,
                 request,
             })
             .collect::<Vec<_>>();
@@ -1295,6 +1296,7 @@ impl FlowStore {
                     id: Uuid::now_v7(),
                     accepted_at: observed_at,
                     authored: None,
+                    provider_bound: false,
                     request,
                 });
             }
@@ -1378,6 +1380,7 @@ mod retention_tests {
                 id: Uuid::now_v7(),
                 accepted_at: Utc::now(),
                 authored: None,
+                provider_bound: false,
                 request: DeliveryRequest {
                     expected_head: None,
                     request_id: Uuid::now_v7(),

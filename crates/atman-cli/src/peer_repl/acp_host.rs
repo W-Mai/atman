@@ -97,6 +97,13 @@ impl Host {
         self.native.is_some()
     }
 
+    pub(crate) fn provider_config(&self) -> Result<ConfigHub> {
+        match &self.native {
+            Some(session) => Ok(session.config().clone()),
+            None => Ok(ConfigHub::global()?),
+        }
+    }
+
     pub(crate) async fn create(
         &self,
         cwd: &Path,
@@ -524,12 +531,13 @@ impl Session {
         request_id: Uuid,
         content: UserContent,
         invocation: BTreeMap<String, Value>,
+        provider_routes: Option<provider_routes::ProviderSnapshot>,
         scope: CancellationToken,
     ) -> Result<Acceptance> {
         let session = self.clone();
         tokio::spawn(async move {
             session
-                .submit_owned(request_id, content, invocation, scope)
+                .submit_owned(request_id, content, invocation, provider_routes, scope)
                 .await
         })
         .await?
@@ -540,6 +548,7 @@ impl Session {
         request_id: Uuid,
         content: UserContent,
         invocation: BTreeMap<String, Value>,
+        provider_routes: Option<provider_routes::ProviderSnapshot>,
         scope: CancellationToken,
     ) -> Result<Acceptance> {
         let mut pending = self.pending.lock().await;
@@ -587,13 +596,24 @@ impl Session {
             }
         }
         let closing = self.closing.clone();
-        let acceptance = input
-            .submit_local_with_authorization(
-                OPERATOR,
-                request,
-                Arc::new(move |_| check_prompt_scope(&closing, &scope)),
-            )
-            .await?;
+        let authorize: atman_runtime::user_input::HumanInputAuthorization =
+            Arc::new(move |_| check_prompt_scope(&closing, &scope));
+        let acceptance = match provider_routes {
+            Some(routes) => {
+                ensure!(
+                    self.native && self.config().source() == routes.source,
+                    "ACP provider configuration source changed"
+                );
+                input
+                    .submit_with_provider_routes(OPERATOR, request, authorize, routes.overrides)
+                    .await?
+            }
+            None => {
+                input
+                    .submit_local_with_authorization(OPERATOR, request, authorize)
+                    .await?
+            }
+        };
         pending.insert(request_id, acceptance.clone());
         Ok(acceptance)
     }

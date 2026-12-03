@@ -276,6 +276,7 @@ impl Activation {
                 id: self.id,
                 accepted_at: self.accepted_at,
                 authored: None,
+                provider_bound: false,
                 request,
             })
     }

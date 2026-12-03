@@ -2686,6 +2686,15 @@ impl FlowStore {
         self.inbox.pending()
     }
 
+    pub(crate) fn input_is_pending(&self, id: Uuid) -> bool {
+        self.inbox.summary(id).is_some_and(|input| {
+            matches!(
+                input.acceptance.disposition,
+                inbox::InboxDisposition::Pending
+            )
+        })
+    }
+
     /// Execution preparation excludes held input before reading bodies or resolving scopes.
     pub(crate) fn pending_inputs_at_head(&self) -> impl Iterator<Item = &InputEnvelope> {
         self.inbox.pending_at_head()
@@ -2713,13 +2722,14 @@ impl FlowStore {
         request: DeliveryRequest,
         authorize_new: impl FnOnce(&DeliveryRequest) -> io::Result<()>,
     ) -> io::Result<Acceptance> {
-        self.accept_input_with_authored(request, None, authorize_new)
+        self.accept_input_with_authored(request, None, false, authorize_new)
     }
 
     fn accept_input_with_authored(
         &mut self,
         request: DeliveryRequest,
         authored: Option<inbox::AuthoredInputFingerprint>,
+        provider_bound: bool,
         authorize_new: impl FnOnce(&DeliveryRequest) -> io::Result<()>,
     ) -> io::Result<Acceptance> {
         if let Some(previous) = self.input_acceptance(&request)? {
@@ -2758,6 +2768,7 @@ impl FlowStore {
             accepted_at: chrono::Utc::now(),
             request,
             authored,
+            provider_bound,
         };
         let prepared = self.inbox.validate(&envelope)?;
         let mut candidate = self.state.clone();

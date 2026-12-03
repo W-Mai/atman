@@ -514,6 +514,11 @@ impl FlowWorker {
                         if cursor == store.cursor() {
                             return false;
                         }
+                        resources
+                            .provider_routes
+                            .lock()
+                            .unwrap()
+                            .retain(|id, _| store.input_is_pending(*id));
                         *cursor = store.cursor().clone();
                         true
                     });

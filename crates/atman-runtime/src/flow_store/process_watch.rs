@@ -496,6 +496,7 @@ fn accepted(request: DeliveryRequest) -> AcceptedEnvelope {
         id: Uuid::now_v7(),
         accepted_at: Utc::now(),
         authored: None,
+        provider_bound: false,
         request,
     }
 }

@@ -66,11 +66,7 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                     .auth_methods(vec![config::auth_method()])
                     .agent_capabilities(
                         schema::AgentCapabilities::new()
-                            .providers(
-                                initialization
-                                    .supports_provider_routes()
-                                    .then(schema::ProvidersCapabilities::new),
-                            )
+                            .providers(Some(schema::ProvidersCapabilities::new()))
                             .load_session(true)
                             .mcp_capabilities(schema::McpCapabilities::new().http(!native))
                             .prompt_capabilities(

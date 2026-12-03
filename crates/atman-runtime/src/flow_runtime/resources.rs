@@ -1,6 +1,9 @@
 //! Execution and process resources owned by a persistent flow.
 
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -13,6 +16,7 @@ pub struct InstanceResources {
     pub(super) lifetime: CancellationToken,
     pub(super) executions: TaskTracker,
     pub(super) redirects: super::redirect::RedirectControl,
+    pub(super) provider_routes: Mutex<HashMap<uuid::Uuid, Arc<crate::provider::ProviderOverrides>>>,
     tasks: TaskRegistry,
     background: Arc<BgRegistry>,
     terminals: Arc<TermRegistry>,
@@ -27,6 +31,7 @@ impl Default for InstanceResources {
             lifetime: lifetime.clone(),
             executions: TaskTracker::new(),
             redirects: Default::default(),
+            provider_routes: Default::default(),
             background: Arc::new(
                 BgRegistry::new()
                     .with_task_registry(tasks.clone())
@@ -46,6 +51,7 @@ impl InstanceResources {
     /// Cross-process ownership can move only when no live process or execution handle is retained.
     pub(super) fn handoff_ready(&self) -> bool {
         self.executions.is_empty()
+            && self.provider_routes.lock().unwrap().is_empty()
             && self
                 .tasks
                 .list(&TaskFilter::all())
@@ -73,6 +79,7 @@ impl InstanceResources {
 
     pub(super) fn close(&self) {
         self.lifetime.cancel();
+        self.provider_routes.lock().unwrap().clear();
         self.executions.close();
         self.background.close();
         self.terminals.close();

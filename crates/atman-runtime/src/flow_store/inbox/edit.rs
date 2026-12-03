@@ -130,6 +130,11 @@ impl Inbox {
             | InboxChange::OperatorReplace {
                 content, delivery, ..
             } => {
+                if request.provider_bound {
+                    return Err(invalid(
+                        "Provider-bound input can be cancelled or moved. Submit a new prompt to replace it.",
+                    ));
+                }
                 request.payload.validate_replacement(content, *delivery)?;
                 let content_hash = request_fingerprint(&(content, delivery))?;
                 if entry.content == Some(content_hash) {

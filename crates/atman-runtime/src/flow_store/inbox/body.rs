@@ -208,7 +208,8 @@ impl Inbox {
                         .is_some_and(|presentation| presentation.quote.is_some()),
                     delivery: request.delivery,
                     held: entry.envelope.history_head != self.head,
-                    separate_turn: matches!(entry.envelope.request.payload, InputKind::Invocation),
+                    separate_turn: entry.envelope.request.provider_bound
+                        || matches!(entry.envelope.request.payload, InputKind::Invocation),
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;

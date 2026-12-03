@@ -142,17 +142,24 @@ impl FlowWorker {
             let selected: std::collections::HashSet<_> = request.messages.iter().copied().collect();
             let mut count = 0;
             let mut eligible = true;
+            let mut provider_bound = None;
             for input in store
                 .pending_inputs()
                 .filter(|input| selected.contains(&input.id))
             {
                 count += 1;
                 eligible &= inputs.eligible_scope(snapshot, input.request.scope.as_ref());
+                if input.request.provider_bound {
+                    provider_bound = Some(input.id);
+                }
             }
             if count != request.messages.len() {
                 return Err(invalid(
                     "selected input contains missing or duplicate message IDs",
                 ));
+            }
+            if provider_bound.is_some() && count != 1 {
+                return Err(invalid("provider-bound input requires its own turn"));
             }
             inputs.invalidate(store, snapshot)?;
             if !eligible {
@@ -255,21 +262,34 @@ impl FlowWorker {
             let context = worker.context();
             let ctx = crate::tool::ToolCtx::new().with_session_runtime(context);
             super::project_committed_input(store, &receipt, &ctx)?;
+            let provider_routes = provider_bound.and_then(|id| {
+                worker.resources.provider_routes.lock().unwrap().remove(&id)
+            });
             let (completed, observed) = oneshot::channel();
             let owned_lease = lease.clone();
             let execution_owner = worker.resources.executions.token();
             runtime.spawn(async move {
                 let _execution_owner = execution_owner;
-                let result = std::panic::AssertUnwindSafe(executor.run_linked_with_invocation(
-                    &program,
-                    &flow_name,
-                    args,
-                    RootInvocation {
-                        instance: Some(binding),
-                        env,
-                        ..Default::default()
-                    },
-                ))
+                let result = std::panic::AssertUnwindSafe(async move {
+                    let mut executor = executor;
+                    if let Some(routes) = provider_routes {
+                        executor.providers = executor.providers.with_connection_overrides(routes);
+                    } else if provider_bound.is_some() {
+                        return Err(RuntimeError::ToolFailed(
+                            "The accepted editor provider configuration is unavailable. Reconfigure it and resubmit the prompt.".into(),
+                        ));
+                    }
+                    executor.run_linked_with_invocation(
+                        &program,
+                        &flow_name,
+                        args,
+                        RootInvocation {
+                            instance: Some(binding),
+                            env,
+                            ..Default::default()
+                        },
+                    ).await
+                })
                 .catch_unwind()
                 .await
                 .unwrap_or_else(|_| {

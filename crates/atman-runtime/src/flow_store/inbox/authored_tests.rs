@@ -136,12 +136,14 @@ async fn authored_acceptance_keeps_original_receipt_across_prepare_edits_head_an
             original.clone(),
             fingerprint,
             None,
+            None,
             |_| Ok(())
         ),
         worker.accept_authored_input(
             LocalOperator::LEGACY_RPC,
             alternate.clone(),
             fingerprint,
+            None,
             None,
             |_| Ok(())
         ),
@@ -336,6 +338,7 @@ fn authored_fingerprints_preserve_json_equality_and_absent_legacy_wire() {
         accepted_at: Utc::now(),
         request: request(&flow),
         authored: None,
+        provider_bound: false,
     };
     let legacy = serde_json::to_value(&envelope).unwrap();
     assert!(legacy.get("authored").is_none());

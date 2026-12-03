@@ -37,6 +37,7 @@ fn item() -> QueueItem {
                 id,
                 accepted_at: chrono::Utc::now(),
                 authored: None,
+                provider_bound: false,
                 request: DeliveryRequest {
                     expected_head: None,
                     request_id: Uuid::new_v4(),

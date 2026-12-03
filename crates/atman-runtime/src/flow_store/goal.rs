@@ -82,6 +82,7 @@ impl GoalUpdate {
             id: self.new_goal_id,
             accepted_at: self.at,
             authored: None,
+            provider_bound: false,
             request: DeliveryRequest {
                 expected_head: self.request.expected_head.clone(),
                 request_id: self.request.id,

@@ -6804,6 +6804,7 @@ fn delivery_identity_scope_and_authorization_reject_invalid_new_acceptance() {
         id: Uuid::new_v4(),
         accepted_at: chrono::Utc::now(),
         authored: None,
+        provider_bound: false,
         request: impersonation,
     };
     assert!(
