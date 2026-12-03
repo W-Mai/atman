@@ -23,6 +23,7 @@ mod mcp_templates;
 mod migrate_source;
 mod oauth_login;
 mod peer_repl;
+mod remote_tui;
 mod repl_completer;
 mod session_catalog;
 use atman_runtime::suggest;
@@ -44,6 +45,9 @@ struct Cli {
     /// Reopen a recorded session in the terminal.
     #[arg(long, value_name = "SID")]
     r#continue: Option<String>,
+    /// Start the terminal focused on a Host registered in hosts.toml.
+    #[arg(long, value_name = "HOST")]
+    host: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -537,7 +541,10 @@ async fn async_main() -> Result<()> {
     // Probe theme before raw mode so OSC 11 reply can't leak into KeyEvents.
     let _ = atman_tui::theme::theme();
     match cli.cmd {
-        None => cmd_repl(cli.r#continue).await,
+        None => match cli.host.as_deref() {
+            None | Some(host_catalog::LOCAL) => cmd_repl(cli.r#continue).await,
+            Some(host) => remote_tui::run(host, cli.r#continue.as_deref()).await,
+        },
         Some(Cmd::Acp { .. }) => unreachable!("ACP is dispatched before terminal initialization"),
         Some(Cmd::Version) => {
             println!("atman v{}", env!("CARGO_PKG_VERSION"));

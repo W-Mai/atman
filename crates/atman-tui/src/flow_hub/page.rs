@@ -792,12 +792,21 @@ impl FlowHubPage {
                                     after: None,
                                 })
                         }
+                        SessionTarget::Remote { .. } => None,
+                    };
+                    let action = match &row.target {
+                        SessionTarget::Remote { host, session } => Action::OpenRemoteSession {
+                            host: host.clone(),
+                            session: *session,
+                            placement: crate::control::FlowPlacement::Main,
+                        },
+                        _ => request.map_or(Action::None, Action::Load),
                     };
                     Row {
                         key: RowKey::Session(row.target.clone()),
                         title: row.title.clone(),
                         detail: row.detail.clone(),
-                        action: request.map_or(Action::None, Action::Load),
+                        action,
                     }
                 })
                 .chain(std::iter::once(Row {

@@ -187,6 +187,9 @@ impl scopes::Scopes {
     ) -> Result<SessionSelection> {
         let mut selection = change.selection;
         match &selection.target {
+            SessionTarget::Remote { .. } => {
+                bail!("Use the original Host to rename a remote Session")
+            }
             SessionTarget::Indexed(_) => {
                 bail!("Recover this indexed transcript before renaming its independent copy")
             }

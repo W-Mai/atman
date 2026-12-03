@@ -31,6 +31,7 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
         | Action::NewSession
         | Action::OpenLegacySession { .. }
         | Action::OpenSession { .. }
+        | Action::OpenRemoteSession { .. }
         | Action::RecoverIndexedHistory(_)
         | Action::SwitchSessions
         | Action::ChangeSessionProject(_)

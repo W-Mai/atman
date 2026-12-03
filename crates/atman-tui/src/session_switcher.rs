@@ -1364,6 +1364,15 @@ impl crate::wm::modal::ModalOverlay for SessionSwitcher {
                                 },
                             ));
                             self.close();
+                        } else if let crate::project_hub::SessionTarget::Remote { host, session } =
+                            &selection.target
+                        {
+                            app.open_flow_hub = Some(crate::flow_hub::Action::OpenRemoteSession {
+                                host: host.clone(),
+                                session: *session,
+                                placement: crate::control::FlowPlacement::Main,
+                            });
+                            self.close();
                         } else if let crate::project_hub::SessionTarget::Legacy(id) =
                             &selection.target
                         {

@@ -1000,6 +1000,11 @@ impl ProjectPanelContent {
                 session: *id,
                 placement: crate::control::FlowPlacement::Main,
             }],
+            SessionTarget::Remote { host, session } => vec![WmCommand::OpenRemoteSession {
+                host: host.clone(),
+                session: *session,
+                placement: crate::control::FlowPlacement::Main,
+            }],
             SessionTarget::Indexed(source) => vec![WmCommand::BrowseIndexedHistory(source.clone())],
         }
     }

@@ -62,7 +62,7 @@ impl FlowViewSource {
         output: Option<Arc<OutputStore>>,
         build_document: bool,
     ) -> Self {
-        if matches!(self, Self::Preparing(_)) {
+        if matches!(self, Self::Preparing(_) | Self::Remote(_)) {
             return self;
         }
         let limit = PREPARATION_LIMIT

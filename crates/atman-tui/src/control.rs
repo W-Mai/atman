@@ -30,6 +30,8 @@ fn durable(command: &TuiControl) -> bool {
         | TuiControl::LoadIndexedSessions { .. }
         | TuiControl::OpenLegacySession(_)
         | TuiControl::OpenSession(_)
+        | TuiControl::OpenRemoteSession { .. }
+        | TuiControl::RetryHostDirectory(_)
         | TuiControl::BrowseFlows(_)
         | TuiControl::FocusFlow { .. }
         | TuiControl::SwitchSession { .. }
@@ -65,6 +67,10 @@ pub enum FlowPlacement {
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum ViewAddress {
     Instance(FlowRef),
+    Remote {
+        host: RemoteHost,
+        flow: FlowRef,
+    },
     Legacy {
         session: Uuid,
         owner: LegacyFlowKey,
@@ -74,6 +80,13 @@ pub enum ViewAddress {
         session: Uuid,
         id: Uuid,
     },
+}
+
+/// A configured connection and the durable Profile authenticated behind it.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct RemoteHost {
+    pub alias: std::sync::Arc<str>,
+    pub profile: Uuid,
 }
 
 impl From<FlowRef> for ViewAddress {
@@ -88,6 +101,10 @@ impl ViewAddress {
             Self::Instance(flow) => {
                 crate::project_hub::SessionTarget::Persistent(flow.session_id.0)
             }
+            Self::Remote { host, flow } => crate::project_hub::SessionTarget::Remote {
+                host: host.clone(),
+                session: flow.session_id.0,
+            },
             Self::QuestionDraft { session, .. } => {
                 crate::project_hub::SessionTarget::Persistent(*session)
             }
@@ -98,10 +115,12 @@ impl ViewAddress {
     }
     pub fn directory(&self) -> crate::flow_hub::HubRequest {
         match self {
-            Self::Instance(flow) => crate::flow_hub::HubRequest::SessionOverview {
-                session: flow.session_id.0,
-                after: None,
-            },
+            Self::Instance(flow) | Self::Remote { flow, .. } => {
+                crate::flow_hub::HubRequest::SessionOverview {
+                    session: flow.session_id.0,
+                    after: None,
+                }
+            }
             Self::QuestionDraft { session, .. } => crate::flow_hub::HubRequest::SessionOverview {
                 session: *session,
                 after: None,
@@ -114,19 +133,20 @@ impl ViewAddress {
     }
     pub fn session_id(&self) -> Uuid {
         match self {
-            Self::Instance(flow) => flow.session_id.0,
+            Self::Instance(flow) | Self::Remote { flow, .. } => flow.session_id.0,
             Self::Legacy { session, .. } | Self::QuestionDraft { session, .. } => *session,
         }
     }
     pub fn instance(&self) -> Option<&FlowRef> {
         match self {
             Self::Instance(flow) => Some(flow),
-            Self::Legacy { .. } | Self::QuestionDraft { .. } => None,
+            Self::Legacy { .. } | Self::QuestionDraft { .. } | Self::Remote { .. } => None,
         }
     }
     pub fn label(&self) -> String {
         match self {
             Self::Instance(flow) => format!("Flow {}", flow.instance_id),
+            Self::Remote { host, flow } => format!("{} · Flow {}", host.alias, flow.instance_id),
             Self::QuestionDraft { .. } => "Quick Ask".into(),
             Self::Legacy { owner, .. } => match owner {
                 LegacyFlowKey::Default => "Default flow history".into(),
@@ -273,7 +293,11 @@ impl ControlSender {
         else {
             return false;
         };
-        if binding.flow.instance() != Some(flow) {
+        let address = match &binding.flow {
+            ViewAddress::Remote { flow, .. } => Some(flow),
+            original => original.instance(),
+        };
+        if address != Some(flow) {
             return false;
         }
         *history_head.lock().unwrap() = head.cloned();

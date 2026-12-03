@@ -145,6 +145,10 @@ pub(crate) fn launch(cli: &crate::Cli) -> Result<Option<i32>> {
         return Ok(None);
     }
     if cli.cmd.is_some()
+        || cli
+            .host
+            .as_deref()
+            .is_some_and(|host| host != crate::host_catalog::LOCAL)
         || !crate::tui_mode_requested()
         || !io::stdin().is_terminal()
         || !io::stdout().is_terminal()

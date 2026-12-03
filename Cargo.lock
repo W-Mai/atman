@@ -475,6 +475,7 @@ version = "1.25.1"
 dependencies = [
  "anyhow",
  "arboard",
+ "atman-proto",
  "atman-rt",
  "atman-runtime",
  "base64 0.22.1",

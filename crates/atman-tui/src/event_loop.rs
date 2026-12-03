@@ -470,13 +470,18 @@ fn update_flow_view(
 }
 
 fn observe_document_history(ui: &UiState, handle: &TuiHandle) {
-    if let Some(snapshot) = ui.app.items.snapshot()
-        && let Some(controls) = &handle.control_tx
-    {
+    let Some(controls) = &handle.control_tx else {
+        return;
+    };
+    if let Some(snapshot) = ui.app.items.snapshot() {
         controls.observe_history(
             snapshot.status.execution.address(),
             snapshot.status.history_head.as_ref(),
         );
+    } else if let Some(crate::control::ViewAddress::Remote { flow, .. }) =
+        controls.binding().map(|binding| &binding.flow)
+    {
+        controls.observe_history(flow, ui.app.items.remote.head.as_ref());
     }
 }
 
@@ -3049,6 +3054,22 @@ fn apply_view_command(
             state.applying = false;
             state.message = error;
         }
+        TuiCommand::ConfiguredHosts(aliases) => {
+            app.app
+                .project_sidebar
+                .lock()
+                .unwrap()
+                .configured_hosts(aliases);
+            app.app.mark_visual_dirty();
+        }
+        TuiCommand::HostDirectory { alias, result } => {
+            app.app
+                .project_sidebar
+                .lock()
+                .unwrap()
+                .host_result(alias, result);
+            app.app.mark_visual_dirty();
+        }
         TuiCommand::ProjectCatalogUpdated {
             request_id,
             success_message,
@@ -4628,6 +4649,18 @@ fn dispatch_hub_action(
         crate::flow_hub::Action::OpenSession { session, placement } => {
             hub.resolve_to(placement);
             TuiControl::OpenSession(session)
+        }
+        crate::flow_hub::Action::OpenRemoteSession {
+            host,
+            session,
+            placement,
+        } => {
+            hub.resolve_to(placement);
+            TuiControl::OpenRemoteSession {
+                host,
+                session,
+                placement,
+            }
         }
         crate::flow_hub::Action::RecoverIndexedHistory(review) => {
             TuiControl::RecoverIndexedHistory(review)

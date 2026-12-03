@@ -26,7 +26,7 @@ pub mod quick_ask;
 mod read_work;
 pub mod workflow;
 pub use control::ControlSender;
-pub use instance_view::{FlowViewContent, FlowViewSource};
+pub use instance_view::{FlowViewContent, FlowViewSource, RemoteConversation};
 mod directional_selector;
 mod flow_activity;
 pub mod flow_hub;
@@ -179,6 +179,12 @@ pub enum TuiControl {
         placement: control::FlowPlacement,
         reuse: Option<control::ViewBinding>,
     },
+    OpenRemoteSession {
+        host: control::RemoteHost,
+        session: uuid::Uuid,
+        placement: control::FlowPlacement,
+    },
+    RetryHostDirectory(String),
     Submit(TuiSubmission),
     UpdateTrust(atman_runtime::trust::TrustConfig),
     SetInputPreference(atman_runtime::user_input::preferences::PreferenceEdit),
@@ -538,6 +544,11 @@ pub enum TuiCommand {
         request_id: uuid::Uuid,
         success_message: String,
         result: Result<project_hub::ProjectDirectory, String>,
+    },
+    ConfiguredHosts(Vec<String>),
+    HostDirectory {
+        alias: String,
+        result: Result<project_hub::RemoteProjects, String>,
     },
     QueueMutationRejected(String),
     GoalSaved {

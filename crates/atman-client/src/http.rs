@@ -12,15 +12,21 @@ use atman_proto::{
     JsonRpcRequest, JsonRpcResponse,
     capabilities::{CapabilitiesRequest, CapabilitiesResponse},
     client::{CapabilitySet, decode_response},
+    conversation::{ReadConversationRequest, ReadConversationResponse},
     flows::{
         ControlFlowRequest, FlowRequest, InputStatusRequest, InvokeFlowRequest, ListFlowsRequest,
-        ReadFlowEventsRequest, SessionRequest,
+        ManagementProfileView, ManagementRequest, ReadFlowEventsRequest, SessionRequest,
+        SubmitFlowRequest,
     },
     hosts::{GENERATION_HEADER, HostDescription},
     methods::Method,
+    projects::{
+        ProjectDirectoryRows, ProjectDirectoryTarget, ReadProjectDirectoryRequest,
+        ReadProjectDirectoryResponse,
+    },
     responses::{
         ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, InputStatusResponse,
-        InvokeFlowResponse, SessionView,
+        InvokeFlowResponse, SessionView, SubmitFlowResponse,
     },
 };
 use eventsource_stream::Eventsource;
@@ -41,6 +47,7 @@ pub struct HttpClient {
     token: Arc<str>,
     next_id: Arc<AtomicU64>,
     capabilities: Arc<OnceCell<CapabilitiesResponse>>,
+    generation: Option<reqwest::header::HeaderValue>,
 }
 
 impl HttpClient {
@@ -89,6 +96,7 @@ impl HttpClient {
             token: token.into(),
             next_id: Arc::new(AtomicU64::new(1)),
             capabilities: Arc::new(OnceCell::new()),
+            generation: None,
         })
     }
 
@@ -112,6 +120,98 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(description)
+    }
+
+    /// Bind subsequent observations and commands to the authenticated transport generation.
+    pub async fn bind_host(mut self) -> Result<(Self, HostDescription)> {
+        let host = self.describe_host().await?;
+        self.generation = Some(
+            reqwest::header::HeaderValue::from_str(&host.generation)
+                .map_err(|_| ClientError::ResponseSource)?,
+        );
+        self.capabilities = Arc::new(OnceCell::new());
+        Ok((self, host))
+    }
+
+    pub async fn management_profile(&self) -> Result<ManagementProfileView> {
+        let response: ManagementProfileView = self
+            .typed(Method::ManagementGet, &ManagementRequest::default())
+            .await?;
+        if response.profile.profile_id.is_nil()
+            || response.profile.cursor.journal_id != response.profile.profile_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn project_directory(
+        &self,
+        request: ReadProjectDirectoryRequest,
+    ) -> Result<ReadProjectDirectoryResponse> {
+        let page_limit = limit(request.limit.unwrap_or(50) as usize, 50)?;
+        let result = self.typed(Method::ProjectDirectory, &request).await?;
+        if let ReadProjectDirectoryResponse::Ready { page } = &result {
+            let count = match (&request.target, &page.rows) {
+                (ProjectDirectoryTarget::Projects, ProjectDirectoryRows::Projects { projects }) => {
+                    projects.len()
+                }
+                (
+                    ProjectDirectoryTarget::Sessions {
+                        project_root: expected,
+                    },
+                    ProjectDirectoryRows::Sessions {
+                        project_root,
+                        sessions,
+                    },
+                ) if expected == project_root => sessions.len(),
+                _ => return Err(ClientError::ResponseSource),
+            };
+            if count > page_limit.get() || page.sort != request.sort {
+                return Err(ClientError::ResponseSource);
+            }
+        }
+        Ok(result)
+    }
+
+    pub async fn conversation(
+        &self,
+        request: ReadConversationRequest,
+    ) -> Result<ReadConversationResponse> {
+        flow_identity(&request.flow)?;
+        limit(request.limit as usize, 32)?;
+        let response = self.typed(Method::FlowConversation, &request).await?;
+        let valid = match &response {
+            ReadConversationResponse::Ready { page } => {
+                page.flow == request.flow
+                    && page.source.flow == request.flow
+                    && page.source.cursor.journal_id == request.flow.instance_id
+                    && page.source.branch == page.head.branch
+                    && page.items.len() <= request.limit as usize
+            }
+            ReadConversationResponse::Capacity { flow, .. } => flow == &request.flow,
+        };
+        if !valid {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn submit(&self, request: SubmitFlowRequest) -> Result<SubmitFlowResponse> {
+        flow_identity(&request.flow)?;
+        if request.request_id.is_nil() {
+            return Err(ClientError::InvalidRequest(
+                "request identity must not be nil",
+            ));
+        }
+        let response: SubmitFlowResponse = self.typed(Method::FlowSubmit, &request).await?;
+        if response.flow != request.flow
+            || response.request_id != request.request_id
+            || response.acceptance.receipt.journal_id != request.flow.instance_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
     }
 
     pub async fn open_session(&self, request: SessionRequest) -> Result<SessionView> {
@@ -251,13 +351,12 @@ impl HttpClient {
             }
         }
         let response = self
-            .client
-            .get(url)
-            .bearer_auth(self.token.as_ref())
+            .authenticate(self.client.get(url))
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .send()
             .await?
             .error_for_status()?;
+        self.check_generation(&response)?;
         if !response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -381,14 +480,13 @@ impl HttpClient {
         let id = serde_json::Value::from(id);
         let request = JsonRpcRequest::new(id.clone(), method.name(), serde_json::to_value(params)?);
         let response = self
-            .client
-            .post(self.rpc.clone())
-            .bearer_auth(self.token.as_ref())
+            .authenticate(self.client.post(self.rpc.clone()))
             .timeout(Duration::from_secs(30))
             .json(&request)
             .send()
             .await?
             .error_for_status()?;
+        self.check_generation(&response)?;
         let generation = response.headers().get(GENERATION_HEADER).cloned();
         let mut chunks = response.bytes_stream();
         let mut body = Vec::new();
@@ -403,5 +501,22 @@ impl HttpClient {
         }
         let response: JsonRpcResponse = serde_json::from_slice(&body)?;
         Ok((decode_response(response, Some(&id))?, generation))
+    }
+
+    fn authenticate(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let request = request.bearer_auth(self.token.as_ref());
+        match &self.generation {
+            Some(generation) => request.header(GENERATION_HEADER, generation),
+            None => request,
+        }
+    }
+
+    fn check_generation(&self, response: &reqwest::Response) -> Result<()> {
+        if let Some(expected) = &self.generation
+            && response.headers().get(GENERATION_HEADER) != Some(expected)
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(())
     }
 }

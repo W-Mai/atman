@@ -31,6 +31,10 @@ pub(crate) struct HostConnection {
 }
 
 impl HostCatalog {
+    pub(crate) fn aliases(&self) -> impl Iterator<Item = &str> {
+        self.hosts.keys().map(String::as_str)
+    }
+
     pub(crate) fn load() -> Result<Self> {
         let path = atman_runtime::storage::config_dir()?.join("hosts.toml");
         let text = match std::fs::read_to_string(&path) {

@@ -12,6 +12,10 @@ pub enum SessionTarget {
     Legacy(String),
     Indexed(atman_runtime::history_index::IndexedSource),
     Persistent(Uuid),
+    Remote {
+        host: crate::control::RemoteHost,
+        session: Uuid,
+    },
 }
 
 /// Optional conversation content, prepared after directory metadata is usable.
@@ -34,6 +38,11 @@ pub struct ProjectSession {
     pub updated_time: Option<SystemTime>,
     pub goal: Option<String>,
     pub is_current: bool,
+}
+
+pub struct RemoteProjects {
+    pub host: crate::control::RemoteHost,
+    pub groups: Vec<atman_proto::projects::ProjectDirectoryGroup>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

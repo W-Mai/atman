@@ -77,6 +77,9 @@ enum Action {
     Refresh,
     NewProject,
     Expand(String),
+    HostFilter(String),
+    RetryHost(String),
+    RemoteProject(crate::control::RemoteHost, Option<String>),
     Session(String, SessionTarget),
     Panel(String, SessionTarget),
     Close(String, SessionTarget),
@@ -109,6 +112,9 @@ impl Action {
             Self::Pin(_, true) => "Undo unpin",
             Self::Hide => "Hide projects",
             Self::Expand(_) => "Expand or collapse project",
+            Self::HostFilter(_) => "Show or hide this Host in Projects",
+            Self::RetryHost(_) => "Retry loading this Host",
+            Self::RemoteProject(..) => "Expand or collapse project",
             Self::Session(..) => "Open conversation · Enter",
             Self::Panel(..) => "Open as panel · O",
             Self::Close(..) => "Close session · Del · execution continues",
@@ -163,6 +169,12 @@ pub(crate) struct ProjectSidebar {
     memberships: HashMap<Uuid, Option<String>>,
     auto_pins: Vec<String>,
     close_requests: VecDeque<SessionTarget>,
+    hosts: std::collections::BTreeMap<
+        String,
+        Option<Result<crate::project_hub::RemoteProjects, String>>,
+    >,
+    hidden_hosts: HashSet<String>,
+    expanded_remote: Vec<(crate::control::RemoteHost, Option<String>)>,
 }
 
 impl Default for ProjectSidebar {
@@ -197,6 +209,9 @@ impl Default for ProjectSidebar {
             memberships: HashMap::new(),
             auto_pins: vec![],
             close_requests: VecDeque::new(),
+            hosts: Default::default(),
+            hidden_hosts: Default::default(),
+            expanded_remote: Vec::new(),
         }
     }
 }
@@ -521,6 +536,25 @@ impl ProjectSidebar {
     }
 
     pub fn request(&mut self, tx: Option<&ControlSender>, mutation: Option<ProjectMutation>) {
+        if let Some(tx) = tx
+            && tx
+                .binding()
+                .is_some_and(|binding| matches!(binding.flow, ViewAddress::Remote { .. }))
+            && mutation.is_none()
+        {
+            self.refresh_needed = false;
+            for (alias, state) in &mut self.hosts {
+                if state.is_some()
+                    && !self.hidden_hosts.contains(alias)
+                    && tx
+                        .send(TuiControl::RetryHostDirectory(alias.clone()))
+                        .is_ok()
+                {
+                    *state = None;
+                }
+            }
+            return;
+        }
         if self.pending.is_some() {
             self.refresh_needed |= mutation.is_none();
             return;
@@ -643,6 +677,23 @@ impl ProjectSidebar {
         }
     }
 
+    pub(crate) fn configured_hosts(&mut self, aliases: Vec<String>) {
+        self.hosts.retain(|alias, _| aliases.contains(alias));
+        for alias in aliases {
+            self.hosts.entry(alias).or_default();
+        }
+    }
+
+    pub(crate) fn host_result(
+        &mut self,
+        alias: String,
+        result: Result<crate::project_hub::RemoteProjects, String>,
+    ) {
+        if let Some(state) = self.hosts.get_mut(&alias) {
+            *state = Some(result);
+        }
+    }
+
     fn rows(&self) -> Vec<Row> {
         let row = |action, label: &str| Row {
             action,
@@ -665,6 +716,82 @@ impl ProjectSidebar {
         ];
         if let Some(id) = &self.undo {
             rows.push(row(Action::Pin(id.clone(), true), "Undo unpin"));
+        }
+        if !self.hosts.is_empty() {
+            let checked = |alias: &str| {
+                if self.hidden_hosts.contains(alias) {
+                    "□"
+                } else {
+                    "▣"
+                }
+            };
+            rows.push(row(
+                Action::HostFilter("local".into()),
+                &format!("{} local", checked("local")),
+            ));
+            for (alias, state) in &self.hosts {
+                rows.push(row(
+                    Action::HostFilter(alias.clone()),
+                    &format!("{} {alias}", checked(alias)),
+                ));
+                if self.hidden_hosts.contains(alias) {
+                    continue;
+                }
+                let groups = match state {
+                    None => {
+                        rows.push(Row {
+                            disabled: true,
+                            ..row(Action::Consume, "Loading…")
+                        });
+                        continue;
+                    }
+                    Some(Err(error)) => {
+                        rows.push(Row {
+                            detail: Some(error.clone()),
+                            ..row(Action::RetryHost(alias.clone()), "Retry")
+                        });
+                        continue;
+                    }
+                    Some(Ok(groups)) => groups,
+                };
+                for group in &groups.groups {
+                    let selected = (groups.host.clone(), group.project_root.clone());
+                    let expanded = self.expanded_remote.contains(&selected);
+                    let title = if expanded {
+                        format!("▾ {}", group.label)
+                    } else {
+                        format!("▸ {}", group.label)
+                    };
+                    rows.push(Row {
+                        action: Action::RemoteProject(
+                            groups.host.clone(),
+                            group.project_root.clone(),
+                        ),
+                        label: title,
+                        detail: group.project_root.clone(),
+                        disabled: false,
+                    });
+                    if expanded {
+                        for session in &group.preview {
+                            let target = SessionTarget::Remote {
+                                host: groups.host.clone(),
+                                session: session.id.0,
+                            };
+                            rows.push(Row {
+                                action: Action::Session(String::new(), target),
+                                label: session.title.clone(),
+                                detail: None,
+                                disabled: !session.available
+                                    || session.kind
+                                        != atman_proto::projects::ProjectSessionKind::Native,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if self.hidden_hosts.contains("local") {
+            return rows;
         }
         let mut projects: Vec<_> = self
             .directory
@@ -1323,6 +1450,28 @@ pub(crate) fn handle_event(
         Action::Consume => {}
         Action::Show => sidebar.toggle(tx),
         Action::Hide => sidebar.hide(),
+        Action::HostFilter(alias) => {
+            if !sidebar.hidden_hosts.remove(&alias) {
+                sidebar.hidden_hosts.insert(alias);
+            }
+        }
+        Action::RetryHost(alias) => {
+            if let Some(tx) = tx
+                && tx
+                    .send(TuiControl::RetryHostDirectory(alias.clone()))
+                    .is_ok()
+            {
+                sidebar.hosts.insert(alias, None);
+            }
+        }
+        Action::RemoteProject(host, root) => {
+            let key = (host, root);
+            if let Some(index) = sidebar.expanded_remote.iter().position(|item| item == &key) {
+                sidebar.expanded_remote.remove(index);
+            } else {
+                sidebar.expanded_remote.push(key);
+            }
+        }
         Action::Refresh => sidebar.request(tx, None),
         Action::Expand(id) => {
             if !id.is_empty() && !sidebar.expanded.remove(&id) {
@@ -1391,6 +1540,13 @@ pub(crate) fn handle_event(
                     },
                     SessionTarget::Persistent(session) => {
                         crate::wm::WmCommand::OpenSession { session, placement }
+                    }
+                    SessionTarget::Remote { host, session } => {
+                        crate::wm::WmCommand::OpenRemoteSession {
+                            host,
+                            session,
+                            placement,
+                        }
                     }
                     SessionTarget::Indexed(source) => {
                         crate::wm::WmCommand::BrowseIndexedHistory(source)

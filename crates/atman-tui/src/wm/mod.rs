@@ -1697,6 +1697,17 @@ impl WindowManager {
                     app.open_flow_hub =
                         Some(crate::flow_hub::Action::OpenSession { session, placement });
                 }
+                WmCommand::OpenRemoteSession {
+                    host,
+                    session,
+                    placement,
+                } => {
+                    app.open_flow_hub = Some(crate::flow_hub::Action::OpenRemoteSession {
+                        host,
+                        session,
+                        placement,
+                    });
+                }
                 WmCommand::OpenLegacySession { session, placement } => {
                     app.open_flow_hub =
                         Some(crate::flow_hub::Action::OpenLegacySession { session, placement });

@@ -15,12 +15,16 @@ mod preparation;
 pub use preparation::ViewPreparation;
 mod live;
 pub use live::LiveSource;
+mod remote;
+pub(crate) use remote::RemoteDocument;
+pub use remote::{RemoteConversation, RemoteSource};
 pub(crate) mod reading;
 
 /// A live commit reader or a complete immutable archive, independent of surface placement.
 pub enum FlowViewSource {
     Preparing(Box<ViewPreparation>),
     Live(Box<LiveSource>),
+    Remote(RemoteSource),
     Archive {
         view: Box<FlowView>,
         delivered: bool,
@@ -32,6 +36,7 @@ pub enum FlowViewSource {
 }
 
 pub enum FlowViewContent<'a> {
+    Remote(std::sync::Arc<RemoteConversation>),
     Initial {
         document: Box<crate::flow_view::FlowViewModel>,
         history: Vec<String>,
@@ -68,6 +73,7 @@ impl crate::flow_view::FlowViewModel {
             FlowViewContent::History { previous, document } => {
                 self.install_history(&previous, *document)
             }
+            FlowViewContent::Remote(remote) => self.sync_remote(&remote),
             FlowViewContent::Instance(view) => self.sync_view(view, output),
             FlowViewContent::Materialized { view, tools } => self.sync_materialized(view, tools),
             FlowViewContent::Legacy(view) => self.sync_legacy(view, output),
@@ -110,6 +116,7 @@ impl FlowViewSource {
         match self {
             Self::Preparing(preparation) => preparation.address.clone(),
             Self::Live(reader) => reader.address().clone().into(),
+            Self::Remote(source) => source.address.clone(),
             Self::Archive { view, .. } => view.transcript().flow().clone().into(),
             Self::Legacy { view, .. } => ViewAddress::Legacy {
                 session: view.session_id(),
@@ -137,6 +144,7 @@ impl FlowViewSource {
         match self {
             Self::Preparing(_) => Err(io::Error::other("view source is already preparing")),
             Self::Live(reader) => reader.next(false).await,
+            Self::Remote(source) => source.next().await,
             Self::Archive { view, delivered } if !*delivered => {
                 *delivered = true;
                 Ok(FlowViewContent::Instance(view))
@@ -160,6 +168,7 @@ impl FlowViewSource {
         match self {
             Self::Preparing(_) => Err(io::Error::other("view source is already preparing")),
             Self::Live(reader) => reader.next(true).await,
+            Self::Remote(source) => Ok(source.current()),
             Self::Archive { view, delivered } => {
                 *delivered = true;
                 Ok(FlowViewContent::Instance(view))
@@ -174,6 +183,7 @@ impl FlowViewSource {
     fn current_content(&mut self) -> io::Result<FlowViewContent<'_>> {
         match self {
             Self::Live(reader) => reader.current(),
+            Self::Remote(source) => Ok(source.current()),
             Self::Archive { view, .. } => Ok(FlowViewContent::Instance(view)),
             Self::Legacy { view, .. } => Ok(FlowViewContent::Legacy(view)),
             Self::Preparing(_) => Err(io::Error::other("view is still preparing")),
@@ -197,6 +207,43 @@ pub(crate) async fn read_progress_changed(
 }
 
 impl TuiHandle {
+    pub fn from_remote(
+        latest: tokio::sync::watch::Receiver<std::sync::Arc<RemoteConversation>>,
+        binding: ViewBinding,
+        commands: tokio::sync::mpsc::UnboundedSender<BoundControl>,
+        title: Option<String>,
+        project: Option<String>,
+    ) -> io::Result<Self> {
+        let ViewAddress::Remote { host, flow } = &binding.flow else {
+            return Err(io::Error::other("remote view has no Host binding"));
+        };
+        let observed = latest.borrow().page.flow.clone();
+        if observed.session_id.0 != flow.session_id.0
+            || observed.instance_id != flow.instance_id.0.0
+        {
+            return Err(io::Error::other(
+                "remote conversation does not match its view",
+            ));
+        }
+        let title = Some(match title {
+            Some(title) => format!("{} · {title}", host.alias),
+            None => host.alias.to_string(),
+        });
+        let mut handle = Self::history_view(
+            Some(FlowViewSource::Remote(RemoteSource::new(
+                binding.flow.clone(),
+                latest,
+            ))),
+            binding,
+            commands,
+            title,
+            project,
+        );
+        handle.settings =
+            crate::settings::SettingsSource::unavailable("Host settings have no remote reader");
+        Ok(handle)
+    }
+
     pub fn from_archive(
         view: FlowView,
         binding: ViewBinding,
@@ -465,6 +512,16 @@ impl AppState {
         view: impl Into<FlowViewContent<'a>>,
     ) -> io::Result<()> {
         let mut view = view.into();
+        if let FlowViewContent::Remote(remote) = &view {
+            self.goal = remote.goal.clone();
+            self.status_notes.insert(
+                "flow".into(),
+                remote
+                    .disconnected
+                    .clone()
+                    .unwrap_or_else(|| remote.activity.clone()),
+            );
+        }
         if let FlowViewContent::Initial { history, .. } = &mut view {
             self.prepared_input_history = Some(std::mem::take(history));
         }

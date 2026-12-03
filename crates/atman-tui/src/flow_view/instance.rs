@@ -86,6 +86,7 @@ pub(super) struct InstanceDocument {
 /// Native instance updates are derived from a shared `FlowTranscript`. Synchronization appends new records and changes only affected items; it neither consumes input nor controls execution. Existing session renderers use the same document storage and interactions.
 #[derive(Default)]
 pub struct FlowViewModel {
+    pub(crate) remote: crate::instance_view::RemoteDocument,
     pub(super) document: FlowDocument,
     pub(crate) work_folds: Vec<super::fold::WorkFoldState>,
     pub(super) work_disclosures: HashMap<u64, bool>,

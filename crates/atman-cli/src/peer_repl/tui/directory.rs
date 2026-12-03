@@ -16,6 +16,9 @@ use uuid::Uuid;
 
 fn order(target: &SessionTarget) -> (String, u8, std::path::PathBuf) {
     match target {
+        SessionTarget::Remote { host, session } => {
+            (format!("{}:{session}", host.alias), 3, Default::default())
+        }
         SessionTarget::Persistent(id) => (id.to_string(), 2, Default::default()),
         SessionTarget::Legacy(id) => (id.clone(), 1, Default::default()),
         SessionTarget::Indexed(source) => (source.session.to_string(), 0, source.index.clone()),
@@ -124,6 +127,7 @@ pub(super) async fn sessions(
     let mut sessions = Vec::new();
     for target in eligible.into_iter().take(limit) {
         sessions.push(match target {
+            SessionTarget::Remote { .. } => continue,
             SessionTarget::Indexed(source) => {
                 let session = indexed
                     .iter()
@@ -185,6 +189,7 @@ pub(super) async fn removal(
     let data = root.to_owned();
     crate::tui_panels::read_only(move || {
         let id = match target {
+            SessionTarget::Remote { .. } => anyhow::bail!("Use the original Host to remove a remote Session"),
             SessionTarget::Indexed(_) => anyhow::bail!("Indexed history is read-only; the shared source index cannot be deleted from this menu"),
             SessionTarget::Persistent(id) => id,
             SessionTarget::Legacy(id) => {

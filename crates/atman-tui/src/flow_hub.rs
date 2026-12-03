@@ -96,6 +96,11 @@ pub(crate) enum Action {
         session: uuid::Uuid,
         placement: crate::control::FlowPlacement,
     },
+    OpenRemoteSession {
+        host: crate::control::RemoteHost,
+        session: uuid::Uuid,
+        placement: crate::control::FlowPlacement,
+    },
     RecoverIndexedHistory(Box<atman_runtime::history_index::IndexReview>),
     SwitchSessions,
     NavigationMenu,

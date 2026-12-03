@@ -31,6 +31,7 @@ impl scopes::Scopes {
             return Ok(flow);
         }
         let source = match address {
+            ViewAddress::Remote { .. } => bail!("Use the original Host to continue remote history"),
             ViewAddress::QuestionDraft { .. } => {
                 bail!("Question draft is not historical continuation")
             }

@@ -178,6 +178,7 @@ impl scopes::Scopes {
             .clone();
         let startup_config = ConfigHub::global()?;
         let (config, project) = match &view.binding.flow {
+            ViewAddress::Remote { .. } => anyhow::bail!("Select a workspace on the original Host"),
             ViewAddress::QuestionDraft { .. } => {
                 anyhow::bail!("Question draft cannot create a persistent session")
             }

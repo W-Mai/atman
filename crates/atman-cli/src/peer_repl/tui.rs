@@ -716,6 +716,7 @@ impl Workspace {
         handle
             .boot_toasts
             .extend(atman_tui::boot_animation::toasts(notifications));
+        crate::remote_tui::discover_projects(service.commands.clone());
         let mut views = HashMap::from([(service.binding.view_id, service)]);
         let mut question_handoffs = HashMap::<Uuid, PendingQuestionHandoff>::new();
         let mut folder_reads =
@@ -1080,6 +1081,10 @@ impl Workspace {
                                 use atman_runtime::history_search::SearchSource;
                                 let root = scopes.root.clone();
                                 let source = match &view.binding.flow {
+                                    ViewAddress::Remote { .. } => {
+                                        let _ = replies.send(TuiCommand::HistorySearchResults { result: Err("Use the original Host to search remote history".into()) });
+                                        continue;
+                                    }
                                     ViewAddress::Instance(flow) => SearchSource::Instance(flow.clone()),
                                     ViewAddress::Legacy { session, .. } => SearchSource::Legacy(*session),
                                     ViewAddress::QuestionDraft { .. } => {
@@ -1281,6 +1286,21 @@ impl Workspace {
                                             .context("Registration committed, but reading updated details failed")
                                             .map(Navigation::Catalog)
                                     }.await;
+                                    (replies, result)
+                                });
+                                continue;
+                            }
+                            TuiControl::RetryHostDirectory(alias) => {
+                                spawn_navigation(&mut navigation, async move {
+                                    let command = crate::remote_tui::retry_project(alias).await;
+                                    (replies, Ok(Navigation::Reply(Box::new(command))))
+                                });
+                                continue;
+                            }
+                            TuiControl::OpenRemoteSession { host, session, placement } => {
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::open_session(host, session, placement)
+                                        .await.map(|command| Navigation::Reply(Box::new(command)));
                                     (replies, result)
                                 });
                                 continue;
@@ -2206,6 +2226,16 @@ impl scopes::Scopes {
         forms: Arc<atman_runtime::session::FormRegistry>,
     ) -> Result<Navigation> {
         let flow = match &address {
+            ViewAddress::Remote { host, flow } => {
+                let command = crate::remote_tui::open_flow(
+                    host.clone(),
+                    flow.session_id.0,
+                    Some(flow.instance_id.0.0),
+                    placement,
+                )
+                .await?;
+                return Ok(Navigation::Reply(Box::new(command)));
+            }
             ViewAddress::QuestionDraft { .. } => {
                 anyhow::bail!("Question draft requires its retained attachment")
             }

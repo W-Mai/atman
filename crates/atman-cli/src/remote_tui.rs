@@ -1,0 +1,494 @@
+//! Observe and control an existing owner with the ordinary terminal interface.
+
+use std::{sync::Arc, time::Duration};
+
+use anyhow::{Context, Result, ensure};
+use atman_client::{FlowObservation, HttpClient};
+use atman_proto::{
+    InlineImage, SessionId,
+    conversation::{ReadConversationRequest, ReadConversationResponse},
+    flows::{
+        FlowAddress, FlowCursor, FlowRequest, InputStatusRequest, ReadFlowEventsRequest,
+        SessionRequest, SubmitFlowRequest, SubmittedUserContent,
+    },
+    projects::{
+        ProjectDirectoryRows, ProjectDirectoryTarget, ProjectSessionKind,
+        ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
+    },
+};
+use atman_rt::{InstanceActivity, InstanceState, TurnPhase};
+use atman_runtime::message::ImageData;
+use atman_tui::{
+    RemoteConversation, TuiCommand, TuiControl, TuiHandle, TuiSubmission,
+    app::NoteLevel,
+    control::{BoundControl, RemoteHost, ViewAddress, ViewBinding},
+};
+use futures::StreamExt;
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+use crate::host_catalog::HostCatalog;
+
+pub(crate) async fn run(alias: &str, requested: Option<&str>) -> Result<()> {
+    let requested = requested
+        .map(|session| session.parse::<Uuid>().context("Invalid remote Session ID"))
+        .transpose()?;
+    let mut handle = attach(alias, requested, None, None).await?;
+    let (updates, receiver) = mpsc::unbounded_channel();
+    handle.cmd_rx = Some(receiver);
+    discover_projects(updates);
+    atman_tui::run_tui(handle).await
+}
+
+pub(crate) fn discover_projects(updates: mpsc::UnboundedSender<TuiCommand>) {
+    tokio::spawn(async move {
+        let catalog = match HostCatalog::load() {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                let _ = updates.send(TuiCommand::Toast {
+                    message: format!("{error:#}"),
+                    level: NoteLevel::Error,
+                });
+                return;
+            }
+        };
+        let aliases = catalog.aliases().map(str::to_owned).collect::<Vec<_>>();
+        if aliases.is_empty()
+            || updates
+                .send(TuiCommand::ConfiguredHosts(aliases.clone()))
+                .is_err()
+        {
+            return;
+        }
+        let catalog = &catalog;
+        let mut reads = futures::stream::iter(aliases)
+            .map(|alias| async move { project_result(catalog, alias).await })
+            .buffer_unordered(4);
+        loop {
+            tokio::select! {
+                _ = updates.closed() => return,
+                result = reads.next() => {
+                    let Some(result) = result else { return; };
+                    if updates.send(result).is_err() { return; }
+                }
+            }
+        }
+    });
+}
+
+pub(crate) async fn retry_project(alias: String) -> TuiCommand {
+    match HostCatalog::load() {
+        Ok(catalog) => project_result(&catalog, alias).await,
+        Err(error) => TuiCommand::HostDirectory {
+            alias,
+            result: Err(format!("{error:#}")),
+        },
+    }
+}
+
+async fn project_result(catalog: &HostCatalog, alias: String) -> TuiCommand {
+    let result = async {
+        let (rpc, _) = catalog.connect(&alias)?.rpc.bind_host().await?;
+        let profile = rpc.management_profile().await?;
+        if let Some(error) = profile.unavailable {
+            anyhow::bail!("{error}");
+        }
+        let groups = first_projects(&rpc).await?;
+        Ok::<_, anyhow::Error>(atman_tui::project_hub::RemoteProjects {
+            host: RemoteHost {
+                alias: alias.as_str().into(),
+                profile: profile.profile.profile_id,
+            },
+            groups,
+        })
+    }
+    .await
+    .map_err(|error| format!("{error:#}"));
+    TuiCommand::HostDirectory { alias, result }
+}
+
+pub(crate) fn attach<'a>(
+    alias: &'a str,
+    requested: Option<Uuid>,
+    expected_profile: Option<Uuid>,
+    requested_flow: Option<Uuid>,
+) -> futures::future::BoxFuture<'a, Result<TuiHandle>> {
+    Box::pin(async move {
+        let (client, description) = HostCatalog::load()?.connect(alias)?.rpc.bind_host().await?;
+        let profile = client.management_profile().await?;
+        ensure!(
+            expected_profile.is_none_or(|expected| profile.profile.profile_id == expected),
+            "Host {alias} now serves a different Profile"
+        );
+        if let Some(error) = profile.unavailable {
+            anyhow::bail!("Host {alias}: {error}");
+        }
+        let session_id = match requested {
+            Some(requested) => SessionId(requested),
+            None => recent_session(&client)
+                .await?
+                .or_else(|| description.sessions.first().cloned())
+                .with_context(|| format!("No Sessions are available on {alias}"))?,
+        };
+        let session = client.open_session(SessionRequest { session_id }).await?;
+        let instance_id = requested_flow
+            .or(session.default_flow)
+            .context("Remote Session has no default Flow")?;
+        let flow = FlowAddress {
+            session_id: session.session_id,
+            instance_id,
+        };
+        let binding = ViewBinding {
+            view_id: Uuid::now_v7(),
+            revision: 1,
+            flow: ViewAddress::Remote {
+                host: RemoteHost {
+                    alias: alias.into(),
+                    profile: profile.profile.profile_id,
+                },
+                flow: atman_runtime::flow_store::FlowRef {
+                    session_id: flow.session_id.0.into(),
+                    instance_id: atman_rt::FlowInstanceId(instance_id.into()),
+                },
+            },
+        };
+        let (initial, cursor) = capture(&client, &flow).await?;
+        let (projection, view) = watch::channel(Arc::new(initial));
+        let (controls, incoming) = mpsc::unbounded_channel();
+        let handle = TuiHandle::from_remote(
+            view,
+            binding.clone(),
+            controls,
+            session.title,
+            session.project_root,
+        )?;
+        let observe_client = client.clone();
+        let observed_flow = flow.clone();
+        let observer = tokio::spawn(async move {
+            tokio::select! {
+                _ = projection.closed() => {},
+                _ = observe(&observe_client, &observed_flow, cursor, &projection) => {},
+            }
+        });
+        let commands = tokio::spawn(control(client, flow, binding, incoming));
+        drop(observer);
+        drop(commands);
+        Ok(handle)
+    })
+}
+
+async fn recent_session(client: &HttpClient) -> Result<Option<SessionId>> {
+    Ok(first_projects(client)
+        .await?
+        .into_iter()
+        .flat_map(|group| group.preview)
+        .filter(|session| session.available && session.kind == ProjectSessionKind::Native)
+        .max_by_key(|session| session.updated_at)
+        .map(|session| session.id))
+}
+
+async fn first_projects(
+    client: &HttpClient,
+) -> Result<Vec<atman_proto::projects::ProjectDirectoryGroup>> {
+    let directory = client
+        .project_directory(ReadProjectDirectoryRequest {
+            target: ProjectDirectoryTarget::Projects,
+            sort: Default::default(),
+            search: None,
+            limit: Some(50),
+            after: None,
+            refresh: false,
+        })
+        .await?;
+    let ReadProjectDirectoryResponse::Ready { page } = directory else {
+        anyhow::bail!("Host project directory changed during the read. Refresh the Host.");
+    };
+    let ProjectDirectoryRows::Projects { projects } = page.rows else {
+        anyhow::bail!("Host returned a different project directory");
+    };
+    Ok(projects)
+}
+
+async fn capture(
+    client: &HttpClient,
+    flow: &FlowAddress,
+) -> Result<(RemoteConversation, FlowCursor)> {
+    let (status, page) = tokio::try_join!(
+        client.get_flow(FlowRequest { flow: flow.clone() }),
+        client.conversation(ReadConversationRequest {
+            flow: flow.clone(),
+            before: None,
+            limit: 32,
+            include_source_parts: false,
+            include_work_diffs: false,
+            include_work_logs: false,
+            inherited_logs_after: None,
+        }),
+    )?;
+    let page = match page {
+        ReadConversationResponse::Ready { page } => *page,
+        ReadConversationResponse::Capacity {
+            kind,
+            required_at_least,
+            allowed,
+            ..
+        } => {
+            anyhow::bail!(
+                "Remote conversation page is over capacity ({kind:?}, {required_at_least} needed, {allowed} available)"
+            );
+        }
+    };
+    // The execution read can lead the conversation read. Only the latter acknowledges rendered history.
+    let cursor = page.source.cursor.clone();
+    let activity = execution_label(&status).to_owned();
+    let goal = status.goal.map(|goal| goal.objective);
+    Ok((
+        RemoteConversation {
+            page,
+            activity,
+            goal,
+            disconnected: None,
+        },
+        cursor,
+    ))
+}
+
+fn execution_label(status: &FlowObservation) -> &'static str {
+    match &status.execution.state {
+        InstanceState::Open(InstanceActivity::Active(turn)) => match turn.phase {
+            TurnPhase::Waiting(_) => "Waiting",
+            TurnPhase::Finishing => "Finishing",
+            TurnPhase::Cancelling => "Cancelling",
+            TurnPhase::Running => "Running",
+        },
+        InstanceState::Open(InstanceActivity::Idle) => "Idle",
+        InstanceState::Open(InstanceActivity::Interrupted { .. }) => "Interrupted",
+        InstanceState::Prepared => "Prepared",
+        InstanceState::Closing { .. } => "Closing",
+        InstanceState::Closed => "Closed",
+    }
+}
+
+async fn observe(
+    client: &HttpClient,
+    flow: &FlowAddress,
+    mut cursor: FlowCursor,
+    projection: &watch::Sender<Arc<RemoteConversation>>,
+) {
+    loop {
+        let error = match client
+            .subscribe_events(ReadFlowEventsRequest {
+                flow: flow.clone(),
+                after: Some(cursor.clone()),
+                limit: 32,
+            })
+            .await
+        {
+            Ok(mut events) => loop {
+                match events.next().await {
+                    Some(Ok(batch)) => {
+                        if batch.receipt.sequence <= cursor.sequence {
+                            continue;
+                        }
+                        match capture(client, flow).await {
+                            Ok((view, observed)) => {
+                                cursor = observed;
+                                projection.send_replace(Arc::new(view));
+                            }
+                            Err(error) => break error.to_string(),
+                        }
+                    }
+                    Some(Err(error)) => break error.to_string(),
+                    None => break "Host ended the update stream".into(),
+                }
+            },
+            Err(error) => error.to_string(),
+        };
+        projection.send_modify(|view| Arc::make_mut(view).disconnected = Some(error));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if let Ok((view, observed)) = capture(client, flow).await {
+            cursor = observed;
+            projection.send_replace(Arc::new(view));
+        }
+    }
+}
+
+async fn control(
+    client: HttpClient,
+    flow: FlowAddress,
+    binding: ViewBinding,
+    mut incoming: mpsc::UnboundedReceiver<BoundControl>,
+) {
+    while let Some(request) = incoming.recv().await {
+        if request.ticket.binding != binding {
+            continue;
+        }
+        match request.command {
+            TuiControl::RetryHostDirectory(alias) => {
+                tokio::spawn(async move {
+                    let _ = request.replies.send(retry_project(alias).await);
+                });
+            }
+            TuiControl::OpenRemoteSession {
+                host,
+                session,
+                placement,
+            } => {
+                navigate(request.replies, host, session, None, placement);
+            }
+            TuiControl::FocusFlow {
+                flow: ViewAddress::Remote { host, flow },
+                placement,
+                reuse,
+            } if reuse.is_none() => {
+                navigate(
+                    request.replies,
+                    host,
+                    flow.session_id.0,
+                    Some(flow.instance_id.0.0),
+                    placement,
+                );
+            }
+            TuiControl::FocusFlow {
+                flow: target,
+                placement,
+                reuse: Some(reuse),
+            } if reuse.flow == target => {
+                let _ = request.replies.send(TuiCommand::FocusFlow {
+                    flow: target,
+                    placement,
+                    attachment: None,
+                });
+            }
+            TuiControl::Submit(submission) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = submit(&client, &flow, &request.ticket, submission).await;
+                let _ = replies.send(TuiCommand::SubmissionResult {
+                    result: result.map_err(|error| format!("{error:#}")),
+                });
+            }
+            _ => {
+                let _ = request.replies.send(TuiCommand::Toast {
+                    message: "This action is unavailable on the connected Host".into(),
+                    level: NoteLevel::Warn,
+                });
+            }
+        }
+    }
+}
+
+fn navigate(
+    replies: atman_tui::control::ControlReplies,
+    host: RemoteHost,
+    session: Uuid,
+    instance: Option<Uuid>,
+    placement: atman_tui::control::FlowPlacement,
+) {
+    tokio::spawn(async move {
+        let result = open_flow(host, session, instance, placement).await;
+        let _ = replies.send(result.unwrap_or_else(|error| TuiCommand::Toast {
+            message: format!("{error:#}"),
+            level: NoteLevel::Error,
+        }));
+    });
+}
+
+pub(crate) async fn open_session(
+    host: RemoteHost,
+    session: Uuid,
+    placement: atman_tui::control::FlowPlacement,
+) -> Result<TuiCommand> {
+    open_flow(host, session, None, placement).await
+}
+
+pub(crate) async fn open_flow(
+    host: RemoteHost,
+    session: Uuid,
+    instance: Option<Uuid>,
+    placement: atman_tui::control::FlowPlacement,
+) -> Result<TuiCommand> {
+    let attachment = attach(&host.alias, Some(session), Some(host.profile), instance).await?;
+    let flow = attachment
+        .control_tx
+        .as_ref()
+        .and_then(|sender| sender.binding())
+        .context("Remote view has no control binding")?
+        .flow
+        .clone();
+    Ok(TuiCommand::FocusFlow {
+        flow,
+        placement,
+        attachment: Some(Box::new(attachment)),
+    })
+}
+
+async fn submit(
+    client: &HttpClient,
+    flow: &FlowAddress,
+    ticket: &atman_tui::control::ControlTicket,
+    submission: TuiSubmission,
+) -> Result<()> {
+    ensure!(
+        submission.control_command().is_none(),
+        "This command is unavailable on the connected Host"
+    );
+    let expected_head = ticket
+        .history_head
+        .as_ref()
+        .map(|head| atman_proto::history::HistoryHead {
+            branch: *head.branch.as_uuid(),
+            version: head.version.get(),
+        })
+        .context("Wait for the remote conversation to load before sending")?;
+    let (text, quote) = match submission.presentation {
+        Some(presentation) => (
+            presentation.prompt,
+            presentation.quote.map(|quote| quote.text),
+        ),
+        None => (submission.text, None),
+    };
+    let images = submission
+        .images
+        .into_iter()
+        .map(|image| match image.data {
+            ImageData::Base64 { data } => Ok(InlineImage {
+                data_base64: data,
+                name: None,
+            }),
+            _ => Err(anyhow::anyhow!(
+                "Attach a local image before sending it to a Host"
+            )),
+        })
+        .collect::<Result<_>>()?;
+    let request = SubmitFlowRequest {
+        flow: flow.clone(),
+        request_id: ticket.request_id,
+        expected_head: Some(expected_head),
+        user: SubmittedUserContent {
+            text,
+            quote,
+            images,
+        },
+        invocation: Default::default(),
+    };
+    match client.submit(request).await {
+        Ok(_) => Ok(()),
+        // An accepted request may lose its original response while the owner retains the input.
+        Err(error @ atman_client::ClientError::Transport(_)) => {
+            let observed = client
+                .input_status(InputStatusRequest {
+                    flow: flow.clone(),
+                    request_id: ticket.request_id,
+                })
+                .await;
+            if observed.is_ok_and(|result| result.observation.is_some()) {
+                return Ok(());
+            }
+            Err(error)
+                .with_context(|| format!("Could not confirm submission {}", ticket.request_id))
+        }
+        Err(error) => Err(error.into()),
+    }
+}

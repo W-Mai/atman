@@ -64,6 +64,11 @@ pub enum WmCommand {
         session: uuid::Uuid,
         placement: crate::control::FlowPlacement,
     },
+    OpenRemoteSession {
+        host: crate::control::RemoteHost,
+        session: uuid::Uuid,
+        placement: crate::control::FlowPlacement,
+    },
     OpenLegacySession {
         session: uuid::Uuid,
         placement: crate::control::FlowPlacement,
