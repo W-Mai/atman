@@ -70,45 +70,68 @@ impl SelectedLinksPage {
         if self.request.after.is_empty() {
             return Ok(());
         }
-        let Some(previous) = previous else {
-            return Err("Link directory changed; refresh to restart".into());
-        };
-        if previous.next() != Some(HubRequest::SelectedHostLinks(self.request.clone()))
-            || self.batches.iter().any(|batch| {
-                !self
-                    .request
-                    .after
-                    .iter()
-                    .any(|(source, _)| source == &batch.source)
-            })
+        let previous = previous.ok_or("Link directory changed. Refresh to restart.")?;
+        self.merge(previous, false)
+    }
+
+    pub(super) fn merge(&mut self, previous: &mut Self, continued: bool) -> Result<(), String> {
+        let first = self.request.after.is_empty();
+        if (continued && previous.request != self.request)
+            || (!continued
+                && previous.next().as_ref()
+                    != Some(&HubRequest::SelectedHostLinks(self.request.clone())))
         {
-            return Err("Link directory cursors changed; refresh to restart".into());
+            return Err("Link directory cursor changed. Refresh to restart.".into());
         }
-        let mut current = std::mem::take(&mut previous.batches);
+        let updated: BTreeSet<_> = self
+            .batches
+            .iter()
+            .map(|batch| batch.source.alias().to_owned())
+            .chain(self.failures.iter().map(|(alias, _)| alias.clone()))
+            .collect();
+        for batch in &self.batches {
+            let observed = previous
+                .batches
+                .iter()
+                .find(|old| old.source == batch.source);
+            let expected = self
+                .request
+                .after
+                .iter()
+                .find(|(source, _)| *source == batch.source)
+                .map(|(_, cursor)| cursor);
+            if (first && observed.is_some())
+                || (!first
+                    && (expected.is_none()
+                        || observed.and_then(|old| old.progress.next.as_ref()) != expected))
+            {
+                return Err("Link directory returned a different Host or cursor".into());
+            }
+        }
+        let mut batches = std::mem::take(&mut previous.batches);
         for mut batch in std::mem::take(&mut self.batches) {
-            let slot = current
+            if first {
+                batches.push(batch);
+                continue;
+            }
+            let slot = batches
                 .iter_mut()
-                .find(|slot| slot.source == batch.source)
-                .expect("observed Host batch");
+                .find(|old| old.source == batch.source)
+                .ok_or("Link directory source changed")?;
             slot.relations.append(&mut batch.relations);
             slot.progress.errors.append(&mut batch.progress.errors);
             slot.progress.scanned += batch.progress.scanned;
             slot.progress.total = batch.progress.total;
             slot.progress.next = batch.progress.next;
         }
-        self.batches = current;
-        self.failures
-            .extend(
-                std::mem::take(&mut previous.failures)
-                    .into_iter()
-                    .filter(|(alias, _)| {
-                        !self
-                            .request
-                            .after
-                            .iter()
-                            .any(|(source, _)| source.alias() == alias)
-                    }),
-            );
+        batches.sort_by(|left, right| left.source.alias().cmp(right.source.alias()));
+        self.batches = batches;
+        self.failures.extend(
+            previous
+                .failures
+                .drain(..)
+                .filter(|(alias, _)| !updated.contains(alias)),
+        );
         Ok(())
     }
 

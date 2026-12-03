@@ -39,7 +39,12 @@ pub(super) async fn browse_local(request: HubRequest) -> Result<Box<FlowHubPage>
 pub(crate) async fn read_selected(
     request: SelectedWorktreeRequest,
     local: Option<(&SessionCatalog, PathBuf)>,
-) -> Result<Box<FlowHubPage>> {
+    replies: &atman_tui::control::ControlReplies,
+) -> Result<()> {
+    enum Batch {
+        Local(Result<WorkspaceDirectory>),
+        Remote(String, Result<RemoteWorktreesPage>),
+    }
     let catalog = HostCatalog::load()?;
     let remotes = match &request.after {
         Some(cursor) if cursor.remote.is_empty() => Vec::new(),
@@ -52,7 +57,7 @@ pub(crate) async fn read_selected(
         .and_then(|cursor| cursor.local.clone());
     let local_selected =
         !request.hidden.contains("local") && (request.after.is_none() || cursor.is_some());
-    let local = async {
+    let local = futures::stream::once(async {
         if !local_selected {
             return None;
         }
@@ -69,8 +74,9 @@ pub(crate) async fn read_selected(
             crate::peer_repl::workspaces::directory(catalog, root, cursor).await
         }
         .await;
-        Some(result)
-    };
+        Some(Batch::Local(result))
+    })
+    .filter_map(std::future::ready);
     let remotes = futures::stream::iter(remotes)
         .map(|(alias, profile, after)| {
             let catalog = &catalog;
@@ -91,32 +97,32 @@ pub(crate) async fn read_selected(
                     ))
                 }
                 .await;
-                (alias, result)
+                Batch::Remote(alias, result)
             }
         })
-        .buffer_unordered(4)
-        .collect::<Vec<_>>();
-    let (local, mut results) = tokio::join!(local, remotes);
-    results.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let mut page = SelectedWorktreesPage {
-        request,
-        local: None,
-        remotes: Vec::new(),
-        failures: Vec::new(),
-    };
-    if let Some(result) = local {
-        match result {
-            Ok(directory) => page.local = Some(directory),
-            Err(error) => page.failures.push(("local".into(), format!("{error:#}"))),
+        .buffer_unordered(4);
+    super::stream_catalog(replies, futures::stream::select(local, remotes), |entry| {
+        let mut page = SelectedWorktreesPage {
+            request: request.clone(),
+            local: None,
+            remotes: Vec::new(),
+            failures: Vec::new(),
+        };
+        match entry {
+            Some(Batch::Local(Ok(local))) => page.local = Some(local),
+            Some(Batch::Remote(_, Ok(batch))) => page.remotes.push(batch),
+            Some(Batch::Local(Err(error))) => {
+                page.failures.push(("local".into(), format!("{error:#}")))
+            }
+            Some(Batch::Remote(alias, Err(error))) => {
+                page.failures.push((alias, format!("{error:#}")))
+            }
+            None => {}
         }
-    }
-    for (alias, result) in results {
-        match result {
-            Ok(batch) => page.remotes.push(batch),
-            Err(error) => page.failures.push((alias, format!("{error:#}"))),
-        }
-    }
-    Ok(Box::new(FlowHubPage::SelectedWorktrees(page)))
+        FlowHubPage::SelectedWorktrees(page)
+    })
+    .await;
+    Ok(())
 }
 
 pub(crate) async fn browse(request: RemoteWorktreesRequest) -> Result<Box<FlowHubPage>> {

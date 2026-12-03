@@ -70,6 +70,7 @@ pub(crate) fn local_navigation(command: &TuiControl) -> bool {
             | TuiControl::ReadHostRegistrations
             | TuiControl::SearchSelectedHistory { .. }
             | TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedActivity(_))
+            | TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedSessions(_))
             | TuiControl::LoadSessionDetails { .. }
             | TuiControl::LoadIndexedSessions { .. }
             | TuiControl::OpenSession(_)
@@ -182,6 +183,55 @@ async fn stream_catalog<T>(
     if !sent {
         let _ = send(None);
     }
+}
+
+pub(crate) async fn read_selected_catalog(
+    request: atman_tui::flow_hub::HubRequest,
+    native: Option<(
+        &atman_runtime::flow_runtime::catalog::SessionCatalog,
+        &std::path::Path,
+    )>,
+    replies: &ControlReplies,
+) {
+    use atman_tui::flow_hub::{CatalogBatch, HubRequest};
+    let result = async {
+        let local = native.map(|(catalog, _)| catalog);
+        match request {
+            HubRequest::SelectedActivity(request) => {
+                activity::read_selected(
+                    request,
+                    local.context("Local activity directory is unavailable")?,
+                    replies,
+                )
+                .await
+            }
+            HubRequest::SelectedSessions(request) => {
+                let (catalog, root) = native.context("Local Session directory is unavailable")?;
+                sessions::read_selected(request, catalog, root, replies).await
+            }
+            HubRequest::SelectedManagement { hidden } => {
+                management::read_selected(hidden, native.is_some(), replies).await
+            }
+            HubRequest::SelectedHostLinks(request) => {
+                links::read_selected(request, local, replies).await
+            }
+            HubRequest::SelectedWatchCatalog(request) => {
+                watchers::read_selected(request, local, replies).await
+            }
+            HubRequest::SelectedWorktrees(request) => {
+                worktrees::read_selected(
+                    request,
+                    native.map(|(catalog, root)| (catalog, root.to_owned())),
+                    replies,
+                )
+                .await
+            }
+            _ => anyhow::bail!("Expected a selected Host directory"),
+        }
+    }
+    .await
+    .map_err(|error| format!("{error:#}"));
+    let _ = replies.send(TuiCommand::FlowCatalogBatch(CatalogBatch::Finished(result)));
 }
 
 fn catalog_targets<Cursor: Clone>(
@@ -1430,38 +1480,12 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
-            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedWorktrees(read)) => {
-                tokio::spawn(async move {
-                    let result = worktrees::read_selected(read, None)
-                        .await
-                        .map_err(|error| format!("{error:#}"));
-                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
-                });
-            }
-            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedSessions(read)) => {
-                tokio::spawn(async move {
-                    let result = sessions::read_selected(read, None)
-                        .await
-                        .map_err(|error| format!("{error:#}"));
-                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
-                });
-            }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteSessions {
                 host,
                 before,
             }) => {
                 tokio::spawn(async move {
                     let result = sessions::read(host, before)
-                        .await
-                        .map_err(|error| format!("{error:#}"));
-                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
-                });
-            }
-            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedManagement {
-                hidden,
-            }) => {
-                tokio::spawn(async move {
-                    let result = management::read_selected(hidden, false)
                         .await
                         .map_err(|error| format!("{error:#}"));
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });
@@ -1623,24 +1647,6 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
-            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedHostLinks(read)) => {
-                tokio::spawn(async move {
-                    let result = links::read_selected(read, None)
-                        .await
-                        .map_err(|error| format!("{error:#}"));
-                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
-                });
-            }
-            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedWatchCatalog(
-                read,
-            )) => {
-                tokio::spawn(async move {
-                    let result = watchers::read_selected(read, None)
-                        .await
-                        .map_err(|error| format!("{error:#}"));
-                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
-                });
-            }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::Watchers { owner }) => {
                 tokio::spawn(async move {
                     let result = async {
@@ -1725,6 +1731,11 @@ async fn control(
                         .await
                         .map_err(|error| format!("{error:#}"));
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::BrowseFlows(read) if read.streams_hosts() => {
+                tokio::spawn(async move {
+                    read_selected_catalog(read, None, &request.replies).await;
                 });
             }
             TuiControl::BrowseFlows(_) => {

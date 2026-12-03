@@ -225,6 +225,18 @@ pub enum HubRequest {
 }
 
 impl HubRequest {
+    pub fn streams_hosts(&self) -> bool {
+        matches!(
+            self,
+            Self::SelectedActivity(_)
+                | Self::SelectedSessions(_)
+                | Self::SelectedManagement { .. }
+                | Self::SelectedHostLinks(_)
+                | Self::SelectedWatchCatalog(_)
+                | Self::SelectedWorktrees(_)
+        )
+    }
+
     pub(super) fn first(&self) -> Self {
         match self {
             Self::SettingsHosts | Self::SettingsHost(_) => self.clone(),
@@ -509,6 +521,28 @@ impl FlowHubPage {
         match (self, previous) {
             (Self::SelectedActivity(page), Some(Self::SelectedActivity(previous))) => {
                 page.merge(previous, true)
+            }
+            (Self::SelectedSessions(page), Some(Self::SelectedSessions(previous))) => {
+                page.merge(previous, true)
+            }
+            (Self::SelectedHostLinks(page), Some(Self::SelectedHostLinks(previous))) => {
+                page.merge(previous, true)
+            }
+            (Self::Watchers(page), Some(Self::Watchers(previous))) => {
+                page.merge_catalog_batch(previous)
+            }
+            (Self::SelectedWorktrees(page), Some(Self::SelectedWorktrees(previous))) => {
+                page.merge(previous, true)
+            }
+            (Self::SelectedManagement(page), Some(Self::SelectedManagement(previous)))
+                if page.hidden == previous.hidden =>
+            {
+                page.local |= previous.local;
+                page.hosts.append(&mut previous.hosts);
+                page.hosts
+                    .sort_by(|(left, _), (right, _)| left.alias.cmp(&right.alias));
+                page.failures.append(&mut previous.failures);
+                Ok(())
             }
             _ => Err("Directory changed while Hosts were loading".into()),
         }

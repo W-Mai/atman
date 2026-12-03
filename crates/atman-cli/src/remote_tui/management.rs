@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, ensure};
 use atman_tui::{
-    control::RemoteHost,
+    TuiCommand,
+    control::{ControlReplies, RemoteHost},
     flow_hub::{FlowHubPage, RemoteManagementChange, RemoteManagementPage, SelectedManagementPage},
 };
 use futures::StreamExt;
@@ -15,10 +16,11 @@ use super::{HostCatalog, connect};
 pub(crate) async fn read_selected(
     hidden: BTreeSet<String>,
     include_local: bool,
-) -> Result<Box<FlowHubPage>> {
+    replies: &ControlReplies,
+) -> Result<()> {
     let catalog = HostCatalog::load()?;
     let targets = super::catalog_targets::<()>(&catalog, &hidden, &[]);
-    let mut results = futures::stream::iter(targets)
+    let remote = futures::stream::iter(targets)
         .map(|(alias, _, _)| {
             let catalog = &catalog;
             async move {
@@ -35,24 +37,34 @@ pub(crate) async fn read_selected(
                 (alias, result)
             }
         })
-        .buffer_unordered(4)
-        .collect::<Vec<_>>()
-        .await;
-    results.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let local = include_local && !hidden.contains("local");
-    let mut page = SelectedManagementPage {
-        hidden,
-        local,
-        hosts: Vec::new(),
-        failures: Vec::new(),
-    };
-    for (alias, result) in results {
-        match result {
-            Ok(host) => page.hosts.push(host),
-            Err(error) => page.failures.push((alias, format!("{error:#}"))),
-        }
+        .buffer_unordered(4);
+    if include_local && !hidden.contains("local") {
+        let local = FlowHubPage::SelectedManagement(SelectedManagementPage {
+            hidden: hidden.clone(),
+            local: true,
+            hosts: Vec::new(),
+            failures: Vec::new(),
+        });
+        let _ = replies.send(TuiCommand::FlowCatalogBatch(
+            atman_tui::flow_hub::CatalogBatch::Page(Box::new(local)),
+        ));
     }
-    Ok(Box::new(FlowHubPage::SelectedManagement(page)))
+    super::stream_catalog(replies, remote, |entry| {
+        let mut page = SelectedManagementPage {
+            hidden: hidden.clone(),
+            local: false,
+            hosts: Vec::new(),
+            failures: Vec::new(),
+        };
+        match entry {
+            Some((_, Ok(host))) => page.hosts.push(host),
+            Some((alias, Err(error))) => page.failures.push((alias, format!("{error:#}"))),
+            None => {}
+        }
+        FlowHubPage::SelectedManagement(page)
+    })
+    .await;
+    Ok(())
 }
 
 pub(crate) async fn read(host: RemoteHost, grant: Option<Uuid>) -> Result<Box<FlowHubPage>> {

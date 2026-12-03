@@ -181,10 +181,12 @@ async fn remote_directory(
 
 pub(crate) async fn read_selected(
     request: SelectedSessionsRequest,
-    local: Option<(&SessionCatalog, PathBuf)>,
-) -> Result<Box<FlowHubPage>> {
+    local: &SessionCatalog,
+    root: &std::path::Path,
+    replies: &ControlReplies,
+) -> Result<()> {
     let catalog = HostCatalog::load()?;
-    let remotes = match &request.after {
+    let targets = match &request.after {
         Some(cursor) if cursor.remotes.is_empty() => Vec::new(),
         Some(cursor) => super::catalog_targets(&catalog, &request.hidden, &cursor.remotes),
         None => super::catalog_targets(&catalog, &request.hidden, &[]),
@@ -195,56 +197,43 @@ pub(crate) async fn read_selected(
         .and_then(|cursor| cursor.local.clone());
     let local_selected =
         !request.hidden.contains("local") && (request.after.is_none() || before.is_some());
-    let local = async {
+    let local = futures::stream::once(async {
         if !local_selected {
             return None;
         }
-        let result = async {
-            let fallback;
-            let (catalog, root) = match local {
-                Some(local) => local,
-                None => {
-                    let root = atman_runtime::storage::data_dir()?;
-                    fallback = SessionCatalog::new(None, Some(root.clone()));
-                    (&fallback, root)
-                }
-            };
-            let page = crate::peer_repl::directory::sessions(catalog, &root, before, 20).await?;
-            Ok((CatalogHost::Local, page))
-        }
-        .await;
+        let result = crate::peer_repl::directory::sessions(local, root, before, 20)
+            .await
+            .map(|page| (CatalogHost::Local, page));
         Some(("local".to_owned(), result))
-    };
-    let remotes = futures::stream::iter(remotes)
-        .map(|(alias, profile, before)| {
-            let catalog = &catalog;
-            async move {
-                let result: Result<_> = async {
-                    let (client, host, _) = connect(catalog, &alias, profile).await?;
-                    let directory = remote_directory(&client, &host, before).await?;
-                    Ok((CatalogHost::Remote(host), directory))
-                }
-                .await;
-                (alias, result)
+    })
+    .filter_map(std::future::ready);
+    let catalog = &catalog;
+    let remotes = futures::stream::iter(targets)
+        .map(|(alias, profile, before)| async move {
+            let result: Result<_> = async {
+                let (client, host, _) = connect(catalog, &alias, profile).await?;
+                let directory = remote_directory(&client, &host, before).await?;
+                Ok((CatalogHost::Remote(host), directory))
             }
+            .await;
+            (alias, result)
         })
-        .buffer_unordered(4)
-        .collect::<Vec<_>>();
-    let (local, mut results) = tokio::join!(local, remotes);
-    results.extend(local);
-    results.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let mut page = SelectedSessionsPage {
-        request,
-        batches: Vec::new(),
-        failures: Vec::new(),
-    };
-    for (alias, result) in results {
-        match result {
-            Ok(batch) => page.batches.push(batch),
-            Err(error) => page.failures.push((alias, format!("{error:#}"))),
+        .buffer_unordered(4);
+    super::stream_catalog(replies, futures::stream::select(local, remotes), |entry| {
+        let mut page = SelectedSessionsPage {
+            request: request.clone(),
+            batches: Vec::new(),
+            failures: Vec::new(),
+        };
+        match entry {
+            Some((_, Ok(batch))) => page.batches.push(batch),
+            Some((alias, Err(error))) => page.failures.push((alias, format!("{error:#}"))),
+            None => {}
         }
-    }
-    Ok(Box::new(FlowHubPage::SelectedSessions(page)))
+        FlowHubPage::SelectedSessions(page)
+    })
+    .await;
+    Ok(())
 }
 
 fn remote_row(host: &RemoteHost, row: SessionSummary) -> SessionRow {

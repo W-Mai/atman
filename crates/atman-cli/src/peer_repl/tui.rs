@@ -991,12 +991,11 @@ impl Workspace {
                                     });
                                     continue;
                                 }
-                                TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedActivity(request)) => {
+                                TuiControl::BrowseFlows(read) if read.streams_hosts() => {
                                     let scopes = scopes.clone();
                                     spawn_navigation(&mut navigation, async move {
-                                        let result = crate::remote_tui::activity::read_selected(request, &scopes.catalog, &replies).await.map_err(|error| format!("{error:#}"));
-                                        let command = TuiCommand::FlowCatalogBatch(atman_tui::flow_hub::CatalogBatch::Finished(result));
-                                        (replies, Ok(Navigation::Reply(Box::new(command))))
+                                        crate::remote_tui::read_selected_catalog(read, Some((&scopes.catalog, &scopes.root)), &replies).await;
+                                        (replies, Ok(Navigation::Applied))
                                     });
                                     continue;
                                 }
@@ -2344,12 +2343,6 @@ impl scopes::Scopes {
             } => {
                 return crate::remote_tui::links::read(source, focus, range).await;
             }
-            HubRequest::SelectedHostLinks(read) => {
-                return crate::remote_tui::links::read_selected(read, Some(&self.catalog)).await;
-            }
-            HubRequest::SelectedWatchCatalog(read) => {
-                return crate::remote_tui::watchers::read_selected(read, Some(&self.catalog)).await;
-            }
             read @ (HubRequest::RemoteWatchers { .. }
             | HubRequest::RemoteWatchCatalog { .. }
             | HubRequest::RemoteProcessSources { .. }) => {
@@ -2365,25 +2358,13 @@ impl scopes::Scopes {
             HubRequest::Workspaces { after } => FlowHubPage::Workspaces(
                 workspaces::directory(&self.catalog, self.root.clone(), after).await?,
             ),
-            HubRequest::SelectedWorktrees(read) => {
-                return crate::remote_tui::worktrees::read_selected(
-                    read,
-                    Some((&self.catalog, self.root.clone())),
-                )
-                .await;
-            }
-            HubRequest::SelectedSessions(read) => {
-                return crate::remote_tui::sessions::read_selected(
-                    read,
-                    Some((&self.catalog, self.root.clone())),
-                )
-                .await;
-            }
-            HubRequest::SelectedActivity(_) => {
-                anyhow::bail!("Activity requires an attached directory mailbox")
-            }
-            HubRequest::SelectedManagement { hidden } => {
-                return crate::remote_tui::management::read_selected(hidden, true).await;
+            HubRequest::SelectedSessions(_)
+            | HubRequest::SelectedActivity(_)
+            | HubRequest::SelectedManagement { .. }
+            | HubRequest::SelectedHostLinks(_)
+            | HubRequest::SelectedWatchCatalog(_)
+            | HubRequest::SelectedWorktrees(_) => {
+                anyhow::bail!("Selected Hosts require an attached directory mailbox")
             }
             HubRequest::RemoteSessions { host, before } => {
                 return crate::remote_tui::sessions::read(host, before).await;

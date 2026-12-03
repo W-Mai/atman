@@ -267,6 +267,13 @@ impl WatchDirectory {
         }
     }
 
+    pub(super) fn merge_catalog_batch(&mut self, previous: &mut Self) -> Result<(), String> {
+        match (&mut self.scope, &mut previous.scope) {
+            (Scope::Selected(page), Scope::Selected(previous)) => page.merge(previous, true),
+            _ => Err("Watch directory changed while Hosts were loading".into()),
+        }
+    }
+
     pub(super) fn append(&mut self, previous: Option<&mut Self>) -> Result<(), String> {
         if let Scope::Selected(page) = &mut self.scope {
             return page.append(previous.and_then(|previous| match &mut previous.scope {

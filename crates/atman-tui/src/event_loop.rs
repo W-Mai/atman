@@ -4965,10 +4965,8 @@ fn dispatch_hub_action(
         },
         _ => return,
     };
-    let catalog_stream = matches!(
-        &command,
-        TuiControl::BrowseFlows(crate::flow_hub::HubRequest::SelectedActivity(_))
-    );
+    let catalog_stream =
+        matches!(&command, TuiControl::BrowseFlows(request) if request.streams_hosts());
     match tx.send_tracked(command) {
         Ok(Some(ticket)) if catalog_stream => hub.begin_catalog(ticket),
         Ok(Some(ticket)) => hub.begin(ticket),

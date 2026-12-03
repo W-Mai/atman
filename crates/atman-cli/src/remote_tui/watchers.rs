@@ -41,7 +41,8 @@ pub(crate) async fn read_local(
 pub(crate) async fn read_selected(
     request: SelectedWatchRequest,
     local: Option<&SessionCatalog>,
-) -> Result<Box<FlowHubPage>> {
+    replies: &atman_tui::control::ControlReplies,
+) -> Result<()> {
     let catalog = HostCatalog::load()?;
     let remotes = super::catalog_targets(&catalog, &request.hidden, &request.after);
     let local_cursor = request
@@ -50,7 +51,7 @@ pub(crate) async fn read_selected(
         .find_map(|(source, cursor)| (*source == CatalogHost::Local).then_some(cursor.clone()));
     let local_selected =
         !request.hidden.contains("local") && (request.after.is_empty() || local_cursor.is_some());
-    let local = async {
+    let local = futures::stream::once(async {
         if !local_selected {
             return None;
         }
@@ -70,7 +71,8 @@ pub(crate) async fn read_selected(
         }
         .await;
         Some(("local".to_owned(), result))
-    };
+    })
+    .filter_map(std::future::ready);
     let remotes = futures::stream::iter(remotes)
         .map(|(alias, profile, after)| {
             let catalog = &catalog;
@@ -89,25 +91,22 @@ pub(crate) async fn read_selected(
                 (alias, result)
             }
         })
-        .buffer_unordered(4)
-        .collect::<Vec<_>>();
-    let (local, mut results) = tokio::join!(local, remotes);
-    results.extend(local);
-    results.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let mut page = SelectedWatchPage {
-        request,
-        batches: Vec::new(),
-        failures: Vec::new(),
-    };
-    for (alias, result) in results {
-        match result {
-            Ok(batch) => page.batches.push(batch),
-            Err(error) => page.failures.push((alias, format!("{error:#}"))),
+        .buffer_unordered(4);
+    super::stream_catalog(replies, futures::stream::select(local, remotes), |entry| {
+        let mut page = SelectedWatchPage {
+            request: request.clone(),
+            batches: Vec::new(),
+            failures: Vec::new(),
+        };
+        match entry {
+            Some((_, Ok(batch))) => page.batches.push(batch),
+            Some((alias, Err(error))) => page.failures.push((alias, format!("{error:#}"))),
+            None => {}
         }
-    }
-    Ok(Box::new(FlowHubPage::Watchers(WatchDirectory::selected(
-        page,
-    ))))
+        FlowHubPage::Watchers(WatchDirectory::selected(page))
+    })
+    .await;
+    Ok(())
 }
 
 pub(crate) async fn browse(request: HubRequest) -> Result<Box<FlowHubPage>> {

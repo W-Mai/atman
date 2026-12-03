@@ -70,22 +70,56 @@ impl SelectedSessionsPage {
     }
 
     pub(super) fn append(&mut self, previous: Option<&mut Self>) -> Result<(), String> {
-        let Some(cursor) = &self.request.after else {
+        if self.request.after.is_none() {
             return Ok(());
-        };
+        }
         let previous = previous.ok_or("Session directory changed. Refresh to restart.")?;
-        if previous.next_cursor().as_ref() != Some(cursor)
-            || previous.request.hidden != self.request.hidden
-            || self.batches.iter().any(|(source, _)| match source {
-                CatalogHost::Local => cursor.local.is_none(),
-                _ => !cursor.remotes.iter().any(|(host, _)| host == source),
-            })
+        self.merge(previous, false)
+    }
+
+    pub(super) fn merge(&mut self, previous: &mut Self, continued: bool) -> Result<(), String> {
+        let observed = previous.next_cursor();
+        if (continued && previous.request != self.request)
+            || (!continued
+                && (previous.request.hidden != self.request.hidden
+                    || observed != self.request.after))
         {
             return Err("Session directory cursor changed. Refresh to restart.".into());
         }
-        let mut batches = std::mem::take(&mut previous.batches);
+        let updated: BTreeSet<_> = self
+            .batches
+            .iter()
+            .map(|(source, _)| source.alias().to_owned())
+            .chain(self.failures.iter().map(|(alias, _)| alias.clone()))
+            .collect();
+        for (source, _) in &self.batches {
+            let matches = match (&self.request.after, &observed, source) {
+                (None, _, _) => !previous.batches.iter().any(|(host, _)| host == source),
+                (Some(expected), Some(observed), CatalogHost::Local) => {
+                    expected.local.is_some() && expected.local == observed.local
+                }
+                (Some(expected), Some(observed), CatalogHost::Remote(_)) => {
+                    expected.remotes.iter().any(|(host, cursor)| {
+                        host == source
+                            && observed
+                                .remotes
+                                .iter()
+                                .any(|(current, next)| current == host && next == cursor)
+                    })
+                }
+                _ => false,
+            };
+            if !matches {
+                return Err("Session directory cursor changed. Refresh to restart.".into());
+            }
+        }
         for (source, incoming) in std::mem::take(&mut self.batches) {
-            let (_, current) = batches
+            if self.request.after.is_none() {
+                previous.batches.push((source, incoming));
+                continue;
+            }
+            let (_, current) = previous
+                .batches
                 .iter_mut()
                 .find(|(host, _)| *host == source)
                 .ok_or("Observed Session directory Host changed")?;
@@ -93,12 +127,15 @@ impl SelectedSessionsPage {
             current.next = incoming.next;
             current.total = incoming.total;
         }
-        self.batches = batches;
-        self.failures
-            .extend(previous.failures.drain(..).filter(|(alias, _)| {
-                !(alias == "local" && cursor.local.is_some())
-                    && !cursor.remotes.iter().any(|(host, _)| host.alias() == alias)
-            }));
+        self.batches = std::mem::take(&mut previous.batches);
+        self.batches
+            .sort_by(|(left, _), (right, _)| left.alias().cmp(right.alias()));
+        self.failures.extend(
+            previous
+                .failures
+                .drain(..)
+                .filter(|(alias, _)| !updated.contains(alias)),
+        );
         Ok(())
     }
 

@@ -88,28 +88,58 @@ impl SelectedWatchPage {
             return Ok(());
         }
         let previous = previous.ok_or("Watch directory changed. Refresh to restart.")?;
-        if previous.next_request().as_ref() != Some(&self.request)
-            || self.batches.iter().any(|batch| {
-                !self
-                    .request
-                    .after
-                    .iter()
-                    .any(|(source, _)| *source == batch.source)
-            })
+        self.merge(previous, false)
+    }
+
+    pub(super) fn merge(&mut self, previous: &mut Self, continued: bool) -> Result<(), String> {
+        let first = self.request.after.is_empty();
+        if (continued && previous.request != self.request)
+            || (!continued
+                && previous.next().as_ref()
+                    != Some(&HubRequest::SelectedWatchCatalog(self.request.clone())))
         {
             return Err("Watch directory cursor changed. Refresh to restart.".into());
         }
+        let updated: BTreeSet<_> = self
+            .batches
+            .iter()
+            .map(|batch| batch.source.alias().to_owned())
+            .chain(self.failures.iter().map(|(alias, _)| alias.clone()))
+            .collect();
+        for batch in &self.batches {
+            let observed = previous
+                .batches
+                .iter()
+                .find(|old| old.source == batch.source);
+            let expected = self
+                .request
+                .after
+                .iter()
+                .find(|(source, _)| *source == batch.source)
+                .map(|(_, cursor)| cursor);
+            if (first && observed.is_some())
+                || (!first
+                    && (expected.is_none()
+                        || observed.and_then(|old| old.page.next.as_ref()) != expected))
+            {
+                return Err("Watch directory returned a different Host or cursor".into());
+            }
+        }
         let mut batches = std::mem::take(&mut previous.batches);
-        for incoming in &mut self.batches {
-            let page = &mut batches
+        for mut batch in std::mem::take(&mut self.batches) {
+            if first {
+                batches.push(batch);
+                continue;
+            }
+            let slot = batches
                 .iter_mut()
-                .find(|batch| batch.source == incoming.source)
-                .expect("validated observed Host")
-                .page;
-            page.next = incoming.page.next.take();
-            page.total_sessions = incoming.page.total_sessions;
-            page.inspected += incoming.page.inspected;
-            for owner in incoming.page.owners.drain(..) {
+                .find(|old| old.source == batch.source)
+                .ok_or("Watch directory source changed")?;
+            let page = &mut slot.page;
+            page.next = batch.page.next.take();
+            page.total_sessions = batch.page.total_sessions;
+            page.inspected += batch.page.inspected;
+            for owner in batch.page.owners.drain(..) {
                 if let Some(existing) = page
                     .owners
                     .iter_mut()
@@ -120,17 +150,16 @@ impl SelectedWatchPage {
                     page.owners.push(owner);
                 }
             }
-            page.failures.append(&mut incoming.page.failures);
+            page.failures.append(&mut batch.page.failures);
         }
+        batches.sort_by(|left, right| left.source.alias().cmp(right.source.alias()));
         self.batches = batches;
-        self.failures
-            .extend(previous.failures.drain(..).filter(|(alias, _)| {
-                !self
-                    .request
-                    .after
-                    .iter()
-                    .any(|(host, _)| host.alias() == alias)
-            }));
+        self.failures.extend(
+            previous
+                .failures
+                .drain(..)
+                .filter(|(alias, _)| !updated.contains(alias)),
+        );
         Ok(())
     }
 

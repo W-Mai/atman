@@ -73,7 +73,8 @@ pub(crate) async fn read(
 pub(crate) async fn read_selected(
     request: SelectedLinksRequest,
     local: Option<&SessionCatalog>,
-) -> Result<Box<FlowHubPage>> {
+    replies: &atman_tui::control::ControlReplies,
+) -> Result<()> {
     let catalog = HostCatalog::load()?;
     let first = request.after.is_empty();
     let remote = super::catalog_targets(&catalog, &request.hidden, &request.after);
@@ -82,12 +83,13 @@ pub(crate) async fn read_selected(
         .iter()
         .find_map(|(source, cursor)| (*source == CatalogHost::Local).then_some(*cursor));
     let local_selected = !request.hidden.contains("local") && (first || local_cursor.is_some());
-    let local = async {
+    let local = futures::stream::once(async {
         if !local_selected {
             return None;
         }
         Some(("local".into(), read_local(local, local_cursor).await))
-    };
+    })
+    .filter_map(std::future::ready);
     let remote = futures::stream::iter(remote)
         .map(|(alias, profile, before)| {
             let catalog = &catalog;
@@ -112,23 +114,22 @@ pub(crate) async fn read_selected(
                 (alias, result)
             }
         })
-        .buffer_unordered(4)
-        .collect::<Vec<_>>();
-    let (local, mut results) = tokio::join!(local, remote);
-    results.extend(local);
-    results.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut page = SelectedLinksPage {
-        request,
-        batches: Vec::new(),
-        failures: Vec::new(),
-    };
-    for (alias, result) in results {
-        match result {
-            Ok(batch) => page.batches.push(batch),
-            Err(error) => page.failures.push((alias, format!("{error:#}"))),
+        .buffer_unordered(4);
+    super::stream_catalog(replies, futures::stream::select(local, remote), |entry| {
+        let mut page = SelectedLinksPage {
+            request: request.clone(),
+            batches: Vec::new(),
+            failures: Vec::new(),
+        };
+        match entry {
+            Some((_, Ok(batch))) => page.batches.push(batch),
+            Some((alias, Err(error))) => page.failures.push((alias, format!("{error:#}"))),
+            None => {}
         }
-    }
-    Ok(Box::new(FlowHubPage::SelectedHostLinks(page)))
+        FlowHubPage::SelectedHostLinks(page)
+    })
+    .await;
+    Ok(())
 }
 
 async fn read_local(catalog: Option<&SessionCatalog>, before: Option<Uuid>) -> Result<LinkBatch> {
