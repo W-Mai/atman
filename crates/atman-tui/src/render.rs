@@ -798,6 +798,7 @@ fn render_auxiliary(
             f,
             area,
             sidebar::SidebarInputs {
+                remote_mcp_counts: app.items.remote.mcp_counts,
                 workspace: app
                     .items
                     .snapshot()

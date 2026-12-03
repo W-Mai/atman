@@ -32,6 +32,7 @@ use uuid::Uuid;
 use crate::host_catalog::HostCatalog;
 
 mod interactions;
+mod overview;
 
 pub(crate) async fn run(alias: &str, requested: Option<&str>) -> Result<()> {
     let requested = requested
@@ -221,18 +222,22 @@ async fn capture(
     client: &HttpClient,
     flow: &FlowAddress,
 ) -> Result<(RemoteConversation, FlowCursor)> {
-    let (status, page) = tokio::try_join!(
-        client.get_flow(FlowRequest { flow: flow.clone() }),
-        client.conversation(ReadConversationRequest {
-            flow: flow.clone(),
-            before: None,
-            limit: 32,
-            include_source_parts: false,
-            include_work_diffs: false,
-            include_work_logs: false,
-            inherited_logs_after: None,
-        }),
-    )?;
+    let capture_conversation = async {
+        tokio::try_join!(
+            client.get_flow(FlowRequest { flow: flow.clone() }),
+            client.conversation(ReadConversationRequest {
+                flow: flow.clone(),
+                before: None,
+                limit: 32,
+                include_source_parts: false,
+                include_work_diffs: false,
+                include_work_logs: false,
+                inherited_logs_after: None,
+            }),
+        )
+    };
+    let (captured, context) = tokio::join!(capture_conversation, overview::resources(client, flow));
+    let (status, page) = captured?;
     let page = match page {
         ReadConversationResponse::Ready { page } => *page,
         ReadConversationResponse::Capacity {
@@ -255,6 +260,7 @@ async fn capture(
             page,
             activity,
             goal,
+            context,
             disconnected: None,
         },
         cursor,

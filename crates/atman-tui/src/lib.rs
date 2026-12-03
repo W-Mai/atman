@@ -26,7 +26,7 @@ pub mod quick_ask;
 mod read_work;
 pub mod workflow;
 pub use control::ControlSender;
-pub use instance_view::{FlowViewContent, FlowViewSource, RemoteConversation};
+pub use instance_view::{FlowViewContent, FlowViewSource, RemoteConversation, RemoteResources};
 mod directional_selector;
 mod flow_activity;
 pub mod flow_hub;

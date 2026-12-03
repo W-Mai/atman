@@ -20,6 +20,7 @@ pub struct WorkspaceSummary<'a> {
 }
 
 pub struct SidebarInputs<'a> {
+    pub remote_mcp_counts: Option<(usize, usize)>,
     pub neighbor_height: u16,
     pub workspace: Option<WorkspaceSummary<'a>>,
     pub goal: Option<&'a str>,
@@ -1418,7 +1419,10 @@ fn render_lower_content(
 
     // ── MCP section ──
     let mcp_glyph = if inputs.mcp_collapsed { "›" } else { "⌄" };
-    let (ok, total) = atman_runtime::mcp::mcp_counts(&inputs.context.mcp_servers);
+    let (ok, total) = inputs.remote_mcp_counts.unwrap_or_else(|| {
+        let (ok, total) = atman_runtime::mcp::mcp_counts(&inputs.context.mcp_servers);
+        (ok.into(), total.into())
+    });
     let mcp_hdr = format!("{mcp_glyph} MCP ({ok}/{total})");
     result.mcp_hdr_rect = Some(Rect {
         x: area.x,

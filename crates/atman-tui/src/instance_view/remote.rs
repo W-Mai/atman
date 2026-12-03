@@ -24,7 +24,14 @@ pub struct RemoteConversation {
     pub page: ConversationPage,
     pub activity: String,
     pub goal: Option<String>,
+    pub context: Option<RemoteResources>,
     pub disconnected: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct RemoteResources {
+    pub context: atman_runtime::ContextSnapshot,
+    pub mcp_counts: Option<(usize, usize)>,
 }
 
 impl RemoteConversation {
@@ -71,6 +78,7 @@ impl RemoteSource {
 pub(crate) struct RemoteDocument {
     pub(crate) head: Option<HistoryHead>,
     tail: Option<ConversationItemId>,
+    pub(crate) mcp_counts: Option<(usize, usize)>,
 }
 
 impl FlowViewModel {
@@ -101,6 +109,9 @@ impl FlowViewModel {
             }
         }
         self.remote.head = Some(head);
+        if let Some(resources) = &remote.context {
+            self.remote.mcp_counts = resources.mcp_counts;
+        }
         self.remote.tail = remote.page.items.last().map(|item| item.id);
         Ok(start.is_none() || !fresh.is_empty())
     }

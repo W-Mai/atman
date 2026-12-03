@@ -17,7 +17,7 @@ mod live;
 pub use live::LiveSource;
 mod remote;
 pub(crate) use remote::RemoteDocument;
-pub use remote::{RemoteConversation, RemoteSource};
+pub use remote::{RemoteConversation, RemoteResources, RemoteSource};
 pub(crate) mod reading;
 
 /// A live commit reader or a complete immutable archive, independent of surface placement.
@@ -514,6 +514,9 @@ impl AppState {
         let mut view = view.into();
         if let FlowViewContent::Remote(remote) = &view {
             self.goal = remote.goal.clone();
+            if let Some(context) = &remote.context {
+                self.replace_context_snapshot(context.context.clone());
+            }
             self.status_notes.insert(
                 "flow".into(),
                 remote

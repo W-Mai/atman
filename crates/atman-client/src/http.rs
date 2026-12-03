@@ -12,6 +12,7 @@ use atman_proto::{
     JsonRpcRequest, JsonRpcResponse,
     capabilities::{CapabilitiesRequest, CapabilitiesResponse},
     client::{CapabilitySet, decode_response},
+    composer::{FlowComposerRequest, FlowComposerResponse},
     conversation::{ReadConversationRequest, ReadConversationResponse},
     flows::{
         ControlFlowRequest, FlowRequest, InputStatusRequest, InvokeFlowRequest, ListFlowsRequest,
@@ -24,6 +25,7 @@ use atman_proto::{
         ReadFlowInteractionsResponse, ReplyFlowInteractionRequest,
     },
     methods::Method,
+    overview::FlowOverviewResourcesResponse,
     projects::{
         ProjectDirectoryRows, ProjectDirectoryTarget, ReadProjectDirectoryRequest,
         ReadProjectDirectoryResponse,
@@ -266,6 +268,28 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(result)
+    }
+
+    pub async fn overview_resources(
+        &self,
+        request: FlowRequest,
+    ) -> Result<FlowOverviewResourcesResponse> {
+        flow_identity(&request.flow)?;
+        let response: FlowOverviewResourcesResponse =
+            self.typed(Method::FlowOverviewResources, &request).await?;
+        if response.flow != request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn composer(&self, request: FlowComposerRequest) -> Result<FlowComposerResponse> {
+        flow_identity(&request.flow)?;
+        let response: FlowComposerResponse = self.typed(Method::FlowComposer, &request).await?;
+        if response.flow != request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
     }
 
     pub async fn open_session(&self, request: SessionRequest) -> Result<SessionView> {

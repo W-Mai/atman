@@ -531,19 +531,35 @@ fn render_controls(
         heading_right = heading_right.saturating_sub(4).max(top.x);
     }
     let history = app.items.is_archive();
-    let model = app.input_model().map(|(_, name, entry)| {
-        let hint = format!(
-            "{name} · {} / {}",
-            entry.provider.as_deref().unwrap_or(""),
-            entry.model
-        );
-        let short = name
-            .rsplit('/')
-            .find(|part| !part.is_empty())
-            .unwrap_or(&name)
-            .to_owned();
-        (short, hint)
-    });
+    let model = if app.items.remote.head.is_some() {
+        let name = &app.context.model;
+        (!name.is_empty()).then(|| {
+            let short = name
+                .rsplit('/')
+                .find(|part| !part.is_empty())
+                .unwrap_or(name);
+            let label = if app.context.provider.is_empty() {
+                name.clone()
+            } else {
+                format!("{} / {name}", app.context.provider)
+            };
+            (short.to_owned(), label)
+        })
+    } else {
+        app.input_model().map(|(_, name, entry)| {
+            let hint = format!(
+                "{name} · {} / {}",
+                entry.provider.as_deref().unwrap_or(""),
+                entry.model
+            );
+            let short = name
+                .rsplit('/')
+                .find(|part| !part.is_empty())
+                .unwrap_or(&name)
+                .to_owned();
+            (short, hint)
+        })
+    };
     let mode = app.trust.display();
     let escalation = app.trust.theme.escalation_display(app.trust.escalation);
     let model_label = model
