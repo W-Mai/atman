@@ -813,7 +813,6 @@ fn render_auxiliary(
                         request: snapshot.workspace.as_ref(),
                         remote: None,
                         hovered: app.workspace_hovered,
-                        auxiliary_page: app.focus_rail.page_open(),
                     })
                     .or_else(|| {
                         app.items
@@ -825,7 +824,6 @@ fn render_auxiliary(
                                 request: None,
                                 remote: overview.workspace.as_ref(),
                                 hovered: app.workspace_hovered,
-                                auxiliary_page: app.focus_rail.page_open(),
                             })
                     }),
                 neighbor_height: app
@@ -835,7 +833,7 @@ fn render_auxiliary(
                     .map_or(0, |snapshot| {
                         app.flow_links.height(
                             snapshot.status.execution.address(),
-                            area.height.saturating_sub(28).min(19),
+                            area.height.saturating_sub(19).min(9),
                         )
                     }),
                 goal: goal

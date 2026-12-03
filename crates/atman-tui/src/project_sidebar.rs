@@ -186,6 +186,7 @@ pub(crate) struct ProjectSidebar {
     drawer: bool,
     area: Rect,
     reveal: Rect,
+    reveal_hosts: Rect,
     reveal_hovered: bool,
     expanded: HashSet<String>,
     selected: Option<Action>,
@@ -237,6 +238,7 @@ impl Default for ProjectSidebar {
             drawer: false,
             area: Rect::default(),
             reveal: Rect::default(),
+            reveal_hosts: Rect::default(),
             reveal_hovered: false,
             expanded: HashSet::new(),
             selected: None,
@@ -697,6 +699,7 @@ impl ProjectSidebar {
     /// Width negotiation happens once before any flow surface is rendered.
     pub fn layout(&mut self, canvas: Rect) -> Rect {
         self.area = Rect::default();
+        self.reveal_hosts = Rect::default();
         self.reveal = Rect::new(
             canvas.x,
             canvas.y + 1,
@@ -705,6 +708,10 @@ impl ProjectSidebar {
         );
         self.hits.clear();
         self.control_hits.clear();
+        if !self.visible || (canvas.width < 110 && !self.drawer) {
+            self.reveal_hosts =
+                Rect::new(canvas.x, canvas.y + 5, canvas.width.min(3), 3).intersection(canvas);
+        }
         if !self.visible {
             return canvas;
         }
@@ -1428,32 +1435,42 @@ impl ProjectSidebar {
         self.hits.clear();
         self.control_hits.clear();
         if self.area.is_empty() {
-            if self.reveal.height == 3 {
+            for (rect, icon, hovered) in [
+                (self.reveal, "P", self.reveal_hovered),
+                (
+                    self.reveal_hosts,
+                    "H",
+                    self.hover == Some(Action::OpenHostFilter),
+                ),
+            ] {
+                if rect.height < 3 || rect.width < 3 {
+                    continue;
+                }
                 let t = crate::theme::theme();
-                let background = if self.reveal_hovered {
-                    *t.work_hover_bg
-                } else {
-                    *t.work_bg
-                };
-                frame.render_widget(Clear, self.reveal);
+                let background = crate::settings_form::record_background(&t, false, hovered);
+                crate::sanitize_widget_edges(frame, rect);
                 frame.render_widget(
-                    crate::surface::block(crate::surface::Role::ProjectRail)
-                        .style(Style::default().bg(background)),
-                    self.reveal,
+                    Paragraph::new(format!("\n{icon}"))
+                        .alignment(Alignment::Center)
+                        .style(
+                            Style::default()
+                                .bg(background)
+                                .fg(t.project_title_fg.into()),
+                        ),
+                    rect,
                 );
-                frame.render_widget(
-                    Paragraph::new("P").style(
-                        Style::default()
-                            .fg(t.project_title_fg.into())
-                            .bg(background)
-                            .add_modifier(if self.reveal_hovered {
-                                Modifier::BOLD
-                            } else {
-                                Modifier::empty()
-                            }),
-                    ),
-                    Rect::new(self.reveal.x + 1, self.reveal.y + 1, 1, 1),
-                );
+                if icon == "H" && hovered {
+                    let hint = Rect::new(rect.right(), rect.y + 1, 7, 1).intersection(frame.area());
+                    crate::sanitize_widget_edges(frame, hint);
+                    frame.render_widget(
+                        Paragraph::new(" Hosts ").style(
+                            Style::default()
+                                .bg(background)
+                                .fg(t.project_title_fg.into()),
+                        ),
+                        hint,
+                    );
+                }
             }
             return;
         }
@@ -1692,7 +1709,7 @@ impl ProjectSidebar {
             }
             self.hits.push((rect, row));
         }
-        if !self.hosts.is_empty() {
+        if bottom >= self.area.y + 2 && self.area.width >= 21 {
             let total = self.hosts.len() + 1;
             let visible = usize::from(!self.host_hidden("local"))
                 + self
@@ -1701,26 +1718,24 @@ impl ProjectSidebar {
                     .filter(|host| !self.host_hidden(host))
                     .count();
             let label = if visible == total {
-                " Hosts · All ".into()
+                " Hosts ▾ ".into()
             } else {
-                format!(" Hosts · {visible}/{total} ")
+                format!(" Hosts {visible}/{total} ▾ ")
             };
-            let width = crate::width::width(&label) as u16;
-            if self.area.width >= width + 14 {
-                let rect = Rect::new(self.area.right() - width - 5, self.area.y + 1, width, 1);
-                let action = Action::OpenHostFilter;
-                let bg = crate::settings_form::record_background(
-                    &t,
-                    false,
-                    self.hover.as_ref() == Some(&action),
-                );
-                frame.render_widget(
-                    Paragraph::new(label)
-                        .style(Style::default().fg(t.project_meta_fg.into()).bg(bg)),
-                    rect,
-                );
-                self.control_hits.push((rect, action));
-            }
+            let width = (crate::width::width(&label) as u16).min(self.area.width - 13);
+            let rect = Rect::new(self.area.right() - width - 4, self.area.y + 1, width, 1);
+            let action = Action::OpenHostFilter;
+            let bg = crate::settings_form::record_background(
+                &t,
+                false,
+                self.hover.as_ref() == Some(&action),
+            );
+            frame.render_widget(
+                Paragraph::new(crate::width::truncate(&label, usize::from(width)))
+                    .style(Style::default().fg(t.heading.into()).bg(bg)),
+                rect,
+            );
+            self.control_hits.push((rect, action));
         }
         if self.opened.is_empty()
             && !self.directory.projects.iter().any(|project| project.pinned)
@@ -1777,7 +1792,21 @@ impl ProjectSidebar {
         match event {
             Event::Mouse(mouse) => {
                 self.reveal_hovered = self.reveal.contains((mouse.column, mouse.row).into());
+                if self.reveal_hosts.height == 3
+                    && self.reveal_hosts.width == 3
+                    && self.reveal_hosts.contains((mouse.column, mouse.row).into())
+                {
+                    self.hover = Some(Action::OpenHostFilter);
+                    return Some(
+                        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                            Action::OpenHostFilter
+                        } else {
+                            Action::Consume
+                        },
+                    );
+                }
                 if self.reveal.contains((mouse.column, mouse.row).into()) {
+                    self.hover = None;
                     return Some(
                         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
                             Action::Show
@@ -2272,6 +2301,45 @@ pub(crate) fn handle_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_is_clickable_before_the_first_registration() {
+        use crossterm::event::{KeyModifiers, MouseEvent};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        for width in [90, 128] {
+            let mut sidebar = ProjectSidebar::default();
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            let draw = |frame: &mut Frame, sidebar: &mut ProjectSidebar| {
+                sidebar.layout(frame.area());
+                sidebar.render(frame, None, 0);
+            };
+            terminal.draw(|frame| draw(frame, &mut sidebar)).unwrap();
+            let open = sidebar
+                .control_hits
+                .iter()
+                .find_map(|(rect, action)| (*action == Action::OpenHostFilter).then_some(*rect))
+                .unwrap_or(sidebar.reveal_hosts);
+            assert!(!open.is_empty());
+            let click = |rect: Rect| {
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: rect.x + 1,
+                    row: rect.y + rect.height / 2,
+                    modifiers: KeyModifiers::NONE,
+                })
+            };
+            assert_eq!(sidebar.event(&click(open)), Some(Action::OpenHostFilter));
+            sidebar.open_host_filter(None);
+            terminal.draw(|frame| draw(frame, &mut sidebar)).unwrap();
+            assert!((0..sidebar.area.height).any(|y| {
+                let row: String = (0..sidebar.area.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect();
+                row.contains("Add host")
+            }));
+        }
+    }
     use atman_runtime::project_catalog::ProjectRecord;
     use crossterm::event::{KeyEvent, MouseEvent};
     use std::path::PathBuf;
