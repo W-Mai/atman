@@ -2,7 +2,7 @@
 
 use atman_proto::history::{
     CreateForkRequest, ForkOperationResponse, ForkSourceReviewRequest, ForkSourceReviewResponse,
-    ForkStatusRequest,
+    ForkStatusRequest, HistoryRecoveredInput,
 };
 use atman_runtime::flow_store::{
     branches::{HistoryBranchPage, HistoryHead},
@@ -60,6 +60,30 @@ impl PreparedRecovery {
             quote,
         }
     }
+
+    pub fn from_remote(
+        recovered: HistoryRecoveredInput,
+    ) -> Result<Self, atman_runtime::RuntimeError> {
+        let mut editor = crate::input::InputEditor::default();
+        editor.ingest_paste(&recovered.text);
+        let attachments = atman_runtime::attachment_store::AttachmentStore::at("");
+        for image in recovered.images {
+            editor.attach_image(
+                attachments.import_base64(&image.data_base64, image.name.as_deref())?,
+            );
+        }
+        Ok(Self {
+            operation: recovered.request_id,
+            head: HistoryHead {
+                branch: recovered.head.branch.into(),
+                version: recovered.head.version.into(),
+            },
+            input: recovered.input,
+            recoverable_inputs: recovered.recoverable_inputs,
+            editor,
+            quote: recovered.quote.map(Into::into),
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +105,8 @@ pub enum Command {
         input: Uuid,
     },
     Abort(Uuid),
+    RemoteReview(Box<atman_proto::history::HistoryReviewRequest>),
+    RemoteConfirm(Box<atman_proto::history::HistoryOperationRequest>),
     ForkReview(Box<ForkSourceReviewRequest>),
     ForkCreate(Box<CreateForkRequest>),
     ForkStatus(ForkStatusRequest),
@@ -90,7 +116,7 @@ impl Command {
     pub(crate) fn durable(&self) -> bool {
         matches!(
             self,
-            Self::Confirm(_) | Self::Abort(_) | Self::ForkCreate(_)
+            Self::Confirm(_) | Self::RemoteConfirm(_) | Self::Abort(_) | Self::ForkCreate(_)
         )
     }
 }
@@ -101,6 +127,8 @@ pub enum Response {
     Review(Box<HistoryOperationReview>),
     Operation(Option<Box<HistoryOperationRecord>>),
     Recovered(Box<PreparedRecovery>),
+    RemoteReview(Box<atman_proto::history::HistoryReviewResponse>),
+    RemoteOperation(Option<Box<atman_proto::history::HistoryOperationRecord>>),
     ForkReview(Box<ForkSourceReviewResponse>),
     ForkStatus(ForkOperationResponse),
 }

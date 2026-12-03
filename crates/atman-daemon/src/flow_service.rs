@@ -747,6 +747,7 @@ enum Request {
     HistoryBegin(atman_proto::history::HistoryOperationRequest),
     HistoryAction(Method, atman_proto::history::HistoryOperationQuery),
     HistoryStatus(atman_proto::history::HistoryOperationQuery),
+    HistoryPending(FlowRequest),
     HistoryReleaseHold(atman_proto::history::HistorySource),
     HistoryRecoverInput(atman_proto::history::HistoryRecoverInputRequest),
     Output(ReadFlowOutputRequest),
@@ -964,6 +965,7 @@ impl Request {
                 Self::HistoryAction(method, decode(params)?)
             }
             Method::FlowHistoryStatus => Self::HistoryStatus(decode(params)?),
+            Method::FlowHistoryPending => Self::HistoryPending(decode(params)?),
             Method::FlowHistoryReleaseHold => Self::HistoryReleaseHold(decode(params)?),
             Method::FlowHistoryRecoverInput => Self::HistoryRecoverInput(decode(params)?),
             Method::FlowOutput => Self::Output(decode(params)?),
@@ -1055,6 +1057,7 @@ impl Request {
             | Self::PrepareComposer(request)
             | Self::Overview(request)
             | Self::McpReload(request)
+            | Self::HistoryPending(request)
             | Self::OverviewResources(request)
             | Self::Workspace(request) => {
                 (request.flow.session_id.0, Some(request.flow.instance_id))
@@ -1821,6 +1824,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             unreachable!("read-only history status is dispatched without ownership")
         }
         Request::HistoryBranches(request) => service.history_branches(request).await,
+        Request::HistoryPending(request) => service.history_pending(request.flow).await,
         Request::HistoryReview(request) => {
             service
                 .history_review(request, history::HistoryActor::local(service.operator))

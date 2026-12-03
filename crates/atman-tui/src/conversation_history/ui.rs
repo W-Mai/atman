@@ -7,7 +7,7 @@ use crate::{
     app::{AppState, OutputItem},
     input::InputEditor,
 };
-use atman_proto::history::{ForkLocation, ForkProgress};
+use atman_proto::history::{self as wire, ForkLocation, ForkProgress};
 use atman_runtime::flow_store::{
     history_operation::HistoryOperationStatus,
     source_capture::{ConversationBranchId, ConversationCutoff, SourceSelection},
@@ -71,6 +71,84 @@ enum Action {
 struct Menu {
     id: Uuid,
     options: Vec<Action>,
+    progress_head: Option<HistoryHead>,
+}
+
+#[derive(PartialEq, Eq)]
+enum OperationStage {
+    Preparing,
+    Stopping,
+    Ready,
+    Aborted,
+    Applied,
+}
+
+struct Operation {
+    id: Uuid,
+    stage: OperationStage,
+    resume: Command,
+    recovery_input: Option<Uuid>,
+}
+
+struct ReviewedChange {
+    id: Uuid,
+    revert: bool,
+    active: bool,
+    goal: bool,
+    queued: usize,
+    affected_turns: Option<usize>,
+    recoverable_inputs: Vec<Uuid>,
+    command: Command,
+}
+
+impl From<HistoryOperationRecord> for Operation {
+    fn from(record: HistoryOperationRecord) -> Self {
+        let stage = match record.status {
+            HistoryOperationStatus::Preparing => OperationStage::Preparing,
+            HistoryOperationStatus::Stopping => OperationStage::Stopping,
+            HistoryOperationStatus::Ready { .. } => OperationStage::Ready,
+            HistoryOperationStatus::Aborted { .. } => OperationStage::Aborted,
+            HistoryOperationStatus::Applied { .. } => OperationStage::Applied,
+        };
+        let recovery_input = match &record.request.target {
+            HistoryOperationTarget::Revert { cutoff, .. } => match &**cutoff {
+                ConversationCutoff::BeforeUserTurn { input, .. } => Some(*input),
+                _ => None,
+            },
+            _ => None,
+        };
+        Self {
+            id: record.request.id,
+            stage,
+            resume: Command::Confirm(Box::new(record.request)),
+            recovery_input,
+        }
+    }
+}
+
+impl From<wire::HistoryOperationRecord> for Operation {
+    fn from(record: wire::HistoryOperationRecord) -> Self {
+        let stage = match record.status {
+            wire::HistoryOperationStatus::Preparing => OperationStage::Preparing,
+            wire::HistoryOperationStatus::Stopping => OperationStage::Stopping,
+            wire::HistoryOperationStatus::Ready { .. } => OperationStage::Ready,
+            wire::HistoryOperationStatus::Aborted { .. } => OperationStage::Aborted,
+            wire::HistoryOperationStatus::Applied { .. } => OperationStage::Applied,
+        };
+        let recovery_input = match &record.request.target {
+            wire::HistoryTarget::Revert { cutoff, .. } => match &**cutoff {
+                wire::ConversationCutoff::BeforeUserTurn { input, .. } => Some(*input),
+                _ => None,
+            },
+            _ => None,
+        };
+        Self {
+            id: record.request.request_id,
+            stage,
+            resume: Command::RemoteConfirm(Box::new(record.request)),
+            recovery_input,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -79,7 +157,7 @@ pub(crate) struct State {
     pub(crate) intent: Option<Intent>,
     menu: Option<Menu>,
     last: Option<Command>,
-    operation: Option<Box<HistoryOperationRecord>>,
+    operation: Option<Operation>,
     review_label: Option<String>,
     recoveries: Vec<RecoveryKey>,
     candidates: Vec<(Uuid, Vec<Uuid>)>,
@@ -127,6 +205,19 @@ pub(crate) fn update(ui: &mut UiState, editor: &mut InputEditor, controls: Optio
             && let Some(action) = selected.and_then(|index| menu.options.get(index)).cloned()
         {
             state.action(ui, editor, controls, action)?;
+        }
+        if state.visible(ui)
+            && let Some(previous) = state
+                .menu
+                .as_ref()
+                .and_then(|menu| menu.progress_head.as_ref())
+            && ui
+                .app
+                .items
+                .installed_history()
+                .is_some_and(|(_, head)| head != previous)
+        {
+            state.progress(ui)?;
         }
         if let Some(intent) = state.intent.take() {
             if ui.app.question.is_some() || ui.app.items.is_archive() || ui.app.conversation_closed
@@ -178,6 +269,7 @@ impl State {
         self.menu = Some(Menu {
             id,
             options: choices.into_iter().map(|(_, action)| action).collect(),
+            progress_head: None,
         });
         Ok(())
     }
@@ -218,13 +310,13 @@ impl State {
     }
 
     fn turn(&mut self, ui: &mut UiState, turn: CapturedTurn) -> Result<(), String> {
-        let native = matches!(turn.boundary, TurnBoundary::Native { .. });
-        let action = match turn.boundary {
+        self.review_label = Some(turn.label.clone());
+        let mut choices = match turn.boundary {
             TurnBoundary::Native {
                 head,
                 source,
                 cutoff,
-            } => (
+            } => vec![(
                 "↶ Revert to here".into(),
                 Action::Review {
                     head,
@@ -235,16 +327,35 @@ impl State {
                     },
                     label: Some(turn.label.clone()),
                 },
-            ),
-            TurnBoundary::Remote(review) => (
-                "⑂ Fork Session here".into(),
-                Action::Send(Command::ForkReview(review)),
-            ),
+            )],
+            TurnBoundary::Remote(review) => {
+                let mut choices = Vec::new();
+                if let Some(cutoff) = review.cutoff.clone() {
+                    self.review_label = Some(turn.label.clone());
+                    choices.push((
+                        "↶ Revert to here".into(),
+                        Action::Send(Command::RemoteReview(Box::new(
+                            wire::HistoryReviewRequest {
+                                flow: review.observed.flow.clone(),
+                                request_id: Uuid::now_v7(),
+                                expected_head: review.expected_head.clone(),
+                                target: wire::HistoryTarget::Revert {
+                                    observed: review.observed.clone(),
+                                    cutoff: Box::new(cutoff),
+                                    branch: Uuid::now_v7(),
+                                },
+                            },
+                        ))),
+                    ));
+                }
+                choices.push((
+                    "⑂ Fork Session here".into(),
+                    Action::Send(Command::ForkReview(review)),
+                ));
+                choices
+            }
         };
-        let mut choices = vec![action];
-        if native {
-            choices.push(("⑂ Branches".into(), Action::Overview));
-        }
+        choices.push(("⑂ Branches".into(), Action::Overview));
         choices.push(("Close".into(), Action::Close));
         self.show(ui, format!("Before\n{}", turn.label), choices, false)
     }
@@ -326,7 +437,10 @@ impl State {
                 ));
                 Ok(())
             }
-            Action::Overview => self.send(ui, controls, Command::Pending, true),
+            Action::Overview => {
+                self.review_label = None;
+                self.send(ui, controls, Command::Pending, true)
+            }
         }
     }
 
@@ -356,11 +470,9 @@ impl State {
             }
         }
         if let Some(record) = &self.operation
-            && matches!(record.status, HistoryOperationStatus::Applied { .. })
-            && let Some((operation, inputs)) = self
-                .candidates
-                .iter()
-                .find(|(id, _)| *id == record.request.id)
+            && record.stage == OperationStage::Applied
+            && let Some((operation, inputs)) =
+                self.candidates.iter().find(|(id, _)| *id == record.id)
         {
             for (index, input) in inputs.iter().enumerate() {
                 if !self
@@ -385,7 +497,12 @@ impl State {
         if self.pending.running
             && !matches!(
                 self.last,
-                Some(Command::Confirm(_) | Command::Status(_) | Command::Abort(_))
+                Some(
+                    Command::Confirm(_)
+                        | Command::RemoteConfirm(_)
+                        | Command::Status(_)
+                        | Command::Abort(_)
+                )
             )
         {
             return self.show(
@@ -397,31 +514,29 @@ impl State {
         }
         let mut choices = vec![("Hide".into(), Action::Close)];
         let label = if let Some(record) = &self.operation {
-            match &record.status {
-                HistoryOperationStatus::Preparing
-                | HistoryOperationStatus::Stopping
-                | HistoryOperationStatus::Ready { .. } => {
+            match record.stage {
+                OperationStage::Preparing | OperationStage::Stopping | OperationStage::Ready => {
                     choices.push((
                         "Abort history change".into(),
-                        Action::Send(Command::Abort(record.request.id)),
+                        Action::Send(Command::Abort(record.id)),
                     ));
                     if !self.pending.running {
                         choices.push((
                             "Resume history change".into(),
-                            Action::Send(Command::Confirm(Box::new(record.request.clone()))),
+                            Action::Send(record.resume.clone()),
                         ));
                     }
-                    if record.status == HistoryOperationStatus::Stopping {
+                    if record.stage == OperationStage::Stopping {
                         "Stopping · waiting for execution cleanup"
                     } else {
                         "Preparing history"
                     }
                 }
-                HistoryOperationStatus::Applied { .. } => {
+                OperationStage::Applied => {
                     choices.push(("⑂ Restore branch".into(), Action::Overview));
                     "History changed · files unchanged"
                 }
-                HistoryOperationStatus::Aborted { .. } => {
+                OperationStage::Aborted => {
                     choices.push(("⑂ Branches".into(), Action::Overview));
                     "History change aborted · cancellation remains"
                 }
@@ -430,7 +545,127 @@ impl State {
             "Preparing"
         };
         choices.extend(self.draft_choices(ui));
-        self.show(ui, label.into(), choices, self.pending.running)
+        self.show(ui, label.into(), choices, self.pending.running)?;
+        if self
+            .operation
+            .as_ref()
+            .is_some_and(|record| record.stage == OperationStage::Applied)
+        {
+            let head = ui
+                .app
+                .items
+                .installed_history()
+                .map(|(_, head)| head.clone());
+            if let Some(menu) = &mut self.menu {
+                menu.progress_head = head;
+            }
+        }
+        Ok(())
+    }
+
+    fn reviewed(
+        &mut self,
+        ui: &mut UiState,
+        visible: bool,
+        review: ReviewedChange,
+    ) -> Result<(), String> {
+        if !visible {
+            return Ok(());
+        }
+        self.candidates
+            .retain(|(id, _)| self.recoveries.iter().any(|key| key.operation == *id));
+        self.candidates.push((review.id, review.recoverable_inputs));
+        let name = if review.revert { "Revert" } else { "Restore" };
+        let boundary = self
+            .review_label
+            .take()
+            .unwrap_or_else(|| "Selected retained branch".into());
+        let mut prompt = format!("{name}\n{boundary}\nFiles unchanged");
+        if let Some(turns) = review.affected_turns {
+            prompt.push_str(&format!(
+                "\n{turns} {} leave the active branch",
+                if turns == 1 {
+                    "turn will"
+                } else {
+                    "turns will"
+                },
+            ));
+        }
+        let confirmation = if review.active {
+            prompt.push_str("\nCurrent work will stop");
+            format!("Stop and {}", name.to_lowercase())
+        } else {
+            name.into()
+        };
+        if review.goal {
+            prompt.push_str("\nGoal will pause");
+        }
+        if review.queued > 0 {
+            prompt.push_str(&format!("\n{} queued inputs stay held", review.queued));
+        }
+        self.show(
+            ui,
+            prompt,
+            vec![
+                ("Cancel".into(), Action::Close),
+                (confirmation, Action::Send(review.command)),
+            ],
+            false,
+        )
+    }
+
+    fn operation_result(
+        &mut self,
+        ui: &mut UiState,
+        controls: Option<&ControlSender>,
+        visible: bool,
+        operation: Option<Operation>,
+    ) -> Result<(), String> {
+        if let Some(operation) = operation {
+            let recovery = if operation.stage == OperationStage::Applied {
+                operation.recovery_input.map(|input| (operation.id, input))
+            } else {
+                None
+            };
+            self.operation = Some(operation);
+            if !self.pending.running
+                && let Some((operation, input)) = recovery
+                && self.recovery_requested.insert((operation, input))
+            {
+                return self.send(ui, controls, Command::Recover { operation, input }, visible);
+            }
+            if visible {
+                self.progress(ui)?;
+            }
+        } else if visible {
+            if matches!(self.last, Some(Command::Pending)) {
+                let (_, head) = ui
+                    .app
+                    .items
+                    .installed_history()
+                    .ok_or("Conversation is still loading")?;
+                self.send(
+                    ui,
+                    controls,
+                    Command::Branches {
+                        expected: head.clone(),
+                        offset: 0,
+                    },
+                    true,
+                )?;
+            } else {
+                self.show(
+                    ui,
+                    "Operation unavailable".into(),
+                    vec![
+                        ("Branches".into(), Action::Overview),
+                        ("Close".into(), Action::Close),
+                    ],
+                    false,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn response(
@@ -452,6 +687,11 @@ impl State {
                     choices.push((
                         "Check operation".into(),
                         Action::Send(Command::Status(request.id)),
+                    ));
+                } else if let Some(Command::RemoteConfirm(request)) = &self.last {
+                    choices.push((
+                        "Check operation".into(),
+                        Action::Send(Command::Status(request.request_id)),
                     ));
                 } else if let Some(Command::ForkCreate(request)) = &self.last {
                     choices.push((
@@ -568,14 +808,31 @@ impl State {
                     if branch.id == page.head.branch {
                         choices.push((format!("● {ordinal} · Current branch"), Action::Close));
                     } else {
-                        choices.push((
-                            format!("⑂ {ordinal} · Restore branch"),
+                        let action = if ui.app.items.remote.address.is_some() {
+                            Action::Send(Command::RemoteReview(Box::new(
+                                wire::HistoryReviewRequest {
+                                    flow: atman_proto::flows::FlowAddress {
+                                        session_id: atman_proto::SessionId(page.flow.session_id.0),
+                                        instance_id: page.flow.instance_id.0.0,
+                                    },
+                                    request_id: Uuid::now_v7(),
+                                    expected_head: wire::HistoryHead {
+                                        branch: *page.head.branch.as_uuid(),
+                                        version: page.head.version.get(),
+                                    },
+                                    target: wire::HistoryTarget::Restore {
+                                        branch: *branch.id.as_uuid(),
+                                    },
+                                },
+                            )))
+                        } else {
                             Action::Review {
                                 head: page.head.clone(),
                                 target: HistoryOperationTarget::Restore { branch: branch.id },
                                 label: Some("Selected retained branch".into()),
-                            },
-                        ));
+                            }
+                        };
+                        choices.push((format!("⑂ {ordinal} · Restore branch"), action));
                     }
                 }
                 choices.extend(self.draft_choices(ui));
@@ -601,126 +858,39 @@ impl State {
                 choices.push(("Close".into(), Action::Close));
                 self.show(ui, format!("Branches · {}", page.total), choices, false)
             }
-            Ok(Response::Review(review)) => {
-                if !visible {
-                    return Ok(());
-                }
-                self.candidates
-                    .retain(|(id, _)| self.recoveries.iter().any(|key| key.operation == *id));
-                self.candidates
-                    .push((review.request.id, review.recoverable_inputs));
-                let name = if matches!(review.request.target, HistoryOperationTarget::Revert { .. })
-                {
-                    "Revert"
-                } else {
-                    "Restore"
-                };
-                let boundary = self
-                    .review_label
-                    .take()
-                    .unwrap_or_else(|| "Selected retained branch".into());
-                let mut prompt = format!("{name}\n{boundary}\nFiles unchanged");
-                if let Some(turns) = review.affected_turns {
-                    prompt.push_str(&format!(
-                        "\n{turns} {} leave the active branch",
-                        if turns == 1 {
-                            "turn will"
-                        } else {
-                            "turns will"
-                        }
-                    ));
-                }
-                let confirmation = if review.request.active.is_some() {
-                    format!("Stop and {}", name.to_lowercase())
-                } else {
-                    name.into()
-                };
-                if review.request.active.is_some() {
-                    prompt.push_str("\nCurrent work will stop");
-                }
-                if review.request.goal.is_some() {
-                    prompt.push_str("\nGoal will pause");
-                }
-                if !review.request.queued.is_empty() {
-                    prompt.push_str(&format!(
-                        "\n{} queued inputs stay held",
-                        review.request.queued.len()
-                    ));
-                }
-                self.show(
-                    ui,
-                    prompt,
-                    vec![
-                        ("Cancel".into(), Action::Close),
-                        (
-                            confirmation,
-                            Action::Send(Command::Confirm(Box::new(review.request))),
-                        ),
-                    ],
-                    false,
-                )
-            }
+            Ok(Response::Review(review)) => self.reviewed(
+                ui,
+                visible,
+                ReviewedChange {
+                    id: review.request.id,
+                    revert: matches!(review.request.target, HistoryOperationTarget::Revert { .. }),
+                    active: review.request.active.is_some(),
+                    goal: review.request.goal.is_some(),
+                    queued: review.request.queued.len(),
+                    affected_turns: review.affected_turns,
+                    recoverable_inputs: review.recoverable_inputs,
+                    command: Command::Confirm(Box::new(review.request)),
+                },
+            ),
+            Ok(Response::RemoteReview(review)) => self.reviewed(
+                ui,
+                visible,
+                ReviewedChange {
+                    id: review.request.request_id,
+                    revert: matches!(review.request.target, wire::HistoryTarget::Revert { .. }),
+                    active: review.request.active.is_some(),
+                    goal: review.request.goal.is_some(),
+                    queued: review.request.queued.len(),
+                    affected_turns: review.affected_turns,
+                    recoverable_inputs: review.recoverable_inputs,
+                    command: Command::RemoteConfirm(Box::new(review.request)),
+                },
+            ),
             Ok(Response::Operation(record)) => {
-                if let Some(record) = record {
-                    let recover = if matches!(record.status, HistoryOperationStatus::Applied { .. })
-                    {
-                        match &record.request.target {
-                            HistoryOperationTarget::Revert { cutoff, .. } => match &**cutoff {
-                                ConversationCutoff::BeforeUserTurn { input, .. } => {
-                                    Some((record.request.id, *input))
-                                }
-                                _ => None,
-                            },
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    self.operation = Some(record);
-                    if !self.pending.running
-                        && let Some((operation, input)) = recover
-                        && self.recovery_requested.insert((operation, input))
-                    {
-                        return self.send(
-                            ui,
-                            controls,
-                            Command::Recover { operation, input },
-                            visible,
-                        );
-                    }
-                    if visible {
-                        self.progress(ui)?;
-                    }
-                } else if visible {
-                    if matches!(self.last, Some(Command::Pending)) {
-                        let head = ui
-                            .app
-                            .items
-                            .snapshot()
-                            .and_then(|snapshot| snapshot.status.history_head.clone())
-                            .ok_or("Conversation is still loading")?;
-                        self.send(
-                            ui,
-                            controls,
-                            Command::Branches {
-                                expected: head,
-                                offset: 0,
-                            },
-                            true,
-                        )?;
-                    } else {
-                        self.show(
-                            ui,
-                            "Operation unavailable · no new change was started".into(),
-                            vec![
-                                ("Branches".into(), Action::Overview),
-                                ("Close".into(), Action::Close),
-                            ],
-                            false,
-                        )?;
-                    }
-                }
-                Ok(())
+                self.operation_result(ui, controls, visible, record.map(|record| (*record).into()))
+            }
+            Ok(Response::RemoteOperation(record)) => {
+                self.operation_result(ui, controls, visible, record.map(|record| (*record).into()))
             }
             Ok(Response::Recovered(mut recovered)) => {
                 let Some(Command::Recover { operation, input }) = self.last else {
@@ -738,7 +908,11 @@ impl State {
                     .pending
                     .ticket
                     .as_ref()
-                    .and_then(|ticket| ticket.binding.flow.instance())
+                    .and_then(|ticket| match &ticket.binding.flow {
+                        crate::control::ViewAddress::Instance(flow)
+                        | crate::control::ViewAddress::Remote { flow, .. } => Some(flow),
+                        _ => None,
+                    })
                     .cloned()
                     .ok_or("Original input view is unavailable")?;
                 let key = ui.app.retain_recovered_draft(editor, flow, *recovered);

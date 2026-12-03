@@ -398,6 +398,22 @@ impl FlowViewModel {
             .copied()
     }
 
+    pub(crate) fn installed_history(
+        &self,
+    ) -> Option<(
+        &atman_runtime::flow_store::FlowRef,
+        &atman_runtime::flow_store::branches::HistoryHead,
+    )> {
+        if let Some(crate::control::ViewAddress::Remote { flow, .. }) = &self.remote.address {
+            return Some((flow, self.remote.head.as_ref()?));
+        }
+        let snapshot = self.snapshot()?;
+        Some((
+            snapshot.status.execution.address(),
+            snapshot.status.history_head.as_ref()?,
+        ))
+    }
+
     /// Capture the installed native branch and cursor without deriving a different history head.
     pub fn source_selection(
         &self,

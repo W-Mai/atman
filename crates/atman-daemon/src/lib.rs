@@ -428,6 +428,7 @@ async fn dispatch_with_routing(
         | Method::FlowHistoryApply
         | Method::FlowHistoryAbort
         | Method::FlowHistoryStatus
+        | Method::FlowHistoryPending
         | Method::FlowHistoryReleaseHold
         | Method::FlowHistoryRecoverInput
         | Method::FlowOutput

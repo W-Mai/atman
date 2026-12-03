@@ -294,6 +294,12 @@ pub struct HistoryStatusResponse {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct HistoryPendingResponse {
+    pub flow: FlowAddress,
+    pub operation: Option<HistoryOperationRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct HistoryHoldReleaseResponse {
     pub flow: FlowAddress,
     pub released: Option<HistoryOperationRecord>,

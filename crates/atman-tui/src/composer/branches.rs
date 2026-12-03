@@ -71,13 +71,10 @@ impl Draft {
 impl AppState {
     /// A prepared replacement can change drafts only after its complete document was installed.
     pub(crate) fn sync_history_draft(&mut self, editor: &mut InputEditor) {
-        let Some(snapshot) = self.items.snapshot() else {
+        let Some((flow, head)) = self.items.installed_history() else {
             return;
         };
-        let Some(head) = &snapshot.status.history_head else {
-            return;
-        };
-        let key = (snapshot.status.execution.address().clone(), head.branch);
+        let key = (flow.clone(), head.branch);
         self.select_history_draft(editor, key);
         self.offer_recovered_draft(editor);
     }
@@ -148,13 +145,9 @@ impl AppState {
     }
 
     fn offer_recovered_draft(&mut self, editor: &mut InputEditor) {
-        let Some(snapshot) = self.items.snapshot() else {
+        let Some((flow, head)) = self.items.installed_history() else {
             return;
         };
-        let Some(head) = &snapshot.status.history_head else {
-            return;
-        };
-        let flow = snapshot.status.execution.address();
         let key = self
             .history_drafts
             .recovered

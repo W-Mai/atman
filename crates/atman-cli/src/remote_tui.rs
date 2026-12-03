@@ -36,6 +36,7 @@ use crate::host_catalog::HostCatalog;
 mod approvals;
 mod drafts;
 mod fork;
+mod history;
 mod interactions;
 pub(crate) mod links;
 mod model;
@@ -608,9 +609,10 @@ async fn control(
         }
         match request.command {
             TuiControl::ConversationHistory(command) => {
+                use atman_tui::conversation_history::Command;
                 let replies = if matches!(
                     command,
-                    atman_tui::conversation_history::Command::ForkCreate(_)
+                    Command::ForkCreate(_) | Command::RemoteConfirm(_) | Command::Abort(_)
                 ) {
                     let Some(replies) = request.replies.begin_publication() else {
                         continue;
@@ -626,9 +628,15 @@ async fn control(
                 };
                 let alias = host.alias.to_string();
                 tokio::spawn(async move {
-                    let result = fork::dispatch(&client, &flow, command, &request.ticket)
-                        .await
-                        .map_err(|error| format!("{error:#}"));
+                    let result = match command {
+                        Command::ForkReview(_)
+                        | Command::ForkCreate(_)
+                        | Command::ForkStatus(_) => {
+                            fork::dispatch(&client, &flow, command, &request.ticket).await
+                        }
+                        _ => history::dispatch(&client, &flow, command, &replies).await,
+                    }
+                    .map_err(|error| format!("{error:#}"));
                     let created = matches!(&result, Ok(atman_tui::conversation_history::Response::ForkStatus(
                         status
                     )) if matches!(status.progress, atman_proto::history::ForkProgress::Ready { .. }));

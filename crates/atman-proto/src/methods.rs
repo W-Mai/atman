@@ -216,6 +216,7 @@ methods! {
     FlowHistoryApply, FLOW_HISTORY_APPLY, "flow.history_apply", Command, Some("HistoryOperationQuery"), Some("HistoryOperationRecord");
     FlowHistoryAbort, FLOW_HISTORY_ABORT, "flow.history_abort", Command, Some("HistoryOperationQuery"), Some("HistoryOperationRecord");
     FlowHistoryStatus, FLOW_HISTORY_STATUS, "flow.history_status", Query, Some("HistoryOperationQuery"), Some("HistoryStatusResponse");
+    FlowHistoryPending, FLOW_HISTORY_PENDING, "flow.history_pending", Query, Some("FlowRequest"), Some("HistoryPendingResponse");
     FlowHistoryReleaseHold, FLOW_HISTORY_RELEASE_HOLD, "flow.history_release_hold", Command, Some("HistorySource"), Some("HistoryHoldReleaseResponse");
     FlowHistoryRecoverInput, FLOW_HISTORY_RECOVER_INPUT, "flow.history_recover_input", Query, Some("HistoryRecoverInputRequest"), Some("HistoryRecoveredInput");
     FlowOutput, FLOW_OUTPUT, "flow.output", Query, Some("ReadFlowOutputRequest"), Some("FlowOutputPage");

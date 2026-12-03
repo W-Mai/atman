@@ -80,6 +80,8 @@ use tokio::sync::OnceCell;
 
 use crate::{ClientError, EventSubscription, FlowObservation, Result, flow_identity, limit};
 
+mod history;
+
 const RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// HTTP credentials stay in the Authorization header and are excluded from Debug output.

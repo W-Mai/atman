@@ -387,6 +387,7 @@ fn openapi_endpoint() {}
         atman_proto::history::HistoryCancellation,
         atman_proto::history::HistoryOperationRecord,
         atman_proto::history::HistoryStatusResponse,
+        atman_proto::history::HistoryPendingResponse,
         atman_proto::history::HistoryHoldReleaseResponse,
         atman_proto::methods::Method,
         atman_proto::hosts::HostDescription,

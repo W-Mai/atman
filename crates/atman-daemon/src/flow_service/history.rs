@@ -58,6 +58,17 @@ impl SessionService {
         Ok(serde_json::to_value(history_wire::branches(page))?)
     }
 
+    pub(super) async fn history_pending(&self, flow: FlowAddress) -> Result<Value> {
+        let worker = self.host.flow(&core_address(flow.clone())).await?;
+        let operation = worker
+            .pending_operator_history_operation(LocalOperator::new(self.operator), |_| Ok(()))
+            .await?;
+        Ok(serde_json::to_value(HistoryPendingResponse {
+            flow,
+            operation: operation.map(history_wire::record).transpose()?,
+        })?)
+    }
+
     pub(super) async fn history_review(
         &self,
         request: HistoryReviewRequest,

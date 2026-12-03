@@ -221,6 +221,7 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         | Method::FlowBind
         | Method::FlowOverview
         | Method::FlowMcpReload
+        | Method::FlowHistoryPending
         | Method::FlowOverviewResources
         | Method::FlowWorkspace => {
             parsed::<FlowRequest>(params, |value| Some(value.flow.session_id.0))

@@ -22,6 +22,9 @@ async fn execute(
     let operator = LocalOperator::NATIVE;
     let sender = operator.sender();
     match command {
+        Command::RemoteReview(_) | Command::RemoteConfirm(_) => {
+            anyhow::bail!("History review belongs to a remote Flow")
+        }
         Command::ForkReview(_) | Command::ForkCreate(_) | Command::ForkStatus(_) => {
             anyhow::bail!("Open the Session through its configured Host to fork it")
         }
