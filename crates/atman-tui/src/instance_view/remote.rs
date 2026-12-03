@@ -2,8 +2,13 @@
 
 use std::{io, sync::Arc};
 
-use atman_proto::{conversation::ConversationPage, live::FlowDraftSnapshot};
-use atman_runtime::flow_store::branches::HistoryHead;
+use atman_proto::{
+    conversation::{
+        ConversationBody, ConversationPage, ConversationRole, ConversationUsageLocator,
+    },
+    live::FlowDraftSnapshot,
+};
+use atman_runtime::{flow_store::branches::HistoryHead, projection::workflow::WorkflowProjection};
 use tokio::sync::watch;
 
 use super::FlowViewContent;
@@ -25,6 +30,17 @@ pub struct RemoteResources {
     pub mcp_counts: Option<(usize, usize)>,
 }
 
+#[derive(Clone, Default)]
+pub struct RemoteLive {
+    pub drafts: Option<Arc<FlowDraftSnapshot>>,
+    pub workflow: Option<Arc<RemoteWorkflow>>,
+}
+
+pub struct RemoteWorkflow {
+    pub locator: ConversationUsageLocator,
+    pub graph: WorkflowProjection,
+}
+
 impl RemoteConversation {
     pub(crate) fn head(&self) -> HistoryHead {
         HistoryHead {
@@ -32,13 +48,29 @@ impl RemoteConversation {
             version: self.page.head.version.into(),
         }
     }
+
+    pub fn workflow_locator(&self) -> Option<ConversationUsageLocator> {
+        let item = self.page.items.iter().rev().find(|item| {
+            item.id.item == 0
+                && item.work.is_some()
+                && item.imported_from.is_none()
+                && matches!(&item.body, ConversationBody::Message { role, .. }
+                    if *role != ConversationRole::System)
+        })?;
+        Some(ConversationUsageLocator {
+            source: self.page.source.clone(),
+            head: self.page.head.clone(),
+            item: item.id,
+            lease: item.work.as_ref()?.lease.clone(),
+        })
+    }
 }
 
 pub struct RemoteSource {
     pub(super) address: ViewAddress,
     latest: watch::Receiver<Arc<RemoteConversation>>,
-    drafts: watch::Receiver<Option<Arc<FlowDraftSnapshot>>>,
-    drafts_open: bool,
+    live: watch::Receiver<RemoteLive>,
+    live_open: bool,
     delivered: bool,
 }
 
@@ -46,13 +78,13 @@ impl RemoteSource {
     pub(super) fn new(
         address: ViewAddress,
         latest: watch::Receiver<Arc<RemoteConversation>>,
-        drafts: watch::Receiver<Option<Arc<FlowDraftSnapshot>>>,
+        live: watch::Receiver<RemoteLive>,
     ) -> Self {
         Self {
             address,
             latest,
-            drafts,
-            drafts_open: true,
+            live,
+            live_open: true,
             delivered: false,
         }
     }
@@ -61,10 +93,10 @@ impl RemoteSource {
         self.delivered = true;
         FlowViewContent::Remote {
             conversation: self.latest.borrow_and_update().clone(),
-            drafts: self
-                .drafts_open
-                .then(|| self.drafts.borrow_and_update().clone())
-                .flatten(),
+            live: self
+                .live_open
+                .then(|| self.live.borrow_and_update().clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -72,8 +104,8 @@ impl RemoteSource {
         if self.delivered {
             tokio::select! {
                 updated = self.latest.changed() => updated.map_err(io::Error::other)?,
-                updated = self.drafts.changed(), if self.drafts_open => {
-                    self.drafts_open = updated.is_ok();
+                updated = self.live.changed(), if self.live_open => {
+                    self.live_open = updated.is_ok();
                 }
             }
         }

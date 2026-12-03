@@ -402,3 +402,65 @@ pub(in crate::flow_service) async fn read(
     serde_json::to_value(reply)
         .map_err(|_| JsonRpcError::internal("Workflow response could not be encoded"))
 }
+
+pub(in crate::flow_service) async fn read_graph(
+    state: &DaemonState,
+    request: atman_proto::conversation::ReadConversationUsageRequest,
+) -> Result<serde_json::Value, JsonRpcError> {
+    use atman_proto::conversation::ReadConversationWorkflowGraphResponse as Reply;
+
+    const MAX_NODES: usize = 4096;
+    const MAX_DEPTH: usize = 48;
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+    let locator = request.locator;
+    let catalog = SessionCatalog::new(None, Some(state.data_dir().to_path_buf()));
+    let result = catalog
+        .read_conversation_workflow(
+            work_usage::core_request(&locator),
+            |_| Ok(()),
+            |graph| {
+                let mut count = 0;
+                let mut levels = vec![(0usize, graph.root.as_slice())];
+                while let Some((depth, nodes)) = levels.pop() {
+                    count += nodes.len();
+                    if depth > MAX_DEPTH {
+                        return Ok::<_, serde_json::Error>(Err((depth, MAX_DEPTH)));
+                    }
+                    if count > MAX_NODES {
+                        return Ok(Err((count, MAX_NODES)));
+                    }
+                    levels.extend(nodes.iter().filter_map(|node| {
+                        (!node.children.is_empty()).then_some((depth + 1, node.children.as_slice()))
+                    }));
+                }
+                let encoded = serde_json::to_vec(&graph.read_graph())?;
+                if encoded.len() > MAX_BYTES {
+                    return Ok(Err((encoded.len(), MAX_BYTES)));
+                }
+                Ok(Ok(serde_json::from_slice(&encoded)?))
+            },
+        )
+        .await;
+    let reply = match result {
+        Ok(ConversationUsageResult::Ready(Ok(Ok(graph)))) => Reply::Ready {
+            locator: Box::new(locator),
+            graph,
+        },
+        Ok(ConversationUsageResult::Ready(Ok(Err((required_at_least, allowed))))) => {
+            Reply::Capacity {
+                kind: ConversationCapacityKind::SelectionWork,
+                required_at_least,
+                allowed,
+            }
+        }
+        Ok(ConversationUsageResult::Capacity(value)) => Reply::Capacity {
+            kind: capacity_kind(value.kind),
+            required_at_least: value.required_at_least,
+            allowed: value.allowed,
+        },
+        Ok(ConversationUsageResult::SourceChanged) => Reply::SourceChanged,
+        _ => Reply::Unavailable,
+    };
+    serde_json::to_value(reply)
+        .map_err(|_| JsonRpcError::internal("Workflow graph response could not be encoded"))
+}

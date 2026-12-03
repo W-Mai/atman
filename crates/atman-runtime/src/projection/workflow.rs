@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Deref;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::event::{Event, FlowNodeStatus, FlowStatus, TurnId};
+use crate::permission::PermissionGroupId;
 use crate::permission_audit::{PermissionGroupAudit, PermissionRequestAudit};
 use crate::stream::StreamFrame;
 use crate::workflow::{
@@ -130,12 +131,15 @@ pub struct WorkflowProjection {
     permissions: PermissionProjection,
     summary: WorkflowSummary,
     edits: crate::activity::ActivityAccumulator,
+    observed_edits: Option<crate::activity::ActivitySummary>,
     revision: u64,
 }
 
 impl PartialEq for WorkflowProjection {
     fn eq(&self, other: &Self) -> bool {
-        self.graph == other.graph && self.edits == other.edits
+        self.graph == other.graph
+            && self.edits == other.edits
+            && self.observed_edits == other.observed_edits
     }
 }
 
@@ -173,6 +177,7 @@ impl From<WorkflowGraph> for WorkflowProjection {
             permissions: PermissionProjection::default(),
             summary: WorkflowSummary::default(),
             edits: crate::activity::ActivityAccumulator::default(),
+            observed_edits: None,
             revision: 0,
         };
         projection.rebuild_index();
@@ -186,6 +191,31 @@ impl From<WorkflowProjection> for WorkflowGraph {
     }
 }
 
+/// Renderer input from a remote, read-only observation. Structured permission identities travel as pairs.
+#[derive(Serialize, Deserialize)]
+pub struct WorkflowReadGraph {
+    turn_id: TurnId,
+    root: Vec<WorkflowNode>,
+    permission_requests: Vec<(WorkflowPermissionIdentity, WorkflowPermissionRequest)>,
+    permission_groups: BTreeMap<PermissionGroupId, PermissionGroupAudit>,
+    resolved_permission_groups: BTreeSet<PermissionGroupId>,
+    edits: crate::activity::ActivitySummary,
+}
+
+impl WorkflowReadGraph {
+    pub fn into_projection(self) -> WorkflowProjection {
+        let mut projection = WorkflowProjection::from(WorkflowGraph {
+            turn_id: self.turn_id,
+            root: self.root,
+            permission_requests: self.permission_requests.into_iter().collect(),
+            permission_groups: self.permission_groups,
+            resolved_permission_groups: self.resolved_permission_groups,
+        });
+        projection.observed_edits = Some(self.edits);
+        projection
+    }
+}
+
 impl WorkflowProjection {
     pub fn new(turn_id: TurnId) -> Self {
         WorkflowGraph::new(turn_id).into()
@@ -193,6 +223,17 @@ impl WorkflowProjection {
 
     pub fn graph(&self) -> &WorkflowGraph {
         &self.graph
+    }
+
+    pub fn read_graph(&self) -> WorkflowReadGraph {
+        WorkflowReadGraph {
+            turn_id: self.graph.turn_id.clone(),
+            root: self.graph.root.clone(),
+            permission_requests: self.graph.permission_requests.clone().into_iter().collect(),
+            permission_groups: self.graph.permission_groups.clone(),
+            resolved_permission_groups: self.graph.resolved_permission_groups.clone(),
+            edits: self.applied_edits(),
+        }
     }
 
     pub fn into_graph(self) -> WorkflowGraph {
@@ -209,7 +250,9 @@ impl WorkflowProjection {
 
     /// Applied edit receipts in this projection's original source scope.
     pub fn applied_edits(&self) -> crate::activity::ActivitySummary {
-        self.edits.summary()
+        self.observed_edits
+            .clone()
+            .unwrap_or_else(|| self.edits.summary())
     }
 
     /// Last tool in the same depth-first order used by the workflow outline.

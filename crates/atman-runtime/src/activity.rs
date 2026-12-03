@@ -7,7 +7,7 @@ pub struct EditMetrics {
     pub deletions: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActivitySummary {
     pub attempted_calls: usize,
     pub completed_calls: usize,

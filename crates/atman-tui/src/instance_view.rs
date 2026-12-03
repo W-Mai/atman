@@ -16,7 +16,7 @@ pub use preparation::ViewPreparation;
 mod live;
 pub use live::LiveSource;
 mod remote;
-pub use remote::{RemoteConversation, RemoteResources, RemoteSource};
+pub use remote::{RemoteConversation, RemoteLive, RemoteResources, RemoteSource, RemoteWorkflow};
 pub(crate) mod reading;
 
 /// A live commit reader or a complete immutable archive, independent of surface placement.
@@ -37,7 +37,7 @@ pub enum FlowViewSource {
 pub enum FlowViewContent<'a> {
     Remote {
         conversation: std::sync::Arc<RemoteConversation>,
-        drafts: Option<std::sync::Arc<atman_proto::live::FlowDraftSnapshot>>,
+        live: RemoteLive,
     },
     Initial {
         document: Box<crate::flow_view::FlowViewModel>,
@@ -75,10 +75,10 @@ impl crate::flow_view::FlowViewModel {
             FlowViewContent::History { previous, document } => {
                 self.install_history(&previous, *document)
             }
-            FlowViewContent::Remote {
-                conversation,
-                drafts,
-            } => self.sync_remote(&conversation, drafts),
+            FlowViewContent::Remote { conversation, live } => {
+                let changed = self.sync_remote(&conversation, live.drafts)?;
+                Ok(self.sync_remote_workflow(&conversation, live.workflow) || changed)
+            }
             FlowViewContent::Instance(view) => self.sync_view(view, output),
             FlowViewContent::Materialized { view, tools } => self.sync_materialized(view, tools),
             FlowViewContent::Legacy(view) => self.sync_legacy(view, output),
@@ -214,9 +214,7 @@ pub(crate) async fn read_progress_changed(
 impl TuiHandle {
     pub fn from_remote(
         latest: tokio::sync::watch::Receiver<std::sync::Arc<RemoteConversation>>,
-        drafts: tokio::sync::watch::Receiver<
-            Option<std::sync::Arc<atman_proto::live::FlowDraftSnapshot>>,
-        >,
+        live: tokio::sync::watch::Receiver<RemoteLive>,
         binding: ViewBinding,
         commands: tokio::sync::mpsc::UnboundedSender<BoundControl>,
         title: Option<String>,
@@ -241,7 +239,7 @@ impl TuiHandle {
             Some(FlowViewSource::Remote(RemoteSource::new(
                 binding.flow.clone(),
                 latest,
-                drafts,
+                live,
             ))),
             binding,
             commands,

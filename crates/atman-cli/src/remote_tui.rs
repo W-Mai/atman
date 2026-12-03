@@ -21,7 +21,7 @@ use atman_proto::{
 use atman_rt::{InstanceActivity, InstanceState, TurnPhase};
 use atman_runtime::{flow_store::inbox::DeliveryMode, message::ImageData};
 use atman_tui::{
-    RemoteConversation, TuiCommand, TuiControl, TuiHandle, TuiSubmission,
+    RemoteConversation, RemoteLive, TuiCommand, TuiControl, TuiHandle, TuiSubmission,
     app::NoteLevel,
     control::{BoundControl, RemoteHost, ViewAddress, ViewBinding},
 };
@@ -34,6 +34,7 @@ use crate::host_catalog::HostCatalog;
 mod drafts;
 mod interactions;
 mod overview;
+mod workflow;
 
 pub(crate) async fn run(alias: &str, requested: Option<&str>) -> Result<()> {
     let requested = requested
@@ -165,7 +166,7 @@ pub(crate) fn attach<'a>(
         };
         let (initial, cursor) = capture(&client, &flow).await?;
         let (projection, view) = watch::channel(Arc::new(initial));
-        let (drafts, live) = watch::channel(None);
+        let (live_updates, live) = watch::channel(RemoteLive::default());
         let (controls, incoming) = mpsc::unbounded_channel();
         let mut handle = TuiHandle::from_remote(
             view.clone(),
@@ -180,7 +181,12 @@ pub(crate) fn attach<'a>(
             clients.clone(),
             flow.clone(),
             view.clone(),
-            drafts,
+            live_updates.clone(),
+        ));
+        tokio::spawn(workflow::observe(
+            clients.clone(),
+            view.clone(),
+            live_updates,
         ));
         let pending = interactions::Interactions::start(&mut handle, clients.clone(), view);
         let observed_flow = flow.clone();

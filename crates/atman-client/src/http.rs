@@ -13,7 +13,10 @@ use atman_proto::{
     capabilities::{CapabilitiesRequest, CapabilitiesResponse},
     client::{CapabilitySet, decode_response},
     composer::{FlowComposerRequest, FlowComposerResponse},
-    conversation::{ReadConversationRequest, ReadConversationResponse},
+    conversation::{
+        ConversationUsageLocator, ReadConversationRequest, ReadConversationResponse,
+        ReadConversationUsageRequest, ReadConversationWorkflowGraphResponse,
+    },
     flows::{
         ControlFlowRequest, FlowRequest, InputStatusRequest, InvokeFlowRequest, ListFlowsRequest,
         ManagementProfileView, ManagementRequest, ReadFlowEventsRequest, SessionRequest,
@@ -227,6 +230,23 @@ impl HttpClient {
             ReadFlowDraftsResponse::Unavailable { flow } => flow == &request.flow,
         };
         if !valid {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn workflow_graph(
+        &self,
+        locator: ConversationUsageLocator,
+    ) -> Result<ReadConversationWorkflowGraphResponse> {
+        flow_identity(&locator.source.flow)?;
+        let request = ReadConversationUsageRequest { locator };
+        let response = self
+            .typed(Method::FlowConversationWorkflowGraph, &request)
+            .await?;
+        if let ReadConversationWorkflowGraphResponse::Ready { locator, .. } = &response
+            && locator.as_ref() != &request.locator
+        {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

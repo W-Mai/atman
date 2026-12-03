@@ -270,6 +270,7 @@ async fn dispatch_with_routing(
         | Method::FlowConversationDiff
         | Method::FlowConversationLog
         | Method::FlowConversationWorkflow
+        | Method::FlowConversationWorkflowGraph
         | Method::FlowConversationUsage
         | Method::FlowPreview
         | Method::FlowDrafts

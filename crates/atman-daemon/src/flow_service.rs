@@ -355,6 +355,9 @@ pub(crate) async fn dispatch(
     if let Request::ConversationWorkflow(request) = request {
         return Box::pin(conversation::workflow(&state, request)).await;
     }
+    if let Request::ConversationWorkflowGraph(request) = request {
+        return Box::pin(conversation::workflow_graph(&state, request)).await;
+    }
     if let Request::ApprovalQueue(request) = request {
         return approvals::snapshot(&state, request);
     }
@@ -631,6 +634,7 @@ enum Request {
     ConversationLog(atman_proto::conversation::ReadConversationLogRequest),
     ConversationUsage(atman_proto::conversation::ReadConversationUsageRequest),
     ConversationWorkflow(atman_proto::conversation::ReadConversationWorkflowRequest),
+    ConversationWorkflowGraph(atman_proto::conversation::ReadConversationUsageRequest),
     Preview(atman_proto::preview::ReadFlowPreviewRequest),
     Drafts(atman_proto::live::ReadFlowDraftsRequest),
     ApprovalQueue(atman_proto::approvals::ReadFlowApprovalQueueRequest),
@@ -843,6 +847,9 @@ impl Request {
             Method::FlowConversationLog => Self::ConversationLog(decode(params)?),
             Method::FlowConversationUsage => Self::ConversationUsage(decode(params)?),
             Method::FlowConversationWorkflow => Self::ConversationWorkflow(decode(params)?),
+            Method::FlowConversationWorkflowGraph => {
+                Self::ConversationWorkflowGraph(decode(params)?)
+            }
             Method::FlowPreview => Self::Preview(decode(params)?),
             Method::FlowDrafts => Self::Drafts(decode(params)?),
             Method::FlowApprovalQueue => Self::ApprovalQueue(decode(params)?),
@@ -1393,7 +1400,7 @@ impl Request {
                 let flow = &request.locator.source.flow;
                 (flow.session_id.0, Some(flow.instance_id))
             }
-            Self::ConversationUsage(request) => {
+            Self::ConversationUsage(request) | Self::ConversationWorkflowGraph(request) => {
                 conversation::validate_usage(request)?;
                 let flow = &request.locator.source.flow;
                 (flow.session_id.0, Some(flow.instance_id))
@@ -1693,7 +1700,8 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         | Request::ConversationDiff(_)
         | Request::ConversationLog(_)
         | Request::ConversationUsage(_)
-        | Request::ConversationWorkflow(_) => {
+        | Request::ConversationWorkflow(_)
+        | Request::ConversationWorkflowGraph(_) => {
             unreachable!("conversation is dispatched without ownership")
         }
         Request::Preview(_) => unreachable!("preview is dispatched without ownership"),

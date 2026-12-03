@@ -1,6 +1,6 @@
 //! Install remote previews and the records that replace them in the native document.
 
-use std::{io, sync::Arc};
+use std::{io, sync::Arc, time::Instant};
 
 use atman_proto::{
     conversation::{
@@ -13,23 +13,28 @@ use atman_proto::{
 use atman_runtime::{
     flow_store::branches::HistoryHead,
     user_input::{QuoteSnapshot, UserInputPresentation},
+    workflow::NodeStatus,
 };
 use uuid::Uuid;
 
 use super::{FlowDocument, FlowViewModel, OutputMutation};
 use crate::{
     app::{Disclosure, NoteLevel, OutputItem, OutputRevision},
-    instance_view::RemoteConversation,
+    instance_view::{RemoteConversation, RemoteWorkflow},
 };
 
 #[derive(Default)]
 pub(crate) struct RemoteDocument {
     pub(crate) head: Option<HistoryHead>,
     tail: Option<ConversationItemId>,
+    cursor: Option<FlowCursor>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
     pub(crate) turn_active: bool,
     drafts: Option<Arc<FlowDraftSnapshot>>,
     previews: Vec<PreviewKey>,
+    work_anchor: Option<(InputTurn, usize)>,
+    workflow: Option<(Arc<RemoteWorkflow>, usize)>,
+    workflow_count: usize,
 }
 
 impl RemoteDocument {
@@ -51,6 +56,7 @@ impl FlowViewModel {
         remote: &RemoteConversation,
         drafts: Option<Arc<FlowDraftSnapshot>>,
     ) -> io::Result<bool> {
+        self.updated_workflows.clear();
         let head = remote.head();
         self.remote.turn_active = remote.turn_active && remote.disconnected.is_none();
         if let Some(resources) = &remote.context {
@@ -107,6 +113,8 @@ impl FlowViewModel {
         {
             return Ok(false);
         }
+        self.remote.cursor = Some(cursor.clone());
+        let current = &self.remote;
         let drafts = drafts.filter(|drafts| covers(cursor, &drafts.after));
         if start.is_some() && fresh.is_empty() && same_snapshot(&current.drafts, &drafts) {
             return Ok(false);
@@ -133,6 +141,9 @@ impl FlowViewModel {
         if start.is_none() {
             self.replace(Vec::new());
             self.remote.previews.clear();
+            self.remote.work_anchor = None;
+            self.remote.workflow = None;
+            self.remote.workflow_count = 0;
         } else {
             let tail = self.document.take_tail(preview_start);
             previous = std::mem::take(&mut self.remote.previews)
@@ -142,6 +153,7 @@ impl FlowViewModel {
                 .collect();
         }
         for item in fresh {
+            let anchor = self.document.len();
             for (ordinal, output) in items(item) {
                 let prior = drafts
                     .as_deref()
@@ -168,6 +180,26 @@ impl FlowViewModel {
                     });
                 append(&mut self.document, output, prior);
             }
+            if let Some(work) = &item.work
+                && self
+                    .remote
+                    .work_anchor
+                    .as_ref()
+                    .is_none_or(|(lease, _)| lease != &work.lease)
+            {
+                let anchor = if matches!(
+                    &item.body,
+                    ConversationBody::Message {
+                        role: ConversationRole::User,
+                        ..
+                    }
+                ) {
+                    self.document.len()
+                } else {
+                    anchor
+                };
+                self.remote.work_anchor = Some((work.lease.clone(), anchor));
+            }
         }
         self.remote.head = Some(head);
         for (key, output) in previews {
@@ -183,6 +215,92 @@ impl FlowViewModel {
         self.remote.drafts = drafts;
         self.remote.tail = remote.page.items.last().map(|item| item.id);
         Ok(true)
+    }
+
+    pub(crate) fn sync_remote_workflow(
+        &mut self,
+        remote: &RemoteConversation,
+        workflow: Option<Arc<RemoteWorkflow>>,
+    ) -> bool {
+        let Some(workflow) = workflow.filter(|workflow| {
+            remote.disconnected.is_none()
+                && workflow.locator.source.flow == remote.page.flow
+                && workflow.locator.head == remote.page.head
+                && self.remote.head.as_ref() == Some(&remote.head())
+                && self
+                    .remote
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| covers(cursor, &workflow.locator.source.cursor))
+        }) else {
+            return false;
+        };
+        let Some((lease, anchor)) = &self.remote.work_anchor else {
+            return false;
+        };
+        if lease != &workflow.locator.lease || workflow.graph.root.is_empty() {
+            return false;
+        }
+        let finished = workflow.graph.root.iter().all(|node| {
+            matches!(
+                node.status,
+                NodeStatus::Ok | NodeStatus::Err | NodeStatus::Cancelled
+            )
+        });
+        let cancelled = workflow
+            .graph
+            .root
+            .iter()
+            .any(|node| node.status == NodeStatus::Cancelled);
+        if let Some((previous, index)) = &mut self.remote.workflow
+            && previous.locator.lease == workflow.locator.lease
+        {
+            if Arc::ptr_eq(previous, &workflow) || previous.graph == workflow.graph {
+                return false;
+            }
+            let changed = self
+                .document
+                .mutate(*index, OutputMutation::Semantic, |item| {
+                    let OutputItem::WorkflowPanel {
+                        graph,
+                        started_at,
+                        ended_at,
+                        cancelled: state,
+                        ..
+                    } = item
+                    else {
+                        return false;
+                    };
+                    *graph = workflow.graph.clone();
+                    *ended_at = finished.then_some(*started_at);
+                    *state = cancelled;
+                    true
+                });
+            *previous = workflow;
+            if changed {
+                self.updated_workflows.push(*index);
+            }
+            return changed;
+        }
+        let index = *anchor;
+        let started_at = Instant::now();
+        self.remote.workflow_count += 1;
+        self.document.push(OutputItem::WorkflowPanel {
+            turn_index: self.remote.workflow_count,
+            graph: workflow.graph.clone(),
+            presentation: Default::default(),
+            expanded_nodes: Default::default(),
+            panel_expanded: false,
+            started_at,
+            ended_at: finished.then_some(started_at),
+            cancelled,
+        });
+        // The graph arrives independently of the messages. Keep the existing tail item identities.
+        self.document.values[index..].rotate_right(1);
+        self.document.revisions[index..].rotate_right(1);
+        self.remote.workflow = Some((workflow, index));
+        self.updated_workflows.push(index);
+        true
     }
 }
 
@@ -508,7 +626,7 @@ mod tests {
                 let OutputItem::Thinking { disclosure, .. } = output else {
                     unreachable!()
                 };
-            *disclosure = Disclosure::Full;
+                *disclosure = Disclosure::Full;
                 true
             });
 

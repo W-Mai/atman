@@ -561,6 +561,7 @@ fn openapi_endpoint() {}
         atman_proto::conversation::ReadConversationUsageRequest,
         atman_proto::conversation::ReadConversationWorkflowRequest,
         atman_proto::conversation::ReadConversationWorkflowResponse,
+        atman_proto::conversation::ReadConversationWorkflowGraphResponse,
         atman_proto::conversation::ConversationWorkflowSummary,
         atman_proto::conversation::WorkflowHeadingUsage,
         atman_proto::conversation::ConversationWorkflowStatus,

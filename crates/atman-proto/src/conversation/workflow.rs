@@ -150,3 +150,21 @@ pub enum ReadConversationWorkflowResponse {
     SourceChanged,
     Unavailable,
 }
+
+/// Complete renderer input for a native client. The bounded browser outline remains independent.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ReadConversationWorkflowGraphResponse {
+    Ready {
+        locator: Box<ConversationUsageLocator>,
+        #[schema(value_type = Object)]
+        graph: serde_json::Value,
+    },
+    Capacity {
+        kind: ConversationCapacityKind,
+        required_at_least: usize,
+        allowed: usize,
+    },
+    SourceChanged,
+    Unavailable,
+}

@@ -173,7 +173,7 @@ pub(crate) fn conversation_detail_flow(method: Method, params: &Value) -> Option
                 .source
                 .flow
         }
-        Method::FlowConversationUsage => {
+        Method::FlowConversationUsage | Method::FlowConversationWorkflowGraph => {
             ReadConversationUsageRequest::deserialize(params)
                 .ok()?
                 .locator
@@ -534,6 +534,7 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         | Method::FlowConversationDiff
         | Method::FlowConversationLog
         | Method::FlowConversationWorkflow
+        | Method::FlowConversationWorkflowGraph
         | Method::FlowConversationUsage => {
             conversation_detail_flow(method, params).map(|flow| Target::Session(flow.session_id.0))
         }

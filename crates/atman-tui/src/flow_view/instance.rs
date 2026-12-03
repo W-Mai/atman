@@ -99,7 +99,7 @@ pub struct FlowViewModel {
     pub(super) instance: InstanceDocument,
     pub(super) live: super::live::LiveDocument,
     snapshot: Option<Arc<FlowViewSnapshot>>,
-    updated_workflows: Vec<usize>,
+    pub(super) updated_workflows: Vec<usize>,
     copy: CopyText,
 }
 

@@ -3,20 +3,20 @@ use std::{sync::Arc, time::Duration};
 use atman_client::HttpClient;
 use atman_proto::{
     flows::FlowAddress,
-    live::{FlowDraftEdition, FlowDraftSnapshot, ReadFlowDraftsRequest, ReadFlowDraftsResponse},
+    live::{FlowDraftEdition, ReadFlowDraftsRequest, ReadFlowDraftsResponse},
 };
-use atman_tui::RemoteConversation;
+use atman_tui::{RemoteConversation, RemoteLive};
 use tokio::sync::watch;
 
 pub(super) async fn observe(
     mut clients: watch::Receiver<HttpClient>,
     flow: FlowAddress,
     mut conversation: watch::Receiver<Arc<RemoteConversation>>,
-    live: watch::Sender<Option<Arc<FlowDraftSnapshot>>>,
+    live: watch::Sender<RemoteLive>,
 ) {
     loop {
         let client = clients.borrow_and_update().clone();
-        live.send_if_modified(|previous| previous.take().is_some());
+        live.send_if_modified(|previous| previous.drafts.take().is_some());
         tokio::select! {
             biased;
             _ = live.closed() => return,
@@ -34,12 +34,12 @@ async fn read(
     client: &HttpClient,
     flow: &FlowAddress,
     conversation: &mut watch::Receiver<Arc<RemoteConversation>>,
-    live: &watch::Sender<Option<Arc<FlowDraftSnapshot>>>,
+    live: &watch::Sender<RemoteLive>,
 ) {
     loop {
         let page = conversation.borrow_and_update().clone();
         if page.disconnected.is_some() {
-            live.send_if_modified(|previous| previous.take().is_some());
+            live.send_if_modified(|previous| previous.drafts.take().is_some());
             if conversation.changed().await.is_err() {
                 return;
             }
@@ -48,6 +48,7 @@ async fn read(
         let head = page.page.head.clone();
         let previous = live
             .borrow()
+            .drafts
             .as_ref()
             .filter(|snapshot| snapshot.head == head)
             .cloned();
@@ -65,7 +66,7 @@ async fn read(
             .await;
         let current = conversation.borrow().clone();
         if current.page.head != head || current.disconnected.is_some() {
-            live.send_if_modified(|previous| previous.take().is_some());
+            live.send_if_modified(|previous| previous.drafts.take().is_some());
             continue;
         }
         match result {
@@ -81,11 +82,11 @@ async fn read(
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
-                live.send_replace(Some(Arc::from(snapshot)));
+                live.send_modify(|updates| updates.drafts = Some(Arc::from(snapshot)));
             }
             Ok(ReadFlowDraftsResponse::Unchanged { .. }) => {}
             _ => {
-                live.send_if_modified(|previous| previous.take().is_some());
+                live.send_if_modified(|previous| previous.drafts.take().is_some());
                 tokio::select! {
                     changed = conversation.changed() => {
                         if changed.is_err() {
