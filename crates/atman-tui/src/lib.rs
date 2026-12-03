@@ -141,6 +141,9 @@ pub enum TuiControl {
         cancellation: tokio_util::sync::CancellationToken,
     },
     ListSessionChoices,
+    ListRemoteSessionChoices {
+        hidden: std::collections::BTreeSet<String>,
+    },
     LoadSessionDetails {
         source: uuid::Uuid,
         sessions: Vec<uuid::Uuid>,
@@ -389,6 +392,9 @@ pub enum TuiCommand {
         result: Result<atman_runtime::history_search::SearchResults, String>,
     },
     SessionChoices {
+        result: Result<Vec<SessionPickerRow>, String>,
+    },
+    RemoteSessionChoices {
         result: Result<Vec<SessionPickerRow>, String>,
     },
     SessionBrowseDetails {

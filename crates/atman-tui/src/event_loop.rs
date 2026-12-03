@@ -2676,6 +2676,19 @@ fn apply_view_command(
                 }
             }
         }
+        TuiCommand::RemoteSessionChoices { mut result } => {
+            if app.app.conversation_closed
+                && let Ok(rows) = &mut result
+            {
+                for row in rows {
+                    row.is_current = false;
+                }
+            }
+            app.wm
+                .modals
+                .session_switcher
+                .receive_remote(ticket, result);
+        }
         TuiCommand::IndexedSessions { source, result } => {
             app.wm
                 .modals

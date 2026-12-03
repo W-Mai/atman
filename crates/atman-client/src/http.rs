@@ -39,7 +39,8 @@ use atman_proto::{
     },
     responses::{
         ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, InputStatusResponse,
-        InvokeFlowResponse, SessionView, SubmitFlowResponse,
+        InvokeFlowResponse, ListSessionsRequest, ListSessionsResponse, SessionView,
+        SubmitFlowResponse,
     },
 };
 use atman_runtime::flow_store::inbox::DeliveryMode;
@@ -438,6 +439,21 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn list_sessions(
+        &self,
+        request: ListSessionsRequest,
+    ) -> Result<ListSessionsResponse> {
+        let result: ListSessionsResponse = self.typed(Method::ListSessions, &request).await?;
+        if request
+            .limit
+            .is_some_and(|limit| result.0.len() as u64 > limit)
+            || result.0.iter().any(|row| row.id.0.is_nil())
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(result)
     }
 
     pub async fn get_flow(&self, request: FlowRequest) -> Result<FlowObservation> {

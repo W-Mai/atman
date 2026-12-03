@@ -242,6 +242,10 @@ impl Default for ProjectSidebar {
 }
 
 impl ProjectSidebar {
+    pub(crate) fn has_configured_hosts(&self) -> bool {
+        !self.hosts.is_empty()
+    }
+
     pub(crate) fn hidden_hosts(&self) -> BTreeSet<String> {
         self.hidden_hosts.clone()
     }

@@ -1,6 +1,6 @@
 //! Observe and control an existing owner with the ordinary terminal interface.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use atman_client::{EventSubscription, FlowObservation, HttpClient};
@@ -18,6 +18,7 @@ use atman_proto::{
         ProjectDirectoryPage, ProjectDirectoryRows, ProjectDirectoryTarget, ProjectListCursor,
         ProjectSessionKind, ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
     },
+    responses::ListSessionsRequest,
 };
 use atman_rt::{InstanceActivity, InstanceState, TurnPhase};
 use atman_runtime::{flow_store::inbox::DeliveryMode, message::ImageData};
@@ -276,6 +277,88 @@ pub(crate) async fn read_project_directory(
     .await
     .map_err(|error| format!("{error:#}"));
     TuiCommand::RemoteDirectoryPage { request, result }
+}
+
+pub(crate) async fn session_choices(current: ViewAddress, hidden: BTreeSet<String>) -> TuiCommand {
+    let result = async {
+        let catalog = HostCatalog::load()?;
+        let target = current.session_target();
+        let aliases = catalog
+            .aliases()
+            .filter(|alias| !hidden.contains(*alias))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let mut reads = futures::stream::iter(aliases)
+            .map(|alias| {
+                let catalog = &catalog;
+                let current = &target;
+                async move {
+                    let (client, host, _) = connect(catalog, &alias, None).await?;
+                    let rows = client
+                        .list_sessions(ListSessionsRequest {
+                            project_root: None,
+                            search: None,
+                            limit: Some(128),
+                        })
+                        .await?;
+                    Ok::<_, anyhow::Error>(
+                        rows.0
+                            .into_iter()
+                            .filter_map(|row| {
+                                let summary = row.persistent?;
+                                let session = row.id.0;
+                                let target = atman_tui::project_hub::SessionTarget::Remote {
+                                    host: host.clone(),
+                                    session,
+                                };
+                                let name = if row.title.is_empty() {
+                                    "Session"
+                                } else {
+                                    &row.title
+                                };
+                                Some(atman_tui::SessionPickerRow {
+                                    id: format!("{alias}:{}:{session}", host.profile),
+                                    is_current: &target == current,
+                                    name: Some(format!("{alias} · {name}")),
+                                    project: row.project_root,
+                                    message_count: 0,
+                                    updated_at: String::new(),
+                                    goal: row.goal,
+                                    selection: Some(
+                                        atman_tui::session_switcher::SessionSelection {
+                                            target,
+                                            destination: None,
+                                            expected: None,
+                                            unavailable: summary.unavailable,
+                                        },
+                                    ),
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                }
+            })
+            .buffer_unordered(4);
+        let mut rows = Vec::new();
+        let mut last_error = None;
+        let mut observed = false;
+        while let Some(result) = reads.next().await {
+            match result {
+                Ok(page) => {
+                    rows.extend(page);
+                    observed = true;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        if !observed && let Some(error) = last_error {
+            return Err(error);
+        }
+        Ok(rows)
+    }
+    .await
+    .map_err(|error| format!("{error:#}"));
+    TuiCommand::RemoteSessionChoices { result }
 }
 
 async fn capture(
@@ -545,6 +628,12 @@ async fn control(
             TuiControl::ReadRemoteDirectory(read) => {
                 tokio::spawn(async move {
                     let _ = request.replies.send(read_project_directory(read).await);
+                });
+            }
+            TuiControl::ListRemoteSessionChoices { hidden } => {
+                let current = binding.flow.clone();
+                tokio::spawn(async move {
+                    let _ = request.replies.send(session_choices(current, hidden).await);
                 });
             }
             TuiControl::OpenRemoteSession {

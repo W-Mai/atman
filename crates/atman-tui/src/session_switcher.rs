@@ -11,6 +11,7 @@ mod discovery;
 use crate::key_handler::request_session_switch;
 use crate::keys::KeyAction;
 use crate::output::loading_sweep;
+use crate::project_hub::SessionTarget;
 use crate::{SessionPickerRow, TuiControl};
 
 pub const SESSION_SWITCHER_WIDTH: u16 = 104;
@@ -95,6 +96,8 @@ pub struct SessionSwitcher {
     native: bool,
     project: Option<String>,
     pending: Option<crate::control::ControlTicket>,
+    remote_pending: Option<crate::control::ControlTicket>,
+    hidden_hosts: std::collections::BTreeSet<String>,
     loaded_source: Option<uuid::Uuid>,
     indexed_pending: bool,
     saving: Option<crate::project_hub::SessionTarget>,
@@ -131,7 +134,11 @@ impl std::fmt::Debug for SessionSwitcher {
 
 impl SessionSwitcher {
     pub(crate) fn is_waiting(&self) -> bool {
-        self.open && (self.pending.is_some() || self.indexed_pending || self.discovery.is_waiting())
+        self.open
+            && (self.pending.is_some()
+                || self.remote_pending.is_some()
+                || self.indexed_pending
+                || self.discovery.is_waiting())
     }
 
     pub(crate) fn has_legacy_load(&self) -> bool {
@@ -181,6 +188,21 @@ impl SessionSwitcher {
             }
             self.native = true;
             self.project = app.project_root.clone();
+            let remote_view = tx.binding().is_some_and(|binding| {
+                matches!(binding.flow, crate::control::ViewAddress::Remote { .. })
+            });
+            let sidebar = app.project_sidebar.lock().unwrap();
+            self.hidden_hosts = sidebar.hidden_hosts();
+            let discover_remote = remote_view || sidebar.has_configured_hosts();
+            drop(sidebar);
+            if discover_remote {
+                self.scope = SessionScope::All;
+                if let Ok(Some(ticket)) = tx.send_tracked(TuiControl::ListRemoteSessionChoices {
+                    hidden: self.hidden_hosts.clone(),
+                }) {
+                    self.remote_pending = Some(ticket);
+                }
+            }
             for row in &mut self.all_rows {
                 row.is_current = !app.conversation_closed
                     && row.selection.as_ref().is_some_and(|selection| {
@@ -191,7 +213,9 @@ impl SessionSwitcher {
             }
             self.sync_current_project();
             self.rebuild_view();
-            self.request(tx, TuiControl::ListSessionChoices);
+            if !remote_view && !self.hidden_hosts.contains("local") {
+                self.request(tx, TuiControl::ListSessionChoices);
+            }
         } else {
             self.open_with(Vec::new(), scope);
             self.refresh_legacy(app);
@@ -233,7 +257,7 @@ impl SessionSwitcher {
                             row.selection.as_ref().is_some_and(|selection| {
                                 matches!(
                                     selection.target,
-                                    crate::project_hub::SessionTarget::Indexed(_)
+                                    SessionTarget::Indexed(_) | SessionTarget::Remote { .. }
                                 )
                             })
                         })
@@ -245,6 +269,35 @@ impl SessionSwitcher {
             Err(error) => self.error = Some(error),
         }
         false
+    }
+
+    pub(crate) fn receive_remote(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        result: Result<Vec<SessionPickerRow>, String>,
+    ) {
+        if !self.open
+            || self
+                .remote_pending
+                .as_ref()
+                .is_none_or(|pending| Some(pending) != ticket)
+        {
+            return;
+        }
+        self.remote_pending = None;
+        match result {
+            Ok(remote) => {
+                let mut rows = std::mem::take(&mut self.all_rows);
+                rows.retain(|row| {
+                    !row.selection.as_ref().is_some_and(|selection| {
+                        matches!(selection.target, SessionTarget::Remote { .. })
+                    })
+                });
+                rows.extend(remote);
+                self.set_rows(rows);
+            }
+            Err(error) => self.error = Some(error),
+        }
     }
 
     pub(crate) fn browse_details(
@@ -411,6 +464,7 @@ impl SessionSwitcher {
     pub fn open_with(&mut self, rows: Vec<SessionPickerRow>, scope: SessionScope) {
         self.close();
         self.native = false;
+        self.hidden_hosts.clear();
         self.scope = scope;
         self.all_rows = rows;
         self.filter.clear();
@@ -465,6 +519,7 @@ impl SessionSwitcher {
         self.indexed_pending = false;
         self.discovery.cancel();
         self.pending = None;
+        self.remote_pending = None;
         self.saving = None;
         self.error = None;
         self.cancel_rename();
@@ -512,6 +567,17 @@ impl SessionSwitcher {
         let mut view: Vec<SessionPickerRow> = self
             .all_rows
             .iter()
+            .filter(|row| {
+                let alias = row
+                    .selection
+                    .as_ref()
+                    .and_then(|selection| match &selection.target {
+                        SessionTarget::Remote { host, .. } => Some(host.alias.as_ref()),
+                        _ => None,
+                    })
+                    .unwrap_or("local");
+                !self.hidden_hosts.contains(alias)
+            })
             .filter(|r| {
                 !self.native || self.scope == SessionScope::All || r.project == self.project
             })
@@ -1093,7 +1159,14 @@ impl crate::wm::modal::ModalOverlay for SessionSwitcher {
                 name_column_width,
             );
             let timestamp = crate::width::pad_right(&format_local_timestamp(&row.updated_at), 11);
-            let message_label = format!("{} msgs", row.message_count);
+            let message_label =
+                if row.selection.as_ref().is_some_and(|selection| {
+                    matches!(selection.target, SessionTarget::Remote { .. })
+                }) {
+                    "—".to_owned()
+                } else {
+                    format!("{} msgs", row.message_count)
+                };
             let message_width = meta_width.saturating_sub(14);
             let meta = format!(
                 "{} · {timestamp}  ",

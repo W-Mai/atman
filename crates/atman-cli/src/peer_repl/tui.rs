@@ -1044,6 +1044,14 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::ListRemoteSessionChoices { hidden } => {
+                                let current = view.binding.flow.clone();
+                                spawn_navigation(&mut navigation, async move {
+                                    let command = crate::remote_tui::session_choices(current, hidden).await;
+                                    (replies, Ok(Navigation::Reply(Box::new(command))))
+                                });
+                                continue;
+                            }
                             TuiControl::LoadSessionDetails { source, sessions } => {
                                 use futures::StreamExt;
                                 let scopes = scopes.clone();
