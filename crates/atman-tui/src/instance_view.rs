@@ -575,6 +575,7 @@ impl AppState {
     ) -> io::Result<()> {
         let mut view = view.into();
         let mut inbox = None;
+        let mut interaction_waiting = false;
         if let FlowViewContent::Remote {
             address,
             conversation: remote,
@@ -583,6 +584,12 @@ impl AppState {
         } = &view
         {
             inbox = Some((address.clone(), remote.clone()));
+            interaction_waiting =
+                live.waiting_interaction
+                    .as_ref()
+                    .is_some_and(|(generation, head)| {
+                        generation == &remote.generation && head == &remote.page.head
+                    });
             self.goal = remote
                 .goal
                 .record
@@ -675,6 +682,17 @@ impl AppState {
             }
         }
         if let Some((address, remote)) = inbox {
+            let approval_waiting = self
+                .items
+                .remote
+                .approvals
+                .as_ref()
+                .is_some_and(|queue| !queue.requests.is_empty() || !queue.groups.is_empty());
+            self.project_sidebar.lock().unwrap().observe_remote_status(
+                &address,
+                &remote,
+                approval_waiting || interaction_waiting,
+            );
             self.sync_remote_inbox(address, &remote);
         }
         self.flow_loading = None;

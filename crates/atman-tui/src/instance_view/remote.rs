@@ -32,8 +32,11 @@ use crate::control::ViewAddress;
 #[derive(Clone)]
 pub struct RemoteConversation {
     pub page: ConversationPage,
+    pub generation: String,
     pub activity: String,
     pub turn_active: bool,
+    pub waiting_for_reply: bool,
+    pub completion: Option<(atman_proto::flows::FlowCursor, atman_rt::TurnOutcome)>,
     pub goal: Arc<RemoteGoal>,
     pub overview: Option<Arc<FlowOverviewResponse>>,
     pub inbox: Option<Arc<atman_proto::inbox::ReadFlowInboxResponse>>,
@@ -90,6 +93,7 @@ pub struct RemoteLive {
     pub drafts: Option<Arc<FlowDraftSnapshot>>,
     pub workflow: Option<Arc<RemoteWorkflow>>,
     pub approvals: Option<Arc<RemoteApprovals>>,
+    pub waiting_interaction: Option<(String, WireHistoryHead)>,
 }
 
 pub struct RemoteApprovals {

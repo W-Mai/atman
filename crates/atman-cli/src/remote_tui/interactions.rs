@@ -17,7 +17,7 @@ use atman_runtime::{
     PendingCompactReview,
     form::{CompositeForm, FormAnswer, FormKind, FormQuestion, FormSubmission, PendingForm},
 };
-use atman_tui::{RemoteConversation, TuiHandle};
+use atman_tui::{RemoteConversation, RemoteLive, TuiHandle};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -48,6 +48,7 @@ impl Interactions {
         handle: &mut TuiHandle,
         clients: watch::Receiver<HttpClient>,
         mut conversation: watch::Receiver<Arc<RemoteConversation>>,
+        live: watch::Sender<RemoteLive>,
     ) -> Self {
         let (forms, form_rx) = watch::channel(Vec::new());
         let (compact, compact_rx) = watch::channel(None);
@@ -83,7 +84,9 @@ impl Interactions {
                     observed = loaded => observed,
                 };
                 let current = conversation.borrow();
-                if current.page.head != view.page.head || current.disconnected != view.disconnected
+                if current.generation != view.generation
+                    || current.page.head != view.page.head
+                    || current.disconnected != view.disconnected
                 {
                     continue;
                 }
@@ -93,6 +96,7 @@ impl Interactions {
                 let Ok(observed) = observed else {
                     continue;
                 };
+                let mut waiting = None;
                 if let ReadFlowInteractionsResponse::Ready {
                     head,
                     host_generation,
@@ -101,6 +105,9 @@ impl Interactions {
                     ..
                 } = observed
                 {
+                    if !forms.is_empty() || compact.is_some() {
+                        waiting = Some((view.generation.clone(), head.clone()));
+                    }
                     for form in forms {
                         let kind = match form.timing {
                             FlowFormTiming::Waiting => FlowInteractionKind::WaitingForm,
@@ -138,6 +145,13 @@ impl Interactions {
                     }
                 }
                 targets.send_replace(next);
+                live.send_if_modified(|projection| {
+                    if projection.waiting_interaction == waiting {
+                        return false;
+                    }
+                    projection.waiting_interaction = waiting;
+                    true
+                });
                 forms.send_if_modified(|current| {
                     if current
                         .iter()

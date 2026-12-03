@@ -331,9 +331,10 @@ fn attach_with_keep<'a>(
         tokio::spawn(approvals::observe(
             clients.clone(),
             view.clone(),
-            live_updates,
+            live_updates.clone(),
         ));
-        let pending = interactions::Interactions::start(&mut handle, clients.clone(), view);
+        let pending =
+            interactions::Interactions::start(&mut handle, clients.clone(), view, live_updates);
         let observed_flow = flow.clone();
         tokio::spawn(async move {
             tokio::select! {
@@ -544,10 +545,28 @@ async fn capture(
     // The execution read can lead the conversation read. Only the latter acknowledges rendered history.
     let cursor = page.source.cursor.clone();
     let activity = execution_label(&status).to_owned();
-    let turn_active = matches!(
-        status.execution.state,
-        InstanceState::Open(InstanceActivity::Active(_))
-    );
+    let active = match &status.execution.state {
+        InstanceState::Open(InstanceActivity::Active(turn)) => Some(turn),
+        InstanceState::Closing { active } => active.as_ref(),
+        _ => None,
+    };
+    let turn_active = active.is_some();
+    let waiting_for_reply =
+        active.is_some_and(|turn| turn.phase == TurnPhase::Waiting(atman_rt::WaitReason::Reply));
+    let completion = status.last_completion.as_ref().and_then(|terminal| {
+        use atman_runtime::flow_store::position::FlowPosition;
+        let FlowPosition::Durable(position) = &terminal.receipt else {
+            return None;
+        };
+        let receipt = FlowCursor {
+            journal_id: position.journal_id,
+            sequence: position.sequence,
+            digest: position.digest.clone(),
+        };
+        (receipt.journal_id == cursor.journal_id
+            && (receipt.sequence < cursor.sequence || receipt == cursor))
+            .then_some((receipt, terminal.completion.outcome))
+    });
     let same_head = status.history_head.as_ref() == Some(&page.head);
     let goal = Arc::new(atman_tui::RemoteGoal {
         flow: flow.clone(),
@@ -562,8 +581,14 @@ async fn capture(
     Ok((
         RemoteConversation {
             page,
+            generation: client
+                .host_generation()
+                .context("Host generation is unavailable")?
+                .into(),
             activity,
             turn_active,
+            waiting_for_reply,
+            completion,
             goal,
             overview,
             inbox: inbox.ok().map(Arc::new),

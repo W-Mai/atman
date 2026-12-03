@@ -31,6 +31,7 @@ const PROJECTS_TOP: u16 = 9;
 const HEADER_ROWS: usize = 4;
 
 mod host_filter;
+mod remote_status;
 const UNASSIGNED_PROJECT: &str = ":open-sessions";
 
 struct OpenSession {
@@ -193,6 +194,7 @@ pub(crate) struct ProjectSidebar {
     error: Option<String>,
     opened: Vec<OpenSession>,
     session_status: HashMap<Uuid, SessionStatus>,
+    remote_status: HashMap<(RemoteHost, Uuid), remote_status::Status>,
     animation_started: Instant,
     memberships: HashMap<Uuid, Option<String>>,
     auto_pins: Vec<String>,
@@ -239,6 +241,7 @@ impl Default for ProjectSidebar {
             error: None,
             opened: vec![],
             session_status: HashMap::new(),
+            remote_status: HashMap::new(),
             animation_started: Instant::now(),
             memberships: HashMap::new(),
             auto_pins: vec![],
@@ -315,6 +318,9 @@ impl ProjectSidebar {
     pub(crate) fn close(&mut self, target: &SessionTarget) {
         self.opened
             .retain(|session| session.flow.session_target() != *target);
+        if let SessionTarget::Remote { host, session } = target {
+            self.remote_status.remove(&(host.clone(), *session));
+        }
         if matches!(&self.selected, Some(Action::Close(_, selected)) if selected == target) {
             self.selected = self.selected.as_ref().map(Action::row_action);
         }
@@ -371,6 +377,11 @@ impl ProjectSidebar {
         {
             status.unread = None;
         }
+        if let SessionTarget::Remote { host, session } = &target
+            && let Some(status) = self.remote_status.get_mut(&(host.clone(), *session))
+        {
+            status.clear_unread();
+        }
         self.resolve_opened();
     }
 
@@ -411,6 +422,14 @@ impl ProjectSidebar {
     }
 
     fn session_marker(&self, target: &SessionTarget, current: bool) -> Option<SessionMarker> {
+        if let SessionTarget::Remote { host, session } = target
+            && let Some(marker) = self
+                .remote_status
+                .get(&(host.clone(), *session))
+                .and_then(remote_status::Status::marker)
+        {
+            return Some(marker);
+        }
         if let SessionTarget::Persistent(id) = target
             && let Some(status) = self.session_status.get(id)
         {

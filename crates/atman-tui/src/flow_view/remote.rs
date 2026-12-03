@@ -1129,6 +1129,7 @@ mod tests {
             epoch: 1,
         };
         let mut conversation = RemoteConversation {
+            generation: "fixture-generation".into(),
             page: ConversationPage {
                 flow: flow.clone(),
                 source: HistorySource {
@@ -1146,6 +1147,8 @@ mod tests {
             },
             activity: "Running".into(),
             turn_active: true,
+            waiting_for_reply: false,
+            completion: None,
             context: None,
             goal: Arc::new(RemoteGoal {
                 flow: flow.clone(),
