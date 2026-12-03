@@ -261,7 +261,7 @@ impl Host {
             })
             .await?;
         let prompts = disconnected_prompts();
-        let executors = Arc::new(execution::ExecutionServices::for_acp(client_mcp));
+        let executors = self.executors(client_mcp);
         execution::executor(&executors, &config, descriptor.project.as_ref(), &prompts).await?;
         let owner = destination_host
             .create_session(&self.root, descriptor.clone())

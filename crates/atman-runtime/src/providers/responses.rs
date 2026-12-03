@@ -180,10 +180,13 @@ impl Provider for ResponsesProvider {
         let task_cancel = cancel.clone();
         let output = Box::pin(async move {
             let body = body?;
+            let request = super::with_bearer(client.post(&route.endpoint), &api_key)
+                .header("accept", "text/event-stream")
+                .json(&body);
             let response = tokio::select! {
                 biased;
                 _ = task_cancel.cancelled() => return Err(RuntimeError::Cancelled("responses cancelled before send".into())),
-                response = client.post(&route.endpoint).bearer_auth(api_key).header("accept", "text/event-stream").json(&body).send() => {
+                response = request.send() => {
                     response.map_err(|error| RuntimeError::ToolFailed(format!("responses net: {error}")))?
                 }
             };

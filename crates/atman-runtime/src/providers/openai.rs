@@ -195,11 +195,10 @@ impl OpenAiProvider {
         stream: bool,
     ) -> Result<reqwest::RequestBuilder, RuntimeError> {
         let body = self.build_body(req, stream)?;
-        Ok(self
+        let request = self
             .client
-            .post(format!("{}/chat/completions", self.base_url))
-            .bearer_auth(&self.api_key)
-            .json(&body))
+            .post(format!("{}/chat/completions", self.base_url));
+        Ok(super::with_bearer(request, &self.api_key).json(&body))
     }
 
     #[doc(hidden)]
@@ -743,6 +742,7 @@ impl Provider for OpenAiProvider {
     > {
         let base_url = self.base_url.clone();
         let api_key = self.api_key.clone();
+        let client = self.client.clone();
         Box::pin(async move {
             #[derive(serde::Deserialize)]
             struct ModelsResponse {
@@ -753,15 +753,9 @@ impl Provider for OpenAiProvider {
                 id: String,
             }
 
-            let client = reqwest::Client::builder()
+            let request = client.get(format!("{base_url}/models"));
+            let resp = super::with_bearer(request, &api_key)
                 .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .map_err(|error| {
-                    crate::provider::ModelDiscoveryError::Transport(error.to_string())
-                })?;
-            let resp = client
-                .get(format!("{base_url}/models"))
-                .bearer_auth(&api_key)
                 .send()
                 .await
                 .map_err(|error| {
@@ -803,14 +797,11 @@ impl Provider for OpenAiProvider {
         let base_url = self.base_url.clone();
         let api_key = self.api_key.clone();
         let name = self.name.clone();
+        let client = self.client.clone();
         Box::pin(async move {
-            let client = reqwest::Client::builder()
+            let request = client.get(format!("{}/models", base_url.trim_end_matches('/')));
+            let resp = super::with_bearer(request, &api_key)
                 .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let resp = client
-                .get(format!("{}/models", base_url.trim_end_matches('/')))
-                .bearer_auth(&api_key)
                 .send()
                 .await
                 .map_err(|e| format!("connection failed — {e}"))?;

@@ -809,7 +809,11 @@ pub struct ProviderRegistry {
     default: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     lifecycle_owner:
         std::sync::Arc<std::sync::Mutex<Option<crate::provider_lifecycle::ProviderLifecycleOwner>>>,
+    overrides: Option<Arc<ProviderOverrides>>,
 }
+
+/// A resolved set of connection routes. A present entry with no provider disables that route.
+pub type ProviderOverrides = HashMap<String, Option<Arc<dyn Provider>>>;
 
 #[derive(Clone)]
 pub(crate) struct WeakProviderRegistry {
@@ -839,7 +843,13 @@ impl ProviderRegistry {
             providers: Default::default(),
             default: Default::default(),
             lifecycle_owner: Default::default(),
+            overrides: None,
         }
+    }
+
+    pub fn with_connection_overrides(mut self, overrides: Arc<ProviderOverrides>) -> Self {
+        self.overrides = Some(overrides);
+        self
     }
 
     pub fn models(&self) -> &Arc<crate::model_registry::ModelRegistry> {
@@ -977,7 +987,19 @@ impl ProviderRegistry {
             return Ok(None);
         }
         let model = config.requested();
-        let provider = {
+        let route = config.provider().and_then(|name| {
+            self.overrides
+                .as_ref()
+                .and_then(|overrides| overrides.get(name))
+        });
+        let provider = if let Some(route) = route {
+            Some(route.clone().ok_or_else(|| {
+                RuntimeError::ToolFailed(format!(
+                    "provider `{}` is disabled for this ACP connection",
+                    config.provider().unwrap_or(model)
+                ))
+            })?)
+        } else {
             let providers = self.providers.read().unwrap();
             if let Some(provider_name) = config.provider() {
                 if let Some(provider) = providers.get(provider_name) {
@@ -1022,6 +1044,7 @@ impl WeakProviderRegistry {
             providers: self.providers.upgrade()?,
             default: self.default.upgrade()?,
             lifecycle_owner: self.lifecycle_owner.upgrade()?,
+            overrides: None,
         })
     }
 }

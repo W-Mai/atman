@@ -14,6 +14,14 @@ use crate::tool::BoxFut;
 
 pub(crate) const DEFAULT_MAX_TOKENS: u32 = 16384;
 
+fn with_api_key(request: reqwest::RequestBuilder, api_key: &str) -> reqwest::RequestBuilder {
+    if api_key.is_empty() {
+        request
+    } else {
+        request.header("x-api-key", api_key)
+    }
+}
+
 pub struct AnthropicProvider {
     name: String,
     api_key: String,
@@ -39,6 +47,11 @@ impl AnthropicProvider {
 
     pub fn with_base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = url.into();
+        self
+    }
+
+    pub(crate) fn with_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
         self
     }
 
@@ -106,10 +119,8 @@ impl AnthropicProvider {
         stream: bool,
     ) -> Result<reqwest::RequestBuilder, RuntimeError> {
         let body = self.build_body(req, stream)?;
-        Ok(self
-            .client
-            .post(format!("{}/v1/messages", self.base_url))
-            .header("x-api-key", &self.api_key)
+        let request = self.client.post(format!("{}/v1/messages", self.base_url));
+        Ok(with_api_key(request, &self.api_key)
             .header("anthropic-version", &self.anthropic_version)
             .json(&body))
     }
@@ -640,15 +651,13 @@ impl Provider for AnthropicProvider {
         let base_url = self.base_url.clone();
         let api_key = self.api_key.clone();
         let name = self.name.clone();
+        let anthropic_version = self.anthropic_version.clone();
+        let client = self.client.clone();
         Box::pin(async move {
-            let client = reqwest::Client::builder()
+            let request = client.get(format!("{}/v1/models", base_url.trim_end_matches('/')));
+            let resp = with_api_key(request, &api_key)
                 .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let resp = client
-                .get(format!("{}/v1/models", base_url.trim_end_matches('/')))
-                .header("x-api-key", &api_key)
-                .header("anthropic-version", "2023-06-01")
+                .header("anthropic-version", anthropic_version)
                 .send()
                 .await
                 .map_err(|e| format!("connection failed — {e}"))?;

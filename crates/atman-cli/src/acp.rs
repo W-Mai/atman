@@ -162,6 +162,7 @@ pub(crate) async fn run_connected(
         auth_locked: AtomicBool::new(false),
         subagents_enabled: AtomicBool::new(false),
         cursors_enabled: AtomicBool::new(false),
+        provider_operations: Mutex::new(()),
         editor_capabilities: std::sync::Mutex::new(None),
     });
     let router = Agent
@@ -188,11 +189,63 @@ struct State {
     auth_locked: AtomicBool,
     subagents_enabled: AtomicBool,
     cursors_enabled: AtomicBool,
+    provider_operations: Mutex<()>,
     editor_capabilities:
         std::sync::Mutex<Option<agent_client_protocol::v1::schema::ClientCapabilities>>,
 }
 
 impl State {
+    fn supports_provider_routes(&self) -> bool {
+        !self.host.is_native()
+    }
+
+    fn provider_routes(
+        &self,
+    ) -> Result<crate::peer_repl::acp_host::provider_routes::ProviderRoutes, Error> {
+        self.check_auth()?;
+        if !self.supports_provider_routes() {
+            return Err(invalid(
+                "provider routing is unavailable on this attachment",
+            ));
+        }
+        Ok(self.host.provider_routes.clone())
+    }
+
+    async fn list_providers(
+        &self,
+    ) -> Result<Vec<crate::peer_repl::acp_host::provider_routes::ProviderView>, Error> {
+        let _operation = self.provider_operations.lock().await;
+        let routes = self.provider_routes()?;
+        tokio::task::spawn_blocking(move || routes.list())
+            .await
+            .map_err(runtime_error)?
+            .map_err(runtime_error)
+    }
+
+    async fn set_provider(
+        &self,
+        id: String,
+        protocol: crate::peer_repl::acp_host::provider_routes::Protocol,
+        base_url: String,
+        headers: Vec<(String, String)>,
+    ) -> Result<(), Error> {
+        let _operation = self.provider_operations.lock().await;
+        let routes = self.provider_routes()?;
+        tokio::task::spawn_blocking(move || routes.set(id, protocol, base_url, headers))
+            .await
+            .map_err(runtime_error)?
+            .map_err(invalid)
+    }
+
+    async fn disable_provider(&self, id: String) -> Result<(), Error> {
+        let _operation = self.provider_operations.lock().await;
+        let routes = self.provider_routes()?;
+        tokio::task::spawn_blocking(move || routes.disable(id))
+            .await
+            .map_err(runtime_error)?
+            .map_err(runtime_error)
+    }
+
     fn check_auth(&self) -> Result<(), Error> {
         if self.auth_locked.load(std::sync::atomic::Ordering::Acquire) {
             Err(Error::auth_required())
@@ -211,6 +264,10 @@ impl State {
     async fn logout(&self) -> Result<(), Error> {
         self.auth_locked
             .store(true, std::sync::atomic::Ordering::Release);
+        {
+            let _operation = self.provider_operations.lock().await;
+            self.host.provider_routes.clear();
+        }
         let mut error = None;
         let sessions: Vec<_> = self.bindings.lock().await.keys().copied().collect();
         for id in sessions {

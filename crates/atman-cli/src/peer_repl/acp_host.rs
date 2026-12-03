@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod fork;
+pub(crate) mod provider_routes;
 pub(super) mod takeover;
 
 const OPERATOR: LocalOperator = LocalOperator::NATIVE;
@@ -47,6 +48,7 @@ pub(crate) struct Host {
     attached: Arc<Mutex<HashMap<Uuid, Session>>>,
     native: Option<Session>,
     stopping: CancellationToken,
+    pub(crate) provider_routes: provider_routes::ProviderRoutes,
 }
 
 pub(crate) struct SessionInfo {
@@ -74,6 +76,7 @@ impl Host {
             attached: Default::default(),
             native: None,
             stopping: CancellationToken::new(),
+            provider_routes: Default::default(),
         }
     }
 
@@ -141,7 +144,7 @@ impl Host {
                     id,
                     atman_rt::FlowInstanceId(id.into()),
                     &cwd,
-                    Arc::new(execution::ExecutionServices::for_acp(client_mcp)),
+                    self.executors(client_mcp),
                 )
                 .await?;
             self.mark_session(session.worker.address()).await?;
@@ -249,7 +252,7 @@ impl Host {
                 id,
                 info.entry,
                 &info.cwd,
-                Arc::new(execution::ExecutionServices::for_acp(client_mcp)),
+                self.executors(client_mcp),
             )
             .await;
         match result {
@@ -311,6 +314,13 @@ impl Host {
             pending: Default::default(),
             closing: CancellationToken::new(),
         })
+    }
+
+    fn executors(&self, client_mcp: Vec<McpServerConfig>) -> execution::ScopeExecutors {
+        Arc::new(execution::ExecutionServices::for_acp(
+            client_mcp,
+            self.provider_routes.snapshot(),
+        ))
     }
 
     pub(crate) async fn list(&self, cwd: Option<&Path>) -> Result<Vec<SessionInfo>> {

@@ -8,6 +8,8 @@ use atman_rt::instance::TurnOutcome;
 use atman_runtime::mcp::McpServerConfig;
 use uuid::Uuid;
 
+use crate::peer_repl::acp_host::provider_routes::Protocol;
+
 use super::{
     Binding, Prompt, State, approval_tool_id,
     interactions::{ApprovalChoice, PendingApproval},
@@ -56,9 +58,83 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                         schema::Implementation::new("atman", env!("CARGO_PKG_VERSION"))
                             .title("Atman"),
                     )
-                    .capabilities(schema::AgentCapabilities::new().session(session))
+                    .capabilities(
+                        schema::AgentCapabilities::new()
+                            .providers(
+                                initialization
+                                    .supports_provider_routes()
+                                    .then(schema::ProvidersCapabilities::new),
+                            )
+                            .session(session),
+                    )
                     .auth_methods(vec![config::auth_method()]),
                 )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |_: schema::ListProvidersRequest, responder, _| {
+                    responder.respond_with_result(state.list_providers().await.map(|providers| {
+                        schema::ListProvidersResponse::new(
+                            providers
+                                .into_iter()
+                                .map(|row| {
+                                    let api = match row.protocol {
+                                        Protocol::OpenAi => schema::LlmProtocol::OpenAi,
+                                        Protocol::Anthropic => schema::LlmProtocol::Anthropic,
+                                    };
+                                    let current = row.base_url.map(|url| {
+                                        schema::ProviderCurrentConfig::new(api.clone(), url)
+                                    });
+                                    schema::ProviderInfo::new(row.id, vec![api], false, current)
+                                })
+                                .collect(),
+                        )
+                    }))
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |request: schema::SetProviderRequest, responder, _| {
+                    let api = match request.api_type {
+                        schema::LlmProtocol::OpenAi => Protocol::OpenAi,
+                        schema::LlmProtocol::Anthropic => Protocol::Anthropic,
+                        _ => {
+                            return responder
+                                .respond_with_error(invalid("unsupported provider protocol"));
+                        }
+                    };
+                    responder.respond_with_result(
+                        state
+                            .set_provider(
+                                request.provider_id.0.to_string(),
+                                api,
+                                request.base_url,
+                                request.headers.into_iter().collect(),
+                            )
+                            .await
+                            .map(|()| schema::SetProviderResponse::new()),
+                    )
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |request: schema::DisableProviderRequest, responder, _| {
+                    responder.respond_with_result(
+                        state
+                            .disable_provider(request.provider_id.0.to_string())
+                            .await
+                            .map(|()| schema::DisableProviderResponse::new()),
+                    )
+                }
             },
             agent_client_protocol::on_receive_request!(),
         )

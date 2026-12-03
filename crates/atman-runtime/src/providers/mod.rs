@@ -4,6 +4,14 @@ pub mod mock;
 pub mod openai;
 pub mod responses;
 
+fn with_bearer(request: reqwest::RequestBuilder, api_key: &str) -> reqwest::RequestBuilder {
+    if api_key.is_empty() {
+        request
+    } else {
+        request.bearer_auth(api_key)
+    }
+}
+
 pub(crate) fn classify_attachment_error(status: u16, body: &str) -> Option<String> {
     if status == 413 {
         return Some("payload_too_large".into());

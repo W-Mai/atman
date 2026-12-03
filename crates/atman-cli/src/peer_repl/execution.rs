@@ -8,6 +8,7 @@ pub(super) type ScopeExecutors = Arc<ExecutionServices>;
 #[derive(Default)]
 pub(super) struct ExecutionServices {
     client_mcp: Vec<atman_runtime::mcp::McpServerConfig>,
+    provider_routes: Option<acp_host::provider_routes::ProviderSnapshot>,
     use_native_forms: bool,
     editor_resources:
         std::sync::Mutex<Option<Arc<dyn atman_runtime::editor_resources::EditorResources>>>,
@@ -18,9 +19,13 @@ pub(super) struct ExecutionServices {
 }
 
 impl ExecutionServices {
-    pub(super) fn for_acp(client_mcp: Vec<atman_runtime::mcp::McpServerConfig>) -> Self {
+    pub(super) fn for_acp(
+        client_mcp: Vec<atman_runtime::mcp::McpServerConfig>,
+        provider_routes: Option<acp_host::provider_routes::ProviderSnapshot>,
+    ) -> Self {
         Self {
             client_mcp,
+            provider_routes,
             use_native_forms: true,
             ..Self::default()
         }
@@ -128,6 +133,13 @@ pub(super) async fn executor(
                 ));
             }
             let mut executor = runtime.executor;
+            if let Some(snapshot) = executors.provider_routes.as_ref()
+                && snapshot.source == config.source()
+            {
+                executor.providers = executor
+                    .providers
+                    .with_connection_overrides(snapshot.overrides.clone());
+            }
             if !executors.use_native_forms {
                 executor.tool_ctx.prompt_resolver = Some(prompts.clone());
             }

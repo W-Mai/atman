@@ -32,6 +32,83 @@ pub fn build_config_provider(
     build_config_provider_with(name, entry, |name| std::env::var(name).ok())
 }
 
+/// Build an isolated connection using only the caller's routing and headers.
+/// The configured entry supplies model policy and wire defaults, not credentials.
+pub fn build_connection_provider(
+    name: &str,
+    entry: &ProviderEntry,
+    base_url: &str,
+    headers: impl IntoIterator<Item = (String, String)>,
+) -> Result<Arc<dyn Provider>, &'static str> {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+    let url = reqwest::Url::parse(base_url).map_err(|_| "invalid provider base URL")?;
+    if base_url.chars().any(char::is_control)
+        || !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("provider base URL must be an HTTP(S) connection root");
+    }
+    let mut supplied = HeaderMap::new();
+    for (name, value) in headers {
+        let name = HeaderName::try_from(name).map_err(|_| "invalid provider header name")?;
+        if matches!(
+            name.as_str(),
+            "host"
+                | "content-length"
+                | "content-type"
+                | "transfer-encoding"
+                | "connection"
+                | "proxy-authorization"
+                | "upgrade"
+        ) || supplied.contains_key(&name)
+        {
+            return Err("invalid or duplicate provider routing header");
+        }
+        let mut value =
+            HeaderValue::try_from(value).map_err(|_| "invalid provider header value")?;
+        value.set_sensitive(true);
+        supplied.insert(name, value);
+    }
+    let anthropic_version = if entry.kind == "anthropic" {
+        supplied
+            .remove("anthropic-version")
+            .map(|header| {
+                header
+                    .to_str()
+                    .map(str::to_owned)
+                    .map_err(|_| "invalid Anthropic API version")
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(supplied)
+        .build()
+        .map_err(|_| "could not build provider connection")?;
+    let base = url.as_str().trim_end_matches('/');
+    let base = if entry.kind == "anthropic" {
+        base.strip_suffix("/v1").unwrap_or(base)
+    } else {
+        base
+    };
+    build_http_provider(
+        name,
+        entry,
+        Some(base.into()),
+        String::new(),
+        client,
+        anthropic_version,
+    )
+    .map_err(|_| "unsupported or invalid provider connection")
+}
+
 /// Test directory access with the supplied draft without registering or enabling it.
 pub async fn test_provider_endpoint(
     name: &str,
@@ -76,6 +153,21 @@ pub fn config_provider_availability(entry: &ProviderEntry) -> ConfigProviderAvai
     }
 }
 
+/// The connection root for an available configuration-backed HTTP provider.
+pub fn configured_provider_base_url(entry: &ProviderEntry) -> Option<String> {
+    if config_provider_availability(entry) != ConfigProviderAvailability::Available {
+        return None;
+    }
+    let default = match entry.kind.as_str() {
+        "anthropic" => "https://api.anthropic.com",
+        "openai" | "openai-compat" => "https://api.openai.com/v1",
+        _ => return None,
+    };
+    Some(
+        resolve_base_url(entry, &|name| std::env::var(name).ok()).unwrap_or_else(|| default.into()),
+    )
+}
+
 pub fn effective_api_endpoint(
     entry: &ProviderEntry,
     model_api: Option<OpenAiApi>,
@@ -115,13 +207,34 @@ fn build_config_provider_with(
     read_env: impl Fn(&str) -> Option<String>,
 ) -> Result<Arc<dyn Provider>, ConfigProviderAvailability> {
     let api_key = resolve_provider_credential(entry, &read_env)?;
-    let base_url = resolve_base_url(entry, &read_env);
+    build_http_provider(
+        registry_key,
+        entry,
+        resolve_base_url(entry, &read_env),
+        api_key,
+        reqwest::Client::new(),
+        None,
+    )
+}
+
+fn build_http_provider(
+    registry_key: &str,
+    entry: &ProviderEntry,
+    base_url: Option<String>,
+    api_key: String,
+    client: reqwest::Client,
+    anthropic_version: Option<String>,
+) -> Result<Arc<dyn Provider>, ConfigProviderAvailability> {
     match entry.kind.as_str() {
         "anthropic" => {
-            let mut provider =
-                AnthropicProvider::new(registry_key, api_key).with_max_tools(entry.max_tools);
+            let mut provider = AnthropicProvider::new(registry_key, api_key)
+                .with_client(client)
+                .with_max_tools(entry.max_tools);
             if let Some(base_url) = base_url {
                 provider = provider.with_base_url(&base_url);
+            }
+            if let Some(version) = anthropic_version {
+                provider = provider.with_anthropic_version(version);
             }
             if let Some(max_tokens) = entry.max_tokens {
                 provider = provider.with_max_tokens(max_tokens);
@@ -133,7 +246,6 @@ fn build_config_provider_with(
             let base_url = base_url.unwrap_or_else(|| "https://api.openai.com/v1".into());
             validate_openai_base_url(&base_url)
                 .map_err(|_| ConfigProviderAvailability::InvalidConfiguration)?;
-            let client = reqwest::Client::new();
             let mut provider = OpenAiProvider::new(registry_key, &api_key)
                 .with_reasoning_format(entry.reasoning_format.unwrap_or_else(|| {
                     crate::providers::openai::OpenAiReasoningFormat::for_provider_kind(&entry.kind)
@@ -160,7 +272,7 @@ fn build_config_provider_with(
                 responses: Arc::new(responses),
             }))
         }
-        _ => unreachable!("supported provider kind was checked above"),
+        _ => Err(ConfigProviderAvailability::UnsupportedKind),
     }
 }
 
