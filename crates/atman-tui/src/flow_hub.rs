@@ -720,7 +720,9 @@ impl FlowHub {
                 }
             };
         }
-        if let Some(page::RowKey::Delivery { id, .. }) = selected.map(|row| &row.key) {
+        if let Some(page::RowKey::Delivery { id, .. } | page::RowKey::RemoteDelivery { id, .. }) =
+            selected.map(|row| &row.key)
+        {
             self.inbox_details.open(*id);
             return Action::None;
         }
@@ -1090,7 +1092,29 @@ impl FlowHub {
                     before: None,
                 });
             }
-            KeyAction::RedirectPrefill if matches!(self.page, Some(FlowHubPage::Inbox(_))) => {
+            KeyAction::Tab | KeyAction::BackTab
+                if matches!(self.page, Some(FlowHubPage::RemoteInbox { .. })) =>
+            {
+                let Some(FlowHubPage::RemoteInbox { host, page }) = &self.page else {
+                    unreachable!()
+                };
+                use atman_proto::inbox::InboxHistoryDirection;
+                return Action::Load(HubRequest::RemoteInbox {
+                    host: host.clone(),
+                    flow: page.flow.clone(),
+                    before: None,
+                    side: match page.side {
+                        InboxHistoryDirection::Received => InboxHistoryDirection::Sent,
+                        InboxHistoryDirection::Sent => InboxHistoryDirection::Received,
+                    },
+                });
+            }
+            KeyAction::RedirectPrefill
+                if matches!(
+                    self.page,
+                    Some(FlowHubPage::Inbox(_) | FlowHubPage::RemoteInbox { .. })
+                ) =>
+            {
                 self.requested_index = Some(0);
                 return Action::Load(self.page.as_ref().unwrap().first());
             }
@@ -1405,8 +1429,11 @@ impl FlowHub {
                     KeyAction::Save
                 },
             ),
-            MouseEventKind::Down(MouseButton::Left) if self.relations.contains(point) => {
-                self.key(if matches!(self.page, Some(FlowHubPage::Inbox(_))) {
+            MouseEventKind::Down(MouseButton::Left) if self.relations.contains(point) => self.key(
+                if matches!(
+                    self.page,
+                    Some(FlowHubPage::Inbox(_) | FlowHubPage::RemoteInbox { .. })
+                ) {
                     KeyAction::Tab
                 } else if matches!(self.page, Some(FlowHubPage::Watchers(_))) {
                     KeyAction::NudgePrefill
@@ -1414,8 +1441,8 @@ impl FlowHub {
                     KeyAction::Tab
                 } else {
                     KeyAction::OpenRelations
-                })
-            }
+                },
+            ),
             MouseEventKind::ScrollDown => self.key(KeyAction::HistoryDown),
             MouseEventKind::ScrollUp => self.key(KeyAction::HistoryUp),
             MouseEventKind::Down(MouseButton::Left) if self.previous.contains(point) => {
@@ -1550,11 +1577,18 @@ impl FlowHub {
             draft.render(frame, area, self.pending.is_some(), self.error.as_deref());
             return;
         }
-        if self.inbox_details.id.is_some()
-            && let Some(FlowHubPage::Inbox(page)) = &self.page
-        {
-            self.inbox_details.render(frame, area, page);
-            return;
+        if self.inbox_details.id.is_some() {
+            match &self.page {
+                Some(FlowHubPage::Inbox(page)) => {
+                    self.inbox_details.render(frame, area, page);
+                    return;
+                }
+                Some(FlowHubPage::RemoteInbox { host, page }) => {
+                    self.inbox_details.render_remote(frame, area, host, page);
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.watch_details.id.is_some()
             && let Some(FlowHubPage::Watchers(directory)) = &self.page
@@ -1620,7 +1654,10 @@ impl FlowHub {
                     | FlowHubPage::FlowWorkspace(_)
             )
         );
-        let is_inbox = matches!(self.page, Some(FlowHubPage::Inbox(_)));
+        let is_inbox = matches!(
+            self.page,
+            Some(FlowHubPage::Inbox(_) | FlowHubPage::RemoteInbox { .. })
+        );
         let is_workspace_record = matches!(
             self.page,
             Some(FlowHubPage::WorkspaceRecord(_) | FlowHubPage::FlowWorkspace(_))
@@ -1792,6 +1829,11 @@ impl FlowHub {
                         Some(FlowHubPage::Inbox(page))
                             if page.side
                                 == atman_runtime::flow_store::inbox_view::InboxSide::Received =>
+                        {
+                            "\nSent Tab"
+                        }
+                        Some(FlowHubPage::RemoteInbox { page, .. })
+                            if page.side == atman_proto::inbox::InboxHistoryDirection::Received =>
                         {
                             "\nSent Tab"
                         }
@@ -2101,7 +2143,9 @@ impl FlowHub {
                 })
             } else if matches!(
                 row.key,
-                page::RowKey::Watcher { .. } | page::RowKey::Delivery { .. }
+                page::RowKey::Watcher { .. }
+                    | page::RowKey::Delivery { .. }
+                    | page::RowKey::RemoteDelivery { .. }
             ) {
                 Some("\nDetails Enter")
             } else if row.has_text_details() {
@@ -2232,8 +2276,12 @@ impl FlowHub {
                     }
                 )
             } else if is_inbox {
-                let Some(FlowHubPage::Inbox(page)) = &self.page else {
-                    unreachable!()
+                let (sequence, trailing) = match &self.page {
+                    Some(FlowHubPage::Inbox(page)) => {
+                        (page.cursor.sequence(), page.trailing_bytes > 0)
+                    }
+                    Some(FlowHubPage::RemoteInbox { page, .. }) => (page.cursor.sequence, false),
+                    _ => unreachable!(),
                 };
                 if width < 90 {
                     return format!(
@@ -2241,11 +2289,7 @@ impl FlowHub {
                         self.index + 1,
                         page_count,
                         rows.len(),
-                        if page.trailing_bytes > 0 {
-                            " · partial tail"
-                        } else {
-                            ""
-                        }
+                        if trailing { " · partial tail" } else { "" }
                     );
                 }
                 format!(
@@ -2254,12 +2298,8 @@ impl FlowHub {
                     self.index + 1,
                     page_count,
                     rows.len(),
-                    page.cursor.sequence(),
-                    if page.trailing_bytes > 0 {
-                        " · incomplete tail"
-                    } else {
-                        ""
-                    }
+                    sequence,
+                    if trailing { " · incomplete tail" } else { "" }
                 )
             } else if is_processes && total == 0 {
                 "No running Bash/Terminal resources · Ctrl+R refresh".into()
@@ -2412,6 +2452,12 @@ impl FlowHub {
                     page::short_flow(&page.owner)
                 ))
                 .style(muted),
+                Rect::new(content.x, footer + 4, width, 1),
+            );
+        }
+        if let Some(FlowHubPage::RemoteInbox { host, .. }) = &self.page {
+            frame.render_widget(
+                Paragraph::new(format!("{} · read-only delivery history", host.alias)).style(muted),
                 Rect::new(content.x, footer + 4, width, 1),
             );
         }

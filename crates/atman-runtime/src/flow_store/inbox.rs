@@ -23,7 +23,8 @@ mod edit;
 pub use edit::{InboxChange, InboxEditRequest, InboxMove, OperatorInboxChange, OperatorInboxEdit};
 mod body;
 pub use body::{
-    OPERATOR_INBOX_MAX_MOVE, OPERATOR_INBOX_MAX_TEXT_BYTES, OperatorInboxItem, OperatorInboxPage,
+    OPERATOR_INBOX_MAX_MOVE, OPERATOR_INBOX_MAX_TEXT_BYTES, OPERATOR_INBOX_PAGE_SIZE,
+    OperatorInboxItem, OperatorInboxPage,
 };
 mod message;
 pub use message::context_message;

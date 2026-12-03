@@ -530,12 +530,15 @@ impl AppState {
         view: impl Into<FlowViewContent<'a>>,
     ) -> io::Result<()> {
         let mut view = view.into();
+        let mut inbox = None;
         if let FlowViewContent::Remote {
+            address,
             conversation: remote,
             live,
             ..
         } = &view
         {
+            inbox = Some((address.clone(), remote.clone()));
             self.goal = remote.goal.as_ref().map(|goal| goal.objective.clone());
             let same_head = self.items.remote.head.as_ref() == Some(&remote.head());
             if let Some(overview) = &remote.overview
@@ -602,6 +605,9 @@ impl AppState {
             } else {
                 self.history_reading = Default::default();
             }
+        }
+        if let Some((address, remote)) = inbox {
+            self.sync_remote_inbox(address, &remote);
         }
         self.flow_loading = None;
         self.flow_view_error = None;

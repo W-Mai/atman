@@ -1188,21 +1188,28 @@ impl WindowManager {
                     app.open_flow_hub = Some(crate::flow_hub::Action::Load(request));
                 }
             }
-            PaletteEntryId::OpenFlowLinks
-            | PaletteEntryId::OpenWatchHub
-            | PaletteEntryId::OpenInbox => {
+            PaletteEntryId::OpenInbox => {
+                if let Some(request) = control_tx
+                    .and_then(|tx| tx.binding())
+                    .and_then(|binding| binding.flow.inbox_request())
+                {
+                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(request));
+                } else {
+                    app.push_toast(
+                        "Inbox requires a persistent instance",
+                        crate::app::NoteLevel::Info,
+                        std::time::Duration::from_secs(4),
+                        crate::app::ToastPosition::BottomRight,
+                    );
+                }
+            }
+            PaletteEntryId::OpenFlowLinks | PaletteEntryId::OpenWatchHub => {
                 if let Some(flow) = control_tx
                     .and_then(|tx| tx.binding())
                     .and_then(|binding| binding.flow.instance())
                 {
                     app.open_flow_hub = Some(crate::flow_hub::Action::Load(
-                        if id == PaletteEntryId::OpenInbox {
-                            crate::flow_hub::HubRequest::Inbox {
-                                owner: flow.clone(),
-                                side: atman_runtime::flow_store::inbox_view::InboxSide::Received,
-                                before: None,
-                            }
-                        } else if id == PaletteEntryId::OpenWatchHub {
+                        if id == PaletteEntryId::OpenWatchHub {
                             crate::flow_hub::HubRequest::Watchers {
                                 owner: flow.clone(),
                             }

@@ -33,6 +33,8 @@ pub struct RemoteConversation {
     pub turn_active: bool,
     pub goal: Option<atman_runtime::memory::goal::GoalRecord>,
     pub overview: Option<Arc<FlowOverviewResponse>>,
+    pub inbox: Option<Arc<atman_proto::inbox::ReadFlowInboxResponse>>,
+    pub inbox_offset: usize,
     pub context: Option<RemoteResources>,
     pub disconnected: Option<String>,
 }

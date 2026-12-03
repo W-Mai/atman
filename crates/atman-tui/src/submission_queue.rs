@@ -63,11 +63,12 @@ pub struct RecoveryView<'a> {
 pub struct QueuePage {
     pub offset: usize,
     pub total: usize,
+    pub size: usize,
 }
 
 impl QueuePage {
     pub fn paged(self) -> bool {
-        self.total > atman_runtime::flow_runtime::PENDING_VIEW_PAGE_SIZE
+        self.total > self.size
     }
 }
 
@@ -217,7 +218,7 @@ pub fn render(
     if let Some(page) = page.filter(|page| page.paged() && edit.is_none()) {
         let height = 3.min(inner.height.saturating_sub(3));
         let width = inner.width / 2;
-        let size = atman_runtime::flow_runtime::PENDING_VIEW_PAGE_SIZE;
+        let size = page.size;
         for (index, action, label, enabled) in [
             (0, QueueAction::PreviousPage, "Prev  PgUp", page.offset > 0),
             (
@@ -264,18 +265,17 @@ pub fn render(
         && edit.is_none()
         && submissions
             .iter()
-            .any(|item| matches!(item, QueueItem::Instance { .. }));
+            .any(|item| matches!(item, QueueItem::Instance { .. } | QueueItem::Remote { .. }));
     let title = if edit.is_some() {
         " Edit queued input ".to_owned()
     } else {
         let page_label = page
             .filter(|page| page.paged())
             .map_or(String::new(), |page| {
-                let size = atman_runtime::flow_runtime::PENDING_VIEW_PAGE_SIZE;
                 format!(
                     " · Page {}/{}",
-                    page.offset / size + 1,
-                    page.total.div_ceil(size)
+                    page.offset / page.size + 1,
+                    page.total.div_ceil(page.size)
                 )
             });
         format!(

@@ -134,6 +134,12 @@ pub enum HubRequest {
         side: atman_runtime::flow_store::inbox_view::InboxSide,
         before: Option<atman_runtime::flow_store::inbox_view::InboxHistoryCursor>,
     },
+    RemoteInbox {
+        host: crate::control::RemoteHost,
+        flow: atman_proto::flows::FlowAddress,
+        side: atman_proto::inbox::InboxHistoryDirection,
+        before: Option<atman_proto::inbox::InboxHistoryPosition>,
+    },
     WatchCatalog {
         owner: atman_runtime::flow_store::FlowRef,
         after: Option<atman_runtime::flow_runtime::catalog::FlowCatalogCursor>,
@@ -198,6 +204,14 @@ impl HubRequest {
             | Self::RemoteFlowWorkspace { .. } => self.clone(),
             Self::Inbox { owner, side, .. } => Self::Inbox {
                 owner: owner.clone(),
+                side: *side,
+                before: None,
+            },
+            Self::RemoteInbox {
+                host, flow, side, ..
+            } => Self::RemoteInbox {
+                host: host.clone(),
+                flow: flow.clone(),
                 side: *side,
                 before: None,
             },
@@ -281,6 +295,10 @@ pub enum FlowHubPage {
     Workspace(atman_runtime::git_workspace::WorkspaceSnapshot),
     WorkspaceRecord(Box<super::WorkspaceRecordPage>),
     Inbox(atman_runtime::flow_store::inbox_view::InboxHistoryPage),
+    RemoteInbox {
+        host: crate::control::RemoteHost,
+        page: atman_proto::inbox::InboxHistoryView,
+    },
     ProcessSources {
         owner: atman_runtime::flow_store::FlowRef,
         sources: Vec<atman_runtime::flow_runtime::ProcessWatchSource>,
@@ -422,6 +440,12 @@ pub(super) enum RowKey {
     Delivery {
         owner: atman_runtime::flow_store::FlowRef,
         side: atman_runtime::flow_store::inbox_view::InboxSide,
+        id: Uuid,
+    },
+    RemoteDelivery {
+        host: crate::control::RemoteHost,
+        flow: atman_proto::flows::FlowAddress,
+        side: atman_proto::inbox::InboxHistoryDirection,
         id: Uuid,
     },
     WatchFailure {
@@ -580,6 +604,10 @@ impl FlowHubPage {
                 atman_runtime::flow_store::inbox_view::InboxSide::Received => "Inbox / Received",
                 atman_runtime::flow_store::inbox_view::InboxSide::Sent => "Inbox / Sent",
             },
+            Self::RemoteInbox { page, .. } => match page.side {
+                atman_proto::inbox::InboxHistoryDirection::Received => "Inbox / Received",
+                atman_proto::inbox::InboxHistoryDirection::Sent => "Inbox / Sent",
+            },
             Self::ProcessSources { .. } => "Processes",
             Self::Watchers(directory) => &directory.title,
             Self::Sessions(_) => "Sessions",
@@ -603,7 +631,7 @@ impl FlowHubPage {
             Self::Workspaces(_) => "sources",
             Self::Workspace(_) => "worktrees",
             Self::WorkspaceRecord(_) => "details",
-            Self::Inbox(_) => "deliveries",
+            Self::Inbox(_) | Self::RemoteInbox { .. } => "deliveries",
             Self::ProcessSources { .. } => "processes",
             Self::Watchers(_) => "subscriptions",
             Self::Sessions(_) => "sessions",
@@ -648,6 +676,12 @@ impl FlowHubPage {
             },
             Self::Inbox(page) => HubRequest::Inbox {
                 owner: page.owner.clone(),
+                side: page.side,
+                before: None,
+            },
+            Self::RemoteInbox { host, page } => HubRequest::RemoteInbox {
+                host: host.clone(),
+                flow: page.flow.clone(),
                 side: page.side,
                 before: None,
             },
@@ -705,6 +739,14 @@ impl FlowHubPage {
                 side: page.side,
                 before: Some(before),
             }),
+            Self::RemoteInbox { host, page } => {
+                page.next.clone().map(|before| HubRequest::RemoteInbox {
+                    host: host.clone(),
+                    flow: page.flow.clone(),
+                    side: page.side,
+                    before: Some(before),
+                })
+            }
             Self::Watchers(directory) => directory.next(),
             Self::ProcessSources { .. } => None,
             Self::Sessions(page) => page.next.clone().map(|before| HubRequest::Sessions {
@@ -765,6 +807,7 @@ impl FlowHubPage {
             Self::Workspace(snapshot) => snapshot.workspaces.len(),
             Self::WorkspaceRecord(page) => page.rows().len(),
             Self::Inbox(page) => page.total,
+            Self::RemoteInbox { page, .. } => page.total,
             Self::ProcessSources { sources, .. } => sources.len(),
             Self::Watchers(directory) => directory.total(),
             Self::Sessions(page) => page.total,
@@ -844,6 +887,7 @@ impl FlowHubPage {
             Self::Workspace(snapshot) => super::workspaces::resource_rows(snapshot),
             Self::WorkspaceRecord(page) => page.rows(),
             Self::Inbox(page) => super::inbox::rows(page),
+            Self::RemoteInbox { host, page } => super::inbox::remote_rows(host, page),
             Self::ProcessSources { sources, .. } => sources
                 .iter()
                 .map(|source| Row {

@@ -142,7 +142,7 @@ pub struct OperatorInboxItem {
 
 pub const OPERATOR_INBOX_MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const OPERATOR_INBOX_MAX_MOVE: usize = 512;
-const OPERATOR_INBOX_PAGE_SIZE: usize = 16;
+pub const OPERATOR_INBOX_PAGE_SIZE: usize = 16;
 
 impl Inbox {
     fn operator_page(

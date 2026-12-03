@@ -1,3 +1,4 @@
+use atman_proto::inbox::{FlowInboxDelivery, InboxHistoryDirection, InboxHistoryView};
 use atman_runtime::flow_store::{
     inbox::{DeliveryMode, DeliveryRequest, InboxDisposition, InboxPayload, SenderIdentity},
     inbox_view::{InboxHistoryItem, InboxHistoryPage, InboxSide},
@@ -13,7 +14,7 @@ use super::{
     Action,
     page::{Row, RowKey, short_flow},
 };
-use crate::keys::KeyAction;
+use crate::{control::RemoteHost, keys::KeyAction};
 
 pub(super) fn other_side(side: InboxSide) -> InboxSide {
     match side {
@@ -114,6 +115,30 @@ pub(super) fn rows(page: &InboxHistoryPage) -> Vec<Row> {
         .collect()
 }
 
+pub(super) fn remote_rows(host: &RemoteHost, page: &InboxHistoryView) -> Vec<Row> {
+    page.items
+        .iter()
+        .map(|item| {
+            let source = match page.side {
+                InboxHistoryDirection::Received => item.sender.clone(),
+                InboxHistoryDirection::Sent => format!("To {}", item.recipient.instance_id),
+            };
+            let text = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            Row {
+                key: RowKey::RemoteDelivery {
+                    host: host.clone(),
+                    flow: page.flow.clone(),
+                    side: page.side,
+                    id: item.id,
+                },
+                title: format!("{} · {}", item.kind, item.status),
+                detail: format!("{source} · {text}"),
+                action: Action::None,
+            }
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct Details {
     pub id: Option<Uuid>,
@@ -161,6 +186,57 @@ impl Details {
             text.scroll = scroll;
             self.text = Some(text);
             self.cursor = Some(page.cursor.clone());
+        }
+        self.text.as_mut().unwrap().render(frame, area);
+    }
+
+    pub fn render_remote(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        host: &RemoteHost,
+        page: &InboxHistoryView,
+    ) {
+        let Some(item) = page.items.iter().find(|item| Some(item.id) == self.id) else {
+            *self = Self::default();
+            return;
+        };
+        let cursor = atman_runtime::event_log::journal::CommitReceipt {
+            journal_id: page.cursor.journal_id,
+            sequence: page.cursor.sequence,
+            digest: page.cursor.digest.clone(),
+        }
+        .into();
+        if self.text.is_none() || self.cursor.as_ref() != Some(&cursor) {
+            let mut lines = vec![
+                format!("Message: {}", item.id),
+                format!("{} · {}", item.kind, item.status),
+                format!("Source: {}", item.sender),
+                format!(
+                    "Recipient: {}/{}",
+                    item.recipient.session_id.0, item.recipient.instance_id
+                ),
+                format!("Recorded: {}", item.timestamp),
+                format!(
+                    "Delivery: {}",
+                    match item.delivery {
+                        FlowInboxDelivery::AtBoundary => "Next compatible model call",
+                        FlowInboxDelivery::CourseCorrect => "Course correction",
+                        FlowInboxDelivery::Redirect => "Redirect",
+                        FlowInboxDelivery::NextTurn => "Next turn",
+                    }
+                ),
+                String::new(),
+            ];
+            lines.extend(item.text.lines().map(str::to_owned));
+            if item.text_truncated {
+                lines.push("… Host preview limit reached".into());
+            }
+            let mut text =
+                super::text::TextDetails::new(format!("Inbox / Details · {}", host.alias), lines);
+            text.scroll = self.text.as_ref().map_or(0, |text| text.scroll);
+            self.text = Some(text);
+            self.cursor = Some(cursor);
         }
         self.text.as_mut().unwrap().render(frame, area);
     }

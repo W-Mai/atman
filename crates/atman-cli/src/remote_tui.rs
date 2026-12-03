@@ -169,7 +169,7 @@ pub(crate) fn attach<'a>(
                 },
             },
         };
-        let (initial, cursor) = capture(&client, &flow).await?;
+        let (initial, cursor) = capture(&client, &flow, 0).await?;
         let (projection, view) = watch::channel(Arc::new(initial));
         let (live_updates, live) = watch::channel(RemoteLive::default());
         let approval_view = live.clone();
@@ -184,6 +184,7 @@ pub(crate) fn attach<'a>(
         )?;
         let (connections, clients) = watch::channel(client);
         let (refresh, mut refresh_requested) = mpsc::channel(1);
+        let (inbox_page, mut inbox_requested) = watch::channel(0);
         tokio::spawn(drafts::observe(
             clients.clone(),
             flow.clone(),
@@ -205,7 +206,7 @@ pub(crate) fn attach<'a>(
         tokio::spawn(async move {
             tokio::select! {
                 _ = projection.closed() => {},
-                _ = observe(host, &connections, &observed_flow, cursor, &projection, &mut refresh_requested) => {},
+                _ = observe(host, &connections, &observed_flow, cursor, &projection, &mut refresh_requested, &mut inbox_requested) => {},
             }
         });
         tokio::spawn(control(
@@ -216,6 +217,7 @@ pub(crate) fn attach<'a>(
             incoming,
             refresh,
             approval_view,
+            inbox_page,
         ));
         Ok(handle)
     })
@@ -380,6 +382,7 @@ pub(crate) async fn session_choices(current: ViewAddress, hidden: BTreeSet<Strin
 async fn capture(
     client: &HttpClient,
     flow: &FlowAddress,
+    inbox_offset: usize,
 ) -> Result<(RemoteConversation, FlowCursor)> {
     let capture_conversation = async {
         tokio::try_join!(
@@ -395,10 +398,14 @@ async fn capture(
             }),
         )
     };
-    let (captured, context, overview) = tokio::join!(
+    let (captured, context, overview, inbox) = tokio::join!(
         capture_conversation,
         overview::resources(client, flow),
         client.overview(FlowRequest { flow: flow.clone() }),
+        client.inbox(atman_proto::inbox::ReadFlowInboxRequest {
+            flow: flow.clone(),
+            offset: inbox_offset
+        }),
     );
     let (status, page) = captured?;
     let page = match page {
@@ -435,6 +442,8 @@ async fn capture(
             turn_active,
             goal,
             overview,
+            inbox: inbox.ok().map(Arc::new),
+            inbox_offset,
             context,
             disconnected: None,
         },
@@ -465,9 +474,11 @@ async fn observe(
     mut cursor: FlowCursor,
     projection: &watch::Sender<Arc<RemoteConversation>>,
     refresh: &mut mpsc::Receiver<()>,
+    inbox: &mut watch::Receiver<usize>,
 ) {
     let mut client = connections.borrow().clone();
     let mut resumed = None;
+    let mut offset = 0;
     loop {
         let stream = match resumed.take() {
             Some(stream) => Ok(stream),
@@ -476,32 +487,30 @@ async fn observe(
         let error = match stream {
             Ok(mut events) => loop {
                 let updated = tokio::select! {
-                    update = events.next() => update,
-                    Some(()) = refresh.recv() => {
-                        if let Ok((view, observed)) = capture(&client, flow).await
-                            && (observed == cursor || observed.sequence > cursor.sequence)
-                        {
-                            cursor = observed;
-                            projection.send_replace(Arc::new(view));
-                        }
-                        continue;
-                    }
+                    update = events.next() => Some(update),
+                    Some(()) = refresh.recv() => None,
+                    Ok(()) = inbox.changed() => {
+                        offset = *inbox.borrow_and_update();
+                        None
+                    },
                 };
+                let from_event = updated.is_some();
                 match updated {
-                    Some(Ok(batch)) => {
-                        if batch.receipt.sequence <= cursor.sequence {
-                            continue;
-                        }
-                        match capture(&client, flow).await {
-                            Ok((view, observed)) => {
-                                cursor = observed;
-                                projection.send_replace(Arc::new(view));
-                            }
-                            Err(error) => break error.to_string(),
-                        }
+                    Some(Some(Ok(batch))) if batch.receipt.sequence <= cursor.sequence => continue,
+                    Some(Some(Err(error))) => break error.to_string(),
+                    Some(None) => break "Host ended the update stream".into(),
+                    None | Some(Some(Ok(_))) => {}
+                }
+                match capture(&client, flow, offset).await {
+                    Ok((view, observed))
+                        if observed == cursor || observed.sequence > cursor.sequence =>
+                    {
+                        offset = view.inbox.as_ref().map_or(offset, |page| page.offset);
+                        cursor = observed;
+                        projection.send_replace(Arc::new(view));
                     }
-                    Some(Err(error)) => break error.to_string(),
-                    None => break "Host ended the update stream".into(),
+                    Err(error) if from_event => break error.to_string(),
+                    _ => {}
                 }
             },
             Err(error) => error.to_string(),
@@ -519,7 +528,7 @@ async fn observe(
                     .await?;
                 // A new generation must prove it can resume the original journal and digest before receiving commands.
                 let events = open_events(&candidate, flow, &cursor).await?;
-                let (view, observed) = capture(&candidate, flow).await?;
+                let (view, observed) = capture(&candidate, flow, offset).await?;
                 ensure!(
                     observed == cursor || observed.sequence > cursor.sequence,
                     "Host {} returned an earlier or conflicting conversation",
@@ -538,6 +547,7 @@ async fn observe(
                     connections.send_replace(client.clone());
                     resumed = Some(events);
                     cursor = observed;
+                    offset = view.inbox.as_ref().map_or(offset, |page| page.offset);
                     projection.send_replace(Arc::new(view));
                     break;
                 }
@@ -571,12 +581,41 @@ async fn control(
     mut incoming: mpsc::UnboundedReceiver<BoundControl>,
     refresh: mpsc::Sender<()>,
     approval_view: watch::Receiver<RemoteLive>,
+    inbox_page: watch::Sender<usize>,
 ) {
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
             continue;
         }
         match request.command {
+            TuiControl::ReadRemoteInbox { offset } => {
+                inbox_page.send_replace(offset);
+            }
+            TuiControl::EditRemoteInbox(edit) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let request_id = edit.request_id;
+                let client = clients.borrow().clone();
+                let result = if edit.flow == flow {
+                    client
+                        .edit_inbox(*edit)
+                        .await
+                        .map(|edited| {
+                            atman_runtime::event_log::journal::CommitReceipt {
+                                journal_id: edited.receipt.journal_id,
+                                sequence: edited.receipt.sequence,
+                                digest: edited.receipt.digest,
+                            }
+                            .into()
+                        })
+                        .map_err(|error| error.to_string())
+                } else {
+                    Err("Input belongs to another Flow".into())
+                };
+                let _ = refresh.try_send(());
+                let _ = replies.send(TuiCommand::InboxEdited { request_id, result });
+            }
             TuiControl::ResolvePermission(decision) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
@@ -759,6 +798,17 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteInbox {
+                host,
+                flow,
+                side,
+                before,
+            }) => {
+                let result = read_inbox_history(host, flow, side, before)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
             TuiControl::BrowseFlows(
                 read @ (atman_tui::flow_hub::HubRequest::SettingsHosts
                 | atman_tui::flow_hub::HubRequest::SettingsHost(_)
@@ -794,6 +844,27 @@ async fn control(
             }
         }
     }
+}
+
+pub(crate) async fn read_inbox_history(
+    host: RemoteHost,
+    flow: FlowAddress,
+    side: atman_proto::inbox::InboxHistoryDirection,
+    before: Option<atman_proto::inbox::InboxHistoryPosition>,
+) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
+    let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let page = client
+        .inbox_history(atman_proto::inbox::ReadInboxHistory {
+            flow,
+            side,
+            before,
+            limit: 24,
+        })
+        .await?;
+    Ok(Box::new(atman_tui::flow_hub::FlowHubPage::RemoteInbox {
+        host,
+        page,
+    }))
 }
 
 pub(crate) async fn read_workspace(

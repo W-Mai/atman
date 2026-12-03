@@ -31,7 +31,7 @@ pub struct ReadFlowInboxResponse {
     pub insertion_available: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct FlowInboxItem {
     pub id: Uuid,
     pub revision: FlowCursor,
@@ -51,7 +51,7 @@ pub enum InboxHistoryDirection {
     Sent,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InboxHistoryPosition {
     pub flow: FlowAddress,
@@ -108,7 +108,7 @@ pub enum FlowInboxMove {
     Later,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FlowInboxChange {
     EditText {
@@ -124,7 +124,7 @@ pub enum FlowInboxChange {
     Cancel,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditFlowInboxRequest {
     pub flow: FlowAddress,

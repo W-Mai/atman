@@ -37,6 +37,7 @@ pub(crate) struct RemoteDocument {
     pub(crate) composer: Option<Arc<FlowComposerResponse>>,
     pub(crate) goal: Option<GoalRecord>,
     pub(crate) overview: Option<Arc<FlowOverviewResponse>>,
+    pub(crate) inbox: Option<Arc<atman_proto::inbox::ReadFlowInboxResponse>>,
     pub(crate) approvals: Option<Arc<RemoteApprovals>>,
     pub(crate) turn_active: bool,
     drafts: Option<Arc<FlowDraftSnapshot>>,
@@ -784,6 +785,8 @@ mod tests {
             context: None,
             goal: None,
             overview: None,
+            inbox: None,
+            inbox_offset: 0,
             disconnected: None,
         };
         let call = Uuid::now_v7();

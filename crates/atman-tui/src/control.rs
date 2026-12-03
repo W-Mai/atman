@@ -136,6 +136,26 @@ impl ViewAddress {
             },
         }
     }
+    pub(crate) fn inbox_request(&self) -> Option<crate::flow_hub::HubRequest> {
+        use crate::flow_hub::HubRequest;
+        match self {
+            Self::Instance(owner) => Some(HubRequest::Inbox {
+                owner: owner.clone(),
+                side: atman_runtime::flow_store::inbox_view::InboxSide::Received,
+                before: None,
+            }),
+            Self::Remote { host, flow } => Some(HubRequest::RemoteInbox {
+                host: host.clone(),
+                flow: atman_proto::flows::FlowAddress {
+                    session_id: atman_proto::SessionId(flow.session_id.0),
+                    instance_id: flow.instance_id.0.0,
+                },
+                side: atman_proto::inbox::InboxHistoryDirection::Received,
+                before: None,
+            }),
+            _ => None,
+        }
+    }
     pub fn session_id(&self) -> Uuid {
         match self {
             Self::Instance(flow) | Self::Remote { flow, .. } => flow.session_id.0,

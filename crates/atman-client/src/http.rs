@@ -33,6 +33,10 @@ use atman_proto::{
         EditHostModelDefinitionsRequest, GENERATION_HEADER, HostDescription,
         HostModelDefinitionReceipt, HostSettingsPage, HostSettingsSection, ReadHostSettingsRequest,
     },
+    inbox::{
+        EditFlowInboxRequest, EditFlowInboxResponse, InboxHistoryView, ReadFlowInboxRequest,
+        ReadFlowInboxResponse, ReadInboxHistory,
+    },
     interactions::{
         FlowInteractionOperation, FlowInteractionReplyResponse, ReadFlowInteractionsRequest,
         ReadFlowInteractionsResponse, ReplyFlowInteractionRequest,
@@ -485,6 +489,51 @@ impl HttpClient {
         flow_identity(&request.flow)?;
         let response: FlowWorkspaceDetails = self.typed(Method::FlowWorkspace, &request).await?;
         if response.flow != request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn inbox(&self, request: ReadFlowInboxRequest) -> Result<ReadFlowInboxResponse> {
+        flow_identity(&request.flow)?;
+        let response: ReadFlowInboxResponse = self.typed(Method::FlowInbox, &request).await?;
+        if response.flow != request.flow
+            || response.cursor.journal_id != request.flow.instance_id
+            || response
+                .items
+                .iter()
+                .any(|item| item.revision.journal_id != request.flow.instance_id)
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn inbox_history(&self, request: ReadInboxHistory) -> Result<InboxHistoryView> {
+        flow_identity(&request.flow)?;
+        let page: InboxHistoryView = self.typed(Method::FlowInboxHistory, &request).await?;
+        if page.flow != request.flow
+            || page.side != request.side
+            || page.cursor.journal_id != page.flow.instance_id
+            || page.next.as_ref().is_some_and(|next| {
+                next.flow != page.flow
+                    || next.side != page.side
+                    || next.receipt.journal_id != page.flow.instance_id
+            })
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn edit_inbox(&self, request: EditFlowInboxRequest) -> Result<EditFlowInboxResponse> {
+        flow_identity(&request.flow)?;
+        let response: EditFlowInboxResponse = self.typed(Method::FlowInboxEdit, &request).await?;
+        if response.flow != request.flow
+            || response.request_id != request.request_id
+            || response.message_id != request.message_id
+            || response.receipt.journal_id != request.flow.instance_id
+        {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

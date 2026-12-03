@@ -166,6 +166,10 @@ pub enum TuiControl {
     SetWorkspaceRetention(Box<flow_hub::WorkspaceRetention>),
     ReleaseWorkspace(Box<flow_hub::WorkspaceRemoval>),
     EditInbox(Box<atman_runtime::flow_store::inbox::InboxEditRequest>),
+    ReadRemoteInbox {
+        offset: usize,
+    },
+    EditRemoteInbox(Box<atman_proto::inbox::EditFlowInboxRequest>),
     BrowseFlows(flow_hub::HubRequest),
     SaveHostAlias(Box<flow_hub::SaveHostAlias>),
     CancelWatcher {

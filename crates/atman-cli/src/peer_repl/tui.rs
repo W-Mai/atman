@@ -2065,6 +2065,14 @@ impl scopes::Scopes {
             HubRequest::RemoteFlowWorkspace { host, owner } => {
                 FlowHubPage::FlowWorkspace(crate::remote_tui::read_workspace(host, owner).await?)
             }
+            HubRequest::RemoteInbox {
+                host,
+                flow,
+                side,
+                before,
+            } => {
+                return crate::remote_tui::read_inbox_history(host, flow, side, before).await;
+            }
             HubRequest::RemoteFlows {
                 host,
                 session,
