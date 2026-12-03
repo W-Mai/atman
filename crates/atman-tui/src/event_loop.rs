@@ -4872,6 +4872,15 @@ fn dispatch_hub_action(
             TuiControl::ChangeSessionProject(change)
         }
         crate::flow_hub::Action::SelectDefault(change) => TuiControl::SelectDefaultFlow(change),
+        crate::flow_hub::Action::CreateRemoteFlow {
+            host,
+            session,
+            expected,
+        } => TuiControl::CreateRemoteFlow {
+            host,
+            session,
+            expected,
+        },
         crate::flow_hub::Action::ArchiveFlow(change) => TuiControl::ArchiveFlow(change),
         crate::flow_hub::Action::SubmitControls(request) => TuiControl::SubmitControls(request),
         crate::flow_hub::Action::RetryControls(id) => TuiControl::RetryControls(id),

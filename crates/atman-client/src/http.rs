@@ -32,8 +32,8 @@ use atman_proto::{
     flows::{
         BootstrapSessionRequest, ControlFlowRequest, CreateSessionRequest, FlowRequest,
         InputStatusRequest, InvokeFlowRequest, ListFlowsRequest, ManagementProfileView,
-        ManagementRequest, OpenManagementResponse, ReadFlowEventsRequest, SelectManagementRequest,
-        SelectManagementResponse, SessionRequest, SubmitFlowRequest,
+        ManagementRequest, NewSessionFlowRequest, OpenManagementResponse, ReadFlowEventsRequest,
+        SelectManagementRequest, SelectManagementResponse, SessionRequest, SubmitFlowRequest,
     },
     history::{
         CreateForkRequest, ForkOperationResponse, ForkProgress, ForkSourceReviewRequest,
@@ -1451,6 +1451,31 @@ impl HttpClient {
         let response: LaunchFlowResponse = self.typed(Method::SessionBootstrap, &request).await?;
         if response.flow.session_id != request.session_id
             || response.flow.instance_id != request.session_id.0
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn new_session_flow(
+        &self,
+        request: &NewSessionFlowRequest,
+    ) -> Result<LaunchFlowResponse> {
+        if request.session_id.0.is_nil()
+            || request.flow_id.is_nil()
+            || request.flow_id == request.session_id.0
+            || request.expected_catalog.journal_id != request.session_id.0
+            || request.expected_catalog.sequence == 0
+        {
+            return Err(ClientError::InvalidRequest(
+                "new flow requires a fresh Flow ID and the observed Session catalog receipt",
+            ));
+        }
+        let response: LaunchFlowResponse = self.typed(Method::SessionNewFlow, request).await?;
+        if response.flow.session_id != request.session_id
+            || response.flow.instance_id != request.flow_id
+            || response.receipt.journal_id != request.flow_id
+            || response.acceptance.is_some()
         {
             return Err(ClientError::ResponseSource);
         }

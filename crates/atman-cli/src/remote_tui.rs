@@ -1701,6 +1701,19 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::CreateRemoteFlow {
+                host,
+                session,
+                expected,
+            } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = create_flow(host, session, expected, request.ticket.request_id)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
+            }
             TuiControl::ArchiveFlow(change) if change.selection.remote.is_some() => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
@@ -1856,6 +1869,15 @@ pub(crate) async fn read_flows(
     before: Option<Uuid>,
 ) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
     let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    flow_page(&client, host, session, before).await
+}
+
+async fn flow_page(
+    client: &HttpClient,
+    host: RemoteHost,
+    session: Uuid,
+    before: Option<Uuid>,
+) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
     let page = client
         .list_flows(ListFlowsRequest {
             session_id: SessionId(session),
@@ -1871,6 +1893,33 @@ pub(crate) async fn read_flows(
         title,
         page,
     }))
+}
+
+pub(crate) async fn create_flow(
+    host: RemoteHost,
+    session: Uuid,
+    expected_catalog: FlowCursor,
+    flow_id: Uuid,
+) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
+    let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let request = atman_proto::flows::NewSessionFlowRequest {
+        session_id: SessionId(session),
+        flow_id,
+        expected_catalog,
+    };
+    match client.new_session_flow(&request).await {
+        Err(atman_client::ClientError::Transport(_)) => {
+            client.new_session_flow(&request).await.with_context(|| {
+                format!("Creation result for Flow {flow_id} is unknown. Refresh the Flow list.")
+            })?;
+        }
+        result => {
+            result?;
+        }
+    }
+    flow_page(&client, host, session, None)
+        .await
+        .with_context(|| format!("Flow {flow_id} created. Refresh the Flow list to open it."))
 }
 
 pub(crate) async fn read_flow_details(

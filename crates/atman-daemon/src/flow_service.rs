@@ -657,6 +657,7 @@ enum Request {
     AutoName(atman_proto::projects::NameSessionRequest),
     Edit(atman_proto::projects::EditSessionRequest),
     Bootstrap(BootstrapSessionRequest),
+    NewFlow(NewSessionFlowRequest),
     List(ListFlowsRequest),
     Select(FlowRequest),
     Get(FlowRequest),
@@ -852,6 +853,7 @@ impl Request {
             Method::SessionEdit => Self::Edit(decode(params)?),
             Method::SessionOpen => Self::Open(decode(params)?),
             Method::SessionBootstrap => Self::Bootstrap(decode(params)?),
+            Method::SessionNewFlow => Self::NewFlow(decode(params)?),
             Method::SessionFlows => Self::List(decode(params)?),
             Method::SessionSelectFlow => Self::Select(decode(params)?),
             Method::FlowGet => Self::Get(decode(params)?),
@@ -1056,6 +1058,18 @@ impl Request {
                 {
                     return Err(JsonRpcError::invalid_params(
                         "bootstrap requires an observed catalog receipt",
+                    ));
+                }
+                (request.session_id.0, None)
+            }
+            Self::NewFlow(request) => {
+                if request.flow_id.is_nil()
+                    || request.flow_id == request.session_id.0
+                    || request.expected_catalog.journal_id != request.session_id.0
+                    || request.expected_catalog.sequence == 0
+                {
+                    return Err(JsonRpcError::invalid_params(
+                        "new flow requires a fresh Flow ID and the observed Session catalog receipt",
                     ));
                 }
                 (request.session_id.0, None)
@@ -1776,6 +1790,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         | Request::QuestionKeep(_)
         | Request::QuestionKeepInstalled(_) => unreachable!("Quick Ask has its own dispatch"),
         Request::Bootstrap(request) => service.bootstrap(state, request).await,
+        Request::NewFlow(request) => service.new_flow(state, request).await,
         Request::Composer(_) | Request::CommandCompletions(_) | Request::PathCompletions(..) => {
             unreachable!("read-only composer settings are dispatched without ownership")
         }

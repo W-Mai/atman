@@ -92,6 +92,11 @@ pub(crate) enum Action {
     ChangeSessionProject(Box<SessionProjectChange>),
     ArchiveFlow(Box<FlowArchiveChange>),
     SelectDefault(Box<FlowCatalogSelection>),
+    CreateRemoteFlow {
+        host: crate::control::RemoteHost,
+        session: uuid::Uuid,
+        expected: atman_proto::flows::FlowCursor,
+    },
     RetryControls(uuid::Uuid),
     SubmitControls(Box<OperatorControls>),
     EditManagement,
@@ -752,6 +757,7 @@ impl FlowHub {
             Action::RemoveSession(_)
                 | Action::RecoverIndexedHistory(_)
                 | Action::SelectDefault(_)
+                | Action::CreateRemoteFlow { .. }
                 | Action::ArchiveFlow(_)
         ) && self
             .filtered()

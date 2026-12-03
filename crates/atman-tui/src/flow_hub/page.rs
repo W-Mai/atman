@@ -1193,7 +1193,12 @@ impl FlowHubPage {
             Self::Workspaces(directory) => directory.rows(),
             Self::SelectedWorktrees(directory) => directory.rows(),
             Self::RemoteWorktrees(page) => page.rows(),
-            Self::RemoteFlows { host, page, .. } => page
+            Self::RemoteFlows {
+                host,
+                session,
+                page,
+                ..
+            } => page
                 .instances
                 .iter()
                 .map(|row| {
@@ -1238,6 +1243,16 @@ impl FlowHubPage {
                         },
                     }
                 })
+                .chain(page.default_flow.map(|_| Row {
+                    key: RowKey::FlowField("new"),
+                    title: "New flow".into(),
+                    detail: format!("Create a fresh conversation on {}", host.alias),
+                    action: Action::CreateRemoteFlow {
+                        host: host.clone(),
+                        session: *session,
+                        expected: page.catalog.clone(),
+                    },
+                }))
                 .collect(),
             Self::Workspace(snapshot) => super::workspaces::resource_rows(snapshot),
             Self::WorkspaceRecord(page) => page.rows(),

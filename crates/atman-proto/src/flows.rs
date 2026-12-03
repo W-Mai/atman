@@ -125,6 +125,15 @@ pub struct BootstrapSessionRequest {
     pub expected_catalog: FlowCursor,
 }
 
+/// Prepare a separate waiting conversation without running the Session's startup hook.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewSessionFlowRequest {
+    pub session_id: SessionId,
+    pub flow_id: Uuid,
+    pub expected_catalog: FlowCursor,
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct FlowRequest {
     pub flow: FlowAddress,

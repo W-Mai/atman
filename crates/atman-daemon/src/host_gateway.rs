@@ -212,6 +212,9 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::SessionBootstrap => {
             parsed::<BootstrapSessionRequest>(params, |value| Some(value.session_id.0))
         }
+        Method::SessionNewFlow => {
+            parsed::<NewSessionFlowRequest>(params, |value| Some(value.session_id.0))
+        }
         Method::SessionFlows => {
             parsed::<ListFlowsRequest>(params, |value| Some(value.session_id.0))
         }

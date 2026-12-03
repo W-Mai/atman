@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use atman_proto::{
-    flows::{BootstrapSessionRequest, FlowUserContent, SubmitFlowRequest, SubmittedUserContent},
+    flows::{
+        BootstrapSessionRequest, FlowUserContent, NewSessionFlowRequest, SubmitFlowRequest,
+        SubmittedUserContent,
+    },
     responses::SubmitFlowResponse,
 };
 use atman_runtime::{
@@ -12,7 +15,7 @@ use atman_runtime::{
     flow_store::{
         FlowDescriptor, FlowRef,
         inbox::{DeliveryMode, SenderIdentity, UserContent},
-        launch::{EntryBinding, EntryRequest, LaunchInput, LaunchRecord},
+        launch::{EntryBinding, EntryRequest, EntryStart, LaunchInput, LaunchRecord},
         local_operator::LocalOperator,
     },
     peer_authority::{AuthorityKey, AuthorityMode, AuthorityPlan},
@@ -30,6 +33,7 @@ mod tests;
 
 pub(super) enum BootstrapScope {
     Session,
+    Additional(uuid::Uuid),
     History(Box<atman_runtime::projection::flow::HistorySeed>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Workspace {
@@ -39,22 +43,29 @@ pub(super) enum BootstrapScope {
 }
 
 impl BootstrapScope {
-    async fn verify(&self, _catalog: &atman_runtime::flow_store::SessionProjection) -> Result<()> {
+    async fn verify(&self, catalog: &atman_runtime::flow_store::SessionProjection) -> Result<()> {
         match self {
             Self::Session => Ok(()),
+            Self::Additional(_) => {
+                ensure!(
+                    catalog.default_flow.is_some(),
+                    "Open the Session's first Flow before adding another"
+                );
+                Ok(())
+            }
             Self::History(seed) => {
                 ensure!(
                     atman_runtime::flow_store::history::LegacyArchive::continuation_id(
                         seed.source.session_id,
                         &seed.source.owner
-                    )? == _catalog.descriptor.id,
+                    )? == catalog.descriptor.id,
                     "Continuation identity changed"
                 );
                 Ok(())
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Workspace { proof, reader } => {
-                ensure!(proof.matches(_catalog), "Workspace Session binding changed");
+                ensure!(proof.matches(catalog), "Workspace Session binding changed");
                 Ok(proof.verify(reader.clone()).await?)
             }
         }
@@ -229,14 +240,22 @@ impl SessionService {
         request: BootstrapSessionRequest,
         scope: BootstrapScope,
     ) -> Result<serde_json::Value> {
-        let _operation = matches!(scope, BootstrapScope::Session)
-            .then(|| self.host.retain_host_operation())
-            .transpose()?;
+        let additional = match scope {
+            BootstrapScope::Additional(id) => Some(id),
+            _ => None,
+        };
+        let identity = additional.unwrap_or(request.session_id.0);
+        let _operation = matches!(
+            scope,
+            BootstrapScope::Session | BootstrapScope::Additional(_)
+        )
+        .then(|| self.host.retain_host_operation())
+        .transpose()?;
         let session = self.session(request.session_id.0)?;
         let _owner = session.retain_operation().await?;
         let flow = FlowRef {
             session_id: request.session_id.0.into(),
-            instance_id: atman_rt::FlowInstanceId(request.session_id.0.into()),
+            instance_id: atman_rt::FlowInstanceId(identity.into()),
         };
         let snapshot = session.snapshot().await?;
         scope.verify(&snapshot.catalog).await?;
@@ -249,18 +268,19 @@ impl SessionService {
             let worker = self.host.flow(&flow).await?;
             let descriptor = worker.descriptor().await?;
             ensure!(
-                descriptor.creation_request == request.session_id.0
-                    && descriptor.created_by.is_none(),
-                "canonical conversation conflicts with its recorded creation"
+                descriptor.creation_request == identity && descriptor.created_by.is_none(),
+                "conversation conflicts with its recorded creation"
             );
             if let Some(record) = worker.launch_record().await? {
-                if let BootstrapScope::History(seed) = &scope {
-                    ensure!(
+                match &scope {
+                    BootstrapScope::History(seed) => ensure!(
                         record.input.continued_from.as_ref() == Some(&seed.source),
                         "Continuation belongs to a different history"
-                    );
-                } else {
-                    validate_conversation(&record, request.session_id.0)?;
+                    ),
+                    BootstrapScope::Additional(_) => {
+                        validate_additional(&record.input, &flow, identity)?
+                    }
+                    _ => validate_conversation(&record, request.session_id.0)?,
                 }
                 return Ok(serde_json::to_value(wire::launch(
                     address(&flow),
@@ -276,16 +296,17 @@ impl SessionService {
             None
         };
         ensure!(
-            snapshot
-                .catalog
-                .flows
-                .iter()
-                .all(|row| row.id == flow.instance_id)
-                && snapshot
+            additional.is_some()
+                || (snapshot
                     .catalog
-                    .default_flow
-                    .as_ref()
-                    .is_none_or(|id| id == &flow.instance_id),
+                    .flows
+                    .iter()
+                    .all(|row| row.id == flow.instance_id)
+                    && snapshot
+                        .catalog
+                        .default_flow
+                        .as_ref()
+                        .is_none_or(|id| id == &flow.instance_id)),
             "bootstrap requires an empty Session or its retained canonical entry"
         );
         let descriptor = snapshot.catalog.descriptor.clone();
@@ -295,6 +316,7 @@ impl SessionService {
         );
         let config = execution::config(&descriptor)?;
         let historical = matches!(scope, BootstrapScope::History(_));
+        let session_start = !historical && additional.is_none();
         let executor = if historical {
             None
         } else {
@@ -348,14 +370,14 @@ impl SessionService {
                 &descriptor,
                 project.as_ref(),
                 source.as_ref(),
-                !historical,
+                session_start,
                 None,
             )
         })
         .await??;
         let descriptor = retained.unwrap_or(FlowDescriptor {
             address: flow.clone(),
-            creation_request: request.session_id.0,
+            creation_request: identity,
             created_by: None,
             content: entry.into(),
         });
@@ -383,13 +405,13 @@ impl SessionService {
             initial_goal: None,
             execution: Some(EntryBinding {
                 user_routes: true,
-                session_start: !historical,
-                first_turn: atman_rt::TurnId(request.session_id.0.into()),
-                first_run: atman_rt::RunId(request.session_id.0.into()),
+                session_start,
+                first_turn: atman_rt::TurnId(identity.into()),
+                first_run: atman_rt::RunId(identity.into()),
                 authority: authority.clone(),
             }),
             request: EntryRequest {
-                request_id: request.session_id.0,
+                request_id: identity,
                 sender: SenderIdentity::Host(self.operator),
                 recipient: flow.clone(),
                 arguments: Default::default(),
@@ -431,6 +453,44 @@ impl SessionService {
             &launched.record,
         )?)?)
     }
+
+    pub(super) async fn new_flow(
+        &self,
+        state: &Arc<DaemonState>,
+        request: NewSessionFlowRequest,
+    ) -> Result<serde_json::Value> {
+        self.bootstrap_scoped(
+            state,
+            BootstrapSessionRequest {
+                session_id: request.session_id,
+                expected_catalog: request.expected_catalog,
+            },
+            BootstrapScope::Additional(request.flow_id),
+        )
+        .await
+    }
+}
+
+fn validate_additional(input: &LaunchInput, flow: &FlowRef, identity: uuid::Uuid) -> Result<()> {
+    ensure!(
+        input.request.request_id == identity
+            && &input.request.recipient == flow
+            && matches!(input.request.sender, SenderIdentity::Host(_))
+            && matches!(input.request.start, EntryStart::Waiting)
+            && input.execution.as_ref().is_some_and(|binding| {
+                binding.user_routes
+                    && !binding.session_start
+                    && binding.first_turn.0.0 == identity
+                    && binding.first_run.0.0 == identity
+            })
+            && input.initial_goal.is_none()
+            && input.continued_from.is_none()
+            && input.result_route.is_none()
+            && input.scope.is_none()
+            && input.workspace.is_none(),
+        "conversation conflicts with its recorded launch"
+    );
+    Ok(())
 }
 
 fn validate_conversation(record: &LaunchRecord, session: uuid::Uuid) -> Result<()> {

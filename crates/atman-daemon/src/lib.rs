@@ -467,6 +467,7 @@ async fn dispatch_with_routing(
         | Method::SessionCreate
         | Method::SessionOpen
         | Method::SessionBootstrap
+        | Method::SessionNewFlow
         | Method::SessionFlows
         | Method::SessionAutoName
         | Method::SessionEdit

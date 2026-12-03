@@ -165,6 +165,11 @@ pub enum TuiControl {
     AutoNameSessionChoice(Box<session_switcher::SessionSelection>),
     ChangeSessionProject(Box<flow_hub::SessionProjectChange>),
     SelectDefaultFlow(Box<flow_hub::FlowCatalogSelection>),
+    CreateRemoteFlow {
+        host: control::RemoteHost,
+        session: uuid::Uuid,
+        expected: atman_proto::flows::FlowCursor,
+    },
     ArchiveFlow(Box<flow_hub::FlowArchiveChange>),
     SubmitControls(Box<flow_hub::OperatorControls>),
     RetryControls(uuid::Uuid),

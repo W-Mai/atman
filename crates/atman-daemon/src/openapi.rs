@@ -112,6 +112,7 @@ fn openapi_endpoint() {}
         atman_proto::flows::CreateSessionRequest,
         atman_proto::flows::SessionRequest,
         atman_proto::flows::BootstrapSessionRequest,
+        atman_proto::flows::NewSessionFlowRequest,
         atman_proto::flows::ListFlowsRequest,
         atman_proto::flows::FlowRequest,
         atman_proto::history::SearchHistoryRequest,

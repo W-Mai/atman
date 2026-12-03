@@ -1160,6 +1160,15 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::CreateRemoteFlow { host, session, expected } => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::create_flow(host, session, expected, ticket.request_id)
+                                        .await.map(Navigation::Catalog);
+                                    (replies, result)
+                                });
+                                continue;
+                            }
                             TuiControl::BrowseProjectFolders { picker, path } => {
                                 if detached { continue; }
                                 let key = (ticket.binding.view_id, picker);

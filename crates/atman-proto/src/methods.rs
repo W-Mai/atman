@@ -116,6 +116,7 @@ methods! {
     SessionAutoName, SESSION_AUTO_NAME, "session.auto_name", Command, Some("NameSessionRequest"), Some("EditSessionResponse");
     SessionEdit, SESSION_EDIT, "session.edit", Command, Some("EditSessionRequest"), Some("EditSessionResponse");
     SessionBootstrap, SESSION_BOOTSTRAP, "session.bootstrap", Command, Some("BootstrapSessionRequest"), Some("LaunchFlowResponse");
+    SessionNewFlow, SESSION_NEW_FLOW, "session.new_flow", Command, Some("NewSessionFlowRequest"), Some("LaunchFlowResponse");
     SessionFlows, SESSION_FLOWS, "session.flows", Query, Some("ListFlowsRequest"), Some("FlowListPage");
     SessionSelectFlow, SESSION_SELECT_FLOW, "session.select_flow", Command, Some("FlowRequest"), Some("SessionView");
     FlowGet, FLOW_GET, "flow.get", Command, Some("FlowRequest"), None;
