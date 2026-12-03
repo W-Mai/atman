@@ -236,6 +236,10 @@ pub enum TuiControl {
     Submit(TuiSubmission),
     UpdateTrust(atman_runtime::trust::TrustConfig),
     EditRemoteComposer(atman_proto::composer::SetComposerPreferenceRequest),
+    SearchRemoteModels {
+        query: String,
+        cancel: tokio_util::sync::CancellationToken,
+    },
     SetInputPreference(atman_runtime::user_input::preferences::PreferenceEdit),
     RefreshInputPreferences,
     CancelFlow,
@@ -534,6 +538,7 @@ pub enum TuiCommand {
     TrustUpdateResult(Result<atman_runtime::trust::TrustConfig, String>),
     InputPreferenceResult(Result<(), String>),
     RemoteComposerSnapshot(std::sync::Arc<atman_proto::composer::FlowComposerResponse>),
+    RemoteModelMatches(Result<model_picker::RemoteModelMatches, String>),
     RemoteQuestionModels {
         question: uuid::Uuid,
         models: std::sync::Arc<atman_proto::questions::QuestionModelOptionsResponse>,

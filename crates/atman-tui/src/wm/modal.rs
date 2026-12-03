@@ -351,8 +351,8 @@ impl ModalManager {
         &mut self,
         kind: ModalKind,
         text: &str,
-        _app: &mut crate::app::AppState,
-        _tx: Option<&crate::ControlSender>,
+        app: &mut crate::app::AppState,
+        tx: Option<&crate::ControlSender>,
     ) {
         if self.settings_blocked(kind) {
             return;
@@ -371,7 +371,12 @@ impl ModalManager {
             ModalKind::ProviderManager => self.provider_manager.handle_paste(text),
             ModalKind::AliasManager => self.alias_manager.handle_paste(text),
             ModalKind::ModelManager => self.model_manager.handle_paste(text),
-            ModalKind::ModelPicker => self.model_picker.handle_paste(text),
+            ModalKind::ModelPicker => {
+                if self.model_picker.matches_view(app) {
+                    self.model_picker.handle_paste(text);
+                    self.model_picker.dispatch_search(tx);
+                }
+            }
             ModalKind::McpEditor => self.mcp_editor.handle_paste(text),
             ModalKind::Onboarding
             | ModalKind::ThemePicker
@@ -529,6 +534,7 @@ impl ModalManager {
             ModalKind::ModelPicker => {
                 if self.model_picker.open && self.model_picker.matches_view(app) {
                     self.model_picker.handle_key(action);
+                    self.model_picker.dispatch_search(tx);
                     self.dispatch_model_switch(app, tx);
                 }
                 (true, None)

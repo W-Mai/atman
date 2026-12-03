@@ -1043,6 +1043,13 @@ async fn control(
                     ));
                 });
             }
+            TuiControl::SearchRemoteModels { query, cancel } => {
+                let client = clients.borrow().clone();
+                let flow = flow.clone();
+                tokio::spawn(model::publish_search(request.replies, cancel, async move {
+                    model::matches(&client, flow, query).await
+                }));
+            }
             TuiControl::ReadRemoteToolOutput(read) if read.target.source.flow() == &flow => {
                 let client = clients.borrow().clone();
                 tokio::spawn(artifact::read(client, read));

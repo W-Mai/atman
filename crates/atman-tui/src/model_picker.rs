@@ -1,16 +1,36 @@
 use crate::wm::modal::ModalAction;
 
+use atman_proto::composer::ComposerModelCatalog;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::keys::KeyAction;
 use crate::model_browser::{BrowserAction, BrowserRow, BrowserRowKind, ModelBrowser};
 use crate::settings_form::{Action, render_action, render_record};
 
 type QuestionModels = std::sync::Arc<atman_proto::questions::QuestionModelOptionsResponse>;
+
+pub struct RemoteModelMatches {
+    pub catalog: ComposerModelCatalog,
+    pub model_revision: Option<String>,
+}
+
+struct RemoteSearch {
+    query: String,
+    state: SearchState,
+}
+
+enum SearchState {
+    Reading {
+        ticket: crate::control::ControlTicket,
+        _cancel: DropGuard,
+    },
+    Completed(Result<RemoteModelMatches, String>),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModelSwitchRequest {
@@ -25,6 +45,7 @@ pub struct ModelPicker {
     browser: ModelBrowser,
     all_rows: Vec<BrowserRow>,
     search: crate::input::InputEditor,
+    remote_search: Option<RemoteSearch>,
     search_hit: Option<crate::settings_form::FieldHit>,
     cursor: Option<(u16, u16)>,
     picked: Option<String>,
@@ -124,6 +145,7 @@ impl ModelPicker {
             .is_some_and(|document| document != &app.items.identity() || app.items.is_archive())
         {
             self.open = false;
+            self.remote_search = None;
             self.clear_geometry();
             return false;
         }
@@ -159,9 +181,8 @@ impl ModelPicker {
                 .question_models
                 .as_ref()
                 .is_some_and(|(_, current)| std::sync::Arc::ptr_eq(displayed, current))
-            && displayed
-                .catalog
-                .as_ref()
+            && self
+                .selected_catalog(displayed.catalog.as_ref())
                 .is_some_and(|catalog| catalog.rows.iter().any(|row| row.key == key))
     }
 
@@ -174,15 +195,15 @@ impl ModelPicker {
         let current = app.items.remote.composer.as_ref()?;
         let composer = displayed.as_ref()?;
         let displayed = composer.edit_revisions.as_ref()?;
-        let selected = composer
-            .catalog
-            .as_ref()?
-            .rows
-            .iter()
-            .find(|row| row.key == key)?;
+        let catalog = self.selected_catalog(composer.catalog.as_ref())?;
+        let selected = catalog.rows.iter().find(|row| row.key == key)?;
         (document == &app.items.identity()
-            && current.edit_revisions.as_ref()?.model == displayed.model)
-            .then(|| (displayed.model.clone(), selected.model.clone()))
+            && current.edit_revisions.as_ref()?.model == displayed.model
+            && self.remote_search.as_ref().is_none_or(|search| {
+                matches!(&search.state, SearchState::Completed(Ok(found))
+                    if found.model_revision.as_deref() == Some(displayed.model.as_str()))
+            }))
+        .then(|| (displayed.model.clone(), selected.model.clone()))
     }
 
     pub(crate) fn render_compact(
@@ -288,7 +309,7 @@ impl ModelPicker {
         }
         if self.browser.rows().is_empty() {
             frame.render_widget(
-                Paragraph::new(" No matches").style(Style::default().fg(t.subtle_fg.into())),
+                Paragraph::new(self.empty_label()).style(Style::default().fg(t.subtle_fg.into())),
                 self.list_rect,
             );
         }
@@ -330,6 +351,7 @@ impl ModelPicker {
         self.clear_geometry();
         if self.pending.is_none() {
             self.search.clear();
+            self.remote_search = None;
             self.refresh(current);
         }
     }
@@ -337,6 +359,7 @@ impl ModelPicker {
     pub fn close(&mut self) {
         if self.pending.is_none() {
             self.open = false;
+            self.remote_search = None;
             self.clear_geometry();
         }
     }
@@ -349,42 +372,20 @@ impl ModelPicker {
         }
     }
 
-    fn refresh(&mut self, current: Option<&str>) {
-        let remote = if let Some((_, question)) = &self.question {
-            question
-                .as_ref()
-                .and_then(|models| Some((models.catalog.as_ref()?, true)))
+    fn initial_catalog(&self) -> Option<&ComposerModelCatalog> {
+        if let Some((_, question)) = &self.question {
+            question.as_ref().and_then(|models| models.catalog.as_ref())
         } else {
-            self.remote.as_ref().and_then(|(_, composer)| {
-                let composer = composer.as_ref()?;
-                Some((
-                    composer.catalog.as_ref()?,
-                    composer.edit_revisions.is_some(),
-                ))
-            })
-        };
+            self.remote
+                .as_ref()
+                .and_then(|(_, composer)| composer.as_ref()?.catalog.as_ref())
+        }
+    }
+
+    fn refresh(&mut self, current: Option<&str>) {
         let mut rows = if self.has_remote_source() {
-            remote
-                .map(|(catalog, selectable)| {
-                    catalog
-                        .rows
-                        .iter()
-                        .map(|row| BrowserRow {
-                            kind: if row.alias {
-                                BrowserRowKind::Alias
-                            } else {
-                                BrowserRowKind::Model
-                            },
-                            label: if row.alias {
-                                format!("{:<10} → {}", row.key, row.model)
-                            } else {
-                                format!("{} / {}", row.provider, row.model)
-                            },
-                            value: row.key.clone(),
-                            selectable,
-                        })
-                        .collect()
-                })
+            self.initial_catalog()
+                .map(|catalog| self.catalog_rows(catalog))
                 .unwrap_or_default()
         } else {
             self.local_rows()
@@ -396,6 +397,44 @@ impl ModelPicker {
         self.all_rows = rows;
         self.filter_rows(current);
         self.picked = None;
+    }
+
+    fn catalog_rows(&self, catalog: &ComposerModelCatalog) -> Vec<BrowserRow> {
+        let selectable = self.question.is_some()
+            || self.remote.as_ref().is_some_and(|(_, composer)| {
+                composer
+                    .as_ref()
+                    .is_some_and(|composer| composer.edit_revisions.is_some())
+            });
+        catalog
+            .rows
+            .iter()
+            .map(|row| BrowserRow {
+                kind: if row.alias {
+                    BrowserRowKind::Alias
+                } else {
+                    BrowserRowKind::Model
+                },
+                label: if row.alias {
+                    format!("{:<10} → {}", row.key, row.model)
+                } else {
+                    format!("{} / {}", row.provider, row.model)
+                },
+                value: row.key.clone(),
+                selectable,
+            })
+            .collect()
+    }
+
+    fn selected_catalog<'a>(
+        &'a self,
+        initial: Option<&'a ComposerModelCatalog>,
+    ) -> Option<&'a ComposerModelCatalog> {
+        match self.remote_search.as_ref().map(|search| &search.state) {
+            Some(SearchState::Completed(Ok(found))) => Some(&found.catalog),
+            Some(_) => None,
+            None => initial,
+        }
     }
 
     fn local_rows(&self) -> Vec<BrowserRow> {
@@ -434,16 +473,21 @@ impl ModelPicker {
 
     fn filter_rows(&mut self, current: Option<&str>) {
         let query = self.search.buf().trim().to_lowercase();
-        let rows = self
-            .all_rows
-            .iter()
-            .filter(|row| {
-                query.is_empty()
-                    || row.label.to_lowercase().contains(&query)
-                    || row.value.to_lowercase().contains(&query)
-            })
-            .cloned()
-            .collect();
+        let rows = if self.remote_search.is_some() {
+            self.selected_catalog(None)
+                .map(|catalog| self.catalog_rows(catalog))
+                .unwrap_or_default()
+        } else {
+            self.all_rows
+                .iter()
+                .filter(|row| {
+                    query.is_empty()
+                        || row.label.to_lowercase().contains(&query)
+                        || row.value.to_lowercase().contains(&query)
+                })
+                .cloned()
+                .collect()
+        };
         self.browser.replace_rows(rows, current);
         self.picked = None;
         self.records.clear();
@@ -452,6 +496,65 @@ impl ModelPicker {
     fn search_changed(&mut self) {
         let selected = self.browser.selected().map(|row| row.value.clone());
         self.filter_rows(selected.as_deref());
+    }
+
+    pub(crate) fn dispatch_search(&mut self, tx: Option<&crate::ControlSender>) {
+        if !self.open || self.pending.is_some() {
+            return;
+        }
+        let query = self.search.buf().trim();
+        let query = (!query.is_empty()
+            && self
+                .initial_catalog()
+                .is_some_and(|catalog| catalog.truncated))
+        .then(|| query.to_owned());
+        if self.remote_search.as_ref().map(|search| &search.query) == query.as_ref() {
+            return;
+        }
+        self.remote_search = query.map(|query| {
+            let cancel = CancellationToken::new();
+            let state = tx
+                .and_then(|tx| {
+                    let ticket = tx
+                        .send_tracked(crate::TuiControl::SearchRemoteModels {
+                            query: query.clone(),
+                            cancel: cancel.clone(),
+                        })
+                        .ok()??;
+                    Some(SearchState::Reading {
+                        ticket,
+                        _cancel: cancel.drop_guard(),
+                    })
+                })
+                .unwrap_or_else(|| SearchState::Completed(Err("Host search unavailable".into())));
+            RemoteSearch { query, state }
+        });
+        self.search_changed();
+    }
+
+    pub(crate) fn install_search(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        result: Result<RemoteModelMatches, String>,
+    ) -> bool {
+        let Some(search) = self.remote_search.as_mut().filter(|search| {
+            self.open && matches!(&search.state, SearchState::Reading { ticket: pending, .. } if Some(pending) == ticket)
+        })
+        else
+        {
+            return false;
+        };
+        search.state = SearchState::Completed(result);
+        self.search_changed();
+        true
+    }
+
+    fn empty_label(&self) -> &str {
+        match self.remote_search.as_ref().map(|search| &search.state) {
+            Some(SearchState::Reading { .. }) => "Searching Host…",
+            Some(SearchState::Completed(Err(message))) => message,
+            _ => "No matches",
+        }
     }
 
     fn render_search(&mut self, frame: &mut ratatui::Frame, rect: Rect, t: &crate::theme::Theme) {
@@ -627,8 +730,7 @@ impl ModelPicker {
         }
         self.pending = None;
         if succeeded {
-            self.open = false;
-            self.clear_geometry();
+            self.close();
         }
         true
     }
@@ -758,7 +860,7 @@ impl crate::wm::modal::ModalOverlay for ModelPicker {
         }
         if self.browser.rows().is_empty() && body_height > 0 {
             f.render_widget(
-                Paragraph::new("  No matches").style(Style::default().fg(t.subtle_fg.into())),
+                Paragraph::new(self.empty_label()).style(Style::default().fg(t.subtle_fg.into())),
                 self.list_rect,
             );
         }

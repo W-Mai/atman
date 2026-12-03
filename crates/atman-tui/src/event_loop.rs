@@ -2587,6 +2587,12 @@ fn apply_view_command(
                 app.app.mark_visual_dirty();
             }
         }
+        TuiCommand::RemoteModelMatches(result) => {
+            let picker = &mut app.wm.modals.model_picker;
+            if picker.matches_view(&app.app) && picker.install_search(ticket, result) {
+                app.app.mark_visual_dirty();
+            }
+        }
         TuiCommand::RemoteQuestionModels { question, models } => {
             if app.app.question.as_ref().is_some_and(|ask| {
                 ask.id == question
@@ -2599,6 +2605,7 @@ fn apply_view_command(
                     .modals
                     .model_picker
                     .refresh_question_catalog(&app.app);
+                app.wm.modals.model_picker.dispatch_search(control_tx);
                 app.app.mark_visual_dirty();
             }
         }

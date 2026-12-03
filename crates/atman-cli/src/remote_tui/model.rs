@@ -9,7 +9,49 @@ use atman_proto::{
     },
     flows::FlowAddress,
 };
+use atman_tui::{TuiCommand, control::ControlReplies, model_picker::RemoteModelMatches};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+pub(super) async fn matches(
+    client: &HttpClient,
+    flow: FlowAddress,
+    query: String,
+) -> Result<RemoteModelMatches> {
+    let response = client
+        .composer(FlowComposerRequest {
+            flow,
+            model: None,
+            reasoning: None,
+            catalog_query: Some(query),
+        })
+        .await?;
+    Ok(RemoteModelMatches {
+        catalog: response
+            .catalog
+            .context("The Host has no model catalog for this Flow")?,
+        model_revision: response.edit_revisions.map(|revisions| revisions.model),
+    })
+}
+
+pub(super) async fn publish_search(
+    replies: ControlReplies,
+    cancel: CancellationToken,
+    read: impl Future<Output = Result<RemoteModelMatches>>,
+) {
+    let result = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        _ = replies.closed() => return,
+        result = async {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            read.await
+        } => result,
+    };
+    let _ = replies.send(TuiCommand::RemoteModelMatches(
+        result.map_err(|error| error.to_string()),
+    ));
+}
 
 pub(super) async fn switch(
     client: &HttpClient,

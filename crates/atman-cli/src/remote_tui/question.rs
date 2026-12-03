@@ -12,9 +12,11 @@ use atman_tui::{
     RemoteQuestionView, TuiCommand, TuiControl, TuiHandle, TuiSubmission,
     app::NoteLevel,
     control::{BoundControl, ControlReplies, RemoteHost, ViewAddress, ViewBinding},
+    model_picker::RemoteModelMatches,
     quick_ask::{Command, HandoffKind, Operation, QuickAsk, Retry},
 };
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -176,6 +178,9 @@ async fn draft(
                 });
                 break;
             }
+            TuiControl::SearchRemoteModels { query, cancel } if accepted.is_none() => {
+                search_models(origin.clone(), None, query, cancel, request.replies);
+            }
             TuiControl::Question(Command::SwitchModel {
                 request_id,
                 model,
@@ -183,7 +188,8 @@ async fn draft(
             }) if accepted.is_none() => {
                 let result = async {
                     let requested = effort.is_some();
-                    let options = model_options(&origin, None, model.clone(), effort).await?;
+                    let options =
+                        model_options(&origin, None, model.clone(), effort, String::new()).await?;
                     let ComposerModelState::Ready {
                         model: resolved,
                         reasoning,
@@ -222,9 +228,42 @@ async fn publish_models(
     target: Option<&QuestionTarget>,
     updates: &mpsc::UnboundedSender<TuiCommand>,
 ) {
-    if let Ok(models) = model_options(origin, target, origin.ask.selected_model(), None).await {
+    if let Ok(models) = model_options(
+        origin,
+        target,
+        origin.ask.selected_model(),
+        None,
+        String::new(),
+    )
+    .await
+    {
         send_models(origin, models, updates);
     }
+}
+
+fn search_models(
+    origin: Origin,
+    target: Option<QuestionTarget>,
+    query: String,
+    cancel: CancellationToken,
+    replies: ControlReplies,
+) {
+    tokio::spawn(super::model::publish_search(replies, cancel, async move {
+        let models = model_options(
+            &origin,
+            target.as_ref(),
+            origin.ask.selected_model(),
+            None,
+            query,
+        )
+        .await?;
+        Ok(RemoteModelMatches {
+            catalog: models
+                .catalog
+                .context("The Host has no model catalog for this Question")?,
+            model_revision: None,
+        })
+    }));
 }
 
 fn send_models(
@@ -243,6 +282,7 @@ async fn model_options(
     target: Option<&QuestionTarget>,
     model: String,
     effort: Option<ReasoningSelection>,
+    query: String,
 ) -> Result<QuestionModelOptionsResponse> {
     let client = origin.clients.borrow().clone();
     Ok(client
@@ -267,7 +307,7 @@ async fn model_options(
                     ComposerReasoning::BudgetTokens { tokens }
                 }
             }),
-            catalog_query: Some(String::new()),
+            catalog_query: Some(query),
         })
         .await?)
 }
@@ -649,6 +689,15 @@ async fn live(
                     operation: Operation::Refresh,
                     result: result.map(Some).map_err(|error| format!("{error:#}")),
                 });
+            }
+            TuiControl::SearchRemoteModels { query, cancel } => {
+                search_models(
+                    origin.clone(),
+                    Some(target.clone()),
+                    query,
+                    cancel,
+                    request.replies,
+                );
             }
             TuiControl::Question(Command::SwitchModel {
                 request_id,
