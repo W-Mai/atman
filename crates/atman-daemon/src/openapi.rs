@@ -464,6 +464,8 @@ fn openapi_endpoint() {}
         atman_proto::worktrees::WorktreeEntry,
         atman_proto::worktrees::WorktreeChange,
         atman_proto::directories::ReadLinks,
+        atman_proto::directories::ReadHostLinks,
+        atman_proto::directories::HostLinksPage,
         atman_proto::directories::LinksPage,
         atman_proto::directories::ReadWatchDirectory,
         atman_proto::directories::WatchDirectoryPage,

@@ -2092,6 +2092,9 @@ impl scopes::Scopes {
             } => {
                 return crate::remote_tui::links::read(source, focus, range).await;
             }
+            HubRequest::SelectedHostLinks(read) => {
+                return crate::remote_tui::links::read_selected(read, Some(&self.catalog)).await;
+            }
             HubRequest::RemoteFlows {
                 host,
                 session,

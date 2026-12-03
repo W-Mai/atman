@@ -14,6 +14,21 @@ pub struct ReadLinks {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadHostLinks {
+    pub before: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostLinksPage {
+    pub next: Option<Uuid>,
+    pub inspected: usize,
+    pub total_sessions: usize,
+    pub links: Vec<FlowLink>,
+    pub failures: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct LinksPage {
     pub flow: FlowAddress,
     pub global: bool,

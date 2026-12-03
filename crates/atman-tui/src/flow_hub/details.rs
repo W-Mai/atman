@@ -259,7 +259,7 @@ mod tests {
             Box::new(FlowHubPage::FlowDetails(Box::new(FlowDetailsPage {
                 selection: selection.clone(),
                 title: "Worker".into(),
-                recorded_state: atman_rt::InstanceState::Prepared,
+                recorded_state: FlowRecordedState::Native(atman_rt::InstanceState::Prepared),
                 is_default,
                 archived: false,
             })))

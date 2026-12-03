@@ -28,6 +28,8 @@ pub(crate) use focus::{FocusLinks, NeighborSnapshot};
 mod create;
 pub use create::WatchDefinition;
 mod inbox;
+mod links;
+pub use links::{LinkBatch, LinkHost, SelectedLinksPage, SelectedLinksRequest};
 mod management;
 mod navigation;
 pub use management::{ManagementPage, ManagementSelection};
@@ -123,6 +125,7 @@ pub(crate) enum Action {
 
 #[derive(Default)]
 pub(crate) struct FlowHub {
+    pub(crate) link_hosts: Option<std::collections::BTreeSet<String>>,
     edit_host_alias: Option<settings::AliasEditor>,
     relation_picker: Option<relation_filter::Picker>,
     filter_button: Rect,
@@ -810,6 +813,7 @@ impl FlowHub {
             self.page,
             Some(
                 FlowHubPage::Relations { .. }
+                    | FlowHubPage::SelectedHostLinks(_)
                     | FlowHubPage::Overview(_)
                     | FlowHubPage::Watchers(_)
                     | FlowHubPage::ProcessSources { .. }
@@ -1003,6 +1007,7 @@ impl FlowHub {
                 Some(
                     FlowHubPage::WorkspaceRecord(_)
                         | FlowHubPage::FlowDetails(_)
+                        | FlowHubPage::SelectedHostLinks(_)
                         | FlowHubPage::SessionRemoval(_)
                         | FlowHubPage::IndexedHistory(_)
                         | FlowHubPage::Management(_)
@@ -1180,6 +1185,14 @@ impl FlowHub {
                 let Some(FlowHubPage::Relations { focus, range, .. }) = &self.page else {
                     unreachable!()
                 };
+                if let Some(hidden) = &self.link_hosts
+                    && *range == RelationRange::Session
+                {
+                    return Action::Load(HubRequest::SelectedHostLinks(SelectedLinksRequest {
+                        hidden: hidden.clone(),
+                        after: Vec::new(),
+                    }));
+                }
                 return Action::Load(
                     self.page
                         .as_ref()
@@ -1194,8 +1207,16 @@ impl FlowHub {
                         .expect("relations page"),
                 );
             }
+            KeyAction::CoursePrefill
+                if matches!(self.page, Some(FlowHubPage::SelectedHostLinks(_))) =>
+            {
+                return Action::Return;
+            }
             KeyAction::Tab | KeyAction::BackTab
-                if matches!(self.page, Some(FlowHubPage::Relations { .. })) =>
+                if matches!(
+                    self.page,
+                    Some(FlowHubPage::Relations { .. } | FlowHubPage::SelectedHostLinks(_))
+                ) =>
             {
                 let selected = self
                     .filtered()
@@ -1240,6 +1261,16 @@ impl FlowHub {
                         .relation_request(range.first(), focus)
                         .expect("relations page"),
                 );
+            }
+            KeyAction::NudgePrefill
+                if matches!(self.page, Some(FlowHubPage::SelectedHostLinks(_))) =>
+            {
+                if let Action::Focus(address) = self.focus()
+                    && let Some(request) = address.links_request()
+                {
+                    return Action::Load(request);
+                }
+                self.error = Some("Choose a Flow endpoint to show its links".into());
             }
             KeyAction::NudgePrefill if self.page.as_ref().is_some_and(FlowHubPage::nodes) => {
                 self.layout = if self.layout == Layout::Graph {
@@ -1450,7 +1481,10 @@ impl FlowHub {
                     },
                 ),
             MouseEventKind::Down(MouseButton::Left) if self.sessions.contains(point) => self.key(
-                if matches!(self.page, Some(FlowHubPage::Relations { .. })) {
+                if matches!(
+                    self.page,
+                    Some(FlowHubPage::Relations { .. } | FlowHubPage::SelectedHostLinks(_))
+                ) {
                     KeyAction::CoursePrefill
                 } else {
                     KeyAction::Save
@@ -1464,7 +1498,10 @@ impl FlowHub {
                     KeyAction::Tab
                 } else if matches!(self.page, Some(FlowHubPage::Watchers(_))) {
                     KeyAction::NudgePrefill
-                } else if matches!(self.page, Some(FlowHubPage::Relations { .. })) {
+                } else if matches!(
+                    self.page,
+                    Some(FlowHubPage::Relations { .. } | FlowHubPage::SelectedHostLinks(_))
+                ) {
                     KeyAction::Tab
                 } else {
                     KeyAction::OpenRelations
@@ -1670,7 +1707,10 @@ impl FlowHub {
         let session = self.page.as_ref().map_or("Loading", FlowHubPage::title);
         let is_flows = self.page.as_ref().is_some_and(FlowHubPage::nodes);
         let is_overview = matches!(self.page, Some(FlowHubPage::Overview(_)));
-        let is_relations = matches!(self.page, Some(FlowHubPage::Relations { .. }));
+        let is_relations = matches!(
+            self.page,
+            Some(FlowHubPage::Relations { .. } | FlowHubPage::SelectedHostLinks(_))
+        );
         let is_watchers = matches!(self.page, Some(FlowHubPage::Watchers(_)));
         let is_workspaces = matches!(
             self.page,
@@ -1813,7 +1853,19 @@ impl FlowHub {
                         "\nThis session ^S"
                     }
                 } else if is_relations {
-                    if matches!(
+                    if matches!(self.page, Some(FlowHubPage::SelectedHostLinks(_))) {
+                        "\nSession Ctrl+B"
+                    } else if self.link_hosts.is_some()
+                        && matches!(
+                            self.page,
+                            Some(FlowHubPage::Relations {
+                                range: RelationRange::Session,
+                                ..
+                            })
+                        )
+                    {
+                        "\nHosts Ctrl+B"
+                    } else if matches!(
                         self.page,
                         Some(FlowHubPage::Relations {
                             range: RelationRange::Session,
@@ -2347,6 +2399,7 @@ impl FlowHub {
                 )
             } else if is_relations {
                 match &self.page {
+                    Some(FlowHubPage::SelectedHostLinks(page)) => page.status(rows.len()),
                     Some(FlowHubPage::Relations {
                         progress: Some(progress),
                         ..

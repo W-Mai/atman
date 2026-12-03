@@ -28,7 +28,6 @@ const SCAN_LIMIT: usize = 8;
 const WATCHER_LIMIT: usize = 24;
 
 pub(super) async fn links(state: &DaemonState, request: ReadLinks) -> Result<Value> {
-    let catalog = overview::catalog(state);
     let mut response = LinksPage {
         flow: request.flow,
         global: request.global,
@@ -39,26 +38,24 @@ pub(super) async fn links(state: &DaemonState, request: ReadLinks) -> Result<Val
         failures: Vec::new(),
     };
     if request.global {
-        let page = catalog
-            .relation_page(request.before, SCAN_LIMIT, |_| Ok(true))
-            .await?;
+        let page = host_links(
+            state,
+            ReadHostLinks {
+                before: request.before,
+            },
+        )
+        .await?;
         response.next = page.next;
-        response.inspected = page.sessions.len();
-        response.total_sessions = page.total;
-        for entry in page.sessions {
-            match entry.relations {
-                Ok(links) => response.links.extend(links.into_iter().map(link)),
-                Err(error) => response
-                    .failures
-                    .push(format!("{}: {error}", entry.session_id)),
-            }
-        }
+        response.inspected = page.inspected;
+        response.total_sessions = page.total_sessions;
+        response.links = page.links;
+        response.failures = page.failures;
     } else {
         ensure!(
             request.before.is_none(),
             "Session Links has no catalog continuation"
         );
-        response.links = catalog
+        response.links = overview::catalog(state)
             .relations(response.flow.session_id.0)
             .await?
             .into_iter()
@@ -66,6 +63,35 @@ pub(super) async fn links(state: &DaemonState, request: ReadLinks) -> Result<Val
             .collect();
     }
     Ok(serde_json::to_value(response)?)
+}
+
+pub(crate) async fn host_links(
+    state: &DaemonState,
+    request: ReadHostLinks,
+) -> Result<HostLinksPage> {
+    ensure!(
+        request.before.is_none_or(|cursor| !cursor.is_nil()),
+        "Invalid link directory cursor"
+    );
+    let page = overview::catalog(state)
+        .relation_page(request.before, SCAN_LIMIT, |_| Ok(true))
+        .await?;
+    let mut response = HostLinksPage {
+        next: page.next,
+        inspected: page.sessions.len(),
+        total_sessions: page.total,
+        links: Vec::new(),
+        failures: Vec::new(),
+    };
+    for entry in page.sessions {
+        match entry.relations {
+            Ok(links) => response.links.extend(links.into_iter().map(link)),
+            Err(error) => response
+                .failures
+                .push(format!("{}: {error}", entry.session_id)),
+        }
+    }
+    Ok(response)
 }
 
 fn link(relation: FlowRelation) -> FlowLink {

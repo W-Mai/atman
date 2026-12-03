@@ -105,6 +105,7 @@ impl FlowHub {
                     FlowHubPage::Flows { .. }
                         | FlowHubPage::Overview(_)
                         | FlowHubPage::Relations { .. }
+                        | FlowHubPage::SelectedHostLinks(_)
                 )
             )
     }

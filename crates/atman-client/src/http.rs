@@ -24,7 +24,7 @@ use atman_proto::{
         ConversationUsageLocator, ReadConversationRequest, ReadConversationResponse,
         ReadConversationUsageRequest, ReadConversationWorkflowGraphResponse,
     },
-    directories::{LinksPage, ReadLinks},
+    directories::{HostLinksPage, LinksPage, ReadHostLinks, ReadLinks},
     flows::{
         ControlFlowRequest, FlowRequest, InputStatusRequest, InvokeFlowRequest, ListFlowsRequest,
         ManagementProfileView, ManagementRequest, ReadFlowEventsRequest, SessionRequest,
@@ -539,6 +539,18 @@ impl HttpClient {
         flow_identity(&request.flow)?;
         let page: LinksPage = self.typed(Method::FlowLinks, &request).await?;
         if page.flow != request.flow || page.global != request.global {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn host_links(&self, request: ReadHostLinks) -> Result<HostLinksPage> {
+        let page: HostLinksPage = self.typed(Method::HostLinks, &request).await?;
+        if page.inspected > page.total_sessions
+            || page.next.is_some_and(|next| {
+                next.is_nil() || request.before.is_some_and(|before| next >= before)
+            })
+        {
             return Err(ClientError::ResponseSource);
         }
         Ok(page)

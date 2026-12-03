@@ -37,7 +37,7 @@ pub(crate) use execution::launch_run;
 pub(crate) mod composer;
 pub(crate) mod controls;
 mod conversation;
-mod directories;
+pub(crate) mod directories;
 pub(crate) mod fork;
 pub(crate) mod goal;
 pub(crate) mod historical;

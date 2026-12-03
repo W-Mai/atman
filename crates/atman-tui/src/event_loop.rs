@@ -719,6 +719,12 @@ pub(crate) async fn run_frames(
                 let (mut opened, action) = views
                     .directory_history()
                     .open(action, binding.flow.directory());
+                {
+                    let sidebar = app.app.project_sidebar.lock().unwrap();
+                    opened.link_hosts = sidebar
+                        .has_configured_hosts()
+                        .then(|| sidebar.hidden_hosts());
+                }
                 opened.opening_focus = app.wm.focused_id();
                 let reuse = hub_view_key(&action).and_then(|key| views.binding(&key, &handle));
                 dispatch_hub_action(&mut opened, action, tx, reuse);

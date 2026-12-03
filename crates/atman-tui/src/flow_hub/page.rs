@@ -190,12 +190,19 @@ pub enum HubRequest {
         focus: Option<atman_runtime::flow_store::FlowRef>,
         range: RelationRange,
     },
+    SelectedHostLinks(super::SelectedLinksRequest),
 }
 
 impl HubRequest {
     pub(super) fn first(&self) -> Self {
         match self {
             Self::SettingsHosts | Self::SettingsHost(_) => self.clone(),
+            Self::SelectedHostLinks(request) => {
+                Self::SelectedHostLinks(super::SelectedLinksRequest {
+                    hidden: request.hidden.clone(),
+                    after: Vec::new(),
+                })
+            }
             Self::SettingsCatalog { host, request } => Self::SettingsCatalog {
                 host: host.clone(),
                 request: atman_proto::hosts::ReadHostSettingsRequest {
@@ -372,6 +379,7 @@ pub enum FlowHubPage {
         range: RelationRange,
         progress: Option<RelationProgress>,
     },
+    SelectedHostLinks(super::SelectedLinksPage),
 }
 
 pub(super) fn remote_execution_label(
@@ -547,6 +555,7 @@ pub(super) enum RowKey {
         target: AccessTarget,
         kind: RelationKind,
     },
+    LinkHostFailure(String),
 }
 
 impl FlowHubPage {
@@ -602,6 +611,12 @@ impl FlowHubPage {
 
     /// Append only the next requested catalog batch; refresh replaces the snapshot.
     pub(super) fn append_catalog(&mut self, previous: Option<&mut Self>) -> Result<(), String> {
+        if let Self::SelectedHostLinks(page) = self {
+            return page.append(match previous {
+                Some(Self::SelectedHostLinks(previous)) => Some(previous),
+                _ => None,
+            });
+        }
         if let Self::Overview(directory) = self {
             return directory.append(match previous {
                 Some(Self::Overview(old)) => Some(old),
@@ -665,6 +680,7 @@ impl FlowHubPage {
 
     pub fn title(&self) -> &str {
         match self {
+            Self::SelectedHostLinks(_) => "Links / Selected Hosts",
             Self::Settings(page) => page.title(),
             Self::IndexedHistory(_) => "Indexed history / Recover",
             Self::SessionProject(_) => "Session / Project",
@@ -724,11 +740,12 @@ impl FlowHubPage {
             Self::Watchers(_) => "subscriptions",
             Self::Sessions(_) => "sessions",
             Self::Flows { .. } | Self::RemoteFlows { .. } | Self::LegacyFlows { .. } => "flows",
-            Self::Relations { .. } => "relations",
+            Self::Relations { .. } | Self::SelectedHostLinks(_) => "relations",
         }
     }
     pub fn first(&self) -> HubRequest {
         match self {
+            Self::SelectedHostLinks(page) => page.first(),
             Self::Settings(page) => page.first(),
             Self::IndexedHistory(page) => HubRequest::IndexedHistory {
                 source: page.source.clone(),
@@ -804,6 +821,7 @@ impl FlowHubPage {
     }
     pub fn next(&self) -> Option<HubRequest> {
         match self {
+            Self::SelectedHostLinks(page) => page.next(),
             Self::Settings(page) => page.next(),
             Self::IndexedHistory(_) => None,
             Self::SessionProject(_) => None,
@@ -877,6 +895,7 @@ impl FlowHubPage {
     }
     pub fn total(&self) -> usize {
         match self {
+            Self::SelectedHostLinks(page) => page.total(),
             Self::Settings(page) => page.total(),
             Self::IndexedHistory(page) => indexed_rows(page).len(),
             Self::SessionProject(_) => 1,
@@ -908,6 +927,7 @@ impl FlowHubPage {
     ) -> Vec<Row> {
         match self {
             Self::Settings(page) => page.rows(),
+            Self::SelectedHostLinks(page) => page.rows(endpoint),
             Self::IndexedHistory(page) => indexed_rows(page),
             Self::SessionProject(_) => vec![],
             Self::FlowDetails(page) => page.rows(),
@@ -1108,95 +1128,16 @@ impl FlowHubPage {
                 .iter()
                 .filter(|relation| focus.as_ref().is_none_or(|flow| incident(relation, flow)))
                 .map(|relation| {
-                    let kind = match relation.kind {
-                        RelationKind::Created => "Created",
-                        RelationKind::Read => "Read",
-                        RelationKind::Watch => "Watch",
-                        RelationKind::Interject => "Interject",
-                    };
-                    let source = format!(
-                        "{}/{}",
-                        relation.source.session_id, relation.source.instance_id
-                    );
-                    let (target, action) = match &relation.target {
-                        AccessTarget::Flow(flow) => (
-                            format!("{}/{}", flow.session_id, flow.instance_id),
-                            Action::Focus(link_address(flow, remote.as_ref())),
-                        ),
-                        AccessTarget::Session(session) => (
-                            format!("session {session}"),
-                            Action::Load(link_session(*session, remote.as_ref())),
-                        ),
-                        AccessTarget::AllSessions => (
-                            "all sessions".into(),
-                            remote.as_ref().map_or(
-                                Action::Load(HubRequest::Sessions { before: None }),
-                                |_| Action::None,
-                            ),
-                        ),
-                    };
-                    let open_source = matches!(endpoint, Endpoint::Source)
-                        || matches!(endpoint, Endpoint::Neighbor)
-                            && focus.as_ref().is_some_and(|flow| &relation.source != flow);
-                    let action = if open_source {
-                        Action::Focus(link_address(&relation.source, remote.as_ref()))
-                    } else {
-                        action
-                    };
-                    let label = if open_source {
-                        short_flow(&relation.source)
-                    } else {
-                        match &relation.target {
-                            AccessTarget::Flow(flow) => short_flow(flow),
-                            AccessTarget::Session(session) => {
-                                format!("session {}", &session.to_string()[28..])
-                            }
-                            AccessTarget::AllSessions => "all sessions".into(),
-                        }
-                    };
-                    Row {
-                        key: RowKey::Relation {
-                            id: relation.id,
-                            host: remote.as_ref().map(|source| source.host.clone()),
-                            source: relation.source.clone(),
-                            target: relation.target.clone(),
-                            kind: relation.kind,
-                        },
-                        title: format!("{kind} {} {}", if open_source { "←" } else { "→" }, label),
-                        detail: format!(
-                            "{}{source} → {target} · {} · relation {}",
-                            remote.as_ref().map_or(String::new(), |source| format!(
-                                "{} · ",
-                                source.host.alias
-                            )),
-                            if relation.active {
-                                "active"
-                            } else {
-                                "inactive"
-                            },
-                            relation.id
-                        ),
-                        action,
-                    }
+                    relation_row(
+                        relation,
+                        focus.as_ref(),
+                        endpoint,
+                        remote.as_ref().map(|source| &source.host),
+                    )
                 })
-                .chain(
-                    progress
-                        .as_ref()
-                        .into_iter()
-                        .flat_map(|progress| &progress.errors)
-                        .map(|(session, error)| Row {
-                            key: RowKey::Session(remote.as_ref().map_or(
-                                SessionTarget::Persistent(*session),
-                                |source| SessionTarget::Remote {
-                                    host: source.host.clone(),
-                                    session: *session,
-                                },
-                            )),
-                            title: format!("Unavailable Session {}", &session.to_string()[28..]),
-                            detail: error.clone(),
-                            action: Action::Load(link_session(*session, remote.as_ref())),
-                        }),
-                )
+                .chain(progress.iter().flat_map(|progress| {
+                    relation_errors(progress, remote.as_ref().map(|source| &source.host))
+                }))
                 .collect(),
         }
     }
@@ -1227,23 +1168,114 @@ pub(super) fn short_flow(flow: &atman_runtime::flow_store::FlowRef) -> String {
     )
 }
 
+pub(super) fn relation_row(
+    relation: &FlowRelation,
+    focus: Option<&atman_runtime::flow_store::FlowRef>,
+    endpoint: Endpoint,
+    host: Option<&crate::control::RemoteHost>,
+) -> Row {
+    let kind = match relation.kind {
+        RelationKind::Created => "Created",
+        RelationKind::Read => "Read",
+        RelationKind::Watch => "Watch",
+        RelationKind::Interject => "Interject",
+    };
+    let source = format!(
+        "{}/{}",
+        relation.source.session_id, relation.source.instance_id
+    );
+    let (target, action) = match &relation.target {
+        AccessTarget::Flow(flow) => (
+            format!("{}/{}", flow.session_id, flow.instance_id),
+            Action::Focus(link_address(flow, host)),
+        ),
+        AccessTarget::Session(session) => (
+            format!("session {session}"),
+            Action::Load(link_session(*session, host)),
+        ),
+        AccessTarget::AllSessions => (
+            "all sessions".into(),
+            host.map_or(Action::Load(HubRequest::Sessions { before: None }), |_| {
+                Action::None
+            }),
+        ),
+    };
+    let open_source = matches!(endpoint, Endpoint::Source)
+        || matches!(endpoint, Endpoint::Neighbor)
+            && focus.is_some_and(|flow| &relation.source != flow);
+    let action = if open_source {
+        Action::Focus(link_address(&relation.source, host))
+    } else {
+        action
+    };
+    let label = if open_source {
+        short_flow(&relation.source)
+    } else {
+        match &relation.target {
+            AccessTarget::Flow(flow) => short_flow(flow),
+            AccessTarget::Session(session) => {
+                format!("session {}", &session.to_string()[28..])
+            }
+            AccessTarget::AllSessions => "all sessions".into(),
+        }
+    };
+    Row {
+        key: RowKey::Relation {
+            id: relation.id,
+            host: host.cloned(),
+            source: relation.source.clone(),
+            target: relation.target.clone(),
+            kind: relation.kind,
+        },
+        title: format!("{kind} {} {}", if open_source { "←" } else { "→" }, label),
+        detail: format!(
+            "{}{source} → {target} · {} · relation {}",
+            host.map_or(String::new(), |source| format!("{} · ", source.alias)),
+            if relation.active {
+                "active"
+            } else {
+                "inactive"
+            },
+            relation.id
+        ),
+        action,
+    }
+}
+
+pub(super) fn relation_errors<'a>(
+    progress: &'a RelationProgress,
+    host: Option<&'a crate::control::RemoteHost>,
+) -> impl Iterator<Item = Row> + 'a {
+    progress.errors.iter().map(move |(session, error)| Row {
+        key: RowKey::Session(host.map_or(SessionTarget::Persistent(*session), |host| {
+            SessionTarget::Remote {
+                host: host.clone(),
+                session: *session,
+            }
+        })),
+        title: format!("Unavailable Session {}", &session.to_string()[28..]),
+        detail: host.map_or_else(|| error.clone(), |host| format!("{} · {error}", host.alias)),
+        action: Action::Load(link_session(*session, host)),
+    })
+}
+
 fn link_address(
     flow: &atman_runtime::flow_store::FlowRef,
-    remote: Option<&RemoteLinksSource>,
+    remote: Option<&crate::control::RemoteHost>,
 ) -> crate::control::ViewAddress {
     match remote {
         Some(source) => crate::control::ViewAddress::Remote {
-            host: source.host.clone(),
+            host: source.clone(),
             flow: flow.clone(),
         },
         None => flow.clone().into(),
     }
 }
 
-fn link_session(session: Uuid, remote: Option<&RemoteLinksSource>) -> HubRequest {
+fn link_session(session: Uuid, remote: Option<&crate::control::RemoteHost>) -> HubRequest {
     match remote {
         Some(source) => HubRequest::RemoteFlows {
-            host: source.host.clone(),
+            host: source.clone(),
             session,
             before: None,
         },

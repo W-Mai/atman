@@ -859,6 +859,14 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedHostLinks(read)) => {
+                tokio::spawn(async move {
+                    let result = links::read_selected(read, None)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             TuiControl::SelectDefaultFlow(change) if change.remote.is_some() => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
