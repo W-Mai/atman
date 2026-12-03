@@ -2364,6 +2364,9 @@ impl scopes::Scopes {
             HubRequest::RemoteProject(request) => {
                 return crate::remote_tui::projects::read(request).await;
             }
+            HubRequest::RemoteWorkflowOutline(request) => {
+                return crate::remote_tui::workflow::outline(*request).await;
+            }
             HubRequest::ControlHistory { before } => FlowHubPage::ControlHistory(
                 self.profile()
                     .await?

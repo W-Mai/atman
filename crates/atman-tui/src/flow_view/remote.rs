@@ -626,6 +626,14 @@ impl FlowViewModel {
         Some((id, self.remote.turn_workflows.get(&id)?.clone()))
     }
 
+    pub(crate) fn owns_remote_workflow(&self, row: u64, source: &ConversationUsageLocator) -> bool {
+        self.remote.turn_workflows.get(&row) == Some(source)
+            && self.remote.head.as_ref().is_some_and(|head| {
+                *head.branch.as_uuid() == source.head.branch
+                    && head.version.get() == source.head.version
+            })
+    }
+
     pub(crate) fn install_historical_workflow(
         &mut self,
         row: u64,
@@ -637,13 +645,7 @@ impl FlowViewModel {
             .revisions()
             .iter()
             .position(|revision| revision.id == row);
-        let Some(index) = index.filter(|_| {
-            self.remote.turn_workflows.get(&row) == Some(source)
-                && self.remote.head.as_ref().is_some_and(|head| {
-                    *head.branch.as_uuid() == source.head.branch
-                        && head.version.get() == source.head.version
-                })
-        }) else {
+        let Some(index) = index.filter(|_| self.owns_remote_workflow(row, source)) else {
             return Err("The Workflow's source is no longer displayed".into());
         };
         if let Some(existing) = self.document.values.iter().position(|item| {

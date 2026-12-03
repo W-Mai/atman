@@ -56,7 +56,7 @@ pub(crate) mod sessions;
 pub(crate) mod settings;
 mod terminals;
 pub(crate) mod watchers;
-mod workflow;
+pub(crate) mod workflow;
 pub(crate) mod worktrees;
 
 pub(crate) type NativeControls = mpsc::UnboundedSender<BoundControl>;
@@ -1660,6 +1660,16 @@ async fn control(
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteProject(read)) => {
                 tokio::spawn(async move {
                     let result = projects::read(read)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteWorkflowOutline(
+                read,
+            )) => {
+                tokio::spawn(async move {
+                    let result = workflow::outline(*read)
                         .await
                         .map_err(|error| format!("{error:#}"));
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });

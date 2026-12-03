@@ -23,6 +23,7 @@ use atman_proto::{
     conversation::{
         ConversationUsageLocator, ReadConversationRequest, ReadConversationResponse,
         ReadConversationUsageRequest, ReadConversationWorkflowGraphResponse,
+        ReadConversationWorkflowRequest, ReadConversationWorkflowResponse,
     },
     directories::{
         CancelWatcherRequest, CancelWatcherResponse, FlowWatchersPage, HostLinksPage,
@@ -898,6 +899,37 @@ impl HttpClient {
             ReadFlowDraftsResponse::Unavailable { flow } => flow == &request.flow,
         };
         if !valid {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn workflow_outline(
+        &self,
+        request: &ReadConversationWorkflowRequest,
+    ) -> Result<ReadConversationWorkflowResponse> {
+        flow_identity(&request.locator.source.flow)?;
+        let response = self
+            .typed(Method::FlowConversationWorkflow, request)
+            .await?;
+        if let ReadConversationWorkflowResponse::Ready {
+            locator,
+            offset,
+            total,
+            rows,
+            inspector,
+            ..
+        } = &response
+            && (locator.as_ref() != &request.locator
+                || *offset != request.offset
+                || rows.len() > 96
+                || offset
+                    .checked_add(rows.len())
+                    .is_none_or(|end| end > *total)
+                || inspector
+                    .as_ref()
+                    .is_some_and(|details| request.inspect.as_ref() != Some(&details.node.id)))
+        {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

@@ -60,12 +60,14 @@ pub use settings::{
 };
 mod text;
 mod watch;
+mod workflow_remote;
 mod workspaces;
 pub use page::{
     FlowHubPage, HubRequest, RelationProgress, RelationRange, RemoteLinksSource, SessionDirectory,
     SessionRow,
 };
 pub use watch::{RemoteWatchOwner, WatchDirectory};
+pub use workflow_remote::{RemoteWorkflowOutline, RemoteWorkflowRequest};
 pub use workspaces::remote::{
     RemoteWorktreeChange, RemoteWorktreeRemoval, RemoteWorktreeScope, RemoteWorktreeTarget,
     RemoteWorktreesPage, RemoteWorktreesRequest, RemoteWorktreesView,

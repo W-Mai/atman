@@ -139,6 +139,10 @@ pub enum Response {
         row: u64,
         workflow: std::sync::Arc<crate::RemoteWorkflow>,
     },
+    RemoteWorkflowOutline {
+        row: u64,
+        locator: Box<atman_proto::conversation::ConversationUsageLocator>,
+    },
 }
 
 /// The same ticket receives progress and the final outcome; hidden views retain their owner.

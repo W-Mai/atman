@@ -746,6 +746,27 @@ impl State {
                 }
                 Ok(())
             }
+            Ok(Response::RemoteWorkflowOutline { row, locator }) => {
+                if visible {
+                    ui.wm.modals.form_modal.close();
+                    self.menu = None;
+                    let remote_host = controls.and_then(ControlSender::binding).and_then(
+                        |binding| match &binding.flow {
+                            crate::control::ViewAddress::Remote { host, .. } => Some(host.clone()),
+                            _ => None,
+                        },
+                    );
+                    if let Some(host) =
+                        remote_host.filter(|_| ui.app.items.owns_remote_workflow(row, &locator))
+                    {
+                        let request = crate::flow_hub::RemoteWorkflowRequest::new(host, *locator);
+                        ui.app.open_flow_hub = Some(crate::flow_hub::Action::Load(
+                            crate::flow_hub::HubRequest::RemoteWorkflowOutline(Box::new(request)),
+                        ));
+                    }
+                }
+                Ok(())
+            }
             Ok(Response::ForkReview(review)) => {
                 if !visible {
                     return Ok(());

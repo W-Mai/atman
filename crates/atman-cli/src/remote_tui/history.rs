@@ -128,8 +128,12 @@ pub(super) async fn dispatch(
                         .is_some_and(|head| wire_head(head) == locator.head),
                 "Workflow source differs from the displayed history"
             );
-            let workflow = super::workflow::load(client, *locator).await?;
-            Ok(Response::RemoteWorkflow { row, workflow })
+            Ok(match super::workflow::load(client, *locator).await? {
+                super::workflow::Load::Full(workflow) => Response::RemoteWorkflow { row, workflow },
+                super::workflow::Load::Outline(locator) => {
+                    Response::RemoteWorkflowOutline { row, locator }
+                }
+            })
         }
         Command::Pending => {
             let record = client

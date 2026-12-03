@@ -25,6 +25,7 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
             | HubRequest::SessionProject { .. }
             | HubRequest::RemoteSessionProject { .. }
             | HubRequest::RemoteProject(_)
+            | HubRequest::RemoteWorkflowOutline(_)
             | HubRequest::SelectedActivity(_)
             | HubRequest::ContinuationRemoval { .. }
             | HubRequest::SessionRemoval { .. },

@@ -1,7 +1,7 @@
 use super::*;
 
 /// Disclosure of the original execution graph for one observed turn.
-#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadConversationWorkflowRequest {
     pub locator: ConversationUsageLocator,
