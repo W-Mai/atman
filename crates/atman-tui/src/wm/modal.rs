@@ -1110,20 +1110,7 @@ impl ModalManager {
                         .add_modifier(Modifier::BOLD),
                 ))
             }
-            ModalKind::HistorySearch => Line::from(vec![
-                Span::styled(
-                    "Search History · ",
-                    Style::default()
-                        .fg(t.accent.into())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    self.history_search.scope.label().to_string(),
-                    Style::default()
-                        .fg(t.accent.into())
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]),
+            ModalKind::HistorySearch => self.history_search.title(),
             ModalKind::ProviderManager => Line::from(Span::styled(
                 "Provider Manager",
                 Style::default().fg(t.tinted_fg.into()),

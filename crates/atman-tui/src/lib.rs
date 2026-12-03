@@ -420,6 +420,9 @@ pub enum TuiCommand {
     HistorySearchResults {
         result: Result<atman_runtime::history_search::SearchResults, String>,
     },
+    RemoteHistorySearchResults {
+        result: Result<atman_proto::history::SearchHistoryResponse, String>,
+    },
     SessionChoices {
         result: Result<Vec<SessionPickerRow>, String>,
     },

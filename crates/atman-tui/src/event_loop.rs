@@ -2658,6 +2658,9 @@ fn apply_view_command(
         TuiCommand::HistorySearchResults { result } => {
             app.wm.modals.history_search.receive(ticket, result)
         }
+        TuiCommand::RemoteHistorySearchResults { result } => {
+            app.wm.modals.history_search.receive_remote(ticket, result)
+        }
         TuiCommand::SessionChoices { mut result } => {
             if app.app.conversation_closed
                 && let Ok(rows) = &mut result

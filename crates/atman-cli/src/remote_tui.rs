@@ -608,6 +608,31 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::SearchHistory {
+                request: search,
+                cancellation,
+            } => {
+                let (client, flow) = (clients.borrow().clone(), flow.clone());
+                tokio::spawn(async move {
+                    use atman_proto::history::{SearchHistoryRequest, SearchHistoryScope};
+                    use atman_runtime::history_search::SearchScope;
+                    let search = SearchHistoryRequest {
+                        flow,
+                        query: search.query,
+                        scope: match search.scope {
+                            SearchScope::Session => SearchHistoryScope::Session,
+                            SearchScope::Project => SearchHistoryScope::Project,
+                        },
+                    };
+                    let result = tokio::select! {
+                        _ = cancellation.cancelled() => return,
+                        result = client.search_history(&search) => result.map_err(|error| error.to_string()),
+                    };
+                    let _ = request
+                        .replies
+                        .send(TuiCommand::RemoteHistorySearchResults { result });
+                });
+            }
             TuiControl::ConversationHistory(command) => {
                 use atman_tui::conversation_history::Command;
                 let replies = if matches!(

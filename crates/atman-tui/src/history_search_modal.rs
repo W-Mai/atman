@@ -2,6 +2,7 @@ use crate::wm::modal::ModalAction;
 
 use crate::input::InputEditor;
 use crate::keys::KeyAction;
+use atman_proto::history::{SearchHistoryHit, SearchHistoryResponse};
 pub use atman_runtime::history_search::HistoryHit;
 #[cfg(test)]
 pub(crate) use atman_runtime::history_search::extract_event_text;
@@ -15,6 +16,41 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 pub enum HistoryArea {
     Results,
     Preview,
+}
+
+pub struct HistoryHitPreview {
+    session_id: String,
+    seq: u64,
+    ts: String,
+    kind: String,
+    snippet: String,
+    preview: Vec<String>,
+}
+
+impl From<HistoryHit> for HistoryHitPreview {
+    fn from(hit: HistoryHit) -> Self {
+        Self {
+            session_id: hit.session_id,
+            seq: hit.seq,
+            ts: hit.ts,
+            kind: hit.kind,
+            snippet: hit.snippet,
+            preview: hit.preview,
+        }
+    }
+}
+
+impl From<SearchHistoryHit> for HistoryHitPreview {
+    fn from(hit: SearchHistoryHit) -> Self {
+        Self {
+            session_id: hit.session,
+            seq: hit.sequence,
+            ts: hit.time,
+            kind: hit.kind,
+            snippet: hit.snippet,
+            preview: hit.preview,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,11 +81,12 @@ pub struct HistorySearchModal {
     pending: Option<crate::control::ControlTicket>,
     cancellation: Option<tokio_util::sync::DropGuard>,
     pending_query: String,
+    host: Option<std::sync::Arc<str>>,
     warnings: Vec<String>,
     pub open: bool,
     pub editor: InputEditor,
     pub scope: HistorySearchScope,
-    pub results: Vec<HistoryHit>,
+    pub results: Vec<HistoryHitPreview>,
     pub selected: usize,
     pub error: Option<String>,
     pub last_query: String,
@@ -91,6 +128,7 @@ impl HistorySearchModal {
     pub fn open(&mut self) {
         self.cancel_search();
         self.pending_query.clear();
+        self.host = None;
         self.help_hits.clear();
         self.hovered_help = None;
         self.warnings.clear();
@@ -224,11 +262,15 @@ impl HistorySearchModal {
         self.selected != previous
     }
 
-    pub fn selected_hit(&self) -> Option<&HistoryHit> {
+    pub fn selected_hit(&self) -> Option<&HistoryHitPreview> {
         self.results.get(self.selected)
     }
 
     pub fn set_results(&mut self, hits: Vec<HistoryHit>, query: String) {
+        self.set_previews(hits.into_iter().map(Into::into).collect(), query);
+    }
+
+    fn set_previews(&mut self, hits: Vec<HistoryHitPreview>, query: String) {
         self.selected = 0;
         self.results = hits;
         self.last_query = query;
@@ -260,6 +302,38 @@ impl HistorySearchModal {
         ticket: Option<&crate::control::ControlTicket>,
         result: Result<atman_runtime::history_search::SearchResults, String>,
     ) {
+        self.receive_previews(
+            ticket,
+            result.map(|result| {
+                (
+                    result.hits.into_iter().map(Into::into).collect(),
+                    result.warnings,
+                )
+            }),
+        );
+    }
+
+    pub(crate) fn receive_remote(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        result: Result<SearchHistoryResponse, String>,
+    ) {
+        self.receive_previews(
+            ticket,
+            result.map(|result| {
+                (
+                    result.hits.into_iter().map(Into::into).collect(),
+                    result.warnings,
+                )
+            }),
+        );
+    }
+
+    fn receive_previews(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        result: Result<(Vec<HistoryHitPreview>, Vec<String>), String>,
+    ) {
         if !self.open
             || self
                 .pending
@@ -270,10 +344,10 @@ impl HistorySearchModal {
         }
         self.cancel_search();
         match result {
-            Ok(result) => {
-                self.warnings = result.warnings;
+            Ok((hits, warnings)) => {
+                self.warnings = warnings;
                 let query = std::mem::take(&mut self.pending_query);
-                self.set_results(result.hits, query);
+                self.set_previews(hits, query);
             }
             Err(error) => self.set_error(error),
         }
@@ -288,6 +362,10 @@ impl HistorySearchModal {
         self.warnings.clear();
         self.results.clear();
         self.preview_lines.clear();
+        self.host = tx.and_then(|tx| match &tx.binding()?.flow {
+            crate::control::ViewAddress::Remote { host, .. } => Some(host.alias.clone()),
+            _ => None,
+        });
         if query.trim().is_empty() {
             self.last_query.clear();
             return;
@@ -450,7 +528,7 @@ impl crate::wm::modal::ModalOverlay for HistorySearchModal {
             HistorySearchScope::Session => t.accent,
             HistorySearchScope::Project => t.warn,
         };
-        Line::from(vec![
+        let mut title = vec![
             Span::styled(
                 "Search History · ",
                 Style::default()
@@ -463,7 +541,14 @@ impl crate::wm::modal::ModalOverlay for HistorySearchModal {
                     .fg(scope_color.into())
                     .add_modifier(Modifier::BOLD),
             ),
-        ])
+        ];
+        if let Some(host) = &self.host {
+            title.push(Span::styled(
+                format!(" · {host}"),
+                Style::default().fg(t.subtle_fg.into()),
+            ));
+        }
+        Line::from(title)
     }
 
     fn icon(&self) -> &str {
@@ -713,21 +798,32 @@ fn highlight_snippet(snippet: &str, query: &str) -> Vec<Span<'static>> {
     if query.is_empty() {
         return vec![Span::styled(snippet.to_string(), base_style)];
     }
-    let mut spans = Vec::new();
-    let mut remaining = snippet;
-    let needle = query.to_lowercase();
-    while !remaining.is_empty() {
-        if let Some(pos) = remaining.to_lowercase().find(&needle) {
-            if pos > 0 {
-                spans.push(Span::styled(remaining[..pos].to_string(), base_style));
-            }
-            let end = pos + needle.len();
-            spans.push(Span::styled(remaining[pos..end].to_string(), hl_style));
-            remaining = &remaining[end..];
-        } else {
-            spans.push(Span::styled(remaining.to_string(), base_style));
-            break;
+    let mut lowered = String::with_capacity(snippet.len());
+    let mut original = Vec::with_capacity(snippet.len());
+    for (start, character) in snippet.char_indices() {
+        let end = start + character.len_utf8();
+        for value in character.to_lowercase() {
+            lowered.push(value);
+            original.extend(std::iter::repeat_n((start, end), value.len_utf8()));
         }
+    }
+    let mut spans = Vec::new();
+    let needle = query.to_lowercase();
+    let mut through = 0;
+    for (position, part) in lowered.match_indices(&needle) {
+        let start = original[position].0.max(through);
+        let end = original[position + part.len() - 1].1;
+        if start >= end {
+            continue;
+        }
+        if through < start {
+            spans.push(Span::styled(snippet[through..start].to_owned(), base_style));
+        }
+        spans.push(Span::styled(snippet[start..end].to_owned(), hl_style));
+        through = end;
+    }
+    if through < snippet.len() {
+        spans.push(Span::styled(snippet[through..].to_owned(), base_style));
     }
     spans
 }
@@ -864,7 +960,7 @@ mod tests {
     #[test]
     fn open_resets_state() {
         let mut m = HistorySearchModal::default();
-        m.results.push(hit("a", 1, "stale"));
+        m.results.push(hit("a", 1, "stale").into());
         m.error = Some("stale".into());
         m.open();
         assert!(m.open);
@@ -921,6 +1017,13 @@ mod tests {
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[0].content.as_ref(), "Hello ");
         assert_eq!(spans[1].content.as_ref(), "WORLD");
+    }
+
+    #[test]
+    fn highlight_snippet_uses_original_utf8_boundaries() {
+        let spans = highlight_snippet("İstanbul 東京 Ð", "i");
+        assert_eq!(spans[0].content.as_ref(), "İ");
+        assert_eq!(spans[1].content.as_ref(), "stanbul 東京 Ð");
     }
 
     #[test]
