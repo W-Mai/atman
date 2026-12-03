@@ -1936,6 +1936,9 @@ impl scopes::Scopes {
         &self,
         change: atman_tui::flow_hub::FlowCatalogSelection,
     ) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
+        if change.remote.is_some() {
+            return crate::remote_tui::edit_flow_catalog(change, None).await;
+        }
         let session = self.execution_session(change.flow.session_id.0).await?;
         session
             .select_default(change.expected, change.flow.instance_id.clone())
@@ -1949,6 +1952,9 @@ impl scopes::Scopes {
         change: atman_tui::flow_hub::FlowArchiveChange,
     ) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
         let selection = change.selection;
+        if selection.remote.is_some() {
+            return crate::remote_tui::edit_flow_catalog(selection, Some(change.archived)).await;
+        }
         let session = self.execution_session(selection.flow.session_id.0).await?;
         session
             .set_flow_archived(
@@ -2000,11 +2006,17 @@ impl scopes::Scopes {
                     selection: atman_tui::flow_hub::FlowCatalogSelection {
                         flow: owner,
                         expected,
+                        remote: None,
                     },
                     title: inspected.descriptor.content.title().into(),
-                    recorded_state: inspected.state.state().clone(),
+                    recorded_state: atman_tui::flow_hub::FlowRecordedState::Native(
+                        inspected.state.state().clone(),
+                    ),
                     archived: inspected.archived,
                 }))
+            }
+            HubRequest::RemoteFlowDetails { source, owner } => {
+                return crate::remote_tui::read_flow_details(source, owner).await;
             }
             HubRequest::ControlHistory { before } => FlowHubPage::ControlHistory(
                 self.profile()

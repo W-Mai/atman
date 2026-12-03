@@ -16,7 +16,10 @@ pub const PAGE_SIZE: usize = 50;
 
 mod controls;
 mod details;
-pub use details::{FlowArchiveChange, FlowCatalogSelection, FlowDetailsPage};
+pub use details::{
+    FlowArchiveChange, FlowCatalogSelection, FlowDetailsPage, FlowRecordedState,
+    RemoteFlowDetailsSource,
+};
 mod focus;
 pub use controls::{ControlBatchPage, OperatorControl, OperatorControls};
 mod graph;
@@ -1032,6 +1035,24 @@ impl FlowHub {
                 self.open_relation_filter();
             }
             KeyAction::CoursePrefill
+                if matches!(self.page, Some(FlowHubPage::RemoteFlows { .. })) =>
+            {
+                if let (
+                    Some(FlowHubPage::RemoteFlows { before, .. }),
+                    Action::Focus(crate::control::ViewAddress::Remote { host, flow }),
+                ) = (&self.page, self.focus())
+                {
+                    return Action::Load(HubRequest::RemoteFlowDetails {
+                        source: RemoteFlowDetailsSource {
+                            host,
+                            before: *before,
+                        },
+                        owner: flow,
+                    });
+                }
+                self.error = Some("Select a flow to view its details".into());
+            }
+            KeyAction::CoursePrefill
                 if self.page.as_ref().is_some_and(FlowHubPage::nodes)
                     && self.create_watch.is_none()
                     && self.edit_management.is_none()
@@ -1705,7 +1726,7 @@ impl FlowHub {
             button_width,
             3,
         );
-        if is_flows && !picking {
+        if (is_flows || matches!(self.page, Some(FlowHubPage::RemoteFlows { .. }))) && !picking {
             let cell = (width - 2) / 3;
             self.sessions.width = cell;
             self.details_button = Rect::new(content.x + cell + 1, content.y + 1, cell, 3);
@@ -2792,6 +2813,7 @@ mod tests {
                 title: "Example".into(),
                 default_flow: None,
                 page: InstancePage {
+                    default_flow: None,
                     instances: vec![InstanceSummary {
                         historical: false,
                         parent: None,
@@ -3241,6 +3263,7 @@ mod tests {
                 title: "Chosen session".into(),
                 default_flow: None,
                 page: InstancePage {
+                    default_flow: None,
                     instances: vec![],
                     next: None,
                     total: 0,
@@ -3285,6 +3308,7 @@ mod tests {
                 title: "Example".into(),
                 default_flow: Some(flow.instance_id.clone()),
                 page: InstancePage {
+                    default_flow: None,
                     instances: vec![InstanceSummary {
                         historical: false,
                         parent: None,

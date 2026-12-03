@@ -478,6 +478,7 @@ mod tests {
                 title: "Example".into(),
                 default_flow: None,
                 page: InstancePage {
+                    default_flow: None,
                     instances: vec![],
                     next: None,
                     total: rows.len(),

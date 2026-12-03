@@ -662,6 +662,7 @@ mod tests {
                 title: "Manager flows".into(),
                 default_flow: None,
                 page: InstancePage {
+                    default_flow: None,
                     instances: vec![InstanceSummary {
                         historical: false,
                         parent: None,

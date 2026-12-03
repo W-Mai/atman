@@ -839,6 +839,33 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteFlowDetails {
+                source,
+                owner,
+            }) => {
+                let result = read_flow_details(source, owner)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::SelectDefaultFlow(change) if change.remote.is_some() => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = edit_flow_catalog(*change, None)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::ArchiveFlow(change) if change.selection.remote.is_some() => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = edit_flow_catalog(change.selection, Some(change.archived))
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
+            }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteInbox {
                 host,
                 flow,
@@ -945,9 +972,105 @@ pub(crate) async fn read_flows(
     Ok(Box::new(atman_tui::flow_hub::FlowHubPage::RemoteFlows {
         host,
         session,
+        before,
         title,
         page,
     }))
+}
+
+pub(crate) async fn read_flow_details(
+    source: atman_tui::flow_hub::RemoteFlowDetailsSource,
+    owner: atman_runtime::flow_store::FlowRef,
+) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
+    let (client, _, _) = connect(
+        &HostCatalog::load()?,
+        &source.host.alias,
+        Some(source.host.profile),
+    )
+    .await?;
+    flow_details(&client, source, owner).await
+}
+
+async fn flow_details(
+    client: &HttpClient,
+    source: atman_tui::flow_hub::RemoteFlowDetailsSource,
+    owner: atman_runtime::flow_store::FlowRef,
+) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
+    use atman_tui::flow_hub::{
+        FlowCatalogSelection, FlowDetailsPage, FlowHubPage, FlowRecordedState,
+    };
+    let page = client
+        .list_flows(ListFlowsRequest {
+            session_id: SessionId(owner.session_id.0),
+            before: source.before,
+            limit: 20,
+        })
+        .await?;
+    let instance = owner.instance_id.0.0;
+    let row = page
+        .instances
+        .into_iter()
+        .find(|row| row.flow.instance_id == instance && !row.historical)
+        .context("Flow moved outside this catalog page. Refresh the Flow list.")?;
+    let phase = row.map.context("Recorded Flow state is unavailable")?.phase;
+    Ok(Box::new(FlowHubPage::FlowDetails(Box::new(
+        FlowDetailsPage {
+            title: row.entry.unwrap_or_else(|| "Flow".into()),
+            selection: FlowCatalogSelection {
+                flow: owner,
+                expected: atman_runtime::event_log::journal::CommitReceipt {
+                    journal_id: page.catalog.journal_id,
+                    sequence: page.catalog.sequence,
+                    digest: page.catalog.digest,
+                },
+                remote: Some(source),
+            },
+            recorded_state: FlowRecordedState::Remote(phase),
+            is_default: page.default_flow == Some(instance),
+            archived: row.archived,
+        },
+    ))))
+}
+
+pub(crate) async fn edit_flow_catalog(
+    change: atman_tui::flow_hub::FlowCatalogSelection,
+    archived: Option<bool>,
+) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
+    use atman_proto::projects::{EditSessionRequest, EditSessionResponse, SessionDirectoryChange};
+    let source = change
+        .remote
+        .context("Remote catalog action requires a Host")?;
+    let (client, _, _) = connect(
+        &HostCatalog::load()?,
+        &source.host.alias,
+        Some(source.host.profile),
+    )
+    .await?;
+    let instance_id = change.flow.instance_id.0.0;
+    let response = client
+        .edit_session(EditSessionRequest {
+            session_id: SessionId(change.flow.session_id.0),
+            expected_catalog: FlowCursor {
+                journal_id: change.expected.journal_id,
+                sequence: change.expected.sequence,
+                digest: change.expected.digest,
+            },
+            change: match archived {
+                Some(archived) => SessionDirectoryChange::SetFlowArchived {
+                    instance_id,
+                    archived,
+                },
+                None => SessionDirectoryChange::SetDefaultFlow { instance_id },
+            },
+        })
+        .await?;
+    ensure!(
+        matches!(response, EditSessionResponse::Updated { .. }),
+        "Host returned an unrelated catalog result"
+    );
+    flow_details(&client, source, change.flow)
+        .await
+        .context("Flow change saved. Refresh the Flow list to read current details.")
 }
 
 fn navigate(

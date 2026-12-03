@@ -247,6 +247,23 @@ pub(super) async fn edit(
             };
             session.set_project(expected, project).await?;
         }
+        SessionDirectoryChange::SetDefaultFlow { instance_id } => {
+            session
+                .select_default(expected, atman_rt::FlowInstanceId(instance_id.into()))
+                .await?;
+        }
+        SessionDirectoryChange::SetFlowArchived {
+            instance_id,
+            archived,
+        } => {
+            session
+                .set_flow_archived(
+                    expected,
+                    atman_rt::FlowInstanceId(instance_id.into()),
+                    archived,
+                )
+                .await?;
+        }
         SessionDirectoryChange::Delete => unreachable!(),
     }
     Ok(serde_json::json!({"kind": "updated", "view": super::describe_session(&session).await?}))

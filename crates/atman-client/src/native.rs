@@ -244,6 +244,7 @@ impl NativeClient {
             next: page.next.map(|flow| flow.0.0),
             total: page.total,
             catalog: cursor(&page.catalog),
+            default_flow: page.default_flow.map(|id| id.0.0),
         })
     }
 

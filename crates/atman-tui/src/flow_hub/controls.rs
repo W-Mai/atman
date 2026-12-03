@@ -626,6 +626,7 @@ mod tests {
                 default_flow: None,
                 relations: Ok(vec![]),
                 page: InstancePage {
+                    default_flow: None,
                     instances: vec![InstanceSummary {
                         historical: false,
                         parent: None,

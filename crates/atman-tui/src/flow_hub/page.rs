@@ -85,6 +85,10 @@ pub enum HubRequest {
     FlowDetails {
         owner: atman_runtime::flow_store::FlowRef,
     },
+    RemoteFlowDetails {
+        source: super::RemoteFlowDetailsSource,
+        owner: atman_runtime::flow_store::FlowRef,
+    },
     SessionRemoval {
         session: SessionTarget,
     },
@@ -182,6 +186,7 @@ impl HubRequest {
             Self::IndexedHistory { .. } => self.clone(),
             Self::SessionProject { .. } => self.clone(),
             Self::FlowDetails { .. }
+            | Self::RemoteFlowDetails { .. }
             | Self::SessionRemoval { .. }
             | Self::ContinuationRemoval { .. } => self.clone(),
             Self::ControlBatch { .. } => self.clone(),
@@ -315,6 +320,7 @@ pub enum FlowHubPage {
     RemoteFlows {
         host: crate::control::RemoteHost,
         session: Uuid,
+        before: Option<Uuid>,
         title: String,
         page: atman_proto::responses::FlowListPage,
     },
@@ -333,6 +339,24 @@ pub enum FlowHubPage {
         range: RelationRange,
         progress: Option<RelationProgress>,
     },
+}
+
+pub(super) fn remote_execution_label(
+    phase: &atman_proto::execution::FlowExecutionPhase,
+) -> &'static str {
+    use atman_proto::execution::FlowExecutionPhase as Phase;
+    match phase {
+        Phase::Prepared => "Prepared",
+        Phase::Idle => "Idle",
+        Phase::Running => "Running",
+        Phase::Waiting => "Waiting",
+        Phase::Finishing => "Finishing",
+        Phase::Cancelling => "Cancelling",
+        Phase::DetachedActive => "Detached",
+        Phase::Interrupted => "Interrupted",
+        Phase::Closing => "Closing",
+        Phase::Closed => "Closed",
+    }
 }
 
 impl FlowHubPage {
@@ -648,8 +672,14 @@ impl FlowHubPage {
             Self::SessionProject(page) => HubRequest::SessionProject {
                 session: page.session(),
             },
-            Self::FlowDetails(page) => HubRequest::FlowDetails {
-                owner: page.selection.flow.clone(),
+            Self::FlowDetails(page) => match &page.selection.remote {
+                Some(source) => HubRequest::RemoteFlowDetails {
+                    source: source.clone(),
+                    owner: page.selection.flow.clone(),
+                },
+                None => HubRequest::FlowDetails {
+                    owner: page.selection.flow.clone(),
+                },
             },
             Self::SessionRemoval(page) => page.continuation.as_ref().map_or_else(
                 || HubRequest::SessionRemoval {
@@ -845,33 +875,29 @@ impl FlowHubPage {
                             instance_id: atman_rt::FlowInstanceId(row.flow.instance_id.into()),
                         },
                     };
-                    let marker = if focused == Some(&address) {
+                    let default = if page.default_flow == Some(row.flow.instance_id) {
+                        " · default"
+                    } else {
+                        ""
+                    };
+                    let focus = if focused == Some(&address) {
                         " · focused"
                     } else {
                         ""
                     };
-                    use atman_proto::execution::FlowExecutionPhase as Phase;
-                    let status = match row.map.as_ref() {
-                        Some(node) if node.paused => "Paused",
-                        Some(node) => match node.phase {
-                            Phase::Prepared => "Prepared",
-                            Phase::Idle => "Idle",
-                            Phase::Running => "Running",
-                            Phase::Waiting => "Waiting",
-                            Phase::Finishing => "Finishing",
-                            Phase::Cancelling => "Cancelling",
-                            Phase::DetachedActive => "Detached",
-                            Phase::Interrupted => "Interrupted",
-                            Phase::Closing => "Closing",
-                            Phase::Closed => "Closed",
-                        },
-                        None if row.archived => "Archived",
-                        None if row.loaded => "Open",
-                        None => "Detached",
+                    let status = match (row.archived, row.map.as_ref(), row.loaded) {
+                        (true, _, _) => "Archived",
+                        (_, Some(node), _) if node.paused => "Paused",
+                        (_, Some(node), _) => remote_execution_label(&node.phase),
+                        (_, None, true) => "Open",
+                        _ => "Detached",
                     };
                     Row {
                         key: RowKey::Flow(address.clone()),
-                        title: format!("{}{marker}", row.entry.as_deref().unwrap_or("Flow")),
+                        title: format!(
+                            "{}{default}{focus}",
+                            row.entry.as_deref().unwrap_or("Flow")
+                        ),
                         detail: row
                             .unavailable
                             .clone()
@@ -1229,6 +1255,7 @@ mod tests {
             title: "Example".into(),
             default_flow: Some(default_flow.clone()),
             page: InstancePage {
+                default_flow: None,
                 instances: vec![],
                 next: None,
                 total: 0,

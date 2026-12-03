@@ -290,6 +290,8 @@ pub struct EditSessionRequest {
 pub enum SessionDirectoryChange {
     Rename { title: Option<String> },
     Move { project_root: Option<String> },
+    SetDefaultFlow { instance_id: Uuid },
+    SetFlowArchived { instance_id: Uuid, archived: bool },
     Delete,
 }
 

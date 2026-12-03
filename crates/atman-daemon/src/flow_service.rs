@@ -978,7 +978,14 @@ impl Request {
                         "Invalid Session edit or catalog receipt",
                     ));
                 }
-                (request.session_id.0, None)
+                let instance = match &request.change {
+                    SessionDirectoryChange::SetDefaultFlow { instance_id }
+                    | SessionDirectoryChange::SetFlowArchived { instance_id, .. } => {
+                        Some(*instance_id)
+                    }
+                    _ => None,
+                };
+                (request.session_id.0, instance)
             }
             Self::Bootstrap(request) => {
                 if request.expected_catalog.journal_id.is_nil()
@@ -1899,6 +1906,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
                 next: page.next.map(|id| id.0.0),
                 total: page.total,
                 catalog: events::cursor(&page.catalog),
+                default_flow: page.default_flow.map(|id| id.0.0),
             };
             Ok(serde_json::to_value(response)?)
         }

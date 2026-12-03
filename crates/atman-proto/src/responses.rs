@@ -197,6 +197,8 @@ pub struct FlowListPage {
     pub next: Option<Uuid>,
     pub total: usize,
     pub catalog: FlowCursor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_flow: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

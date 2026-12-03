@@ -48,8 +48,8 @@ use atman_proto::{
         FlowOverviewResponse, FlowWorkspaceDetails,
     },
     projects::{
-        ProjectDirectoryRows, ProjectDirectoryTarget, ReadProjectDirectoryRequest,
-        ReadProjectDirectoryResponse,
+        EditSessionRequest, EditSessionResponse, ProjectDirectoryRows, ProjectDirectoryTarget,
+        ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
     },
     responses::{
         ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, InputStatusResponse,
@@ -602,6 +602,23 @@ impl HttpClient {
         if response.session_id != request.session_id
             || response.catalog.journal_id != request.session_id.0
         {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn edit_session(&self, request: EditSessionRequest) -> Result<EditSessionResponse> {
+        let response: EditSessionResponse = self.typed(Method::SessionEdit, &request).await?;
+        if !match &response {
+            EditSessionResponse::Updated { view } => {
+                view.session_id == request.session_id
+                    && view.catalog.journal_id == request.session_id.0
+            }
+            EditSessionResponse::Deleted {
+                session_id,
+                reviewed,
+            } => *session_id == request.session_id && *reviewed == request.expected_catalog,
+        } {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

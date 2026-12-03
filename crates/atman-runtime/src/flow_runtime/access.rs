@@ -80,6 +80,8 @@ pub struct InstancePage {
     pub next: Option<FlowInstanceId>,
     pub total: usize,
     pub catalog: CommitReceipt,
+    #[serde(default)]
+    pub default_flow: Option<FlowInstanceId>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -274,6 +276,7 @@ pub(crate) async fn instance_page<
         instances,
         total: registrations.len(),
         catalog: snapshot.cursor,
+        default_flow: snapshot.catalog.default_flow,
     })
 }
 

@@ -11,6 +11,13 @@ use super::{
 pub struct FlowCatalogSelection {
     pub flow: FlowRef,
     pub expected: CommitReceipt,
+    pub remote: Option<RemoteFlowDetailsSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteFlowDetailsSource {
+    pub host: crate::control::RemoteHost,
+    pub before: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,26 +29,52 @@ pub struct FlowArchiveChange {
 pub struct FlowDetailsPage {
     pub selection: FlowCatalogSelection,
     pub title: String,
-    pub recorded_state: atman_rt::InstanceState<atman_runtime::event::AtmanUuid>,
+    pub recorded_state: FlowRecordedState,
     pub is_default: bool,
     pub archived: bool,
+}
+
+pub enum FlowRecordedState {
+    Native(atman_rt::InstanceState<atman_runtime::event::AtmanUuid>),
+    Remote(atman_proto::execution::FlowExecutionPhase),
+}
+
+impl FlowRecordedState {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Native(state) => super::execution_label(state),
+            Self::Remote(phase) => super::page::remote_execution_label(phase),
+        }
+    }
+
+    fn closed(&self) -> bool {
+        matches!(
+            self,
+            Self::Native(atman_rt::InstanceState::Closed)
+                | Self::Remote(atman_proto::execution::FlowExecutionPhase::Closed)
+        )
+    }
 }
 
 impl FlowDetailsPage {
     pub(super) fn rows(&self) -> Vec<Row> {
         let flow = &self.selection.flow;
-        vec![
+        let remote = self.selection.remote.as_ref();
+        let mut rows = vec![
             Row {
                 key: RowKey::FlowField("identity"),
                 title: self.title.clone(),
-                detail: format!("{}/{} · Recorded {}", flow.session_id, flow.instance_id, super::execution_label(&self.recorded_state)),
+                detail: format!("{}{}/{} · Recorded {}", remote.map_or(String::new(), |source| format!("{} · ", source.host.alias)), flow.session_id, flow.instance_id, self.recorded_state.label()),
                 action: Action::None,
             },
             Row {
                 key: RowKey::FlowField("focus"),
                 title: "Open flow · Enter".into(),
                 detail: "View the conversation; Ctrl+O opens a floating view".into(),
-                action: Action::Focus(flow.clone().into()),
+                action: Action::Focus(match remote {
+                    Some(source) => crate::control::ViewAddress::Remote { host: source.host.clone(), flow: flow.clone() },
+                    None => flow.clone().into(),
+                }),
             },
             Row {
                 key: RowKey::FlowField("default"),
@@ -51,19 +84,26 @@ impl FlowDetailsPage {
             },
             Row {
                 key: RowKey::FlowField("archive"),
-                title: if self.archived { "Unarchive flow · Enter" } else if matches!(self.recorded_state, atman_rt::InstanceState::Closed) { "Archive flow · Enter" } else { "Archive unavailable" }.into(),
+                title: if self.archived { "Unarchive flow · Enter" } else if self.recorded_state.closed() { "Archive flow · Enter" } else { "Archive unavailable" }.into(),
                 detail: if self.archived { "Remove the archive marker. Execution stays closed." } else { "Only closed flows can be archived. History remains readable; search Archived in the directory." }.into(),
-                action: if self.archived || matches!(self.recorded_state, atman_rt::InstanceState::Closed) {
+                action: if self.archived || self.recorded_state.closed() {
                     Action::ArchiveFlow(Box::new(FlowArchiveChange { selection: self.selection.clone(), archived: !self.archived }))
                 } else { Action::None },
             },
-            Row {
+        ];
+        if remote.is_none() {
+            rows.push(Row {
                 key: RowKey::FlowField("project"),
                 title: "Session project · Enter".into(),
-                detail: "Change container membership. Existing flows keep their project and worktrees.".into(),
-                action: Action::Load(super::HubRequest::SessionProject { session: flow.session_id.0 }),
-            },
-        ]
+                detail:
+                    "Change container membership. Existing flows keep their project and worktrees."
+                        .into(),
+                action: Action::Load(super::HubRequest::SessionProject {
+                    session: flow.session_id.0,
+                }),
+            });
+        }
+        rows
     }
 }
 
@@ -86,6 +126,7 @@ mod tests {
             instance_id: atman_rt::FlowInstanceId::now(),
         };
         let selection = FlowCatalogSelection {
+            remote: None,
             flow: flow.clone(),
             expected: CommitReceipt {
                 journal_id: Uuid::now_v7(),
@@ -119,7 +160,7 @@ mod tests {
                         FlowDetailsPage {
                             selection: selection.clone(),
                             title: "Task".into(),
-                            recorded_state: state,
+                            recorded_state: FlowRecordedState::Native(state),
                             is_default: false,
                             archived,
                         },
@@ -178,6 +219,7 @@ mod tests {
             instance_id: atman_rt::FlowInstanceId::now(),
         };
         let selection = FlowCatalogSelection {
+            remote: None,
             flow: flow.clone(),
             expected: CommitReceipt {
                 journal_id: Uuid::now_v7(),
@@ -192,6 +234,7 @@ mod tests {
                 default_flow: None,
                 relations: Ok(vec![]),
                 page: InstancePage {
+                    default_flow: None,
                     catalog: selection.expected.clone(),
                     next: None,
                     total: 1,
