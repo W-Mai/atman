@@ -29,6 +29,8 @@ use crate::{
 
 const PROJECTS_TOP: u16 = 9;
 const HEADER_ROWS: usize = 4;
+
+mod host_filter;
 const UNASSIGNED_PROJECT: &str = ":open-sessions";
 
 struct OpenSession {
@@ -85,6 +87,9 @@ enum Action {
     NewProject,
     Expand(String),
     HostFilter(String),
+    OpenHostFilter,
+    CloseHostFilter,
+    ShowAllHosts,
     RetryHost(String),
     RemoteProject(crate::control::RemoteHost, Option<String>),
     NewRemote(RemoteHost, Option<String>),
@@ -127,6 +132,7 @@ impl Action {
             Self::Hide => "Hide projects",
             Self::Expand(_) => "Expand or collapse project",
             Self::HostFilter(_) => "Show or hide this Host in Projects",
+            Self::OpenHostFilter => "Filter Hosts · :hosts",
             Self::RetryHost(_) => "Retry loading this Host",
             Self::RemoteProject(..) => "Expand or collapse project",
             Self::RemotePage(..) => "Read the next page from this Host",
@@ -197,6 +203,7 @@ pub(crate) struct ProjectSidebar {
     >,
     hidden_hosts: BTreeSet<String>,
     startup_host: Option<String>,
+    host_filter: Option<host_filter::HostFilter>,
     expanded_remote: Vec<(crate::control::RemoteHost, Option<String>)>,
     remote_sessions: HashMap<(RemoteHost, Option<String>), RemoteSessions>,
     remote_requests: Vec<RemoteDirectoryRequest>,
@@ -239,6 +246,7 @@ impl Default for ProjectSidebar {
             hosts: Default::default(),
             hidden_hosts: Default::default(),
             startup_host: None,
+            host_filter: None,
             expanded_remote: Vec::new(),
             remote_sessions: HashMap::new(),
             remote_requests: Vec::new(),
@@ -266,6 +274,17 @@ impl ProjectSidebar {
 
     pub(crate) fn reveal_startup_host(&mut self, host: String) {
         self.startup_host = Some(host);
+    }
+
+    pub(crate) fn open_host_filter(&mut self, tx: Option<&ControlSender>) {
+        let opened_drawer = self.area.is_empty();
+        if opened_drawer {
+            self.toggle(tx);
+        }
+        self.focused = true;
+        let mut filter = host_filter::HostFilter::default();
+        filter.opened_drawer = opened_drawer;
+        self.host_filter = Some(filter);
     }
 
     fn host_hidden(&self, alias: &str) -> bool {
@@ -580,6 +599,7 @@ impl ProjectSidebar {
         self.drawer = false;
         self.focused = false;
         self.reveal_hovered = false;
+        self.host_filter = None;
     }
 
     /// Width negotiation happens once before any flow surface is rendered.
@@ -1198,6 +1218,14 @@ impl ProjectSidebar {
             crate::surface::block(crate::surface::Role::ProjectRail),
             self.area,
         );
+        if self.host_filter.is_some() {
+            let hidden = self.hidden_hosts();
+            let hosts = std::iter::once("local".to_owned()).chain(self.hosts.keys().cloned());
+            if let Some(filter) = &mut self.host_filter {
+                filter.render(frame, self.area, hosts, &hidden);
+            }
+            return;
+        }
         let rows = self.rows();
         if !rows
             .iter()
@@ -1418,6 +1446,36 @@ impl ProjectSidebar {
             }
             self.hits.push((rect, row));
         }
+        if !self.hosts.is_empty() {
+            let total = self.hosts.len() + 1;
+            let visible = usize::from(!self.host_hidden("local"))
+                + self
+                    .hosts
+                    .keys()
+                    .filter(|host| !self.host_hidden(host))
+                    .count();
+            let label = if visible == total {
+                " Hosts · All ".into()
+            } else {
+                format!(" Hosts · {visible}/{total} ")
+            };
+            let width = crate::width::width(&label) as u16;
+            if self.area.width >= width + 14 {
+                let rect = Rect::new(self.area.right() - width - 5, self.area.y + 1, width, 1);
+                let action = Action::OpenHostFilter;
+                let bg = crate::settings_form::record_background(
+                    &t,
+                    false,
+                    self.hover.as_ref() == Some(&action),
+                );
+                frame.render_widget(
+                    Paragraph::new(label)
+                        .style(Style::default().fg(t.project_meta_fg.into()).bg(bg)),
+                    rect,
+                );
+                self.control_hits.push((rect, action));
+            }
+        }
         if self.opened.is_empty()
             && !self.directory.projects.iter().any(|project| project.pinned)
             && self.undo.is_none()
@@ -1465,6 +1523,11 @@ impl ProjectSidebar {
     }
 
     fn event(&mut self, event: &Event) -> Option<Action> {
+        if let Some(filter) = &mut self.host_filter
+            && matches!(event, Event::Key(_) | Event::Mouse(_) | Event::Paste(_))
+        {
+            return Some(filter.event(event));
+        }
         match event {
             Event::Mouse(mouse) => {
                 self.reveal_hovered = self.reveal.contains((mouse.column, mouse.row).into());
@@ -1699,6 +1762,7 @@ pub(crate) fn handle_event(
     let Some(action) = sidebar.event(event) else {
         return false;
     };
+    let filter_event = sidebar.host_filter.is_some() || action == Action::OpenHostFilter;
     let placement = if matches!(action, Action::Panel(..)) {
         crate::control::FlowPlacement::Floating
     } else {
@@ -1713,6 +1777,24 @@ pub(crate) fn handle_event(
         Action::Consume => {}
         Action::Show => sidebar.toggle(tx),
         Action::Hide => sidebar.hide(),
+        Action::OpenHostFilter => sidebar.open_host_filter(tx),
+        Action::CloseHostFilter => {
+            if sidebar
+                .host_filter
+                .take()
+                .is_some_and(|filter| filter.opened_drawer)
+            {
+                sidebar.hide();
+            } else {
+                sidebar.focused = false;
+            }
+        }
+        Action::ShowAllHosts => {
+            sidebar.hidden_hosts.clear();
+            sidebar.startup_host = None;
+            drop(sidebar);
+            ui.app.save_ui_state();
+        }
         Action::HostFilter(alias) => {
             let hidden = sidebar.host_hidden(&alias);
             if sidebar.startup_host.as_ref() == Some(&alias) {
@@ -1877,6 +1959,9 @@ pub(crate) fn handle_event(
             };
             ui.wm.apply_commands(&mut ui.app, vec![command], tx);
         }
+    }
+    if filter_event {
+        ui.app.mark_visual_dirty();
     }
     true
 }

@@ -1213,6 +1213,13 @@ impl WindowManager {
                     control_tx,
                 );
             }
+            PaletteEntryId::FilterHosts => {
+                app.project_sidebar
+                    .lock()
+                    .unwrap()
+                    .open_host_filter(control_tx);
+                app.mark_visual_dirty();
+            }
             PaletteEntryId::OpenWorktrees => {
                 if let Some(binding) = control_tx.and_then(|tx| tx.binding()) {
                     let sidebar = app.project_sidebar.lock().unwrap();

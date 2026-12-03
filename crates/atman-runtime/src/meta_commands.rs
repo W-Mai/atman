@@ -278,6 +278,12 @@ pub const META_COMMANDS: &[MetaCommand] = &[
         aliases: &[],
     },
     MetaCommand {
+        name: "hosts",
+        desc: "choose which Hosts appear in directories",
+        usage: ":hosts",
+        aliases: &[],
+    },
+    MetaCommand {
         name: "storage",
         desc: "set current project storage scope",
         usage: ":storage [global|local]",
