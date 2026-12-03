@@ -103,6 +103,7 @@ impl FlowHub {
                 self.page,
                 Some(
                     FlowHubPage::Flows { .. }
+                        | FlowHubPage::RemoteFlows { .. }
                         | FlowHubPage::Overview(_)
                         | FlowHubPage::Relations { .. }
                         | FlowHubPage::SelectedHostLinks(_)

@@ -179,7 +179,7 @@ fn core(flow: FlowAddress) -> FlowRef {
     }
 }
 
-fn project(link: FlowLink) -> FlowRelation {
+pub(super) fn project(link: FlowLink) -> FlowRelation {
     FlowRelation {
         source: core(link.source),
         target: match link.target {

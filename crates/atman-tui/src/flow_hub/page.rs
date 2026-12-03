@@ -480,6 +480,7 @@ pub enum FlowHubPage {
         before: Option<Uuid>,
         title: String,
         page: atman_proto::responses::FlowListPage,
+        relations: Result<Vec<FlowRelation>, String>,
     },
     LegacyFlows {
         session: Uuid,
@@ -784,12 +785,17 @@ impl FlowHubPage {
         }
     }
     pub(super) fn nodes(&self) -> bool {
-        matches!(self, Self::Flows { .. } | Self::Overview(_))
+        matches!(
+            self,
+            Self::Flows { .. } | Self::RemoteFlows { .. } | Self::Overview(_)
+        )
     }
 
     pub(super) fn links(&self) -> Result<&[FlowRelation], &str> {
         match self {
-            Self::Flows { relations, .. } => relations.as_deref().map_err(String::as_str),
+            Self::Flows { relations, .. } | Self::RemoteFlows { relations, .. } => {
+                relations.as_deref().map_err(String::as_str)
+            }
             Self::Overview(directory) => Ok(&directory.relations),
             _ => Ok(&[]),
         }

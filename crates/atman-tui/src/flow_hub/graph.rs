@@ -24,6 +24,7 @@ pub(super) struct Layout {
 enum NodeKey {
     Flow(crate::control::ViewAddress),
     UnavailableSession(uuid::Uuid),
+    NewFlow,
 }
 
 impl NodeKey {
@@ -31,6 +32,7 @@ impl NodeKey {
         match &row.key {
             RowKey::Flow(address) => Self::Flow(address.clone()),
             RowKey::OverviewFailure(session) => Self::UnavailableSession(*session),
+            RowKey::FlowField("new") => Self::NewFlow,
             _ => unreachable!("graph rows must identify a Flow or unavailable Session"),
         }
     }
@@ -238,6 +240,7 @@ impl Layout {
 
 fn address(row: &Row) -> Option<&atman_runtime::flow_store::FlowRef> {
     match &row.action {
+        Action::Focus(crate::control::ViewAddress::Remote { flow, .. }) => Some(flow),
         Action::Focus(address) => address.instance(),
         _ => None,
     }

@@ -1957,6 +1957,22 @@ async fn flow_page(
             limit: 20,
         })
         .await?;
+    let relations = match page
+        .instances
+        .iter()
+        .find(|entry| !entry.historical && entry.unavailable.is_none())
+    {
+        Some(entry) => client
+            .links(atman_proto::directories::ReadLinks {
+                flow: entry.flow.clone(),
+                global: false,
+                before: None,
+            })
+            .await
+            .map(|page| page.links.into_iter().map(links::project).collect())
+            .map_err(|error| error.to_string()),
+        None => Ok(Vec::new()),
+    };
     let title = format!("{} · Session {session}", host.alias);
     Ok(Box::new(atman_tui::flow_hub::FlowHubPage::RemoteFlows {
         host,
@@ -1964,6 +1980,7 @@ async fn flow_page(
         before,
         title,
         page,
+        relations,
     }))
 }
 

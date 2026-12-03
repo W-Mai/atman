@@ -1577,6 +1577,12 @@ impl FlowHub {
                             range: RelationRange::Session,
                         })
                     }
+                    Some(FlowHubPage::RemoteFlows { .. }) => match self.focus() {
+                        Action::Focus(address) => {
+                            address.links_request().map_or(Action::None, Action::Load)
+                        }
+                        _ => Action::None,
+                    },
                     _ => Action::None,
                 };
             }
