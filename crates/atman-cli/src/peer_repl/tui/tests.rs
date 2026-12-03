@@ -1161,6 +1161,7 @@ async fn operator_control_batches_keep_identity_partial_results_and_selective_re
         )
         .unwrap();
         commands.push(OperatorControl {
+            host: None,
             target: address,
             expected_revision: flow.state().revision() + index,
             action: ControlAction::Pause,
@@ -1205,6 +1206,7 @@ async fn operator_control_batches_keep_identity_partial_results_and_selective_re
     let release = OperatorControls {
         id: Uuid::new_v4(),
         commands: vec![OperatorControl {
+            host: None,
             target: request.commands[0].target.clone(),
             expected_revision: paused.revision(),
             action: ControlAction::ReleasePause,

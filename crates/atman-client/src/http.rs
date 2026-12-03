@@ -30,9 +30,10 @@ use atman_proto::{
         ReadLinks, ReadWatchDirectory, SaveWatcherRequest, SaveWatcherResponse, WatchDirectoryPage,
     },
     flows::{
-        BootstrapSessionRequest, ControlFlowRequest, CreateSessionRequest, FlowRequest,
-        InputStatusRequest, InvokeFlowRequest, ListFlowsRequest, ManagementProfileView,
-        ManagementRequest, NewSessionFlowRequest, OpenManagementResponse, ReadFlowEventsRequest,
+        BootstrapSessionRequest, ControlFlowBatchRequest, ControlFlowRequest,
+        ControlFlowStatusRequest, CreateSessionRequest, FlowRequest, InputStatusRequest,
+        InvokeFlowRequest, ListFlowsRequest, ManagementProfileView, ManagementRequest,
+        NewSessionFlowRequest, OpenManagementResponse, ReadFlowEventsRequest,
         SelectManagementRequest, SelectManagementResponse, SessionRequest, SubmitFlowRequest,
     },
     history::{
@@ -1704,6 +1705,30 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub async fn control_batch(
+        &self,
+        request: &ControlFlowBatchRequest,
+    ) -> Result<atman_runtime::flow_store::profile::ControlBatchRecord> {
+        let record: atman_runtime::flow_store::profile::ControlBatchRecord =
+            self.typed(Method::FlowControlBatch, request).await?;
+        verify_control_batch(request, record)
+    }
+
+    pub async fn control_batch_status(
+        &self,
+        request: &ControlFlowBatchRequest,
+    ) -> Result<atman_runtime::flow_store::profile::ControlBatchRecord> {
+        let record: atman_runtime::flow_store::profile::ControlBatchRecord = self
+            .typed(
+                Method::FlowControlStatus,
+                &ControlFlowStatusRequest {
+                    request_id: request.request_id,
+                },
+            )
+            .await?;
+        verify_control_batch(request, record)
+    }
+
     pub async fn events(&self, request: ReadFlowEventsRequest) -> Result<FlowEventPage> {
         flow_identity(&request.flow)?;
         limit(request.limit, 128)?;
@@ -1926,6 +1951,28 @@ impl HttpClient {
         }
         Ok(())
     }
+}
+
+fn verify_control_batch(
+    request: &ControlFlowBatchRequest,
+    record: atman_runtime::flow_store::profile::ControlBatchRecord,
+) -> Result<atman_runtime::flow_store::profile::ControlBatchRecord> {
+    if record.id != request.request_id
+        || record.items.len() != request.commands.len()
+        || !record
+            .items
+            .iter()
+            .zip(&request.commands)
+            .all(|(item, command)| {
+                item.request.id == command.request_id
+                    && item.request.target.session_id.0 == command.flow.session_id.0
+                    && item.request.target.instance_id.0.0 == command.flow.instance_id
+                    && item.request.expected_revision == command.expected_revision
+            })
+    {
+        return Err(ClientError::ResponseSource);
+    }
+    Ok(record)
 }
 
 fn fork_response(

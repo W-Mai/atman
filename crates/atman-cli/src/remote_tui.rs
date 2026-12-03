@@ -40,6 +40,7 @@ use crate::host_catalog::HostCatalog;
 pub(crate) mod activity;
 mod approvals;
 mod artifact;
+pub(crate) mod controls;
 mod drafts;
 mod fork;
 pub(crate) mod history;
@@ -63,6 +64,13 @@ pub(crate) fn local_navigation(command: &TuiControl) -> bool {
     matches!(
         command,
         TuiControl::Projects(_)
+            | TuiControl::SubmitControls(_)
+            | TuiControl::RetryControls(_)
+            | TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedControlResults(_))
+            | TuiControl::BrowseFlows(
+                atman_tui::flow_hub::HubRequest::ControlBatch { .. }
+                    | atman_tui::flow_hub::HubRequest::ControlHistory { .. }
+            )
             | TuiControl::NewProjectSession { .. }
             | TuiControl::OpenProjectDirectory { .. }
             | TuiControl::ListSessionChoices

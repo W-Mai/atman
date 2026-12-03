@@ -120,6 +120,7 @@ pub enum HubRequest {
     ControlBatch {
         request_id: Uuid,
     },
+    SelectedControlResults(Box<super::OperatorControls>),
     Management {
         grant: Option<Uuid>,
     },
@@ -259,7 +260,7 @@ impl HubRequest {
             | Self::RemoteFlowDetails { .. }
             | Self::SessionRemoval { .. }
             | Self::ContinuationRemoval { .. } => self.clone(),
-            Self::ControlBatch { .. } => self.clone(),
+            Self::ControlBatch { .. } | Self::SelectedControlResults(_) => self.clone(),
             Self::ControlHistory { .. } => Self::ControlHistory { before: None },
             Self::Management { .. }
             | Self::SelectedManagement { .. }
@@ -430,6 +431,7 @@ pub enum FlowHubPage {
     SessionRemoval(Box<super::SessionRemovalPage>),
     ControlHistory(atman_runtime::flow_store::profile::ControlBatchPage),
     ControlBatch(Box<super::ControlBatchPage>),
+    SelectedControlResults(Box<super::SelectedControlResults>),
     Management(Box<super::ManagementPage>),
     SelectedManagement(super::SelectedManagementPage),
     RemoteManagement(Box<super::RemoteManagementPage>),
@@ -514,6 +516,13 @@ pub(super) fn remote_execution_label(
 }
 
 impl FlowHubPage {
+    pub(super) fn is_control_results(&self) -> bool {
+        matches!(
+            self,
+            Self::ControlBatch(_) | Self::SelectedControlResults(_)
+        )
+    }
+
     pub(super) fn merge_catalog_batch(
         &mut self,
         previous: Option<&mut Self>,
@@ -883,7 +892,7 @@ impl FlowHubPage {
             Self::SessionProject(_) => "Session / Project",
             Self::FlowDetails(_) => "Flow details",
             Self::SessionRemoval(_) => "Sessions / Delete",
-            Self::ControlBatch(_) => "Control results",
+            Self::ControlBatch(_) | Self::SelectedControlResults(_) => "Control results",
             Self::ControlHistory(_) => "Control history",
             Self::SelectedManagement(_) => "Management / Selected Hosts",
             Self::RemoteManagement(page) => &page.title,
@@ -931,7 +940,7 @@ impl FlowHubPage {
             Self::IndexedHistory(_) => "items",
             Self::SessionProject(_) => "project",
             Self::FlowDetails(_) | Self::SessionRemoval(_) => "items",
-            Self::ControlBatch(_) => "results",
+            Self::ControlBatch(_) | Self::SelectedControlResults(_) => "results",
             Self::ControlHistory(_) => "batches",
             Self::Management(_) | Self::RemoteManagement(_) => "details",
             Self::SelectedManagement(_) => "Hosts",
@@ -987,6 +996,9 @@ impl FlowHubPage {
             Self::ControlBatch(page) => HubRequest::ControlBatch {
                 request_id: page.record.id,
             },
+            Self::SelectedControlResults(page) => {
+                HubRequest::SelectedControlResults(Box::new(page.request.clone()))
+            }
             Self::ControlHistory(_) => HubRequest::ControlHistory { before: None },
             Self::Management(page) => HubRequest::Management { grant: page.grant },
             Self::SelectedManagement(page) => page.first(),
@@ -1053,7 +1065,7 @@ impl FlowHubPage {
             Self::IndexedHistory(_) => None,
             Self::SessionProject(_) => None,
             Self::FlowDetails(_) | Self::SessionRemoval(_) => None,
-            Self::ControlBatch(_) => None,
+            Self::ControlBatch(_) | Self::SelectedControlResults(_) => None,
             Self::ControlHistory(page) => page.next.map(|before| HubRequest::ControlHistory {
                 before: Some(before),
             }),
@@ -1145,6 +1157,7 @@ impl FlowHubPage {
             Self::FlowDetails(page) => page.rows().len(),
             Self::SessionRemoval(page) => page.rows().len(),
             Self::ControlBatch(page) => page.rows().len(),
+            Self::SelectedControlResults(page) => page.rows().len(),
             Self::ControlHistory(page) => page.total,
             Self::Management(page) => page.total(),
             Self::SelectedManagement(page) => page.total(),
@@ -1184,6 +1197,7 @@ impl FlowHubPage {
             Self::FlowDetails(page) => page.rows(),
             Self::SessionRemoval(page) => page.rows(),
             Self::ControlBatch(page) => page.rows(),
+            Self::SelectedControlResults(page) => page.rows(),
             Self::ControlHistory(page) => super::controls::history_rows(page),
             Self::Management(page) => page.rows(),
             Self::SelectedManagement(page) => page.rows(),

@@ -18,17 +18,22 @@ use super::{
     page::{Row, RowKey},
     text::TextDetails,
 };
-use crate::{keys::KeyAction, settings_form};
+use crate::{
+    control::{RemoteHost, ViewAddress},
+    keys::KeyAction,
+    settings_form,
+};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperatorControl {
+    pub host: Option<RemoteHost>,
     pub target: FlowRef,
     pub expected_revision: u64,
     pub action: ControlAction,
     pub pause_key: Option<Uuid>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperatorControls {
     pub id: Uuid,
     pub commands: Vec<OperatorControl>,
@@ -37,6 +42,55 @@ pub struct OperatorControls {
 pub struct ControlBatchPage {
     pub record: ControlBatchRecord,
     pub issues: Vec<ControlServiceIssue>,
+}
+
+pub struct SelectedControlResults {
+    pub request: OperatorControls,
+    pub groups: Vec<(Option<RemoteHost>, Result<ControlBatchPage, String>)>,
+}
+
+impl SelectedControlResults {
+    pub(super) fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut retry = false;
+        for (host, result) in &self.groups {
+            let alias = host.as_ref().map_or("local", |host| host.alias.as_ref());
+            match result {
+                Ok(batch) => {
+                    retry |= batch.record.items.iter().any(|item| !item.is_terminal());
+                    rows.extend(batch.rows().into_iter().filter_map(|mut row| {
+                        let RowKey::ControlField(key) = &mut row.key else {
+                            return None;
+                        };
+                        if matches!(key.as_str(), "retry" | "history") {
+                            return None;
+                        }
+                        *key = format!("{alias}/{key}");
+                        row.title = format!("{alias} · {}", row.title);
+                        Some(row)
+                    }));
+                }
+                Err(error) => {
+                    retry = true;
+                    rows.push(Row {
+                        key: RowKey::ControlField(format!("{alias}/error")),
+                        title: format!("{alias} · Control result unavailable"),
+                        detail: error.clone(),
+                        action: Action::None,
+                    });
+                }
+            }
+        }
+        if retry {
+            rows.push(Row {
+                key: RowKey::ControlField("selected retry".into()),
+                title: "Retry pending controls".into(),
+                detail: "Reuse the reviewed Host groups, targets and revisions".into(),
+                action: Action::SubmitControls(Box::new(self.request.clone())),
+            });
+        }
+        rows
+    }
 }
 
 impl ControlBatchPage {
@@ -163,12 +217,31 @@ pub(super) fn history_rows(
 
 pub(super) struct Target {
     pub title: String,
-    pub state: atman_rt::FlowInstance<AtmanUuid>,
+    pub address: ViewAddress,
+    pub execution: TargetExecution,
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct TargetExecution {
+    pub revision: u64,
+    pub state: atman_rt::InstanceState<AtmanUuid>,
+    pub pause_keys: Vec<AtmanUuid>,
+}
+
+impl From<atman_rt::FlowInstance<AtmanUuid>> for TargetExecution {
+    fn from(state: atman_rt::FlowInstance<AtmanUuid>) -> Self {
+        Self {
+            revision: state.revision(),
+            state: state.state().clone(),
+            pause_keys: state.pauses().to_vec(),
+        }
+    }
 }
 
 pub(super) struct Draft {
     pub picking: bool,
     pub origin: HubRequest,
+    pub picker: HubRequest,
     targets: Vec<Target>,
     id: Uuid,
     action: usize,
@@ -212,6 +285,7 @@ impl Draft {
         let mut draft = Self {
             picking: false,
             origin,
+            picker: HubRequest::Overview { after: None },
             targets: target.into_iter().collect(),
             id: Uuid::new_v4(),
             action: 0,
@@ -226,17 +300,15 @@ impl Draft {
         draft
     }
 
-    pub fn contains(&self, address: &FlowRef) -> bool {
-        self.targets
-            .iter()
-            .any(|target| target.state.address() == address)
+    pub fn contains(&self, address: &ViewAddress) -> bool {
+        self.targets.iter().any(|target| &target.address == address)
     }
 
-    pub fn remove(&mut self, address: &FlowRef) -> bool {
+    pub fn remove(&mut self, address: &ViewAddress) -> bool {
         let Some(index) = self
             .targets
             .iter()
-            .position(|target| target.state.address() == address)
+            .position(|target| &target.address == address)
         else {
             return false;
         };
@@ -247,7 +319,7 @@ impl Draft {
     }
 
     pub fn toggle(&mut self, target: Target) {
-        if self.remove(target.state.address()) {
+        if self.remove(&target.address) {
             return;
         }
         self.targets.push(target);
@@ -257,7 +329,7 @@ impl Draft {
 
     fn pause_keys(&self) -> &[AtmanUuid] {
         if self.targets.len() == 1 {
-            self.targets[0].state.pauses()
+            &self.targets[0].execution.pause_keys
         } else {
             &[]
         }
@@ -278,11 +350,19 @@ impl Draft {
             commands: self
                 .targets
                 .iter()
-                .map(|target| OperatorControl {
-                    target: target.state.address().clone(),
-                    expected_revision: target.state.revision(),
-                    action,
-                    pause_key,
+                .filter_map(|target| {
+                    let (host, flow) = match &target.address {
+                        ViewAddress::Instance(flow) => (None, flow),
+                        ViewAddress::Remote { host, flow } => (Some(host.clone()), flow),
+                        _ => return None,
+                    };
+                    Some(OperatorControl {
+                        host,
+                        target: flow.clone(),
+                        expected_revision: target.execution.revision,
+                        action,
+                        pause_key,
+                    })
                 })
                 .collect(),
         })
@@ -315,13 +395,12 @@ impl Draft {
         }
         for target in &self.targets {
             text.push(format!(
-                "\n{}\n{}/{} · revision {} · {} · {} pauses",
+                "\n{}\n{} · revision {} · {} · {} pauses",
                 target.title,
-                target.state.address().session_id,
-                target.state.address().instance_id,
-                target.state.revision(),
-                super::execution_label(target.state.state()),
-                target.state.pauses().len()
+                target.address.label(),
+                target.execution.revision,
+                super::execution_label(&target.execution.state),
+                target.execution.pause_keys.len()
             ));
         }
         self.reader = TextDetails::new("FlowHub / Review controls".into(), text);
@@ -370,7 +449,7 @@ impl Draft {
                 }
                 2 => {
                     self.picking = true;
-                    return Action::Load(HubRequest::Overview { after: None });
+                    return Action::Load(self.picker.clone());
                 }
                 3 => {
                     return self.request().map_or(Action::None, |request| {
@@ -493,12 +572,17 @@ mod tests {
     use atman_rt::FlowInstance;
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn target(address: FlowRef) -> Target {
+    fn state(address: FlowRef) -> FlowInstance<AtmanUuid> {
         let mut state = FlowInstance::prepared(address);
         state.activate().unwrap();
+        state
+    }
+
+    fn target(address: FlowRef) -> Target {
         Target {
             title: "Worker".into(),
-            state,
+            address: address.clone().into(),
+            execution: state(address).into(),
         }
     }
 
@@ -531,7 +615,7 @@ mod tests {
         draft.toggle(target(other.clone()));
         assert_ne!(draft.identity(), initial.id);
         assert_eq!(draft.request().unwrap().commands.len(), 2);
-        assert!(draft.contains(&first) && draft.contains(&other));
+        assert!(draft.contains(&first.into()) && draft.contains(&other.clone().into()));
         assert_eq!(
             draft.request().unwrap().commands[0].expected_revision,
             initial.commands[0].expected_revision
@@ -542,7 +626,7 @@ mod tests {
         assert!(draft.request().is_none());
         draft.toggle(target(other));
         let pause = Uuid::new_v4();
-        draft.targets[0].state.pause(pause.into()).unwrap();
+        draft.targets[0].execution.pause_keys.push(pause.into());
         assert_eq!(draft.request().unwrap().commands[0].pause_key, Some(pause));
         let retry = draft.identity();
         draft.key(KeyAction::PageDown, false);
@@ -634,7 +718,7 @@ mod tests {
                         archived: false,
                         address: address.clone(),
                         entry: Some("Worker".into()),
-                        state: Some(target(address.clone()).state),
+                        state: Some(state(address.clone())),
                         unavailable: None,
                         loaded: true,
                         trailing_bytes: None,
@@ -695,7 +779,7 @@ mod tests {
             1
         );
         if let Some(FlowHubPage::Flows { page, .. }) = &mut hub.page {
-            page.instances[0].state = Some(target(second.clone()).state);
+            page.instances[0].state = Some(state(second.clone()));
         }
         hub.key(KeyAction::Submit);
         hub.key(KeyAction::CycleReasoning);

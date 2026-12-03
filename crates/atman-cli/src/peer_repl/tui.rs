@@ -999,6 +999,32 @@ impl Workspace {
                                     });
                                     continue;
                                 }
+                                TuiControl::SubmitControls(request) => {
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.submit_controls(*request).await.map(Navigation::Catalog);
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
+                                TuiControl::RetryControls(id) => {
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.retry_controls(id).await.map(Navigation::Catalog);
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
+                                TuiControl::BrowseFlows(read @ (atman_tui::flow_hub::HubRequest::SelectedControlResults(_)
+                                    | atman_tui::flow_hub::HubRequest::ControlBatch { .. }
+                                    | atman_tui::flow_hub::HubRequest::ControlHistory { .. })) => {
+                                    let scopes = scopes.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = scopes.browse(read).await.map(Navigation::Catalog);
+                                        (replies, result)
+                                    });
+                                    continue;
+                                }
                                 TuiControl::NewProjectSession { fingerprint } => {
                                     let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
                                     spawn_navigation(&mut navigation, async move {
@@ -1409,22 +1435,6 @@ impl Workspace {
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move {
                                     let result = scopes.change_session_project(*change, Some(&replies)).await.map(Navigation::Catalog);
-                                    (replies, result)
-                                });
-                                continue;
-                            }
-                            TuiControl::SubmitControls(request) => {
-                                let scopes = scopes.clone();
-                                spawn_navigation(&mut navigation, async move {
-                                    let result = scopes.submit_controls(*request).await.map(Navigation::Catalog);
-                                    (replies, result)
-                                });
-                                continue;
-                            }
-                            TuiControl::RetryControls(id) => {
-                                let scopes = scopes.clone();
-                                spawn_navigation(&mut navigation, async move {
-                                    let result = scopes.retry_controls(id).await.map(Navigation::Catalog);
                                     (replies, result)
                                 });
                                 continue;
@@ -2108,6 +2118,60 @@ impl scopes::Scopes {
         &self,
         request: atman_tui::flow_hub::OperatorControls,
     ) -> Result<Box<atman_tui::flow_hub::FlowHubPage>> {
+        use atman_tui::flow_hub::FlowHubPage;
+        if request
+            .commands
+            .iter()
+            .any(|command| command.host.is_some())
+        {
+            return Ok(Box::new(FlowHubPage::SelectedControlResults(Box::new(
+                self.selected_controls(request, true).await,
+            ))));
+        }
+        Ok(Box::new(FlowHubPage::ControlBatch(Box::new(
+            self.native_controls(request.id, request.commands).await?,
+        ))))
+    }
+
+    async fn selected_controls(
+        &self,
+        request: atman_tui::flow_hub::OperatorControls,
+        submit: bool,
+    ) -> atman_tui::flow_hub::SelectedControlResults {
+        use atman_tui::{control::RemoteHost, flow_hub::OperatorControl};
+        use futures::StreamExt;
+
+        let mut groups = Vec::<(Option<RemoteHost>, Vec<OperatorControl>)>::new();
+        for command in &request.commands {
+            if let Some((_, targets)) = groups.iter_mut().find(|(host, _)| host == &command.host) {
+                targets.push(command.clone());
+            } else {
+                groups.push((command.host.clone(), vec![command.clone()]));
+            }
+        }
+        let id = request.id;
+        let groups = futures::stream::iter(groups)
+            .map(|(host, targets)| async move {
+                let result = match &host {
+                    Some(host) => {
+                        crate::remote_tui::controls::operate(host, id, &targets, submit).await
+                    }
+                    None if submit => self.native_controls(id, targets).await,
+                    None => self.native_control_page(id).await,
+                };
+                (host, result.map_err(|error| format!("{error:#}")))
+            })
+            .buffered(4)
+            .collect()
+            .await;
+        atman_tui::flow_hub::SelectedControlResults { request, groups }
+    }
+
+    async fn native_controls(
+        &self,
+        id: uuid::Uuid,
+        pending: Vec<atman_tui::flow_hub::OperatorControl>,
+    ) -> Result<atman_tui::flow_hub::ControlBatchPage> {
         use atman_runtime::flow_store::{
             control::{ControlAction, ControlRequest},
             inbox::SenderIdentity,
@@ -2115,12 +2179,12 @@ impl scopes::Scopes {
         };
         let sender = SenderIdentity::User(super::USER);
         anyhow::ensure!(
-            !request.id.is_nil() && !request.commands.is_empty(),
+            !id.is_nil() && !pending.is_empty(),
             "Control batch needs an identity and targets"
         );
         let mut targets = std::collections::HashSet::new();
-        let mut commands = Vec::with_capacity(request.commands.len());
-        for command in request.commands {
+        let mut commands = Vec::with_capacity(pending.len());
+        for command in pending {
             anyhow::ensure!(
                 !command.target.session_id.0.is_nil()
                     && !command.target.instance_id.0.0.is_nil()
@@ -2136,7 +2200,7 @@ impl scopes::Scopes {
                 (_, None) => uuid::Uuid::from_bytes(*b"atman-user-pause"),
             };
             commands.push(ControlRequest {
-                id: request.id,
+                id,
                 sender: sender.clone(),
                 target: command.target,
                 expected_revision: command.expected_revision,
@@ -2148,20 +2212,25 @@ impl scopes::Scopes {
         self.host
             .submit_controls(
                 ControlBatchRequest {
-                    id: request.id,
+                    id,
                     sender,
                     commands,
                 },
                 |_| Ok(()),
             )
             .await?;
-        self.browse(atman_tui::flow_hub::HubRequest::ControlBatch {
-            request_id: request.id,
-        })
-        .await
-        .context(
+        self.native_control_page(id).await.context(
             "Controls accepted, but reading results failed; retry retains the original request",
         )
+    }
+
+    async fn native_control_page(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<atman_tui::flow_hub::ControlBatchPage> {
+        let record = self.operator_control_record(id).await?;
+        let issues = self.host.subscribe_controls().borrow().issues.clone();
+        Ok(atman_tui::flow_hub::ControlBatchPage { record, issues })
     }
 
     async fn operator_control_record(
@@ -2294,13 +2363,11 @@ impl scopes::Scopes {
                     .await?,
             ),
             HubRequest::ControlBatch { request_id } => {
-                let record = self.operator_control_record(request_id).await?;
-                let issues = self.host.subscribe_controls().borrow().issues.clone();
-                FlowHubPage::ControlBatch(Box::new(atman_tui::flow_hub::ControlBatchPage {
-                    record,
-                    issues,
-                }))
+                FlowHubPage::ControlBatch(Box::new(self.native_control_page(request_id).await?))
             }
+            HubRequest::SelectedControlResults(request) => FlowHubPage::SelectedControlResults(
+                Box::new(self.selected_controls(*request, false).await),
+            ),
             HubRequest::Management { grant } => {
                 let view = self.profile().await?.snapshot().await?;
                 FlowHubPage::Management(Box::new(

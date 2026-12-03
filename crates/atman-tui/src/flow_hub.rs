@@ -21,7 +21,7 @@ pub use details::{
     RemoteFlowDetailsSource,
 };
 mod focus;
-pub use controls::{ControlBatchPage, OperatorControl, OperatorControls};
+pub use controls::{ControlBatchPage, OperatorControl, OperatorControls, SelectedControlResults};
 mod graph;
 mod relation_filter;
 pub(crate) use focus::{FocusLinks, NeighborSnapshot};
@@ -358,7 +358,7 @@ impl History {
                         **page,
                         FlowHubPage::Management(_) | FlowHubPage::RemoteManagement(_)
                     ))
-                || (controls.is_some() && !matches!(**page, FlowHubPage::ControlBatch(_)));
+                || (controls.is_some() && !page.is_control_results());
             let next = if entering_picker {
                 FlowHub::default()
             } else {
@@ -516,7 +516,7 @@ impl FlowHub {
                 if matches!(*page, FlowHubPage::Settings(_)) {
                     self.edit_host_definition = None;
                 }
-                if matches!(*page, FlowHubPage::ControlBatch(_)) {
+                if page.is_control_results() {
                     self.controls = None;
                 }
                 if matches!(
@@ -769,7 +769,6 @@ impl FlowHub {
         if self.controls.as_ref().is_some_and(|draft| draft.picking) {
             if let Some(index) = self.filtered().get(self.selected).copied()
                 && let page::RowKey::Flow(address) = &self.rows[index].key
-                && let Some(address) = address.instance()
                 && self.controls.as_mut().unwrap().remove(address)
             {
                 self.error = None;
@@ -783,9 +782,11 @@ impl FlowHub {
             return match self.focus() {
                 action @ Action::Load(
                     HubRequest::Flows { .. }
+                    | HubRequest::RemoteFlows { .. }
                     | HubRequest::SessionOverview { .. }
                     | HubRequest::Overview { .. }
-                    | HubRequest::Sessions { .. },
+                    | HubRequest::Sessions { .. }
+                    | HubRequest::SelectedSessions(_),
                 ) => action,
                 _ => {
                     self.error = Some("This record has no readable execution snapshot".into());
@@ -1121,7 +1122,7 @@ impl FlowHub {
                 return Action::None;
             }
             if key == KeyAction::CoursePrefill && self.pending.is_none() {
-                return Action::Load(HubRequest::Overview { after: None });
+                return Action::Load(draft.picker.clone());
             }
             if matches!(key, KeyAction::NudgePrefill | KeyAction::OpenRelations) {
                 return Action::None;
@@ -1239,6 +1240,7 @@ impl FlowHub {
                         | FlowHubPage::Workspace(_)
                         | FlowHubPage::FlowWorkspace(_)
                         | FlowHubPage::ControlBatch(_)
+                        | FlowHubPage::SelectedControlResults(_)
                         | FlowHubPage::ControlHistory(_)
                 )
             ) {
@@ -1335,14 +1337,22 @@ impl FlowHub {
                 self.error = Some("Select a session to review deletion".into());
             }
             KeyAction::CycleReasoning
-                if self.page.as_ref().is_some_and(FlowHubPage::nodes)
+                if (self.page.as_ref().is_some_and(FlowHubPage::nodes)
+                    || matches!(self.page, Some(FlowHubPage::RemoteFlows { .. })))
                     && self.create_watch.is_none()
                     && self.edit_management.is_none() =>
             {
-                self.controls = Some(controls::Draft::new(
+                let mut draft = controls::Draft::new(
                     self.control_target(),
                     self.page.as_ref().unwrap().first(),
-                ));
+                );
+                if let Some(hidden) = &self.hidden_catalog_hosts {
+                    draft.picker = HubRequest::SelectedSessions(SelectedSessionsRequest {
+                        hidden: hidden.clone(),
+                        after: None,
+                    });
+                }
+                self.controls = Some(draft);
                 self.error = None;
             }
             KeyAction::CoursePrefill if matches!(self.page, Some(FlowHubPage::Sessions(_))) => {
@@ -2462,7 +2472,9 @@ impl FlowHub {
                     Rect::new(rect.x, rect.y, 1, rect.height),
                 );
             }
-            let checked = self.controls.as_ref().is_some_and(|draft| matches!(&row.key, page::RowKey::Flow(address) if address.instance().is_some_and(|address| draft.contains(address))));
+            let checked = self.controls.as_ref().is_some_and(
+                |draft| matches!(&row.key, page::RowKey::Flow(address) if draft.contains(address)),
+            );
             let title = if checked {
                 std::borrow::Cow::Owned(format!("✓ {}", row.title))
             } else if matches!(&row.action, Action::Focus(address) if address == focused) {
@@ -2709,7 +2721,10 @@ impl FlowHub {
         );
         if (self.page.as_ref().is_some_and(FlowHubPage::nodes)
             || self.controls.is_some()
-            || matches!(self.page, Some(FlowHubPage::Sessions(_))))
+            || matches!(
+                self.page,
+                Some(FlowHubPage::Sessions(_) | FlowHubPage::RemoteFlows { .. })
+            ))
             && self.create_watch.is_none()
             && self.edit_management.is_none()
             && !(is_overview && width < 72)
@@ -2840,7 +2855,11 @@ impl FlowHub {
                 }
             } else if matches!(
                 self.page,
-                Some(FlowHubPage::ControlBatch(_) | FlowHubPage::ControlHistory(_))
+                Some(
+                    FlowHubPage::ControlBatch(_)
+                        | FlowHubPage::SelectedControlResults(_)
+                        | FlowHubPage::ControlHistory(_)
+                )
             ) {
                 "Enter details · Ctrl+R refresh · Esc back"
             } else if is_workspaces {
@@ -2949,13 +2968,30 @@ impl FlowHub {
         let page::RowKey::Flow(address) = &row.key else {
             return None;
         };
-        self.page
-            .as_ref()?
-            .control_state(address.instance()?)
-            .map(|state| controls::Target {
-                title: row.title.clone(),
-                state,
-            })
+        let page = self.page.as_ref()?;
+        let execution = match (address, page) {
+            (crate::control::ViewAddress::Instance(flow), _) => page.control_state(flow)?.into(),
+            (
+                crate::control::ViewAddress::Remote { host, flow },
+                FlowHubPage::RemoteFlows {
+                    host: source, page, ..
+                },
+            ) if host == source => {
+                let entry = page.instances.iter().find(|entry| {
+                    !entry.historical
+                        && entry.unavailable.is_none()
+                        && entry.flow.session_id.0 == flow.session_id.0
+                        && entry.flow.instance_id == flow.instance_id.0.0
+                })?;
+                serde_json::from_value(entry.execution.clone()?).ok()?
+            }
+            _ => return None,
+        };
+        Some(controls::Target {
+            title: row.title.clone(),
+            address: address.clone(),
+            execution,
+        })
     }
 }
 
