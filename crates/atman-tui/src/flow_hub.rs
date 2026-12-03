@@ -46,7 +46,8 @@ mod text;
 mod watch;
 mod workspaces;
 pub use page::{
-    FlowHubPage, HubRequest, RelationProgress, RelationRange, SessionDirectory, SessionRow,
+    FlowHubPage, HubRequest, RelationProgress, RelationRange, RemoteLinksSource, SessionDirectory,
+    SessionRow,
 };
 pub use watch::WatchDirectory;
 pub use workspaces::{
@@ -1014,15 +1015,25 @@ impl FlowHub {
                 return Action::Return;
             }
             if let Some(FlowHubPage::Relations {
-                session, ref range, ..
+                session,
+                ref remote,
+                ref range,
+                ..
             }) = self.page
             {
                 if matches!(range, RelationRange::Catalog { .. }) {
                     return Action::Return;
                 }
-                return Action::Load(HubRequest::Flows {
-                    session,
-                    before: None,
+                return Action::Load(match remote {
+                    Some(source) => HubRequest::RemoteFlows {
+                        host: source.host.clone(),
+                        session,
+                        before: None,
+                    },
+                    None => HubRequest::Flows {
+                        session,
+                        before: None,
+                    },
                 });
             }
             return Action::Close;
@@ -1166,23 +1177,22 @@ impl FlowHub {
             KeyAction::CoursePrefill
                 if matches!(self.page, Some(FlowHubPage::Relations { .. })) =>
             {
-                let Some(FlowHubPage::Relations {
-                    session,
-                    focus,
-                    range,
-                    ..
-                }) = &self.page
-                else {
+                let Some(FlowHubPage::Relations { focus, range, .. }) = &self.page else {
                     unreachable!()
                 };
-                return Action::Load(HubRequest::Relations {
-                    session: *session,
-                    focus: focus.clone(),
-                    range: match range {
-                        RelationRange::Session => RelationRange::Catalog { before: None },
-                        RelationRange::Catalog { .. } => RelationRange::Session,
-                    },
-                });
+                return Action::Load(
+                    self.page
+                        .as_ref()
+                        .unwrap()
+                        .relation_request(
+                            match range {
+                                RelationRange::Session => RelationRange::Catalog { before: None },
+                                RelationRange::Catalog { .. } => RelationRange::Session,
+                            },
+                            focus.clone(),
+                        )
+                        .expect("relations page"),
+                );
             }
             KeyAction::Tab | KeyAction::BackTab
                 if matches!(self.page, Some(FlowHubPage::Relations { .. })) =>
@@ -1206,34 +1216,30 @@ impl FlowHub {
                     .unwrap_or(self.selected.min(filtered.len().saturating_sub(1)));
             }
             KeyAction::NudgePrefill if matches!(self.page, Some(FlowHubPage::Relations { .. })) => {
-                let Some(FlowHubPage::Relations {
-                    session,
-                    focus,
-                    range,
-                    ..
-                }) = &self.page
-                else {
+                let Some(FlowHubPage::Relations { focus, range, .. }) = &self.page else {
                     unreachable!()
                 };
                 let focus = if focus.is_some() {
                     None
                 } else {
                     match self.focus() {
-                        Action::Focus(address) => address.instance().cloned(),
+                        Action::Focus(
+                            crate::control::ViewAddress::Instance(flow)
+                            | crate::control::ViewAddress::Remote { flow, .. },
+                        ) => Some(flow),
                         _ => {
                             self.error = Some("Choose a Flow endpoint to show its links".into());
                             return Action::None;
                         }
                     }
                 };
-                return Action::Load(HubRequest::Relations {
-                    session: *session,
-                    focus,
-                    range: match range {
-                        RelationRange::Session => RelationRange::Session,
-                        RelationRange::Catalog { .. } => RelationRange::Catalog { before: None },
-                    },
-                });
+                return Action::Load(
+                    self.page
+                        .as_ref()
+                        .unwrap()
+                        .relation_request(range.first(), focus)
+                        .expect("relations page"),
+                );
             }
             KeyAction::NudgePrefill if self.page.as_ref().is_some_and(FlowHubPage::nodes) => {
                 self.layout = if self.layout == Layout::Graph {
@@ -2672,6 +2678,7 @@ mod tests {
         let cursor = Uuid::now_v7();
         let page = |before, next, records| {
             Box::new(FlowHubPage::Relations {
+                remote: None,
                 session: flow.session_id.0,
                 title: "Global".into(),
                 focus: Some(flow.clone()),
@@ -2841,6 +2848,7 @@ mod tests {
         };
         let links = || {
             Box::new(FlowHubPage::Relations {
+                remote: None,
                 session: flow.session_id.0,
                 title: "Links".into(),
                 focus: Some(flow.clone()),
@@ -3437,6 +3445,7 @@ mod tests {
         hub.receive(
             Some(&ticket),
             Ok(Box::new(FlowHubPage::Relations {
+                remote: None,
                 session: source.session_id.0,
                 title: "Example".into(),
                 focus: None,

@@ -61,6 +61,21 @@ pub enum RelationRange {
     Catalog { before: Option<Uuid> },
 }
 
+impl RelationRange {
+    pub(super) fn first(&self) -> Self {
+        match self {
+            Self::Session => Self::Session,
+            Self::Catalog { .. } => Self::Catalog { before: None },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteLinksSource {
+    pub host: crate::control::RemoteHost,
+    pub flow: atman_proto::flows::FlowAddress,
+}
+
 pub struct RelationProgress {
     pub scanned: usize,
     pub total: usize,
@@ -170,6 +185,11 @@ pub enum HubRequest {
         focus: Option<atman_runtime::flow_store::FlowRef>,
         range: RelationRange,
     },
+    RemoteLinks {
+        source: RemoteLinksSource,
+        focus: Option<atman_runtime::flow_store::FlowRef>,
+        range: RelationRange,
+    },
 }
 
 impl HubRequest {
@@ -240,6 +260,18 @@ impl HubRequest {
                 range,
             } => Self::Relations {
                 session: *session,
+                focus: focus.clone(),
+                range: match range {
+                    RelationRange::Session => RelationRange::Session,
+                    RelationRange::Catalog { .. } => RelationRange::Catalog { before: None },
+                },
+            },
+            Self::RemoteLinks {
+                source,
+                focus,
+                range,
+            } => Self::RemoteLinks {
+                source: source.clone(),
                 focus: focus.clone(),
                 range: match range {
                     RelationRange::Session => RelationRange::Session,
@@ -333,6 +365,7 @@ pub enum FlowHubPage {
     },
     Relations {
         session: Uuid,
+        remote: Option<RemoteLinksSource>,
         title: String,
         focus: Option<atman_runtime::flow_store::FlowRef>,
         relations: Vec<FlowRelation>,
@@ -360,6 +393,30 @@ pub(super) fn remote_execution_label(
 }
 
 impl FlowHubPage {
+    pub(super) fn relation_request(
+        &self,
+        range: RelationRange,
+        focus: Option<atman_runtime::flow_store::FlowRef>,
+    ) -> Option<HubRequest> {
+        let Self::Relations {
+            session, remote, ..
+        } = self
+        else {
+            return None;
+        };
+        Some(match remote {
+            Some(source) => HubRequest::RemoteLinks {
+                source: source.clone(),
+                focus,
+                range,
+            },
+            None => HubRequest::Relations {
+                session: *session,
+                focus,
+                range,
+            },
+        })
+    }
     /// Resolve session navigation without exposing a flow directory.
     pub(crate) fn session_destination(&self) -> Option<Result<crate::control::ViewAddress, &str>> {
         use crate::control::ViewAddress;
@@ -485,6 +542,7 @@ pub(super) enum RowKey {
     Flow(crate::control::ViewAddress),
     Relation {
         id: Uuid,
+        host: Option<crate::control::RemoteHost>,
         source: atman_runtime::flow_store::FlowRef,
         target: AccessTarget,
         kind: RelationKind,
@@ -567,6 +625,7 @@ impl FlowHubPage {
                 before: Some(before),
             },
             session,
+            remote,
             focus,
             relations,
             progress: Some(progress),
@@ -577,6 +636,7 @@ impl FlowHubPage {
         };
         let Some(Self::Relations {
             session: old_session,
+            remote: old_remote,
             focus: old_focus,
             relations: old_relations,
             progress: Some(old_progress),
@@ -585,7 +645,11 @@ impl FlowHubPage {
         else {
             return Err("Global relation snapshot changed; refresh to restart".into());
         };
-        if session != old_session || focus != old_focus || old_progress.next != Some(*before) {
+        if session != old_session
+            || remote != old_remote
+            || focus != old_focus
+            || old_progress.next != Some(*before)
+        {
             return Err("Global relation cursor changed; refresh to restart".into());
         }
         let batch = std::mem::replace(relations, std::mem::take(old_relations));
@@ -733,17 +797,9 @@ impl FlowHubPage {
                 session: *session,
                 after: None,
             },
-            Self::Relations {
-                session,
-                focus,
-                range,
-                ..
-            } => HubRequest::Relations {
-                session: *session,
-                focus: focus.clone(),
-                range: range.clone(),
-            }
-            .first(),
+            Self::Relations { range, focus, .. } => self
+                .relation_request(range.first(), focus.clone())
+                .expect("relations page"),
         }
     }
     pub fn next(&self) -> Option<HubRequest> {
@@ -805,19 +861,17 @@ impl FlowHubPage {
                 })
             }
             Self::Relations {
-                session,
-                focus,
-                progress,
-                ..
+                progress, focus, ..
             } => progress
                 .as_ref()
                 .and_then(|page| page.next)
-                .map(|before| HubRequest::Relations {
-                    session: *session,
-                    focus: focus.clone(),
-                    range: RelationRange::Catalog {
-                        before: Some(before),
-                    },
+                .and_then(|before| {
+                    self.relation_request(
+                        RelationRange::Catalog {
+                            before: Some(before),
+                        },
+                        focus.clone(),
+                    )
                 }),
         }
     }
@@ -1048,6 +1102,7 @@ impl FlowHubPage {
                 relations,
                 focus,
                 progress,
+                remote,
                 ..
             } => relations
                 .iter()
@@ -1066,25 +1121,25 @@ impl FlowHubPage {
                     let (target, action) = match &relation.target {
                         AccessTarget::Flow(flow) => (
                             format!("{}/{}", flow.session_id, flow.instance_id),
-                            Action::Focus(flow.clone().into()),
+                            Action::Focus(link_address(flow, remote.as_ref())),
                         ),
                         AccessTarget::Session(session) => (
                             format!("session {session}"),
-                            Action::Load(HubRequest::Flows {
-                                session: *session,
-                                before: None,
-                            }),
+                            Action::Load(link_session(*session, remote.as_ref())),
                         ),
                         AccessTarget::AllSessions => (
                             "all sessions".into(),
-                            Action::Load(HubRequest::Sessions { before: None }),
+                            remote.as_ref().map_or(
+                                Action::Load(HubRequest::Sessions { before: None }),
+                                |_| Action::None,
+                            ),
                         ),
                     };
                     let open_source = matches!(endpoint, Endpoint::Source)
                         || matches!(endpoint, Endpoint::Neighbor)
                             && focus.as_ref().is_some_and(|flow| &relation.source != flow);
                     let action = if open_source {
-                        Action::Focus(relation.source.clone().into())
+                        Action::Focus(link_address(&relation.source, remote.as_ref()))
                     } else {
                         action
                     };
@@ -1102,13 +1157,18 @@ impl FlowHubPage {
                     Row {
                         key: RowKey::Relation {
                             id: relation.id,
+                            host: remote.as_ref().map(|source| source.host.clone()),
                             source: relation.source.clone(),
                             target: relation.target.clone(),
                             kind: relation.kind,
                         },
                         title: format!("{kind} {} {}", if open_source { "←" } else { "→" }, label),
                         detail: format!(
-                            "{source} → {target} · {} · relation {}",
+                            "{}{source} → {target} · {} · relation {}",
+                            remote.as_ref().map_or(String::new(), |source| format!(
+                                "{} · ",
+                                source.host.alias
+                            )),
                             if relation.active {
                                 "active"
                             } else {
@@ -1125,13 +1185,16 @@ impl FlowHubPage {
                         .into_iter()
                         .flat_map(|progress| &progress.errors)
                         .map(|(session, error)| Row {
-                            key: RowKey::Session(SessionTarget::Persistent(*session)),
+                            key: RowKey::Session(remote.as_ref().map_or(
+                                SessionTarget::Persistent(*session),
+                                |source| SessionTarget::Remote {
+                                    host: source.host.clone(),
+                                    session: *session,
+                                },
+                            )),
                             title: format!("Unavailable Session {}", &session.to_string()[28..]),
                             detail: error.clone(),
-                            action: Action::Load(HubRequest::Flows {
-                                session: *session,
-                                before: None,
-                            }),
+                            action: Action::Load(link_session(*session, remote.as_ref())),
                         }),
                 )
                 .collect(),
@@ -1162,6 +1225,33 @@ pub(super) fn short_flow(flow: &atman_runtime::flow_store::FlowRef) -> String {
         &flow.session_id.to_string()[28..],
         &flow.instance_id.to_string()[28..]
     )
+}
+
+fn link_address(
+    flow: &atman_runtime::flow_store::FlowRef,
+    remote: Option<&RemoteLinksSource>,
+) -> crate::control::ViewAddress {
+    match remote {
+        Some(source) => crate::control::ViewAddress::Remote {
+            host: source.host.clone(),
+            flow: flow.clone(),
+        },
+        None => flow.clone().into(),
+    }
+}
+
+fn link_session(session: Uuid, remote: Option<&RemoteLinksSource>) -> HubRequest {
+    match remote {
+        Some(source) => HubRequest::RemoteFlows {
+            host: source.host.clone(),
+            session,
+            before: None,
+        },
+        None => HubRequest::Flows {
+            session,
+            before: None,
+        },
+    }
 }
 
 /// Broad grants stay broad; the directory does not synthesize per-flow edges.
@@ -1330,6 +1420,7 @@ mod tests {
             },
         ];
         let page = FlowHubPage::Relations {
+            remote: None,
             session: observer.session_id.0,
             title: "Scope".into(),
             focus: Some(observed.clone()),

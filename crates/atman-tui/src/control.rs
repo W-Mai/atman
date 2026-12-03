@@ -156,6 +156,28 @@ impl ViewAddress {
             _ => None,
         }
     }
+    pub(crate) fn links_request(&self) -> Option<crate::flow_hub::HubRequest> {
+        use crate::flow_hub::{HubRequest, RelationRange, RemoteLinksSource};
+        match self {
+            Self::Instance(flow) => Some(HubRequest::Relations {
+                session: flow.session_id.0,
+                focus: Some(flow.clone()),
+                range: RelationRange::Session,
+            }),
+            Self::Remote { host, flow } => Some(HubRequest::RemoteLinks {
+                source: RemoteLinksSource {
+                    host: host.clone(),
+                    flow: atman_proto::flows::FlowAddress {
+                        session_id: atman_proto::SessionId(flow.session_id.0),
+                        instance_id: flow.instance_id.0.0,
+                    },
+                },
+                focus: Some(flow.clone()),
+                range: RelationRange::Session,
+            }),
+            _ => None,
+        }
+    }
     pub fn session_id(&self) -> Uuid {
         match self {
             Self::Instance(flow) | Self::Remote { flow, .. } => flow.session_id.0,

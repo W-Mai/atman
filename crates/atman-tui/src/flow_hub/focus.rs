@@ -23,6 +23,7 @@ pub(crate) struct NeighborSnapshot {
 impl NeighborSnapshot {
     pub(super) fn from_page(page: &FlowHubPage, owner: &FlowRef) -> Option<Self> {
         let FlowHubPage::Relations {
+            remote: None,
             focus: Some(focus),
             range,
             progress,
@@ -205,6 +206,7 @@ mod tests {
             instance_id: owner.instance_id.clone(),
         };
         let mut page = FlowHubPage::Relations {
+            remote: None,
             session: owner.session_id.0,
             title: "Links".into(),
             focus: Some(owner.clone()),

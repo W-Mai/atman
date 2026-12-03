@@ -36,6 +36,7 @@ use crate::host_catalog::HostCatalog;
 mod approvals;
 mod drafts;
 mod interactions;
+pub(crate) mod links;
 mod model;
 mod overview;
 pub(crate) mod settings;
@@ -844,6 +845,16 @@ async fn control(
                 owner,
             }) => {
                 let result = read_flow_details(source, owner)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteLinks {
+                source,
+                focus,
+                range,
+            }) => {
+                let result = links::read(source, focus, range)
                     .await
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });

@@ -2085,6 +2085,13 @@ impl scopes::Scopes {
             } => {
                 return crate::remote_tui::read_inbox_history(host, flow, side, before).await;
             }
+            HubRequest::RemoteLinks {
+                source,
+                focus,
+                range,
+            } => {
+                return crate::remote_tui::links::read(source, focus, range).await;
+            }
             HubRequest::RemoteFlows {
                 host,
                 session,
@@ -2257,6 +2264,7 @@ impl scopes::Scopes {
                 };
                 FlowHubPage::Relations {
                     session,
+                    remote: None,
                     focus,
                     title,
                     relations,

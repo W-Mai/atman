@@ -1203,22 +1203,29 @@ impl WindowManager {
                     );
                 }
             }
-            PaletteEntryId::OpenFlowLinks | PaletteEntryId::OpenWatchHub => {
+            PaletteEntryId::OpenFlowLinks => {
+                if let Some(request) = control_tx
+                    .and_then(|tx| tx.binding())
+                    .and_then(|binding| binding.flow.links_request())
+                {
+                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(request));
+                } else {
+                    app.push_toast(
+                        "Flow inspection requires a persistent instance",
+                        crate::app::NoteLevel::Info,
+                        std::time::Duration::from_secs(4),
+                        crate::app::ToastPosition::BottomRight,
+                    );
+                }
+            }
+            PaletteEntryId::OpenWatchHub => {
                 if let Some(flow) = control_tx
                     .and_then(|tx| tx.binding())
                     .and_then(|binding| binding.flow.instance())
                 {
                     app.open_flow_hub = Some(crate::flow_hub::Action::Load(
-                        if id == PaletteEntryId::OpenWatchHub {
-                            crate::flow_hub::HubRequest::Watchers {
-                                owner: flow.clone(),
-                            }
-                        } else {
-                            crate::flow_hub::HubRequest::Relations {
-                                session: flow.session_id.0,
-                                focus: Some(flow.clone()),
-                                range: crate::flow_hub::RelationRange::Session,
-                            }
+                        crate::flow_hub::HubRequest::Watchers {
+                            owner: flow.clone(),
                         },
                     ));
                 } else {
