@@ -44,6 +44,7 @@ fn durable(command: &TuiControl) -> bool {
         | TuiControl::OpenSession(_)
         | TuiControl::OpenRemoteSession { .. }
         | TuiControl::RetryHostDirectory(_)
+        | TuiControl::ReadHostRegistrations
         | TuiControl::BrowseFlows(_)
         | TuiControl::FocusFlow { .. }
         | TuiControl::SwitchSession { .. }

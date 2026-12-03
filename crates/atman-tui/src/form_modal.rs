@@ -8,6 +8,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
+mod host_registration;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FormPhase {
     #[default]
@@ -34,6 +36,7 @@ pub struct FormModal {
     preference_read: Option<crate::settings::PreferenceRead>,
     setting_request: Option<uuid::Uuid>,
     new_session: Option<SessionForm>,
+    host_registration: Option<host_registration::RegistrationForm>,
     activity_sort: bool,
     question_bring: Option<uuid::Uuid>,
     question_bring_result: Option<(uuid::Uuid, bool)>,
@@ -89,6 +92,7 @@ impl FormModal {
         self.preference = None;
         self.setting_request = None;
         self.new_session = None;
+        self.host_registration = None;
         self.activity_sort = false;
         self.question_bring = None;
         self.question_actions = None;
@@ -123,6 +127,7 @@ impl FormModal {
         self.preference = None;
         self.setting_request = None;
         self.new_session = None;
+        self.host_registration = None;
         self.activity_sort = false;
         self.question_bring = None;
         self.question_actions = None;
@@ -165,7 +170,11 @@ impl FormModal {
     }
 
     pub(crate) fn sync_runtime(&mut self, form: Option<&PendingForm>) {
-        if self.preference.is_some() || self.new_session.is_some() || self.is_local_sort() {
+        if self.preference.is_some()
+            || self.new_session.is_some()
+            || self.host_registration.is_some()
+            || self.is_local_sort()
+        {
             self.queued_runtime_form = form.cloned();
         } else if let Some(form) = form {
             if self.active_form_id() != Some(&form.form_id) {
@@ -815,6 +824,7 @@ impl FormModal {
     ) {
         if self.preference.is_some()
             || self.new_session.is_some()
+            || self.host_registration.is_some()
             || self.is_local_sort()
             || self.active_form_id() != Some(form_id)
             || self.pending_submission != Some(request_id)
@@ -838,6 +848,10 @@ impl FormModal {
             submission,
         } = outcome
         {
+            if self.host_registration.is_some() {
+                self.dispatch_host_registration(submission, tx);
+                return;
+            }
             if let Some(id) = self.history_menu.take() {
                 let index = match submission {
                     FormSubmission::Submitted { answers } => match answers.first() {

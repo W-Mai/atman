@@ -39,6 +39,7 @@ pub mod form_modal;
 pub mod highlight;
 pub mod history;
 pub mod history_search_modal;
+pub mod host_registration;
 pub mod mcp_manager;
 pub mod model_browser;
 pub mod model_manager;
@@ -209,6 +210,8 @@ pub enum TuiControl {
         placement: control::FlowPlacement,
     },
     RetryHostDirectory(String),
+    ReadHostRegistrations,
+    SaveHostRegistration(Box<host_registration::HostRegistrationChange>),
     ReadRemoteDirectory(project_hub::RemoteDirectoryRequest),
     ReadEarlierConversation(atman_proto::conversation::ConversationBefore),
     ReadRemoteToolOutput(window::output_panel::remote::Read),
@@ -616,11 +619,14 @@ pub enum TuiCommand {
         success_message: String,
         result: Result<project_hub::ProjectDirectory, String>,
     },
-    ConfiguredHosts(Vec<String>),
+    ConfiguredHosts(Vec<host_registration::HostRegistration>),
+    HostRegistrationsRead(Result<Vec<host_registration::HostRegistration>, String>),
     HostDirectory {
         alias: String,
+        registration: Option<host_registration::HostRegistration>,
         result: Result<project_hub::RemoteProjects, String>,
     },
+    HostRegistrationSaved(Result<host_registration::HostRegistrationSaved, String>),
     RemoteDirectoryPage {
         request: project_hub::RemoteDirectoryRequest,
         result: Result<project_hub::RemoteDirectoryPage, String>,

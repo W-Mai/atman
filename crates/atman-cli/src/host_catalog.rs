@@ -1,9 +1,13 @@
 //! Named operator endpoints shared by terminal and editor clients.
 
-use std::{collections::BTreeMap, io, net::IpAddr, time::Duration};
+use std::{collections::BTreeMap, io, net::IpAddr, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use atman_client::HttpClient;
+use atman_tui::host_registration::{
+    HostRegistration, HostRegistrationChange, HostRegistrationSaved,
+};
+use fs2::FileExt;
 use reqwest::Url;
 use serde::Deserialize;
 
@@ -37,13 +41,20 @@ impl HostCatalog {
 
     pub(crate) fn load() -> Result<Self> {
         let path = atman_runtime::storage::config_dir()?.join("hosts.toml");
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error).with_context(|| format!("Read {}", path.display())),
-        };
+        Self::parse(&path, &Self::read(&path)?)
+    }
+
+    fn read(path: &Path) -> Result<String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(error).with_context(|| format!("Read {}", path.display())),
+        }
+    }
+
+    fn parse(path: &Path, text: &str) -> Result<Self> {
         // TOML diagnostics include source lines. This file may contain accidentally pasted secrets.
-        let catalog: Self = toml::from_str(&text)
+        let catalog: Self = toml::from_str(text)
             .map_err(|_| anyhow::anyhow!("Invalid host catalog {}", path.display()))?;
         for (name, host) in &catalog.hosts {
             ensure!(
@@ -69,6 +80,86 @@ impl HostCatalog {
             );
         }
         Ok(catalog)
+    }
+
+    pub(crate) fn registration(&self, alias: &str) -> Option<HostRegistration> {
+        self.hosts.get(alias).map(|host| host.registration(alias))
+    }
+
+    pub(crate) fn registrations(&self) -> Vec<HostRegistration> {
+        self.hosts
+            .iter()
+            .map(|(alias, host)| host.registration(alias))
+            .collect()
+    }
+
+    pub(crate) fn save(change: HostRegistrationChange) -> Result<HostRegistrationSaved> {
+        let directory = atman_runtime::storage::config_dir()?;
+        std::fs::create_dir_all(&directory)?;
+        let path = directory.join("hosts.toml");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(".hosts.toml.lock"))?;
+        lock.lock_exclusive()?;
+        let text = Self::read(&path)?;
+        let current = Self::parse(&path, &text)?;
+        let (alias, expected, entry) = match &change {
+            HostRegistrationChange::Save { expected, entry } => {
+                (&entry.alias, expected.as_ref(), Some(entry))
+            }
+            HostRegistrationChange::Remove(entry) => (&entry.alias, Some(entry), None),
+        };
+        ensure!(
+            current.registration(alias).as_ref() == expected,
+            "Host {alias} changed. Reopen the editor to load the current registration."
+        );
+        let mut document = text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("Invalid host catalog {}", path.display()))?;
+        if let Some(entry) = entry {
+            let mut implicit = toml_edit::Table::new();
+            implicit.set_implicit(true);
+            let hosts = document
+                .as_table_mut()
+                .entry("hosts")
+                .or_insert(toml_edit::Item::Table(implicit));
+            let registration = match hosts.as_table_mut() {
+                Some(hosts) => hosts
+                    .entry(alias)
+                    .or_insert(toml_edit::Item::Table(toml_edit::Table::new())),
+                None => &mut hosts[alias],
+            };
+            for (key, value) in [
+                ("endpoint", &entry.endpoint),
+                ("token_env", &entry.token_env),
+            ] {
+                let field = &mut registration[key];
+                let mut updated = toml_edit::Value::from(value);
+                if let Some(original) = field.as_value() {
+                    *updated.decor_mut() = original.decor().clone();
+                }
+                *field = toml_edit::Item::Value(updated);
+            }
+        } else if let Some(hosts) = document
+            .get_mut("hosts")
+            .and_then(toml_edit::Item::as_table_like_mut)
+        {
+            hosts.remove(alias);
+        }
+        let next = document.to_string();
+        let registrations = Self::parse(&path, &next)?.registrations();
+        ensure!(
+            Self::read(&path)? == text,
+            "Host catalog changed during the edit. Reopen the editor and retry."
+        );
+        atman_runtime::platform::atomic_replace(&path, next.as_bytes())?;
+        Ok(HostRegistrationSaved {
+            alias: alias.clone(),
+            registrations,
+        })
     }
 
     pub(crate) fn connect(&self, name: &str) -> Result<HostConnection> {
@@ -101,6 +192,14 @@ impl HostCatalog {
 }
 
 impl ConfiguredHost {
+    fn registration(&self, alias: &str) -> HostRegistration {
+        HostRegistration {
+            alias: alias.to_owned(),
+            endpoint: self.endpoint.clone(),
+            token_env: self.token_env.clone(),
+        }
+    }
+
     fn endpoint(&self) -> Result<Url> {
         let mut url = Url::parse(&self.endpoint).context("Expected an absolute Host URL")?;
         let loopback = url.host_str().is_some_and(|host| {

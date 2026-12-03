@@ -3224,20 +3224,59 @@ fn apply_view_command(
             state.applying = false;
             state.message = error;
         }
-        TuiCommand::ConfiguredHosts(aliases) => {
+        TuiCommand::ConfiguredHosts(registrations) => {
             app.app
                 .project_sidebar
                 .lock()
                 .unwrap()
-                .configured_hosts(aliases);
+                .configured_hosts(registrations, None);
             app.app.mark_visual_dirty();
         }
-        TuiCommand::HostDirectory { alias, result } => {
-            app.app
-                .project_sidebar
-                .lock()
-                .unwrap()
-                .host_result(alias, result);
+        TuiCommand::HostDirectory {
+            alias,
+            registration,
+            result,
+        } => {
+            app.app.project_sidebar.lock().unwrap().host_result(
+                alias,
+                registration.as_ref(),
+                result,
+            );
+            app.app.mark_visual_dirty();
+        }
+        TuiCommand::HostRegistrationsRead(result) => {
+            let shared = app.app.project_sidebar.clone();
+            let mut sidebar = shared.lock().unwrap();
+            if sidebar.finish_registration_read(ticket) {
+                match result {
+                    Ok(registrations) => sidebar.configured_hosts(registrations, control_tx),
+                    Err(error) => app.app.push_note(error, crate::app::NoteLevel::Error),
+                }
+                app.app.mark_visual_dirty();
+            }
+        }
+        TuiCommand::HostRegistrationSaved(result) => {
+            app.wm
+                .modals
+                .form_modal
+                .host_registration_result(ticket, result.as_ref().err().map(String::as_str));
+            if let Ok(saved) = result {
+                let present = saved
+                    .registrations
+                    .iter()
+                    .any(|host| host.alias == saved.alias);
+                app.app
+                    .project_sidebar
+                    .lock()
+                    .unwrap()
+                    .registration_saved(saved.registrations, control_tx);
+                let action = if present { "saved" } else { "removed" };
+                app.app.push_note(
+                    format!("Host {} {action}", saved.alias),
+                    crate::app::NoteLevel::Info,
+                );
+            }
+            app.wm.sync_modals();
             app.app.mark_visual_dirty();
         }
         TuiCommand::RemoteDirectoryPage { request, result } => {

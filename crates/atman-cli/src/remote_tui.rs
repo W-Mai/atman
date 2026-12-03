@@ -64,6 +64,8 @@ pub(crate) fn local_navigation(command: &TuiControl) -> bool {
             | TuiControl::NewProjectSession { .. }
             | TuiControl::OpenProjectDirectory { .. }
             | TuiControl::ListSessionChoices
+            | TuiControl::SaveHostRegistration(_)
+            | TuiControl::ReadHostRegistrations
             | TuiControl::LoadSessionDetails { .. }
             | TuiControl::LoadIndexedSessions { .. }
             | TuiControl::OpenSession(_)
@@ -96,16 +98,14 @@ pub(crate) fn discover_projects(updates: mpsc::UnboundedSender<TuiCommand>) {
                 return;
             }
         };
-        let aliases = catalog.aliases().map(str::to_owned).collect::<Vec<_>>();
-        if aliases.is_empty()
-            || updates
-                .send(TuiCommand::ConfiguredHosts(aliases.clone()))
-                .is_err()
+        if updates
+            .send(TuiCommand::ConfiguredHosts(catalog.registrations()))
+            .is_err()
         {
             return;
         }
         let catalog = &catalog;
-        let mut reads = futures::stream::iter(aliases)
+        let mut reads = futures::stream::iter(catalog.aliases().map(str::to_owned))
             .map(|alias| async move { project_result(catalog, alias).await })
             .buffer_unordered(4);
         loop {
@@ -122,9 +122,13 @@ pub(crate) fn discover_projects(updates: mpsc::UnboundedSender<TuiCommand>) {
 
 pub(crate) async fn retry_project(alias: String) -> TuiCommand {
     match HostCatalog::load() {
+        Ok(catalog) if catalog.registration(&alias).is_none() => {
+            TuiCommand::ConfiguredHosts(catalog.registrations())
+        }
         Ok(catalog) => project_result(&catalog, alias).await,
         Err(error) => TuiCommand::HostDirectory {
             alias,
+            registration: None,
             result: Err(format!("{error:#}")),
         },
     }
@@ -138,7 +142,11 @@ async fn project_result(catalog: &HostCatalog, alias: String) -> TuiCommand {
     }
     .await
     .map_err(|error| format!("{error:#}"));
-    TuiCommand::HostDirectory { alias, result }
+    TuiCommand::HostDirectory {
+        registration: catalog.registration(&alias),
+        alias,
+        result,
+    }
 }
 
 fn catalog_targets<Cursor: Clone>(

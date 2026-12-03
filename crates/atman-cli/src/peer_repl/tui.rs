@@ -956,6 +956,32 @@ impl Workspace {
                                     });
                                     continue;
                                 }
+                                TuiControl::SaveHostRegistration(change) => {
+                                    spawn_navigation(&mut navigation, async move {
+                                        let publication = replies.clone();
+                                        let result = tokio::task::spawn_blocking(move || {
+                                            let _publication = publication.begin_publication().context("Host registration save cancelled during shutdown")?;
+                                            crate::host_catalog::HostCatalog::save(*change)
+                                        }).await;
+                                        let result = result
+                                            .map_err(anyhow::Error::from)
+                                            .and_then(|result| result)
+                                            .map_err(|error| format!("{error:#}"));
+                                        (replies, Ok(Navigation::Reply(Box::new(TuiCommand::HostRegistrationSaved(result)))))
+                                    });
+                                    continue;
+                                }
+                                TuiControl::ReadHostRegistrations => {
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = crate::tui_panels::read_only(crate::host_catalog::HostCatalog::load)
+                                            .await
+                                            .and_then(|catalog| catalog)
+                                            .map(|catalog| catalog.registrations())
+                                            .map_err(|error| format!("{error:#}"));
+                                        (replies, Ok(Navigation::Reply(Box::new(TuiCommand::HostRegistrationsRead(result)))))
+                                    });
+                                    continue;
+                                }
                                 TuiControl::NewProjectSession { fingerprint } => {
                                     let (scopes, controls, forms) = (scopes.clone(), controls.clone(), forms.clone());
                                     spawn_navigation(&mut navigation, async move {

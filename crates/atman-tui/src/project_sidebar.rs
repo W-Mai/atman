@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::{
     ProjectMutation, TuiControl,
     control::{ControlSender, RemoteHost, ViewAddress},
+    host_registration::HostRegistration,
     project_hub::{
         ProjectDirectory, ProjectRequest, RemoteDirectoryPage, RemoteDirectoryRequest,
         SessionTarget,
@@ -91,6 +92,9 @@ enum Action {
     OpenHostFilter,
     CloseHostFilter,
     ShowAllHosts,
+    AddHost,
+    EditHost(String),
+    RemoveHost(String),
     RetryHost(String),
     RemoteProject(crate::control::RemoteHost, Option<String>),
     NewRemote(RemoteHost, Option<String>),
@@ -203,6 +207,8 @@ pub(crate) struct ProjectSidebar {
         String,
         Option<Result<crate::project_hub::RemoteProjects, String>>,
     >,
+    registrations: HashMap<String, HostRegistration>,
+    registrations_read: Option<crate::control::ControlTicket>,
     hidden_hosts: BTreeSet<String>,
     startup_host: Option<String>,
     host_filter: Option<host_filter::HostFilter>,
@@ -247,6 +253,8 @@ impl Default for ProjectSidebar {
             auto_pins: vec![],
             close_requests: VecDeque::new(),
             hosts: Default::default(),
+            registrations: Default::default(),
+            registrations_read: None,
             hidden_hosts: Default::default(),
             startup_host: None,
             host_filter: None,
@@ -288,6 +296,36 @@ impl ProjectSidebar {
         let mut filter = host_filter::HostFilter::default();
         filter.opened_drawer = opened_drawer;
         self.host_filter = Some(filter);
+        self.registrations_read = tx.and_then(|tx| {
+            tx.send_tracked(TuiControl::ReadHostRegistrations)
+                .ok()
+                .flatten()
+        });
+    }
+
+    pub(crate) fn finish_registration_read(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+    ) -> bool {
+        if self
+            .registrations_read
+            .as_ref()
+            .is_some_and(|pending| Some(pending) == ticket)
+        {
+            self.registrations_read = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn registration_saved(
+        &mut self,
+        registrations: Vec<HostRegistration>,
+        tx: Option<&ControlSender>,
+    ) {
+        self.registrations_read = None;
+        self.configured_hosts(registrations, tx);
     }
 
     fn host_hidden(&self, alias: &str) -> bool {
@@ -815,30 +853,50 @@ impl ProjectSidebar {
         }
     }
 
-    pub(crate) fn configured_hosts(&mut self, aliases: Vec<String>) {
-        self.hosts.retain(|alias, _| aliases.contains(alias));
+    pub(crate) fn configured_hosts(
+        &mut self,
+        registrations: Vec<HostRegistration>,
+        probe: Option<&ControlSender>,
+    ) {
+        let registrations: HashMap<_, _> = registrations
+            .into_iter()
+            .map(|entry| (entry.alias.clone(), entry))
+            .collect();
+        let unchanged = |alias: &str| {
+            self.registrations
+                .get(alias)
+                .zip(registrations.get(alias))
+                .is_some_and(|(old, new)| old == new)
+        };
+        self.hosts.retain(|alias, _| unchanged(alias));
         self.remote_sessions
-            .retain(|(host, _), _| aliases.iter().any(|alias| alias == host.alias.as_ref()));
-        self.remote_requests.retain(|request| {
-            aliases
-                .iter()
-                .any(|alias| alias == request.host.alias.as_ref())
-        });
-        self.remote_errors.retain(|(request, _)| {
-            aliases
-                .iter()
-                .any(|alias| alias == request.host.alias.as_ref())
-        });
-        for alias in aliases {
-            self.hosts.entry(alias).or_default();
+            .retain(|(host, _), _| unchanged(&host.alias));
+        self.remote_requests
+            .retain(|request| unchanged(&request.host.alias));
+        self.remote_errors
+            .retain(|(request, _)| unchanged(&request.host.alias));
+        self.expanded_remote
+            .retain(|(host, _)| unchanged(&host.alias));
+        for alias in registrations.keys() {
+            self.hosts.entry(alias.clone()).or_default();
+            if !unchanged(alias)
+                && let Some(tx) = probe
+            {
+                let _ = tx.send(TuiControl::RetryHostDirectory(alias.clone()));
+            }
         }
+        self.registrations = registrations;
     }
 
     pub(crate) fn host_result(
         &mut self,
         alias: String,
+        registration: Option<&HostRegistration>,
         result: Result<crate::project_hub::RemoteProjects, String>,
     ) {
+        if registration.is_some() && registration != self.registrations.get(&alias) {
+            return;
+        }
         if let Some(state) = self.hosts.get_mut(&alias) {
             *state = Some(result);
         }
@@ -1821,6 +1879,32 @@ pub(crate) fn handle_event(
         Action::Show => sidebar.toggle(tx),
         Action::Hide => sidebar.hide(),
         Action::OpenHostFilter => sidebar.open_host_filter(tx),
+        Action::AddHost | Action::EditHost(_) | Action::RemoveHost(_) => {
+            let add = action == Action::AddHost;
+            let (entry, remove) = match action {
+                Action::EditHost(alias) => (sidebar.registrations.get(&alias).cloned(), false),
+                Action::RemoveHost(alias) => (sidebar.registrations.get(&alias).cloned(), true),
+                _ => (None, false),
+            };
+            let found = entry.is_some() || add;
+            drop(sidebar);
+            if found {
+                if let Err(error) = ui
+                    .wm
+                    .modals
+                    .form_modal
+                    .open_host_registration(entry, remove)
+                {
+                    ui.app.push_note(error, crate::app::NoteLevel::Error);
+                }
+                ui.wm.sync_modals();
+            } else {
+                ui.app.push_note(
+                    "Host registration has changed",
+                    crate::app::NoteLevel::Error,
+                );
+            }
+        }
         Action::CloseHostFilter => {
             if sidebar
                 .host_filter
