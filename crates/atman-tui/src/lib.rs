@@ -440,6 +440,9 @@ pub enum TuiCommand {
     RemoteSessionChoices {
         result: Result<Vec<SessionPickerRow>, String>,
     },
+    RemoteSessionRemoved {
+        target: project_hub::SessionTarget,
+    },
     SessionBrowseDetails {
         source: uuid::Uuid,
         session: uuid::Uuid,

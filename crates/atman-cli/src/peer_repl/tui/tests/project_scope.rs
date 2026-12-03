@@ -73,6 +73,7 @@ async fn project_editor_changes_only_catalog_membership_with_reviewed_receipts()
     ));
     assert!(host.sessions().is_empty());
     let mut change = SessionProjectChange {
+        host: None,
         session: id,
         expected: expected.clone(),
         project: Some("relative".into()),

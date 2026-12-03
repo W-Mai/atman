@@ -325,6 +325,9 @@ impl History {
                 || matches!((&hub.page, &**page),
                     (Some(FlowHubPage::SessionProject(editor)), FlowHubPage::Flows { session, .. })
                     if editor.session() == *session)
+                || matches!((&hub.page, &**page),
+                    (Some(FlowHubPage::SessionProject(editor)), FlowHubPage::RemoteFlows { host, session, .. })
+                    if editor.host.as_ref() == Some(host) && editor.session() == *session)
                 || (management.is_some()
                     && !matches!(
                         hub.page,
@@ -1250,8 +1253,14 @@ impl FlowHub {
                 self.error = Some("Select a flow to view its details".into());
             }
             KeyAction::Delete
-                if matches!(self.page, Some(FlowHubPage::Sessions(_)))
-                    && self.create_watch.is_none()
+                if matches!(
+                    self.page,
+                    Some(
+                        FlowHubPage::Sessions(_)
+                            | FlowHubPage::RemoteSessions { .. }
+                            | FlowHubPage::SelectedSessions(_)
+                    )
+                ) && self.create_watch.is_none()
                     && self.edit_management.is_none()
                     && self.controls.is_none() =>
             {

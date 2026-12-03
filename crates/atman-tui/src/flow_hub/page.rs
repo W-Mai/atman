@@ -97,6 +97,10 @@ pub enum HubRequest {
     SessionProject {
         session: Uuid,
     },
+    RemoteSessionProject {
+        host: crate::control::RemoteHost,
+        session: Uuid,
+    },
     FlowDetails {
         owner: atman_runtime::flow_store::FlowRef,
     },
@@ -237,7 +241,7 @@ impl HubRequest {
                 },
             },
             Self::IndexedHistory { .. } => self.clone(),
-            Self::SessionProject { .. } => self.clone(),
+            Self::SessionProject { .. } | Self::RemoteSessionProject { .. } => self.clone(),
             Self::FlowDetails { .. }
             | Self::RemoteFlowDetails { .. }
             | Self::SessionRemoval { .. }
@@ -898,8 +902,14 @@ impl FlowHubPage {
             Self::IndexedHistory(page) => HubRequest::IndexedHistory {
                 source: page.source.clone(),
             },
-            Self::SessionProject(page) => HubRequest::SessionProject {
-                session: page.session(),
+            Self::SessionProject(page) => match &page.host {
+                Some(host) => HubRequest::RemoteSessionProject {
+                    host: host.clone(),
+                    session: page.session(),
+                },
+                None => HubRequest::SessionProject {
+                    session: page.session(),
+                },
             },
             Self::FlowDetails(page) => match &page.selection.remote {
                 Some(source) => HubRequest::RemoteFlowDetails {

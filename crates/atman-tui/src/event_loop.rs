@@ -2752,6 +2752,14 @@ fn apply_view_command(
                 .session_switcher
                 .receive_remote(ticket, result);
         }
+        TuiCommand::RemoteSessionRemoved { target } => {
+            app.app
+                .project_sidebar
+                .lock()
+                .unwrap()
+                .remote_session_removed(&target);
+            app.app.push_note("Session deleted", app::NoteLevel::Info);
+        }
         TuiCommand::IndexedSessions { source, result } => {
             app.wm
                 .modals

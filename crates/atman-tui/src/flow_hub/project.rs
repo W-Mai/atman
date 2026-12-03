@@ -21,12 +21,14 @@ use crate::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionProjectChange {
+    pub host: Option<crate::control::RemoteHost>,
     pub session: Uuid,
     pub expected: CommitReceipt,
     pub project: Option<PathBuf>,
 }
 
 pub struct SessionProjectPage {
+    pub(crate) host: Option<crate::control::RemoteHost>,
     session: Uuid,
     expected: CommitReceipt,
     title: String,
@@ -49,6 +51,7 @@ impl SessionProjectPage {
             path.replace_with(&project.to_string_lossy());
         }
         Self {
+            host: None,
             session,
             expected,
             title,
@@ -58,6 +61,11 @@ impl SessionProjectPage {
             buttons: vec![],
             hovered: None,
         }
+    }
+
+    pub fn on_host(mut self, host: crate::control::RemoteHost) -> Self {
+        self.host = Some(host);
+        self
     }
 
     pub(super) fn session(&self) -> Uuid {
@@ -70,6 +78,7 @@ impl SessionProjectPage {
         }
         let path = self.path.buf().trim();
         Action::ChangeSessionProject(Box::new(SessionProjectChange {
+            host: self.host.clone(),
             session: self.session,
             expected: self.expected.clone(),
             project: (!path.is_empty()).then(|| PathBuf::from(path)),
@@ -168,7 +177,11 @@ impl SessionProjectPage {
             height,
         );
         frame.render_widget(
-            Paragraph::new("Session / Project").style(Style::default().fg(t.heading.into())),
+            Paragraph::new(self.host.as_ref().map_or_else(
+                || "Session / Project".into(),
+                |host| format!("{} / Session / Project", host.alias),
+            ))
+            .style(Style::default().fg(t.heading.into())),
             Rect::new(content.x + 1, content.y, width - 2, 1),
         );
         frame.render_widget(
@@ -288,6 +301,7 @@ mod tests {
             assert_eq!(
                 *keyboard,
                 SessionProjectChange {
+                    host: None,
                     session,
                     expected: expected.clone(),
                     project: Some("/projects/目标".into())

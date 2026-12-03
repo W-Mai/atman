@@ -1311,6 +1311,14 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::ChangeSessionProject(change) if change.host.is_some() => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::sessions::move_project(*change, &replies).await.map(Navigation::Catalog);
+                                    (replies, result)
+                                });
+                                continue;
+                            }
                             TuiControl::ChangeSessionProject(change) => {
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move {
@@ -1371,6 +1379,15 @@ impl Workspace {
                                         workspaces::release(*change).await?;
                                         scopes.browse(request).await.context("Checkout removal committed, but reading updated details failed; refresh to inspect the current state").map(Navigation::Catalog)
                                     }.await;
+                                    (replies, result)
+                                });
+                                continue;
+                            }
+                            TuiControl::RemoveSession(request) if matches!(&*request, atman_tui::flow_hub::SessionRemovalRequest::Remote { .. }) => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                let current = ticket.binding.flow.session_target();
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::sessions::remove(*request, current, &replies).await.map(Navigation::Catalog);
                                     (replies, result)
                                 });
                                 continue;
@@ -2144,6 +2161,9 @@ impl scopes::Scopes {
                     summary.project_root,
                 )))
             }
+            HubRequest::RemoteSessionProject { host, session } => {
+                return crate::remote_tui::sessions::read_project(host, session).await;
+            }
             HubRequest::FlowDetails { owner } => {
                 let summary = self.catalog.overview(owner.session_id.0).await?.summary;
                 let expected = summary.catalog.context("Session catalog is unavailable")?;
@@ -2324,6 +2344,11 @@ impl scopes::Scopes {
             HubRequest::Sessions { before } => FlowHubPage::Sessions(
                 directory::sessions(&self.catalog, &self.root, before, PAGE_SIZE).await?,
             ),
+            HubRequest::SessionRemoval {
+                session: atman_tui::project_hub::SessionTarget::Remote { host, session },
+            } => {
+                return crate::remote_tui::sessions::removal(host, session).await;
+            }
             HubRequest::SessionRemoval { session } => {
                 FlowHubPage::SessionRemoval(directory::removal(&self.root, session).await?)
             }

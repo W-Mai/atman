@@ -367,6 +367,9 @@ impl Scopes {
                     })
                     .await?;
                 }
+                atman_tui::flow_hub::SessionRemovalRequest::Remote { .. } => {
+                    anyhow::bail!("Open this Session's Host to delete it")
+                }
             };
             let mut loaded = scopes.loaded.lock().await;
             let id = request.session_id;

@@ -1139,7 +1139,17 @@ impl WindowManager {
                 }
             }
             PaletteEntryId::MoveSession => {
-                if let Some(binding) = control_tx.and_then(|tx| tx.binding())
+                if let Some(crate::control::ViewAddress::Remote { host, flow }) = control_tx
+                    .and_then(|tx| tx.binding())
+                    .map(|binding| &binding.flow)
+                {
+                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(
+                        crate::flow_hub::HubRequest::RemoteSessionProject {
+                            host: host.clone(),
+                            session: flow.session_id.0,
+                        },
+                    ));
+                } else if let Some(binding) = control_tx.and_then(|tx| tx.binding())
                     && let Some(flow) = binding.flow.instance()
                 {
                     app.open_flow_hub = Some(crate::flow_hub::Action::Load(

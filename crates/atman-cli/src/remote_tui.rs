@@ -1472,6 +1472,55 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteSessionProject {
+                host,
+                session,
+            }) => {
+                tokio::spawn(async move {
+                    let result = sessions::read_project(host, session)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::ChangeSessionProject(change) if change.host.is_some() => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let result = sessions::move_project(*change, &replies)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SessionRemoval {
+                session: atman_tui::project_hub::SessionTarget::Remote { host, session },
+            }) => {
+                tokio::spawn(async move {
+                    let result = sessions::removal(host, session)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::RemoveSession(remove)
+                if matches!(
+                    &*remove,
+                    atman_tui::flow_hub::SessionRemovalRequest::Remote { .. }
+                ) =>
+            {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let current = binding.flow.session_target();
+                tokio::spawn(async move {
+                    let result = sessions::remove(*remove, current, &replies)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::Flows { session, before }) => {
                 tokio::spawn(async move {
                     let result = async {

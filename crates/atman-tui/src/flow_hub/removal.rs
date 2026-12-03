@@ -6,6 +6,11 @@ use atman_runtime::flow_store::{LegacySessionRemoval, SessionRemoval};
 pub enum SessionRemovalRequest {
     Persistent(SessionRemoval),
     Legacy(LegacySessionRemoval),
+    Remote {
+        host: crate::control::RemoteHost,
+        session: uuid::Uuid,
+        expected: atman_proto::flows::FlowCursor,
+    },
 }
 
 impl SessionRemovalRequest {
@@ -17,6 +22,10 @@ impl SessionRemovalRequest {
             Self::Legacy(request) => {
                 crate::project_hub::SessionTarget::Legacy(request.session_id.to_string())
             }
+            Self::Remote { host, session, .. } => crate::project_hub::SessionTarget::Remote {
+                host: host.clone(),
+                session: *session,
+            },
         }
     }
 
@@ -24,6 +33,7 @@ impl SessionRemovalRequest {
         match self {
             Self::Persistent(request) => request.session_id,
             Self::Legacy(request) => request.session_id,
+            Self::Remote { session, .. } => *session,
         }
     }
 }
@@ -67,7 +77,13 @@ impl SessionRemovalPage {
                 key: RowKey::RemovalField("back"),
                 title: "Back · Esc".into(),
                 detail: if self.continuation.is_some() { "Return to the current session" } else { "Return to sessions" }.into(),
-                action: if self.continuation.is_some() { Action::Close } else { Action::Load(HubRequest::Sessions { before: None }) },
+                action: if self.continuation.is_some() {
+                    Action::Close
+                } else if let SessionRemovalRequest::Remote { host, .. } = &self.request {
+                    Action::Load(HubRequest::RemoteSessions { host: host.clone(), before: None })
+                } else {
+                    Action::Load(HubRequest::Sessions { before: None })
+                },
             },
             Row {
                 key: RowKey::RemovalField("delete"),

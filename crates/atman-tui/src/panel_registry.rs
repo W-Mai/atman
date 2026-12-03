@@ -23,6 +23,7 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
             | HubRequest::IndexedHistory { .. }
             | HubRequest::LegacyFlows { .. }
             | HubRequest::SessionProject { .. }
+            | HubRequest::RemoteSessionProject { .. }
             | HubRequest::ContinuationRemoval { .. }
             | HubRequest::SessionRemoval { .. },
         )

@@ -285,6 +285,9 @@ async fn remove(root: &Path, request: SessionRemovalRequest) -> Result<()> {
         SessionRemovalRequest::Legacy(request) => {
             RuntimeStore::open(&data)?.delete_legacy_session(&request, true)
         }
+        SessionRemovalRequest::Remote { .. } => {
+            anyhow::bail!("Test removal requires a local Session")
+        }
     })
     .await?
 }

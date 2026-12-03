@@ -326,6 +326,26 @@ impl ProjectSidebar {
         }
     }
 
+    pub(crate) fn remote_session_removed(&mut self, target: &SessionTarget) {
+        if let SessionTarget::Remote { host, session } = target {
+            for ((source, _), page) in &mut self.remote_sessions {
+                if source == host {
+                    page.entries.retain(|entry| entry.id.0 != *session);
+                }
+            }
+            if let Some(Some(Ok(projects))) = self.hosts.get_mut(host.alias.as_ref())
+                && projects.host == *host
+            {
+                for group in &mut projects.groups {
+                    group.preview.retain(|entry| entry.id.0 != *session);
+                }
+            }
+        }
+        if self.open_flow(target).is_some() && !self.close_requests.contains(target) {
+            self.close_requests.push_back(target.clone());
+        }
+    }
+
     pub(crate) fn open_flow(&self, target: &SessionTarget) -> Option<&ViewAddress> {
         self.opened
             .iter()
