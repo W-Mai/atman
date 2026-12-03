@@ -13,6 +13,13 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteLocation {
+    pub profile: uuid::Uuid,
+    pub session: uuid::Uuid,
+    pub flow: uuid::Uuid,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedUiState {
     #[serde(default)]
@@ -41,6 +48,8 @@ pub struct PersistedUiState {
     pub sidebar_lower_collapsed: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub hidden_project_hosts: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub remote_locations: std::collections::HashMap<String, RemoteLocation>,
     #[serde(default)]
     pub panel_sizes: std::collections::HashMap<String, (u16, u16)>,
     #[serde(default)]
@@ -67,6 +76,7 @@ impl Default for PersistedUiState {
             sidebar_upper_collapsed: false,
             sidebar_lower_collapsed: false,
             hidden_project_hosts: Default::default(),
+            remote_locations: Default::default(),
             panel_sizes: std::collections::HashMap::new(),
             task_panel_collapsed: false,
             onboarding_skipped: false,
@@ -170,7 +180,8 @@ impl PersistedUiState {
             meta_collapsed: app.meta_collapsed,
             sidebar_upper_collapsed: app.sidebar_upper_collapsed,
             sidebar_lower_collapsed: app.sidebar_lower_collapsed,
-            hidden_project_hosts: app.project_sidebar.lock().unwrap().hidden_hosts(),
+            hidden_project_hosts: app.project_sidebar.lock().unwrap().saved_hidden_hosts(),
+            remote_locations: Default::default(),
             panel_sizes: Default::default(),
             task_panel_collapsed: app.task_panel_collapsed,
             onboarding_skipped: app.onboarding_skipped,

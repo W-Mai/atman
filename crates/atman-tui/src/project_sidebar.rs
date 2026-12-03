@@ -196,6 +196,7 @@ pub(crate) struct ProjectSidebar {
         Option<Result<crate::project_hub::RemoteProjects, String>>,
     >,
     hidden_hosts: BTreeSet<String>,
+    startup_host: Option<String>,
     expanded_remote: Vec<(crate::control::RemoteHost, Option<String>)>,
     remote_sessions: HashMap<(RemoteHost, Option<String>), RemoteSessions>,
     remote_requests: Vec<RemoteDirectoryRequest>,
@@ -237,6 +238,7 @@ impl Default for ProjectSidebar {
             close_requests: VecDeque::new(),
             hosts: Default::default(),
             hidden_hosts: Default::default(),
+            startup_host: None,
             expanded_remote: Vec::new(),
             remote_sessions: HashMap::new(),
             remote_requests: Vec::new(),
@@ -251,7 +253,23 @@ impl ProjectSidebar {
     }
 
     pub(crate) fn hidden_hosts(&self) -> BTreeSet<String> {
+        let mut hidden = self.hidden_hosts.clone();
+        if let Some(host) = &self.startup_host {
+            hidden.remove(host);
+        }
+        hidden
+    }
+
+    pub(crate) fn saved_hidden_hosts(&self) -> BTreeSet<String> {
         self.hidden_hosts.clone()
+    }
+
+    pub(crate) fn reveal_startup_host(&mut self, host: String) {
+        self.startup_host = Some(host);
+    }
+
+    fn host_hidden(&self, alias: &str) -> bool {
+        self.startup_host.as_deref() != Some(alias) && self.hidden_hosts.contains(alias)
     }
 
     pub(crate) fn restore_hidden_hosts(&mut self, hidden: BTreeSet<String>) {
@@ -600,10 +618,10 @@ impl ProjectSidebar {
                 .is_some_and(|binding| matches!(binding.flow, ViewAddress::Remote { .. }))
             && mutation.is_none()
         {
-            self.refresh_needed = false;
+            let hidden = self.hidden_hosts();
             for (alias, state) in &mut self.hosts {
                 if state.is_some()
-                    && !self.hidden_hosts.contains(alias)
+                    && !hidden.contains(alias)
                     && tx
                         .send(TuiControl::RetryHostDirectory(alias.clone()))
                         .is_ok()
@@ -611,7 +629,6 @@ impl ProjectSidebar {
                     *state = None;
                 }
             }
-            return;
         }
         if self.pending.is_some() {
             self.refresh_needed |= mutation.is_none();
@@ -926,7 +943,7 @@ impl ProjectSidebar {
         }
         if !self.hosts.is_empty() {
             let checked = |alias: &str| {
-                if self.hidden_hosts.contains(alias) {
+                if self.host_hidden(alias) {
                     "□"
                 } else {
                     "▣"
@@ -941,7 +958,7 @@ impl ProjectSidebar {
                     Action::HostFilter(alias.clone()),
                     &format!("{} {alias}", checked(alias)),
                 ));
-                if self.hidden_hosts.contains(alias) {
+                if self.host_hidden(alias) {
                     continue;
                 }
                 let groups = match state {
@@ -1036,7 +1053,7 @@ impl ProjectSidebar {
                 }
             }
         }
-        if self.hidden_hosts.contains("local") {
+        if self.host_hidden("local") {
             return rows;
         }
         let mut projects: Vec<_> = self
@@ -1697,7 +1714,13 @@ pub(crate) fn handle_event(
         Action::Show => sidebar.toggle(tx),
         Action::Hide => sidebar.hide(),
         Action::HostFilter(alias) => {
-            if !sidebar.hidden_hosts.remove(&alias) {
+            let hidden = sidebar.host_hidden(&alias);
+            if sidebar.startup_host.as_ref() == Some(&alias) {
+                sidebar.startup_host = None;
+            }
+            if hidden {
+                sidebar.hidden_hosts.remove(&alias);
+            } else {
                 sidebar.hidden_hosts.insert(alias);
             }
             drop(sidebar);

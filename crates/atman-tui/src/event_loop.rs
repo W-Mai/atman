@@ -544,6 +544,18 @@ pub(crate) async fn run_frames(
     let mut control_changes = app.app.host_controls.subscribe();
     let persistent = handle.flow_view.is_some();
     let mut views = Workspace::new(&handle);
+    if let Some(crate::control::ViewAddress::Remote { host, .. }) = handle
+        .control_tx
+        .as_ref()
+        .and_then(|control| control.binding())
+        .map(|binding| &binding.flow)
+    {
+        app.app
+            .project_sidebar
+            .lock()
+            .unwrap()
+            .reveal_startup_host(host.alias.to_string());
+    }
     views.observe_focus(&mut app, &handle);
     app.app
         .project_sidebar

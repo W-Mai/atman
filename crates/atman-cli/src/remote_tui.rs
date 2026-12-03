@@ -219,20 +219,70 @@ fn attach_with_keep<'a>(
     Box::pin(async move {
         let (client, host, description) =
             connect(&HostCatalog::load()?, alias, expected_profile).await?;
-        let session_id = match requested {
-            Some(requested) => SessionId(requested),
-            None => recent_session(&client)
-                .await?
-                .or_else(|| description.sessions.first().cloned())
-                .with_context(|| format!("No Sessions are available on {alias}"))?,
+        let remembered = if requested.is_none() {
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || {
+                atman_tui::states::PersistedUiState::load()
+                    .remote_locations
+                    .get(host.alias.as_ref())
+                    .copied()
+                    .filter(|location| {
+                        location.profile == host.profile
+                            && !location.session.is_nil()
+                            && !location.flow.is_nil()
+                    })
+            })
+            .await?
+        } else {
+            None
         };
-        let session = client.open_session(SessionRequest { session_id }).await?;
+        let restored = if let Some(remembered) = remembered {
+            client
+                .open_session(SessionRequest {
+                    session_id: SessionId(remembered.session),
+                })
+                .await
+                .ok()
+                .map(|session| (session, remembered.flow))
+        } else {
+            None
+        };
+        let (session, remembered_flow) = match restored {
+            Some((session, flow)) => (session, Some(flow)),
+            None => {
+                let session_id = match requested {
+                    Some(requested) => SessionId(requested),
+                    None => recent_session(&client)
+                        .await?
+                        .or_else(|| description.sessions.first().cloned())
+                        .with_context(|| format!("No Sessions are available on {alias}"))?,
+                };
+                (
+                    client.open_session(SessionRequest { session_id }).await?,
+                    None,
+                )
+            }
+        };
         let instance_id = requested_flow
+            .or(remembered_flow)
             .or(session.default_flow)
             .context("Remote Session has no default Flow")?;
-        let flow = FlowAddress {
+        let mut flow = FlowAddress {
             session_id: session.session_id,
             instance_id,
+        };
+        let (initial, cursor) = match capture(&client, &flow, 0).await {
+            Err(_)
+                if requested_flow.is_none()
+                    && remembered_flow.is_some()
+                    && session
+                        .default_flow
+                        .is_some_and(|fallback| fallback != instance_id) =>
+            {
+                flow.instance_id = session.default_flow.expect("observed default flow");
+                capture(&client, &flow, 0).await?
+            }
+            captured => captured?,
         };
         let mut binding = ViewBinding {
             view_id: Uuid::now_v7(),
@@ -241,7 +291,7 @@ fn attach_with_keep<'a>(
                 host: host.clone(),
                 flow: atman_runtime::flow_store::FlowRef {
                     session_id: flow.session_id.0.into(),
-                    instance_id: atman_rt::FlowInstanceId(instance_id.into()),
+                    instance_id: atman_rt::FlowInstanceId(flow.instance_id.into()),
                 },
             },
         };
@@ -252,7 +302,6 @@ fn attach_with_keep<'a>(
             );
             binding = retention.binding.clone();
         }
-        let (initial, cursor) = capture(&client, &flow, 0).await?;
         let (projection, view) = watch::channel(Arc::new(initial));
         let (live_updates, live) = watch::channel(RemoteLive::default());
         let approval_view = live.clone();

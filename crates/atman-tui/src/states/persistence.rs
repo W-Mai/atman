@@ -12,7 +12,7 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::PersistedUiState;
+use super::{PersistedUiState, RemoteLocation};
 
 // Scalar fields use a fixed bit; panel dimensions merge independently by key.
 macro_rules! fields {
@@ -29,6 +29,7 @@ struct Patch {
     mask: u64,
     panels: HashMap<String, Option<(u16, u16)>>,
     hosts: HashMap<String, bool>,
+    locations: HashMap<String, RemoteLocation>,
     revision: u64,
 }
 
@@ -41,6 +42,7 @@ impl Patch {
         self.mask |= patch.mask;
         self.panels.extend(patch.panels);
         self.hosts.extend(patch.hosts);
+        self.locations.extend(patch.locations);
     }
     fn record(&mut self, before: &mut PersistedUiState, app: &crate::app::AppState) -> bool {
         let after = PersistedUiState::snapshot_fields(app);
@@ -91,6 +93,7 @@ impl Patch {
             if self.mask & (1 << $bit) != 0 { state.$name = self.values.$name; }
         )* }; }
         fields!(apply_fields);
+        state.remote_locations.extend(self.locations);
         for (host, hidden) in self.hosts {
             if hidden {
                 state.hidden_project_hosts.insert(host);
@@ -142,6 +145,25 @@ pub(crate) struct PreferenceBinding {
 impl PreferenceStore {
     pub fn start() -> Self {
         Self::start_with_path(PersistedUiState::path)
+    }
+
+    pub fn remember_remote(&self, alias: String, location: RemoteLocation) {
+        self.enqueue(Patch {
+            locations: [(alias, location)].into(),
+            ..Default::default()
+        });
+    }
+
+    fn enqueue(&self, delta: Patch) {
+        let mut pending = self.queue.pending.lock().unwrap();
+        pending.merge(delta);
+        pending.revision = self.queue.desired.fetch_add(1, Ordering::AcqRel) + 1;
+        self.queue
+            .since
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Instant::now);
+        let _ = self.wake.send(());
     }
 
     fn start_with_path(resolve: impl FnOnce() -> Option<PathBuf> + Send + 'static) -> Self {
@@ -330,13 +352,7 @@ impl PreferenceBinding {
             if !self.loaded {
                 self.initial_overlay.lock().unwrap().merge(delta.clone());
             }
-            let mut pending = self.store.queue.pending.lock().unwrap();
-            pending.merge(delta);
-            let revision = self.store.queue.desired.fetch_add(1, Ordering::AcqRel) + 1;
-            pending.revision = revision;
-            let mut since = self.store.queue.since.lock().unwrap();
-            since.get_or_insert_with(Instant::now);
-            let _ = self.store.wake.send(());
+            self.store.enqueue(delta);
         }
     }
 

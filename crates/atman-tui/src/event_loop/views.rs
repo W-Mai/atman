@@ -395,6 +395,18 @@ impl Workspace {
         let mut output = handle.live_output.as_ref().map(|reader| reader.subscribe());
         let snapshot = output.as_mut().map(|reader| reader.preview_snapshot());
         if let Some(binding) = handle.control_tx.as_ref().and_then(|tx| tx.binding()) {
+            if let ViewAddress::Remote { host, flow } = &binding.flow
+                && let Some(preferences) = &ui.app.preferences
+            {
+                preferences.store.remember_remote(
+                    host.alias.to_string(),
+                    crate::states::RemoteLocation {
+                        profile: host.profile,
+                        session: flow.session_id.0,
+                        flow: flow.instance_id.0.0,
+                    },
+                );
+            }
             let session = binding.flow.session_id();
             if let Some((owner, directory)) = &handle.project_session
                 && binding.flow.instance().is_some()
