@@ -2541,7 +2541,7 @@ fn apply_view_command(
         TuiCommand::QuestionOpened { .. } => {}
         TuiCommand::RemoteComposerSnapshot(snapshot) => {
             if ticket.is_some() && app.app.input_preference_pending.as_ref() == ticket {
-                app.app.install_remote_trust(&snapshot.trust);
+                app.app.install_remote_trust(&snapshot);
                 app.app.items.remote.composer = Some(snapshot);
                 app.app.mark_visual_dirty();
             }

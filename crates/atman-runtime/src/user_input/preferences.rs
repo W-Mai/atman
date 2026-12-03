@@ -58,9 +58,9 @@ pub struct SessionInputPreferences {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) escalation: Option<EscalationPolicy>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    tiers: BTreeMap<Tier, Option<PolicyAction>>,
+    pub(super) tiers: BTreeMap<Tier, Option<PolicyAction>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    risks: BTreeMap<RiskKind, Option<PolicyAction>>,
+    pub(super) risks: BTreeMap<RiskKind, Option<PolicyAction>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]

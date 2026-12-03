@@ -1282,10 +1282,10 @@ impl AppState {
         tx: Option<&crate::ControlSender>,
     ) -> Result<Option<crate::control::ControlTicket>, String> {
         use atman_proto::composer::{
-            ComposerEscalationPolicy, ComposerPreferenceEdit, ComposerTrustMode,
-            SetComposerPreferenceRequest,
+            ComposerEscalationPolicy, ComposerPolicyAction, ComposerPreferenceEdit, ComposerRisk,
+            ComposerTrustMode, SetComposerPreferenceRequest,
         };
-        use atman_runtime::trust::{EscalationPolicy, TrustMode};
+        use atman_runtime::trust::{EscalationPolicy, PolicyAction, RiskKind, TrustMode};
         if let Some(tx) = tx
             && tx.binding().is_some_and(|binding| {
                 matches!(&binding.flow, crate::control::ViewAddress::Remote { .. })
@@ -1297,6 +1297,11 @@ impl AppState {
             }
             let composer = self.items.remote.composer.as_ref().ok_or(unavailable)?;
             let revisions = composer.edit_revisions.as_ref().ok_or(unavailable)?;
+            let policy = |action| match action {
+                PolicyAction::Auto => ComposerPolicyAction::Auto,
+                PolicyAction::Ask => ComposerPolicyAction::Ask,
+                PolicyAction::Deny => ComposerPolicyAction::Deny,
+            };
             let (expected_revision, edit) = match edit {
                 PreferenceEdit::TrustMode(mode) => (
                     revisions.trust_mode.clone(),
@@ -1319,11 +1324,33 @@ impl AppState {
                         },
                     },
                 ),
+                PreferenceEdit::EagerTier { tier, action } => (
+                    revisions.eager_policy.clone().ok_or(unavailable)?,
+                    ComposerPreferenceEdit::EagerTier {
+                        tier: tier as u8,
+                        action: action.map(policy),
+                    },
+                ),
+                PreferenceEdit::EagerRisk { risk, action } => (
+                    revisions.eager_policy.clone().ok_or(unavailable)?,
+                    ComposerPreferenceEdit::EagerRisk {
+                        risk: match risk {
+                            RiskKind::WorkspaceExternal => ComposerRisk::OutsideWorkspace,
+                            RiskKind::Network => ComposerRisk::Network,
+                            RiskKind::Irreversible => ComposerRisk::Irreversible,
+                            RiskKind::FilesystemWrite => ComposerRisk::FilesystemWrite,
+                            RiskKind::ProcessSpawn => ComposerRisk::ProcessSpawn,
+                            RiskKind::RepositoryMutation => ComposerRisk::RepositoryMutation,
+                        },
+                        action: action.map(policy),
+                    },
+                ),
                 _ => return Err(unavailable.into()),
             };
             let request = SetComposerPreferenceRequest {
                 flow: composer.flow.clone(),
                 request_id: uuid::Uuid::now_v7(),
+                session_only: true,
                 expected_revision,
                 edit,
             };
@@ -1343,11 +1370,18 @@ impl AppState {
         }
     }
 
-    pub(crate) fn install_remote_trust(&mut self, trust: &atman_proto::composer::ComposerTrust) {
+    pub(crate) fn install_remote_trust(
+        &mut self,
+        composer: &atman_proto::composer::FlowComposerResponse,
+    ) {
         use atman_proto::composer::{
-            ComposerEscalationPolicy, ComposerTrustMode, ComposerTrustTheme,
+            ComposerEscalationPolicy, ComposerPolicyAction, ComposerTrustMode, ComposerTrustTheme,
         };
-        use atman_runtime::trust::{EscalationPolicy, Theme, TrustMode};
+        use atman_runtime::trust::{
+            EscalationPolicy, PolicyAction, RiskPolicyOverrides, Theme, TierPolicyOverrides,
+            TrustMode,
+        };
+        let trust = &composer.trust;
         self.trust.mode = match trust.mode {
             ComposerTrustMode::Calm => TrustMode::Calm,
             ComposerTrustMode::Steady => TrustMode::Steady,
@@ -1366,6 +1400,30 @@ impl AppState {
                 ComposerEscalationPolicy::Deny => EscalationPolicy::Deny,
                 ComposerEscalationPolicy::Ask => EscalationPolicy::Ask,
                 ComposerEscalationPolicy::Allow => EscalationPolicy::Allow,
+            };
+        }
+        if let Some(eager) = &composer.eager_policy {
+            let action = |action| {
+                Some(match action {
+                    ComposerPolicyAction::Auto => PolicyAction::Auto,
+                    ComposerPolicyAction::Ask => PolicyAction::Ask,
+                    ComposerPolicyAction::Deny => PolicyAction::Deny,
+                })
+            };
+            self.trust.tiers.eager = TierPolicyOverrides {
+                tier0: action(eager.tier0),
+                tier1: action(eager.tier1),
+                tier2: action(eager.tier2),
+                tier3: action(eager.tier3),
+                tier4: action(eager.tier4),
+            };
+            self.trust.risks.eager = RiskPolicyOverrides {
+                outside_workspace: action(eager.outside_workspace),
+                network: action(eager.network),
+                irreversible: action(eager.irreversible),
+                filesystem_write: action(eager.filesystem_write),
+                process_spawn: action(eager.process_spawn),
+                repository_mutation: action(eager.repository_mutation),
             };
         }
     }

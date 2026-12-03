@@ -24,6 +24,7 @@ pub(super) async fn switch(
         SetComposerPreferenceRequest {
             flow: flow.clone(),
             request_id,
+            session_only: true,
             expected_revision,
             edit: ComposerPreferenceEdit::Model { key: key.into() },
         },

@@ -5,7 +5,8 @@ use atman_proto::{JsonRpcError, composer::*};
 use atman_runtime::{
     flow_store::{FlowRef, SessionConfiguration},
     provider::{ReasoningExecutionMode, ReasoningSelection},
-    trust::{EscalationPolicy, ModeColor, Theme, TrustConfig, TrustMode},
+    tool::Tier,
+    trust::{EscalationPolicy, ModeColor, PolicyAction, RiskKind, Theme, TrustConfig, TrustMode},
     user_input::{
         controls::{
             InputControlSource, InputModelControl, InputModelUnavailable, InputReasoningControl,
@@ -109,6 +110,9 @@ pub(crate) fn validate_edit(request: &SetComposerPreferenceRequest) -> Result<()
             "invalid composer preference revision",
         ));
     }
+    if matches!(request.edit, ComposerPreferenceEdit::EagerTier { tier, .. } if tier > 4) {
+        return Err(JsonRpcError::invalid_params("invalid Eager tool tier"));
+    }
     let (model, reasoning) = match &request.edit {
         ComposerPreferenceEdit::Model { key } => (Some(key.clone()), None),
         ComposerPreferenceEdit::Reasoning {
@@ -158,6 +162,34 @@ pub(crate) async fn set(
             ComposerEscalationPolicy::Ask => EscalationPolicy::Ask,
             ComposerEscalationPolicy::Allow => EscalationPolicy::Allow,
         }),
+        ComposerPreferenceEdit::EagerTier { tier, action } => PreferenceEdit::EagerTier {
+            tier: match tier {
+                0 => Tier::Zero,
+                1 => Tier::One,
+                2 => Tier::Two,
+                3 => Tier::Three,
+                4 => Tier::Four,
+                _ => {
+                    return response(
+                        request.flow,
+                        request.request_id,
+                        PreferenceRejection::InvalidSelection.into(),
+                    );
+                }
+            },
+            action: action.map(core_policy),
+        },
+        ComposerPreferenceEdit::EagerRisk { risk, action } => PreferenceEdit::EagerRisk {
+            risk: match risk {
+                ComposerRisk::OutsideWorkspace => RiskKind::WorkspaceExternal,
+                ComposerRisk::Network => RiskKind::Network,
+                ComposerRisk::Irreversible => RiskKind::Irreversible,
+                ComposerRisk::FilesystemWrite => RiskKind::FilesystemWrite,
+                ComposerRisk::ProcessSpawn => RiskKind::ProcessSpawn,
+                ComposerRisk::RepositoryMutation => RiskKind::RepositoryMutation,
+            },
+            action: action.map(core_policy),
+        },
     };
     let flow = super::core_address(request.flow.clone());
     let outcome = if let Some(session) = state
@@ -170,6 +202,16 @@ pub(crate) async fn set(
                 .set_session_model_preference(
                     flow.instance_id,
                     scoped_request_id(request.request_id, device),
+                    request.expected_revision,
+                    edit,
+                    authorize,
+                )
+                .await?
+        } else if request.session_only {
+            session
+                .set_operator_session_preference(
+                    flow.instance_id,
+                    request.request_id,
                     request.expected_revision,
                     edit,
                     authorize,
@@ -417,6 +459,7 @@ async fn snapshot_worker(
         revision: settings.revision,
         model: model(settings.model),
         trust: trust(&settings.trust),
+        eager_policy: Some(eager_policy(&settings.trust)),
         origins: settings.origins.map(|value| ComposerPreferenceOrigins {
             model: origin(value.model),
             reasoning: origin(value.reasoning),
@@ -434,9 +477,45 @@ async fn snapshot_worker(
                 reasoning: value.reasoning,
                 trust_mode: value.trust_mode,
                 escalation: value.escalation,
+                eager_policy: Some(value.eager_policy),
             }),
         catalog: settings.catalog.map(catalog),
     })?)
+}
+
+fn core_policy(value: ComposerPolicyAction) -> PolicyAction {
+    match value {
+        ComposerPolicyAction::Auto => PolicyAction::Auto,
+        ComposerPolicyAction::Ask => PolicyAction::Ask,
+        ComposerPolicyAction::Deny => PolicyAction::Deny,
+    }
+}
+
+fn eager_policy(trust: &TrustConfig) -> ComposerEagerPolicy {
+    let eager = TrustConfig {
+        mode: TrustMode::Eager,
+        ..trust.clone()
+    };
+    let wire = |action| match action {
+        PolicyAction::Auto => ComposerPolicyAction::Auto,
+        PolicyAction::Ask => ComposerPolicyAction::Ask,
+        PolicyAction::Deny => ComposerPolicyAction::Deny,
+    };
+    let tier = |tier| wire(eager.resolve_tier(tier));
+    let risk = |risk| wire(eager.resolve_risk(risk));
+    ComposerEagerPolicy {
+        tier0: tier(Tier::Zero),
+        tier1: tier(Tier::One),
+        tier2: tier(Tier::Two),
+        tier3: tier(Tier::Three),
+        tier4: tier(Tier::Four),
+        outside_workspace: risk(RiskKind::WorkspaceExternal),
+        network: risk(RiskKind::Network),
+        irreversible: risk(RiskKind::Irreversible),
+        filesystem_write: risk(RiskKind::FilesystemWrite),
+        process_spawn: risk(RiskKind::ProcessSpawn),
+        repository_mutation: risk(RiskKind::RepositoryMutation),
+    }
 }
 
 pub(super) fn catalog(

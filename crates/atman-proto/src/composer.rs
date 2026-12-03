@@ -203,6 +203,8 @@ pub struct FlowComposerResponse {
     /// Choices use the original configuration's labels, colors, and descriptions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_choices: Option<ComposerTrustChoices>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eager_policy: Option<ComposerEagerPolicy>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -219,6 +221,42 @@ pub struct ComposerPreferenceRevisions {
     pub reasoning: String,
     pub trust_mode: String,
     pub escalation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eager_policy: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerPolicyAction {
+    Auto,
+    Ask,
+    Deny,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerRisk {
+    OutsideWorkspace,
+    Network,
+    Irreversible,
+    FilesystemWrite,
+    ProcessSpawn,
+    RepositoryMutation,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct ComposerEagerPolicy {
+    pub tier0: ComposerPolicyAction,
+    pub tier1: ComposerPolicyAction,
+    pub tier2: ComposerPolicyAction,
+    pub tier3: ComposerPolicyAction,
+    pub tier4: ComposerPolicyAction,
+    pub outside_workspace: ComposerPolicyAction,
+    pub network: ComposerPolicyAction,
+    pub irreversible: ComposerPolicyAction,
+    pub filesystem_write: ComposerPolicyAction,
+    pub process_spawn: ComposerPolicyAction,
+    pub repository_mutation: ComposerPolicyAction,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -244,6 +282,15 @@ pub enum ComposerPreferenceEdit {
     Escalation {
         value: ComposerEscalationPolicy,
     },
+    EagerTier {
+        #[schema(maximum = 4)]
+        tier: u8,
+        action: Option<ComposerPolicyAction>,
+    },
+    EagerRisk {
+        risk: ComposerRisk,
+        action: Option<ComposerPolicyAction>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -251,6 +298,9 @@ pub enum ComposerPreferenceEdit {
 pub struct SetComposerPreferenceRequest {
     pub flow: FlowAddress,
     pub request_id: Uuid,
+    /// Preserve the Host's default and write only to the owning Session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_only: bool,
     #[schema(min_length = 64, max_length = 64)]
     pub expected_revision: String,
     pub edit: ComposerPreferenceEdit,

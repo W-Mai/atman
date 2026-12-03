@@ -1465,7 +1465,7 @@ impl SessionHandle {
         expected: String,
         edit: PreferenceEdit,
     ) -> io::Result<PreferenceOutcome> {
-        self.set_bound_preference(id, request, expected, edit, None)
+        self.set_bound_preference(id, request, expected, edit, false, None)
             .await
     }
 
@@ -1484,8 +1484,15 @@ impl SessionHandle {
         ) {
             return Ok(PreferenceRejection::InvalidSelection.into());
         }
-        self.set_bound_preference(id, request, expected, edit, Some(Box::new(authorize)))
-            .await
+        self.set_bound_preference(
+            id,
+            request,
+            expected,
+            edit,
+            false,
+            Some(Box::new(authorize)),
+        )
+        .await
     }
 
     /// Set this Session's tool permission mode without changing the profile's default.
@@ -1502,9 +1509,22 @@ impl SessionHandle {
             request,
             expected,
             PreferenceEdit::TrustMode(mode),
+            false,
             Some(Box::new(authorize)),
         )
         .await
+    }
+
+    pub async fn set_operator_session_preference(
+        &self,
+        id: FlowInstanceId,
+        request: Uuid,
+        expected: String,
+        edit: PreferenceEdit,
+        authorize: impl Fn(&FlowRef) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<PreferenceOutcome> {
+        self.set_bound_preference(id, request, expected, edit, true, Some(Box::new(authorize)))
+            .await
     }
 
     async fn set_bound_preference(
@@ -1513,10 +1533,12 @@ impl SessionHandle {
         request: Uuid,
         expected: String,
         edit: PreferenceEdit,
+        session_only: bool,
         authorize_session_only: Option<PreferenceAuthorization>,
     ) -> io::Result<PreferenceOutcome> {
         let intent = PreferenceIntent {
             flow: id.clone(),
+            session_only,
             expected,
             edit,
         };

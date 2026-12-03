@@ -1278,7 +1278,13 @@ impl ModalManager {
             self.trust_draft.as_ref().unwrap_or(&app.trust)
         };
         let modes = atman_runtime::trust::TrustMode::all();
-        let remote = app.items.remote.address.is_some();
+        let policy_pending = app.items.remote.address.is_some()
+            && app
+                .items
+                .remote
+                .composer
+                .as_ref()
+                .is_none_or(|composer| composer.eager_policy.is_none());
         let items: Vec<Line> = modes
             .iter()
             .map(|&m| {
@@ -1297,7 +1303,7 @@ impl ModalManager {
                 } else {
                     ""
                 };
-                let matrix = if remote {
+                let matrix = if policy_pending {
                     marker.to_owned()
                 } else if m == atman_runtime::trust::TrustMode::Reckless {
                     "T0–T4: unrestricted".to_owned()
@@ -1360,7 +1366,7 @@ impl ModalManager {
                         format!("{:<14}", d.name),
                         Style::default().fg(color).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(if remote {
+                    Span::raw(if policy_pending {
                         format!("  {}  {matrix}", d.description)
                     } else {
                         format!("  {} · {}  {marker}", d.description, matrix)
@@ -1525,6 +1531,12 @@ impl ModalManager {
         }
         let modes = atman_runtime::trust::TrustMode::all();
         let remote = app.items.remote.address.is_some();
+        let edit_rules = !remote
+            || app.items.remote.composer.as_ref().is_some_and(|view| {
+                view.edit_revisions
+                    .as_ref()
+                    .is_some_and(|revisions| revisions.eager_policy.is_some())
+            });
         let max = modes.len();
         let draft = self.trust_draft.get_or_insert_with(|| app.trust.clone());
         if app.input_preferences.is_some() || remote {
@@ -1550,7 +1562,7 @@ impl ModalManager {
                 app.picker_selected = (app.picker_selected + 1) % max;
             }
             crate::keys::KeyAction::Char(c @ '0'..='4')
-                if !remote
+                if edit_rules
                     && modes[app.picker_selected.min(max - 1)]
                         == atman_runtime::trust::TrustMode::Eager =>
             {
@@ -1574,7 +1586,7 @@ impl ModalManager {
                 update(app, PreferenceEdit::EagerTier { tier, action }, draft);
             }
             crate::keys::KeyAction::Char(c @ ('n' | 'w' | 'i' | 'x' | 'p' | 'r'))
-                if !remote
+                if edit_rules
                     && modes[app.picker_selected.min(max - 1)]
                         == atman_runtime::trust::TrustMode::Eager =>
             {

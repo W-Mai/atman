@@ -562,7 +562,7 @@ impl AppState {
                 if remote.disconnected.is_none()
                     && let Some(composer) = &context.composer
                 {
-                    self.install_remote_trust(&composer.trust);
+                    self.install_remote_trust(composer);
                 }
             }
             self.status_notes.insert(

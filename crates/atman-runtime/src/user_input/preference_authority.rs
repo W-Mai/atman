@@ -21,17 +21,20 @@ pub struct ComposerWriteRevisions {
     pub reasoning: String,
     pub trust_mode: String,
     pub escalation: String,
+    pub eager_policy: String,
 }
 
 impl ComposerWriteRevisions {
-    fn for_edit(&self, edit: &PreferenceEdit) -> Result<&str, PreferenceRejection> {
-        Ok(match edit {
+    fn for_edit(&self, edit: &PreferenceEdit) -> &str {
+        match edit {
             PreferenceEdit::Model(_) => &self.model,
             PreferenceEdit::Reasoning(_) => &self.reasoning,
             PreferenceEdit::TrustMode(_) => &self.trust_mode,
             PreferenceEdit::Escalation(_) => &self.escalation,
-            _ => return Err(PreferenceRejection::InvalidSelection),
-        })
+            PreferenceEdit::EagerTier { .. } | PreferenceEdit::EagerRisk { .. } => {
+                &self.eager_policy
+            }
+        }
     }
 }
 
@@ -85,6 +88,8 @@ impl From<PreferenceRejection> for PreferenceOutcome {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct PreferenceIntent {
     pub flow: crate::flow_store::FlowInstanceId,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_only: bool,
     pub expected: String,
     pub edit: PreferenceEdit,
 }
@@ -147,7 +152,7 @@ impl BoundPreferenceEdit {
         )
         .map_err(|_| PreferenceRejection::Storage)?;
         let edit = &self.intent.edit;
-        if revisions.for_edit(edit)? != self.intent.expected {
+        if revisions.for_edit(edit) != self.intent.expected {
             return Err(PreferenceOutcome::Conflict);
         }
         Ok(match edit {
@@ -270,6 +275,11 @@ pub(super) fn revisions(
                 trust.escalation,
                 sparse.mode.unwrap_or(trust.mode),
             ),
+        )?,
+        eager_policy: revision(
+            binding,
+            "eager_policy",
+            (&sparse.tiers, &sparse.risks, &trust.tiers, &trust.risks),
         )?,
     })
 }
