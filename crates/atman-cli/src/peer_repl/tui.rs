@@ -1276,6 +1276,14 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::ChangeRemoteWorktree(change) => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::worktrees::change(*change).await.map(Navigation::Catalog);
+                                    (replies, result)
+                                });
+                                continue;
+                            }
                             TuiControl::SaveRemoteWatcher { owner, request } => {
                                 let Some(replies) = replies.begin_publication() else { continue; };
                                 spawn_navigation(&mut navigation, async move {
@@ -2092,6 +2100,9 @@ impl scopes::Scopes {
             }
             HubRequest::RemoteFlowWorkspace { host, owner } => {
                 FlowHubPage::FlowWorkspace(crate::remote_tui::read_workspace(host, owner).await?)
+            }
+            HubRequest::RemoteWorktrees(read) => {
+                return crate::remote_tui::worktrees::browse(read).await;
             }
             HubRequest::RemoteInbox {
                 host,

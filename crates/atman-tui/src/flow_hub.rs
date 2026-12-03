@@ -52,6 +52,10 @@ pub use page::{
     SessionRow,
 };
 pub use watch::{RemoteWatchOwner, WatchDirectory};
+pub use workspaces::remote::{
+    RemoteWorktreeChange, RemoteWorktreeRemoval, RemoteWorktreeScope, RemoteWorktreeTarget,
+    RemoteWorktreesPage, RemoteWorktreesRequest, RemoteWorktreesView,
+};
 pub use workspaces::{
     FlowWorkspacePage, WorkspaceCursor, WorkspaceDirectory, WorkspaceDirectoryEntry,
     WorkspaceFlowReference, WorkspaceLocation, WorkspaceRecordPage, WorkspaceRemoval,
@@ -73,6 +77,8 @@ pub(crate) enum Action {
     UpdateManagement(Box<atman_runtime::flow_store::profile::ReplaceManagement>),
     ReviewWorkspaceRelease(Box<WorkspaceRemoval>),
     ReleaseWorkspace(Box<WorkspaceRemoval>),
+    ReviewRemoteWorktreeRemoval(Box<RemoteWorktreeRemoval>),
+    ChangeRemoteWorktree(Box<RemoteWorktreeChange>),
     RemoveSession(Box<SessionRemovalRequest>),
     SetWorkspaceRetention(Box<WorkspaceRetention>),
     None,
@@ -778,6 +784,14 @@ impl FlowHub {
             self.error = None;
             return Action::None;
         }
+        if let Some(Action::ReviewRemoteWorktreeRemoval(request)) = selected.map(|row| &row.action)
+        {
+            if self.pending.is_none() {
+                self.release_workspace = Some(release::Confirmation::remote(*request.clone()));
+                self.error = None;
+            }
+            return Action::None;
+        }
         if let Some(row) = selected
             && row.has_text_details()
         {
@@ -881,6 +895,7 @@ impl FlowHub {
                     | FlowHubPage::ProcessSources { .. }
                     | FlowHubPage::RemoteProcessSources { .. }
                     | FlowHubPage::Workspaces(_)
+                    | FlowHubPage::RemoteWorktrees(_)
                     | FlowHubPage::Workspace(_)
                     | FlowHubPage::WorkspaceRecord(_)
                     | FlowHubPage::FlowWorkspace(_)
@@ -1063,6 +1078,10 @@ impl FlowHub {
                     session: page.owner.session_id.0,
                     before: None,
                 });
+            }
+            if matches!(&self.page, Some(FlowHubPage::RemoteWorktrees(page)) if !page.is_directory())
+            {
+                return Action::Return;
             }
             if matches!(
                 &self.page,
@@ -1772,6 +1791,7 @@ impl FlowHub {
             self.page,
             Some(
                 FlowHubPage::Workspaces(_)
+                    | FlowHubPage::RemoteWorktrees(_)
                     | FlowHubPage::Workspace(_)
                     | FlowHubPage::WorkspaceRecord(_)
                     | FlowHubPage::FlowWorkspace(_)
@@ -1784,7 +1804,7 @@ impl FlowHub {
         let is_workspace_record = matches!(
             self.page,
             Some(FlowHubPage::WorkspaceRecord(_) | FlowHubPage::FlowWorkspace(_))
-        );
+        ) || matches!(&self.page, Some(FlowHubPage::RemoteWorktrees(page)) if !page.is_directory());
         let is_processes = matches!(
             self.page,
             Some(FlowHubPage::ProcessSources { .. } | FlowHubPage::RemoteProcessSources { .. })
@@ -2311,7 +2331,9 @@ impl FlowHub {
                     Action::OpenManagement => Some("\nOpen Enter"),
                     Action::Load(HubRequest::Workspaces { .. }) => Some("\nBrowse Enter"),
                     Action::SetWorkspaceRetention(_) => Some("\nApply Enter"),
-                    Action::ReviewWorkspaceRelease(_) => Some("\nReview Enter"),
+                    Action::ReviewWorkspaceRelease(_) | Action::ReviewRemoteWorktreeRemoval(_) => {
+                        Some("\nReview Enter")
+                    }
                     Action::Load(_) => Some("\nFlows  Enter"),
                     _ => None,
                 }

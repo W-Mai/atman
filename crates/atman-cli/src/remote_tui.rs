@@ -42,6 +42,7 @@ mod overview;
 pub(crate) mod settings;
 pub(crate) mod watchers;
 mod workflow;
+pub(crate) mod worktrees;
 
 pub(crate) async fn run(alias: &str, requested: Option<&str>) -> Result<()> {
     let requested = requested
@@ -830,6 +831,21 @@ async fn control(
                     .map(|page| Box::new(atman_tui::flow_hub::FlowHubPage::FlowWorkspace(page)))
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteWorktrees(read)) => {
+                let result = worktrees::browse(read)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::ChangeRemoteWorktree(change) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = worktrees::change(*change)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteFlows {
                 host,

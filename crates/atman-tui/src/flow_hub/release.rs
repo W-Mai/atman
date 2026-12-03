@@ -3,11 +3,14 @@
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Frame, layout::Rect, style::Style, widgets::Paragraph};
 
-use super::{Action, HubRequest, text::TextDetails, workspaces::WorkspaceRemoval};
+use super::{
+    Action, HubRequest, RemoteWorktreeRemoval, text::TextDetails, workspaces::WorkspaceRemoval,
+};
 use crate::{keys::KeyAction, settings_form};
 
 pub(super) struct Confirmation {
-    request: WorkspaceRemoval,
+    target: Target,
+    force: bool,
     reader: TextDetails,
     error: Option<String>,
     selected: usize,
@@ -15,11 +18,27 @@ pub(super) struct Confirmation {
     buttons: [Rect; 4],
 }
 
+enum Target {
+    Native(Box<WorkspaceRemoval>),
+    Remote(Box<RemoteWorktreeRemoval>),
+}
+
 impl Confirmation {
     pub fn new(request: WorkspaceRemoval) -> Self {
-        let reader = Self::reader(&request, None);
+        let force = request.force;
+        Self::target(Target::Native(Box::new(request)), force)
+    }
+
+    pub fn remote(request: RemoteWorktreeRemoval) -> Self {
+        let force = request.pending_force.unwrap_or(false);
+        Self::target(Target::Remote(Box::new(request)), force)
+    }
+
+    fn target(target: Target, force: bool) -> Self {
+        let reader = Self::reader(&target, None);
         Self {
-            request,
+            target,
+            force,
             reader,
             error: None,
             selected: 3,
@@ -28,27 +47,49 @@ impl Confirmation {
         }
     }
 
-    fn reader(request: &WorkspaceRemoval, error: Option<&str>) -> TextDetails {
+    fn reader(target: &Target, error: Option<&str>) -> TextDetails {
         let mut paragraphs = Vec::new();
         if let Some(error) = error {
             paragraphs.push(format!(
                 "Removal not confirmed: {error}\nRefresh before retrying.\n"
             ));
         }
+        let (checkout, repository) = match target {
+            Target::Native(request) => (
+                request.expected.worktree_path.display().to_string(),
+                request.location.repository.display().to_string(),
+            ),
+            Target::Remote(request) => {
+                paragraphs.push(format!("Host: {}\n", request.request.scope.host.alias));
+                (request.checkout.clone(), request.repository.clone())
+            }
+        };
         paragraphs.extend([
-            format!("Checkout: {}\n", request.expected.worktree_path.display()),
-            format!("Repository: {}\n", request.location.repository.display()),
+            format!("Checkout: {checkout}\n"),
+            format!("Repository: {repository}\n"),
             "Removes the checkout directory and its Git worktree registration. Named branches and Flow history remain.\n".into(),
             "Detached commits can become unreachable. Create a branch before removal if those commits must be kept.\n".into(),
             "Force is off by default. Turning it on discards uncommitted files in this checkout.\n".into(),
             "Live Flow references and invocation leases prevent removal. Changed records require a refresh and another confirmation.".into(),
         ]);
-        if let Some(intent) = &request.expected.release {
-            paragraphs.push(format!(
-                "\nPending release {} · Force {} is fixed for this request.",
-                intent.request_id,
-                if intent.force { "on" } else { "off" }
-            ));
+        match target {
+            Target::Native(request) => {
+                if let Some(intent) = &request.expected.release {
+                    paragraphs.push(format!(
+                        "\nPending release {} · Force {} is fixed for this request.",
+                        intent.request_id,
+                        if intent.force { "on" } else { "off" }
+                    ));
+                }
+            }
+            Target::Remote(request) => {
+                if let Some(force) = request.pending_force {
+                    paragraphs.push(format!(
+                        "\nPending release · Force {} is fixed for this request.",
+                        if force { "on" } else { "off" }
+                    ));
+                }
+            }
         }
         TextDetails::new("Worktrees / Remove checkout".into(), paragraphs)
     }
@@ -63,11 +104,25 @@ impl Confirmation {
                 KeyAction::BackTab => self.selected = (self.selected + 3) % 4,
                 KeyAction::RedirectPrefill => return self.refresh(),
                 KeyAction::Submit | KeyAction::Char(' ') => match self.selected {
-                    0 if self.request.expected.release.is_none() && !self.buttons[0].is_empty() => {
-                        self.request.force = !self.request.force
+                    0 if !self.force_locked() && !self.buttons[0].is_empty() => {
+                        self.force = !self.force
                     }
                     1 if !self.buttons[1].is_empty() => {
-                        return Action::ReleaseWorkspace(Box::new(self.request.clone()));
+                        return match &self.target {
+                            Target::Native(request) => {
+                                let mut request = request.clone();
+                                request.force = self.force;
+                                Action::ReleaseWorkspace(request)
+                            }
+                            Target::Remote(removal) => {
+                                let mut request = removal.request.clone();
+                                request.change.change =
+                                    atman_proto::worktrees::WorktreeChange::Release {
+                                        force: self.force,
+                                    };
+                                Action::ChangeRemoteWorktree(Box::new(request))
+                            }
+                        };
                     }
                     2 => return self.refresh(),
                     3 => return Action::Return,
@@ -84,10 +139,20 @@ impl Confirmation {
     }
 
     fn refresh(&self) -> Action {
-        Action::Load(HubRequest::WorkspaceRecord {
-            location: self.request.location.clone(),
-            id: self.request.expected.id.clone(),
+        Action::Load(match &self.target {
+            Target::Native(request) => HubRequest::WorkspaceRecord {
+                location: request.location.clone(),
+                id: request.expected.id.clone(),
+            },
+            Target::Remote(request) => HubRequest::RemoteWorktrees(request.request.details()),
         })
+    }
+
+    fn force_locked(&self) -> bool {
+        match &self.target {
+            Target::Native(request) => request.expected.release.is_some(),
+            Target::Remote(request) => request.pending_force.is_some(),
+        }
     }
 
     pub fn mouse(&mut self, event: MouseEvent, pending: bool) -> Action {
@@ -125,7 +190,7 @@ impl Confirmation {
         );
         if self.error.as_deref() != error {
             self.error = error.map(str::to_owned);
-            self.reader = Self::reader(&self.request, error);
+            self.reader = Self::reader(&self.target, error);
         }
         let t = crate::theme::theme();
         self.reader.render(
@@ -141,7 +206,7 @@ impl Confirmation {
         }
         for (index, rect) in self.buttons.iter().copied().enumerate() {
             let label = match index {
-                0 if self.request.force => "Force Yes",
+                0 if self.force => "Force Yes",
                 0 => "Force No",
                 1 if pending => "Working",
                 1 => "Remove",
@@ -155,8 +220,7 @@ impl Confirmation {
                     label,
                     focused: self.selected == index,
                     hovered: self.hovered == Some(index),
-                    disabled: (pending && index != 3)
-                        || (index == 0 && self.request.expected.release.is_some()),
+                    disabled: (pending && index != 3) || (index == 0 && self.force_locked()),
                     ..Default::default()
                 },
                 &t,
@@ -248,7 +312,7 @@ mod tests {
             .position(|row| matches!(row.action, Action::ReviewWorkspaceRelease(_)))
             .unwrap();
         assert!(matches!(hub.key(KeyAction::Submit), Action::None));
-        assert!(!hub.release_workspace.as_ref().unwrap().request.force);
+        assert!(!hub.release_workspace.as_ref().unwrap().force);
         // Enter starts on Back, never on the destructive action.
         assert!(matches!(hub.key(KeyAction::Submit), Action::None));
         assert!(hub.release_workspace.is_none());
@@ -269,7 +333,7 @@ mod tests {
                 modifiers: crossterm::event::KeyModifiers::NONE,
             });
         }
-        assert!(!hub.release_workspace.as_ref().unwrap().request.force);
+        assert!(!hub.release_workspace.as_ref().unwrap().force);
         hub.key(KeyAction::Submit); // Toggle force on the selected field.
         hub.key(KeyAction::Tab); // Remove.
         let mut tiny = ratatui::Terminal::new(ratatui::backend::TestBackend::new(39, 23)).unwrap();

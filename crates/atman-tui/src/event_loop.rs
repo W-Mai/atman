@@ -4691,6 +4691,9 @@ fn dispatch_hub_action(
         crate::flow_hub::Action::UpdateManagement(change) => TuiControl::UpdateManagement(change),
         crate::flow_hub::Action::SelectManagement(change) => TuiControl::SelectManagement(change),
         crate::flow_hub::Action::ReleaseWorkspace(change) => TuiControl::ReleaseWorkspace(change),
+        crate::flow_hub::Action::ChangeRemoteWorktree(change) => {
+            TuiControl::ChangeRemoteWorktree(change)
+        }
         crate::flow_hub::Action::RemoveSession(change) => TuiControl::RemoveSession(change),
         crate::flow_hub::Action::SetWorkspaceRetention(change) => {
             TuiControl::SetWorkspaceRetention(change)
@@ -4719,6 +4722,12 @@ fn dispatch_hub_action(
         }
         crate::flow_hub::Action::RecoverIndexedHistory(review) => {
             TuiControl::RecoverIndexedHistory(review)
+        }
+        crate::flow_hub::Action::Load(crate::flow_hub::HubRequest::Workspaces { after: None }) => {
+            TuiControl::BrowseFlows(tx.binding().map_or(
+                crate::flow_hub::HubRequest::Workspaces { after: None },
+                |binding| binding.flow.worktrees_request(),
+            ))
         }
         crate::flow_hub::Action::Load(request) => TuiControl::BrowseFlows(request),
         crate::flow_hub::Action::SaveHostAlias(edit) => TuiControl::SaveHostAlias(edit),

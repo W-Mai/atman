@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{flows::FlowAddress, overview::WorkbenchCheckout};
 
-#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorktreeScanCursor {
     Projects {

@@ -197,6 +197,20 @@ impl ViewAddress {
             _ => None,
         }
     }
+    pub(crate) fn worktrees_request(&self) -> crate::flow_hub::HubRequest {
+        use crate::flow_hub::{HubRequest, RemoteWorktreeScope, RemoteWorktreeTarget};
+        match self {
+            Self::Remote { host, flow } => RemoteWorktreeScope {
+                host: host.clone(),
+                flow: atman_proto::flows::FlowAddress {
+                    session_id: atman_proto::SessionId(flow.session_id.0),
+                    instance_id: flow.instance_id.0.0,
+                },
+            }
+            .request(RemoteWorktreeTarget::Directory { after: None }),
+            _ => HubRequest::Workspaces { after: None },
+        }
+    }
     pub fn session_id(&self) -> Uuid {
         match self {
             Self::Instance(flow) | Self::Remote { flow, .. } => flow.session_id.0,

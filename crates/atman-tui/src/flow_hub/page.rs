@@ -141,6 +141,7 @@ pub enum HubRequest {
     Workspaces {
         after: Option<super::WorkspaceCursor>,
     },
+    RemoteWorktrees(super::RemoteWorktreesRequest),
     Workspace {
         location: super::WorkspaceLocation,
     },
@@ -241,6 +242,7 @@ impl HubRequest {
                 before: None,
             },
             Self::Workspaces { .. } => Self::Workspaces { after: None },
+            Self::RemoteWorktrees(request) => Self::RemoteWorktrees(request.first()),
             Self::Workspace { .. }
             | Self::WorkspaceRecord { .. }
             | Self::FlowWorkspace { .. }
@@ -357,6 +359,7 @@ pub enum FlowHubPage {
     Overview(super::OverviewDirectory),
     FlowWorkspace(super::FlowWorkspacePage),
     Workspaces(super::WorkspaceDirectory),
+    RemoteWorktrees(super::RemoteWorktreesPage),
     Workspace(atman_runtime::git_workspace::WorkspaceSnapshot),
     WorkspaceRecord(Box<super::WorkspaceRecordPage>),
     Inbox(atman_runtime::flow_store::inbox_view::InboxHistoryPage),
@@ -545,6 +548,15 @@ pub(super) enum RowKey {
     Overview,
     OverviewFailure(Uuid),
     WorkspaceLocation(super::WorkspaceLocation),
+    RemoteWorktreeLocation {
+        scope: super::RemoteWorktreeScope,
+        source: atman_proto::worktrees::WorktreeSource,
+    },
+    RemoteWorktreeRecord {
+        scope: super::RemoteWorktreeScope,
+        source: atman_proto::worktrees::WorktreeSource,
+        id: String,
+    },
     Workspace {
         location: super::WorkspaceLocation,
         id: String,
@@ -649,6 +661,12 @@ impl FlowHubPage {
 
     /// Append only the next requested catalog batch; refresh replaces the snapshot.
     pub(super) fn append_catalog(&mut self, previous: Option<&mut Self>) -> Result<(), String> {
+        if let Self::RemoteWorktrees(page) = self {
+            return page.append(match previous {
+                Some(Self::RemoteWorktrees(previous)) => Some(previous),
+                _ => None,
+            });
+        }
         if let Self::SelectedHostLinks(page) = self {
             return page.append(match previous {
                 Some(Self::SelectedHostLinks(previous)) => Some(previous),
@@ -736,6 +754,7 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.title(),
             Self::FlowWorkspace(_) => "Flow workspace",
             Self::Workspaces(_) => "Worktrees",
+            Self::RemoteWorktrees(page) => &page.title,
             Self::Workspace(snapshot) => snapshot
                 .repository_root
                 .file_name()
@@ -771,6 +790,7 @@ impl FlowHubPage {
             Self::Overview(_) => "flows",
             Self::FlowWorkspace(_) => "details",
             Self::Workspaces(_) => "sources",
+            Self::RemoteWorktrees(_) => "worktrees",
             Self::Workspace(_) => "worktrees",
             Self::WorkspaceRecord(_) => "details",
             Self::Inbox(_) | Self::RemoteInbox { .. } => "deliveries",
@@ -816,6 +836,7 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.request(None),
             Self::FlowWorkspace(page) => page.request(),
             Self::Workspaces(_) => HubRequest::Workspaces { after: None },
+            Self::RemoteWorktrees(page) => page.first(),
             Self::Workspace(snapshot) => HubRequest::Workspace {
                 location: super::workspaces::location(snapshot),
             },
@@ -878,6 +899,7 @@ impl FlowHubPage {
                 .next
                 .clone()
                 .map(|after| HubRequest::Workspaces { after: Some(after) }),
+            Self::RemoteWorktrees(page) => page.next(),
             Self::Workspace(_) | Self::WorkspaceRecord(_) => None,
             Self::Inbox(page) => page.next.clone().map(|before| HubRequest::Inbox {
                 owner: page.owner.clone(),
@@ -948,6 +970,7 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.page.entries.len(),
             Self::FlowWorkspace(page) => page.rows().len(),
             Self::Workspaces(directory) => directory.rows().len(),
+            Self::RemoteWorktrees(page) => page.total(),
             Self::Workspace(snapshot) => snapshot.workspaces.len(),
             Self::WorkspaceRecord(page) => page.rows().len(),
             Self::Inbox(page) => page.total,
@@ -980,6 +1003,7 @@ impl FlowHubPage {
             Self::Overview(directory) => directory.rows(),
             Self::FlowWorkspace(page) => page.rows(),
             Self::Workspaces(directory) => directory.rows(),
+            Self::RemoteWorktrees(page) => page.rows(),
             Self::RemoteFlows { host, page, .. } => page
                 .instances
                 .iter()

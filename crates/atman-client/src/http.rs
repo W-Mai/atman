@@ -61,6 +61,10 @@ use atman_proto::{
         InvokeFlowResponse, ListSessionsRequest, ListSessionsResponse, SessionView,
         SubmitFlowResponse,
     },
+    worktrees::{
+        ChangeWorktree, ReadWorktreeDirectory, ReadWorktreeRegistry, WorktreeChangeResponse,
+        WorktreeDirectoryPage, WorktreeRegistryView,
+    },
 };
 use atman_runtime::flow_store::inbox::DeliveryMode;
 use eventsource_stream::Eventsource;
@@ -519,6 +523,39 @@ impl HttpClient {
         flow_identity(&request.flow)?;
         let response: FlowWorkspaceDetails = self.typed(Method::FlowWorkspace, &request).await?;
         if response.flow != request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn worktrees(&self, request: ReadWorktreeDirectory) -> Result<WorktreeDirectoryPage> {
+        flow_identity(&request.flow)?;
+        let page: WorktreeDirectoryPage = self.typed(Method::WorktreeDirectory, &request).await?;
+        if page.flow != request.flow || page.next.is_some() && page.next == request.after {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn worktree_registry(
+        &self,
+        request: ReadWorktreeRegistry,
+    ) -> Result<WorktreeRegistryView> {
+        flow_identity(&request.flow)?;
+        let page: WorktreeRegistryView = self.typed(Method::WorktreeRegistry, &request).await?;
+        if page.flow != request.flow || page.location.source != request.source {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn change_worktree(&self, request: ChangeWorktree) -> Result<WorktreeChangeResponse> {
+        flow_identity(&request.flow)?;
+        let response: WorktreeChangeResponse = self.typed(Method::WorktreeChange, &request).await?;
+        if response.flow != request.flow
+            || response.source != request.source
+            || response.id != request.id
+        {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

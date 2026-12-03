@@ -165,6 +165,7 @@ pub enum TuiControl {
     SelectManagement(Box<flow_hub::ManagementSelection>),
     SetWorkspaceRetention(Box<flow_hub::WorkspaceRetention>),
     ReleaseWorkspace(Box<flow_hub::WorkspaceRemoval>),
+    ChangeRemoteWorktree(Box<flow_hub::RemoteWorktreeChange>),
     EditInbox(Box<atman_runtime::flow_store::inbox::InboxEditRequest>),
     ReadRemoteInbox {
         offset: usize,

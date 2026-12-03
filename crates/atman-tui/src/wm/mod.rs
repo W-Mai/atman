@@ -1152,9 +1152,9 @@ impl WindowManager {
                 );
             }
             PaletteEntryId::OpenWorktrees => {
-                if control_tx.and_then(|tx| tx.binding()).is_some() {
+                if let Some(binding) = control_tx.and_then(|tx| tx.binding()) {
                     app.open_flow_hub = Some(crate::flow_hub::Action::Load(
-                        crate::flow_hub::HubRequest::Workspaces { after: None },
+                        binding.flow.worktrees_request(),
                     ));
                 } else {
                     app.push_note(

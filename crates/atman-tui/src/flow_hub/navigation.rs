@@ -88,6 +88,7 @@ impl Section {
             ) => Self::Watches,
             Some(
                 FlowHubPage::Workspaces(_)
+                | FlowHubPage::RemoteWorktrees(_)
                 | FlowHubPage::Workspace(_)
                 | FlowHubPage::WorkspaceRecord(_)
                 | FlowHubPage::FlowWorkspace(_),

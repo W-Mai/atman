@@ -15,6 +15,8 @@ use super::{
     page::{Row, RowKey},
 };
 
+pub(super) mod remote;
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct WorkspaceLocation {
     pub repository: PathBuf,
@@ -256,6 +258,36 @@ impl FlowWorkspacePage {
         }];
         if let Some((host, remote)) = &self.remote {
             rows.extend(remote_workspace_rows(host, remote.workspace.as_ref()));
+            let scope = remote::RemoteWorktreeScope {
+                host: host.clone(),
+                flow: atman_proto::flows::FlowAddress {
+                    session_id: atman_proto::SessionId(self.owner.session_id.0),
+                    instance_id: self.owner.instance_id.0.0,
+                },
+            };
+            if let Some(workspace) = &remote.workspace
+                && !workspace.id.truncated
+            {
+                rows.push(Row {
+                    key: RowKey::WorkspaceField("resource"),
+                    title: "Inspect resource".into(),
+                    detail: workspace.id.text.clone(),
+                    action: Action::Load(scope.request(remote::RemoteWorktreeTarget::Record {
+                        source: atman_proto::worktrees::WorktreeSource::Flow {
+                            flow: scope.flow.clone(),
+                        },
+                        id: workspace.id.text.clone(),
+                    })),
+                });
+            }
+            rows.push(Row {
+                key: RowKey::WorkspaceField("directory"),
+                title: "All worktrees".into(),
+                detail: host.alias.to_string(),
+                action: Action::Load(
+                    scope.request(remote::RemoteWorktreeTarget::Directory { after: None }),
+                ),
+            });
             return rows;
         }
         if let Some(request) = &self.request {
@@ -324,8 +356,6 @@ fn remote_workspace_rows(
     host: &crate::control::RemoteHost,
     workspace: Option<&atman_proto::overview::WorkbenchWorkspace>,
 ) -> Vec<Row> {
-    use atman_proto::overview::WorkbenchCheckout;
-
     let field = |key, title: &str, detail| Row {
         key: RowKey::WorkspaceField(key),
         title: title.into(),
@@ -339,23 +369,7 @@ fn remote_workspace_rows(
             String::new(),
         )];
     };
-    let checkout = match &workspace.checkout {
-        WorkbenchCheckout::Available {
-            head,
-            branch,
-            dirty,
-        } => format!(
-            "{} · {} · {}",
-            branch
-                .as_ref()
-                .map_or("detached HEAD", |branch| branch.text.as_str()),
-            head.text,
-            if *dirty { "Dirty" } else { "Clean" },
-        ),
-        WorkbenchCheckout::Missing => "Missing".into(),
-        WorkbenchCheckout::Unregistered => "Unregistered".into(),
-        WorkbenchCheckout::Unavailable { reason } => reason.text.clone(),
-    };
+    let checkout = remote::checkout_label(&workspace.checkout);
     let mut rows = vec![
         field(
             "binding",
