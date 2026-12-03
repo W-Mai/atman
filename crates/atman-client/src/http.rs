@@ -19,6 +19,10 @@ use atman_proto::{
         SubmitFlowRequest,
     },
     hosts::{GENERATION_HEADER, HostDescription},
+    interactions::{
+        FlowInteractionOperation, FlowInteractionReplyResponse, ReadFlowInteractionsRequest,
+        ReadFlowInteractionsResponse, ReplyFlowInteractionRequest,
+    },
     methods::Method,
     projects::{
         ProjectDirectoryRows, ProjectDirectoryTarget, ReadProjectDirectoryRequest,
@@ -214,6 +218,56 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub async fn interactions(
+        &self,
+        request: ReadFlowInteractionsRequest,
+    ) -> Result<ReadFlowInteractionsResponse> {
+        flow_identity(&request.flow)?;
+        let response = self.typed(Method::FlowInteractions, &request).await?;
+        let valid = match &response {
+            ReadFlowInteractionsResponse::Ready {
+                flow,
+                head,
+                host_generation,
+                ..
+            } => *flow == request.flow && *head == request.head && !host_generation.is_empty(),
+            ReadFlowInteractionsResponse::Unavailable { flow, head } => {
+                *flow == request.flow && *head == request.head
+            }
+            ReadFlowInteractionsResponse::SourceChanged { flow, .. } => *flow == request.flow,
+        };
+        if !valid {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn reply_interaction(
+        &self,
+        request: ReplyFlowInteractionRequest,
+    ) -> Result<FlowInteractionReplyResponse> {
+        flow_identity(&request.operation.flow)?;
+        let result: FlowInteractionReplyResponse =
+            self.typed(Method::FlowInteractionReply, &request).await?;
+        if result.operation != request.operation {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(result)
+    }
+
+    pub async fn interaction_status(
+        &self,
+        operation: &FlowInteractionOperation,
+    ) -> Result<FlowInteractionReplyResponse> {
+        flow_identity(&operation.flow)?;
+        let result: FlowInteractionReplyResponse =
+            self.typed(Method::FlowInteractionStatus, operation).await?;
+        if &result.operation != operation {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(result)
+    }
+
     pub async fn open_session(&self, request: SessionRequest) -> Result<SessionView> {
         if request.session_id.0.is_nil() {
             return Err(ClientError::InvalidRequest(
@@ -350,12 +404,15 @@ impl HttpClient {
                 query.append_pair("after", &after.to_string());
             }
         }
-        let response = self
-            .authenticate(self.client.get(url))
-            .header(reqwest::header::ACCEPT, "text/event-stream")
-            .send()
-            .await?
-            .error_for_status()?;
+        let response = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.authenticate(self.client.get(url))
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .send(),
+        )
+        .await
+        .map_err(|_| ClientError::EventStream("Timed out opening the event stream".into()))??
+        .error_for_status()?;
         self.check_generation(&response)?;
         if !response
             .headers()

@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use atman_client::{FlowObservation, HttpClient};
+use atman_client::{EventSubscription, FlowObservation, HttpClient};
 use atman_proto::{
     InlineImage, SessionId,
     conversation::{ReadConversationRequest, ReadConversationResponse},
@@ -11,6 +11,8 @@ use atman_proto::{
         FlowAddress, FlowCursor, FlowRequest, InputStatusRequest, ReadFlowEventsRequest,
         SessionRequest, SubmitFlowRequest, SubmittedUserContent,
     },
+    hosts::HostDescription,
+    interactions::FlowInteractionReply,
     projects::{
         ProjectDirectoryRows, ProjectDirectoryTarget, ProjectSessionKind,
         ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
@@ -28,6 +30,8 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::host_catalog::HostCatalog;
+
+mod interactions;
 
 pub(crate) async fn run(alias: &str, requested: Option<&str>) -> Result<()> {
     let requested = requested
@@ -88,23 +92,38 @@ pub(crate) async fn retry_project(alias: String) -> TuiCommand {
 
 async fn project_result(catalog: &HostCatalog, alias: String) -> TuiCommand {
     let result = async {
-        let (rpc, _) = catalog.connect(&alias)?.rpc.bind_host().await?;
-        let profile = rpc.management_profile().await?;
-        if let Some(error) = profile.unavailable {
-            anyhow::bail!("{error}");
-        }
+        let (rpc, host, _) = connect(catalog, &alias, None).await?;
         let groups = first_projects(&rpc).await?;
-        Ok::<_, anyhow::Error>(atman_tui::project_hub::RemoteProjects {
-            host: RemoteHost {
-                alias: alias.as_str().into(),
-                profile: profile.profile.profile_id,
-            },
-            groups,
-        })
+        Ok::<_, anyhow::Error>(atman_tui::project_hub::RemoteProjects { host, groups })
     }
     .await
     .map_err(|error| format!("{error:#}"));
     TuiCommand::HostDirectory { alias, result }
+}
+
+async fn connect(
+    catalog: &HostCatalog,
+    alias: &str,
+    expected_profile: Option<Uuid>,
+) -> Result<(HttpClient, RemoteHost, HostDescription)> {
+    let (client, description) = catalog.connect(alias)?.rpc.bind_host().await?;
+    let profile = client.management_profile().await?;
+    let id = profile.profile.profile_id;
+    ensure!(
+        expected_profile.is_none_or(|expected| id == expected),
+        "Host {alias} now serves a different Profile"
+    );
+    if let Some(error) = profile.unavailable {
+        anyhow::bail!("Host {alias}: {error}");
+    }
+    Ok((
+        client,
+        RemoteHost {
+            alias: alias.into(),
+            profile: id,
+        },
+        description,
+    ))
 }
 
 pub(crate) fn attach<'a>(
@@ -114,15 +133,8 @@ pub(crate) fn attach<'a>(
     requested_flow: Option<Uuid>,
 ) -> futures::future::BoxFuture<'a, Result<TuiHandle>> {
     Box::pin(async move {
-        let (client, description) = HostCatalog::load()?.connect(alias)?.rpc.bind_host().await?;
-        let profile = client.management_profile().await?;
-        ensure!(
-            expected_profile.is_none_or(|expected| profile.profile.profile_id == expected),
-            "Host {alias} now serves a different Profile"
-        );
-        if let Some(error) = profile.unavailable {
-            anyhow::bail!("Host {alias}: {error}");
-        }
+        let (client, host, description) =
+            connect(&HostCatalog::load()?, alias, expected_profile).await?;
         let session_id = match requested {
             Some(requested) => SessionId(requested),
             None => recent_session(&client)
@@ -142,10 +154,7 @@ pub(crate) fn attach<'a>(
             view_id: Uuid::now_v7(),
             revision: 1,
             flow: ViewAddress::Remote {
-                host: RemoteHost {
-                    alias: alias.into(),
-                    profile: profile.profile.profile_id,
-                },
+                host: host.clone(),
                 flow: atman_runtime::flow_store::FlowRef {
                     session_id: flow.session_id.0.into(),
                     instance_id: atman_rt::FlowInstanceId(instance_id.into()),
@@ -155,24 +164,23 @@ pub(crate) fn attach<'a>(
         let (initial, cursor) = capture(&client, &flow).await?;
         let (projection, view) = watch::channel(Arc::new(initial));
         let (controls, incoming) = mpsc::unbounded_channel();
-        let handle = TuiHandle::from_remote(
-            view,
+        let mut handle = TuiHandle::from_remote(
+            view.clone(),
             binding.clone(),
             controls,
             session.title,
             session.project_root,
         )?;
-        let observe_client = client.clone();
+        let (connections, clients) = watch::channel(client);
+        let pending = interactions::Interactions::start(&mut handle, clients.clone(), view);
         let observed_flow = flow.clone();
-        let observer = tokio::spawn(async move {
+        tokio::spawn(async move {
             tokio::select! {
                 _ = projection.closed() => {},
-                _ = observe(&observe_client, &observed_flow, cursor, &projection) => {},
+                _ = observe(host, &connections, &observed_flow, cursor, &projection) => {},
             }
         });
-        let commands = tokio::spawn(control(client, flow, binding, incoming));
-        drop(observer);
-        drop(commands);
+        tokio::spawn(control(clients, flow, binding, pending, incoming));
         Ok(handle)
     })
 }
@@ -270,27 +278,27 @@ fn execution_label(status: &FlowObservation) -> &'static str {
 }
 
 async fn observe(
-    client: &HttpClient,
+    host: RemoteHost,
+    connections: &watch::Sender<HttpClient>,
     flow: &FlowAddress,
     mut cursor: FlowCursor,
     projection: &watch::Sender<Arc<RemoteConversation>>,
 ) {
+    let mut client = connections.borrow().clone();
+    let mut resumed = None;
     loop {
-        let error = match client
-            .subscribe_events(ReadFlowEventsRequest {
-                flow: flow.clone(),
-                after: Some(cursor.clone()),
-                limit: 32,
-            })
-            .await
-        {
+        let stream = match resumed.take() {
+            Some(stream) => Ok(stream),
+            None => open_events(&client, flow, &cursor).await,
+        };
+        let error = match stream {
             Ok(mut events) => loop {
                 match events.next().await {
                     Some(Ok(batch)) => {
                         if batch.receipt.sequence <= cursor.sequence {
                             continue;
                         }
-                        match capture(client, flow).await {
+                        match capture(&client, flow).await {
                             Ok((view, observed)) => {
                                 cursor = observed;
                                 projection.send_replace(Arc::new(view));
@@ -305,18 +313,67 @@ async fn observe(
             Err(error) => error.to_string(),
         };
         projection.send_modify(|view| Arc::make_mut(view).disconnected = Some(error));
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        if let Ok((view, observed)) = capture(client, flow).await {
-            cursor = observed;
-            projection.send_replace(Arc::new(view));
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let result = async {
+                let (candidate, _, _) =
+                    connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+                candidate
+                    .open_session(SessionRequest {
+                        session_id: flow.session_id.clone(),
+                    })
+                    .await?;
+                // A new generation must prove it can resume the original journal and digest before receiving commands.
+                let events = open_events(&candidate, flow, &cursor).await?;
+                let (view, observed) = capture(&candidate, flow).await?;
+                ensure!(
+                    observed == cursor || observed.sequence > cursor.sequence,
+                    "Host {} returned an earlier or conflicting conversation",
+                    host.alias
+                );
+                ensure!(
+                    observed.sequence >= cursor.sequence,
+                    "Host conversation moved behind the last observed receipt"
+                );
+                Ok::<_, anyhow::Error>((candidate, events, view, observed))
+            }
+            .await;
+            match result {
+                Ok((candidate, events, view, observed)) => {
+                    client = candidate;
+                    connections.send_replace(client.clone());
+                    resumed = Some(events);
+                    cursor = observed;
+                    projection.send_replace(Arc::new(view));
+                    break;
+                }
+                Err(error) => projection.send_modify(|view| {
+                    Arc::make_mut(view).disconnected = Some(format!("{error:#}"))
+                }),
+            }
         }
     }
 }
 
+async fn open_events(
+    client: &HttpClient,
+    flow: &FlowAddress,
+    cursor: &FlowCursor,
+) -> atman_client::Result<EventSubscription> {
+    client
+        .subscribe_events(ReadFlowEventsRequest {
+            flow: flow.clone(),
+            after: Some(cursor.clone()),
+            limit: 32,
+        })
+        .await
+}
+
 async fn control(
-    client: HttpClient,
+    clients: watch::Receiver<HttpClient>,
     flow: FlowAddress,
     binding: ViewBinding,
+    pending: interactions::Interactions,
     mut incoming: mpsc::UnboundedReceiver<BoundControl>,
 ) {
     while let Some(request) = incoming.recv().await {
@@ -324,6 +381,54 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::FormSubmit {
+                request_id,
+                form_id,
+                submission,
+            } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let client = clients.borrow().clone();
+                let result = pending
+                    .reply(
+                        &client,
+                        &flow,
+                        request.ticket.request_id,
+                        &form_id,
+                        interactions::form_reply(submission),
+                    )
+                    .await;
+                let _ = replies.send(TuiCommand::FormSubmissionResult {
+                    request_id,
+                    form_id,
+                    result: result.map_err(|error| format!("{error:#}")),
+                });
+            }
+            TuiControl::CompactReviewAccept { ref review_id, .. }
+            | TuiControl::CompactReviewReject { ref review_id } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let reply = match request.command {
+                    TuiControl::CompactReviewAccept {
+                        edited: Some(summary),
+                        ..
+                    } => FlowInteractionReply::EditSummary { summary },
+                    TuiControl::CompactReviewAccept { .. } => FlowInteractionReply::AcceptSummary,
+                    _ => FlowInteractionReply::RejectSummary,
+                };
+                let client = clients.borrow().clone();
+                if let Err(error) = pending
+                    .reply(&client, &flow, request.ticket.request_id, review_id, reply)
+                    .await
+                {
+                    let _ = replies.send(TuiCommand::Toast {
+                        message: format!("{error:#}"),
+                        level: NoteLevel::Error,
+                    });
+                }
+            }
             TuiControl::RetryHostDirectory(alias) => {
                 tokio::spawn(async move {
                     let _ = request.replies.send(retry_project(alias).await);
@@ -364,6 +469,7 @@ async fn control(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
+                let client = clients.borrow().clone();
                 let result = submit(&client, &flow, &request.ticket, submission).await;
                 let _ = replies.send(TuiCommand::SubmissionResult {
                     result: result.map_err(|error| format!("{error:#}")),
