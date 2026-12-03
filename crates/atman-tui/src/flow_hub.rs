@@ -43,7 +43,7 @@ mod removal;
 pub use removal::{SessionRemovalPage, SessionRemovalRequest};
 mod search;
 mod settings;
-pub use settings::{HostAliasSelection, SaveHostAlias, SettingsHost, SettingsPage};
+pub use settings::{HostDefinitionSelection, SaveHostDefinition, SettingsHost, SettingsPage};
 mod text;
 mod watch;
 mod workspaces;
@@ -64,8 +64,8 @@ pub use workspaces::{
 
 #[derive(Clone)]
 pub(crate) enum Action {
-    EditHostAlias(Box<HostAliasSelection>),
-    SaveHostAlias(Box<SaveHostAlias>),
+    EditHostDefinition(Box<HostDefinitionSelection>),
+    SaveHostDefinition(Box<SaveHostDefinition>),
     ChangeSessionProject(Box<SessionProjectChange>),
     ArchiveFlow(Box<FlowArchiveChange>),
     SelectDefault(Box<FlowCatalogSelection>),
@@ -144,7 +144,7 @@ pub(crate) enum Action {
 #[derive(Default)]
 pub(crate) struct FlowHub {
     pub(crate) link_hosts: Option<std::collections::BTreeSet<String>>,
-    edit_host_alias: Option<settings::AliasEditor>,
+    edit_host_definition: Option<settings::DefinitionEditor>,
     relation_picker: Option<relation_filter::Picker>,
     filter_button: Rect,
     filter_hovered: bool,
@@ -412,7 +412,7 @@ impl FlowHub {
         match result {
             Ok(mut page) => {
                 if matches!(*page, FlowHubPage::Settings(_)) {
-                    self.edit_host_alias = None;
+                    self.edit_host_definition = None;
                 }
                 if matches!(*page, FlowHubPage::ControlBatch(_)) {
                     self.controls = None;
@@ -611,7 +611,7 @@ impl FlowHub {
     }
 
     fn activate(&mut self) -> Action {
-        if let Action::EditHostAlias(selection) = self.focus() {
+        if let Action::EditHostDefinition(selection) = self.focus() {
             if self
                 .filtered()
                 .get(self.selected)
@@ -619,7 +619,7 @@ impl FlowHub {
             {
                 return Action::None;
             }
-            self.edit_host_alias = Some(settings::AliasEditor::new(*selection));
+            self.edit_host_definition = Some(settings::DefinitionEditor::new(*selection));
             self.error = None;
             return Action::None;
         }
@@ -937,12 +937,12 @@ impl FlowHub {
     }
 
     pub fn key(&mut self, key: KeyAction) -> Action {
-        if let Some(editor) = &mut self.edit_host_alias {
+        if let Some(editor) = &mut self.edit_host_definition {
             if self.pending.is_some() {
                 return Action::None;
             }
             if key == KeyAction::Escape {
-                self.edit_host_alias = None;
+                self.edit_host_definition = None;
                 self.error = None;
                 return Action::None;
             }
@@ -1432,7 +1432,7 @@ impl FlowHub {
     }
 
     pub fn mouse(&mut self, event: MouseEvent) -> Action {
-        if let Some(editor) = &mut self.edit_host_alias {
+        if let Some(editor) = &mut self.edit_host_definition {
             return if self.pending.is_none() {
                 editor.mouse(event)
             } else {
@@ -1682,7 +1682,7 @@ impl FlowHub {
         );
         self.controls_button = Rect::default();
         self.details_button = Rect::default();
-        if let Some(editor) = &mut self.edit_host_alias {
+        if let Some(editor) = &mut self.edit_host_definition {
             editor.render(frame, area, self.pending.is_some(), self.error.as_deref());
             return;
         }
@@ -2327,7 +2327,7 @@ impl FlowHub {
                     ) => Some("\nInspect Enter"),
                     Action::UpdateManagement(_) => Some("\nRevoke Enter"),
                     Action::EditManagement | Action::EditManagementBinding => Some("\nEdit Enter"),
-                    Action::EditHostAlias(_) => Some("\nEdit Enter"),
+                    Action::EditHostDefinition(_) => Some("\nEdit Enter"),
                     Action::OpenManagement => Some("\nOpen Enter"),
                     Action::Load(HubRequest::Workspaces { .. }) => Some("\nBrowse Enter"),
                     Action::SetWorkspaceRetention(_) => Some("\nApply Enter"),
@@ -2683,7 +2683,7 @@ impl FlowHub {
     }
 
     pub fn paste(&mut self, text: &str) -> Action {
-        if let Some(editor) = &mut self.edit_host_alias {
+        if let Some(editor) = &mut self.edit_host_definition {
             if self.pending.is_none() {
                 editor.paste(text);
             }

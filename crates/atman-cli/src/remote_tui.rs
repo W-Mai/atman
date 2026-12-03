@@ -961,11 +961,11 @@ async fn control(
                     result: Err("This directory is unavailable on the connected Host".into()),
                 });
             }
-            TuiControl::SaveHostAlias(save) => {
+            TuiControl::SaveHostDefinition(save) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = settings::save_alias(*save)
+                let result = settings::save_definition(*save)
                     .await
                     .map_err(|error| format!("{error:#}"));
                 let _ = refresh.try_send(());

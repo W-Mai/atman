@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, bail};
-use atman_tui::flow_hub::{FlowHubPage, HubRequest, SaveHostAlias, SettingsHost, SettingsPage};
+use atman_tui::flow_hub::{
+    FlowHubPage, HubRequest, SaveHostDefinition, SettingsHost, SettingsPage,
+};
 use futures::StreamExt;
 
 use super::{HostCatalog, connect};
@@ -49,7 +51,7 @@ pub(crate) async fn browse(request: HubRequest) -> Result<Box<FlowHubPage>> {
     Ok(Box::new(FlowHubPage::Settings(page)))
 }
 
-pub(crate) async fn save_alias(save: SaveHostAlias) -> Result<Box<FlowHubPage>> {
+pub(crate) async fn save_definition(save: SaveHostDefinition) -> Result<Box<FlowHubPage>> {
     let request = save.edit;
     let read = save.read;
     let page = match &save.host {
@@ -68,7 +70,7 @@ pub(crate) async fn save_alias(save: SaveHostAlias) -> Result<Box<FlowHubPage>> 
                 .map_err(anyhow::Error::from)
         }
     }
-    .context("Alias saved. Settings refresh failed.")?;
+    .context("Definition saved. Settings refresh failed.")?;
     Ok(Box::new(FlowHubPage::Settings(SettingsPage::Catalog {
         host: save.host,
         request: read,

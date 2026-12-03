@@ -1164,10 +1164,10 @@ impl Workspace {
                                 spawn_navigation(&mut navigation, async move { let result = scopes.browse(request).await.map(Navigation::Catalog); (replies, result) });
                                 continue;
                             }
-                            TuiControl::SaveHostAlias(save) => {
+                            TuiControl::SaveHostDefinition(save) => {
                                 let Some(replies) = replies.begin_publication() else { continue; };
                                 spawn_navigation(&mut navigation, async move {
-                                    let result = crate::remote_tui::settings::save_alias(*save).await
+                                    let result = crate::remote_tui::settings::save_definition(*save).await
                                         .map_err(|error| format!("{error:#}"));
                                     (replies, Ok(Navigation::Reply(Box::new(TuiCommand::FlowCatalog { result }))))
                                 });

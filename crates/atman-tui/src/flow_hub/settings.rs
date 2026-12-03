@@ -8,9 +8,9 @@ use super::{
 };
 use crate::control::RemoteHost;
 
-mod alias;
-pub(super) use alias::AliasEditor;
-pub use alias::{HostAliasSelection, SaveHostAlias};
+mod definition;
+pub(super) use definition::DefinitionEditor;
+pub use definition::{HostDefinitionSelection, SaveHostDefinition};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SettingsHost {
@@ -157,20 +157,49 @@ impl SettingsPage {
                         )
                     })
                     .collect(),
-                HostSettingsPage::Models { catalog } => catalog
-                    .rows
-                    .iter()
-                    .map(|row| item(row.name.clone(), row.model.clone(), Action::None))
-                    .collect(),
-                HostSettingsPage::Aliases { catalog } => {
-                    let edit = |original, model| {
-                        Action::EditHostAlias(Box::new(HostAliasSelection {
+                HostSettingsPage::Models { catalog } => {
+                    let edit = |original, model, options| {
+                        Action::EditHostDefinition(Box::new(HostDefinitionSelection {
                             host: host.clone(),
                             request: request.clone(),
                             scope: catalog.scope.clone(),
                             revision: catalog.revision.clone(),
                             original,
                             model,
+                            options: Some(options),
+                        }))
+                    };
+                    let default = atman_proto::model_definitions::DefinitionOptions {
+                        provider: None,
+                        api: None,
+                        context_budget: None,
+                        max_tokens: None,
+                        reasoning: atman_proto::composer::ComposerReasoning::ProviderDefault,
+                        enabled: true,
+                    };
+                    std::iter::once(item(
+                        "New model".into(),
+                        String::new(),
+                        edit(None, String::new(), default),
+                    ))
+                    .chain(catalog.rows.iter().map(|row| {
+                        let action = row.options.as_ref().map_or(Action::None, |options| {
+                            edit(Some(row.name.clone()), row.model.clone(), options.clone())
+                        });
+                        item(row.name.clone(), row.model.clone(), action)
+                    }))
+                    .collect()
+                }
+                HostSettingsPage::Aliases { catalog } => {
+                    let edit = |original, model| {
+                        Action::EditHostDefinition(Box::new(HostDefinitionSelection {
+                            host: host.clone(),
+                            request: request.clone(),
+                            scope: catalog.scope.clone(),
+                            revision: catalog.revision.clone(),
+                            original,
+                            model,
+                            options: None,
                         }))
                     };
                     std::iter::once(item(
