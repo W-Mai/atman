@@ -47,6 +47,7 @@ use atman_proto::{
         ReadFlowInteractionsResponse, ReplyFlowInteractionRequest,
     },
     live::{ReadFlowDraftsRequest, ReadFlowDraftsResponse},
+    mcp_browser::{EditHostMcpRequest, HostMcpReceipt, McpConfigChange},
     methods::Method,
     overview::{
         FlowGoalEdit, FlowGoalPanel, FlowGoalPanelRequest, FlowOverviewResourcesResponse,
@@ -517,6 +518,22 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn edit_host_mcp(&self, request: EditHostMcpRequest) -> Result<HostMcpReceipt> {
+        let receipt: HostMcpReceipt = self.typed(Method::HostMcpEdit, &request).await?;
+        let name = match &request.change {
+            McpConfigChange::Save { name, .. } => Some(name.as_str()),
+            McpConfigChange::SetEnabled { .. } => Some(request.original.as_str()),
+            McpConfigChange::Remove => None,
+        };
+        if receipt.scope != request.scope
+            || receipt.original != request.original
+            || receipt.name.as_deref() != name
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(receipt)
     }
 
     pub async fn workspace(&self, request: FlowRequest) -> Result<FlowWorkspaceDetails> {

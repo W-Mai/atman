@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use atman_tui::flow_hub::{
-    FlowHubPage, HubRequest, SaveHostDefinition, SettingsHost, SettingsPage,
+    FlowHubPage, HubRequest, SaveHostDefinition, SaveHostMcp, SettingsHost, SettingsPage,
 };
 use futures::StreamExt;
 
@@ -71,6 +71,33 @@ pub(crate) async fn save_definition(save: SaveHostDefinition) -> Result<Box<Flow
         }
     }
     .context("Definition saved. Settings refresh failed.")?;
+    Ok(Box::new(FlowHubPage::Settings(SettingsPage::Catalog {
+        host: save.host,
+        request: read,
+        page,
+    })))
+}
+
+pub(crate) async fn save_mcp(save: SaveHostMcp) -> Result<Box<FlowHubPage>> {
+    let request = save.edit;
+    let read = save.read;
+    let page = match &save.host {
+        SettingsHost::Local => {
+            let hub = atman_runtime::config_hub::ConfigHub::global()?;
+            atman_daemon::edit_host_mcp(hub.clone(), request).await?;
+            atman_daemon::read_host_settings(hub, read.clone()).await
+        }
+        SettingsHost::Remote(target) => {
+            let catalog = HostCatalog::load()?;
+            let (client, _, _) = connect(&catalog, &target.alias, Some(target.profile)).await?;
+            client.edit_host_mcp(request).await?;
+            client
+                .host_settings(read.clone())
+                .await
+                .map_err(anyhow::Error::from)
+        }
+    }
+    .context("MCP configuration saved. Refresh to read the updated catalog.")?;
     Ok(Box::new(FlowHubPage::Settings(SettingsPage::Catalog {
         host: save.host,
         request: read,

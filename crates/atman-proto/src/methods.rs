@@ -74,6 +74,7 @@ methods! {
     HostSettings, HOST_SETTINGS, "host.settings", Query, Some("ReadHostSettingsRequest"), Some("HostSettingsPage");
     HostLinks, HOST_LINKS, "host.links", Query, Some("ReadHostLinks"), Some("HostLinksPage");
     HostModelDefinitionsEdit, HOST_MODEL_DEFINITIONS_EDIT, "host.model_definitions.edit", Command, Some("EditHostModelDefinitionsRequest"), Some("HostModelDefinitionReceipt");
+    HostMcpEdit, HOST_MCP_EDIT, "host.mcp.edit", Command, Some("EditHostMcpRequest"), Some("HostMcpReceipt");
     HostHandoff, HOST_HANDOFF, "host.handoff", Command, Some("HandoffSessionRequest"), Some("SessionHandoffOutcome");
     DaemonShutdown, DAEMON_SHUTDOWN, "daemon.shutdown", Command, None, None;
     ManagementGet, MANAGEMENT_GET, "management.get", Command, Some("ManagementRequest"), Some("ManagementProfileView");

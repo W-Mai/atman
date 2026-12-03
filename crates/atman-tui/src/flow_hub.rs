@@ -43,7 +43,10 @@ mod removal;
 pub use removal::{SessionRemovalPage, SessionRemovalRequest};
 mod search;
 mod settings;
-pub use settings::{HostDefinitionSelection, SaveHostDefinition, SettingsHost, SettingsPage};
+pub use settings::{
+    HostDefinitionSelection, HostMcpSelection, SaveHostDefinition, SaveHostMcp, SettingsHost,
+    SettingsPage,
+};
 mod text;
 mod watch;
 mod workspaces;
@@ -66,6 +69,8 @@ pub use workspaces::{
 pub(crate) enum Action {
     EditHostDefinition(Box<HostDefinitionSelection>),
     SaveHostDefinition(Box<SaveHostDefinition>),
+    EditHostMcp(Box<HostMcpSelection>),
+    SaveHostMcp(Box<SaveHostMcp>),
     ChangeSessionProject(Box<SessionProjectChange>),
     ArchiveFlow(Box<FlowArchiveChange>),
     SelectDefault(Box<FlowCatalogSelection>),
@@ -144,7 +149,7 @@ pub(crate) enum Action {
 #[derive(Default)]
 pub(crate) struct FlowHub {
     pub(crate) link_hosts: Option<std::collections::BTreeSet<String>>,
-    edit_host_definition: Option<settings::DefinitionEditor>,
+    edit_host_definition: Option<settings::SettingsEditor>,
     relation_picker: Option<relation_filter::Picker>,
     filter_button: Rect,
     filter_hovered: bool,
@@ -611,7 +616,14 @@ impl FlowHub {
     }
 
     fn activate(&mut self) -> Action {
-        if let Action::EditHostDefinition(selection) = self.focus() {
+        let editor = match self.focus() {
+            Action::EditHostDefinition(selection) => {
+                Some(settings::SettingsEditor::definition(*selection))
+            }
+            Action::EditHostMcp(selection) => Some(settings::SettingsEditor::mcp(*selection)),
+            _ => None,
+        };
+        if let Some(editor) = editor {
             if self
                 .filtered()
                 .get(self.selected)
@@ -619,7 +631,7 @@ impl FlowHub {
             {
                 return Action::None;
             }
-            self.edit_host_definition = Some(settings::DefinitionEditor::new(*selection));
+            self.edit_host_definition = Some(editor);
             self.error = None;
             return Action::None;
         }

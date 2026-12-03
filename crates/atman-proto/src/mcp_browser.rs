@@ -64,7 +64,7 @@ pub struct McpConfigQuery {
     pub offset: usize,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct McpConfigRow {
     pub name: String,
     pub revision: String,
@@ -99,7 +99,7 @@ pub struct McpConfigCatalog {
     pub rows: Vec<McpConfigRow>,
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum McpDestination {
     Stdio { command: String, args: Vec<String> },
@@ -107,7 +107,7 @@ pub enum McpDestination {
     Sse { url: String },
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum McpConfigChange {
     Save {
@@ -135,6 +135,22 @@ pub struct McpConfigEdit {
     pub original: String,
     pub expected_revision: Option<String>,
     pub change: McpConfigChange,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditHostMcpRequest {
+    pub scope: String,
+    pub original: String,
+    pub expected_revision: Option<String>,
+    pub change: McpConfigChange,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostMcpReceipt {
+    pub scope: String,
+    pub original: String,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

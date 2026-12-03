@@ -173,6 +173,7 @@ pub enum TuiControl {
     EditRemoteInbox(Box<atman_proto::inbox::EditFlowInboxRequest>),
     BrowseFlows(flow_hub::HubRequest),
     SaveHostDefinition(Box<flow_hub::SaveHostDefinition>),
+    SaveHostMcp(Box<flow_hub::SaveHostMcp>),
     CancelWatcher {
         owner: atman_runtime::flow_store::FlowRef,
         id: uuid::Uuid,

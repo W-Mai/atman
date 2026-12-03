@@ -4731,6 +4731,7 @@ fn dispatch_hub_action(
         }
         crate::flow_hub::Action::Load(request) => TuiControl::BrowseFlows(request),
         crate::flow_hub::Action::SaveHostDefinition(edit) => TuiControl::SaveHostDefinition(edit),
+        crate::flow_hub::Action::SaveHostMcp(edit) => TuiControl::SaveHostMcp(edit),
         crate::flow_hub::Action::CancelWatcher { owner, id } => {
             TuiControl::CancelWatcher { owner, id }
         }

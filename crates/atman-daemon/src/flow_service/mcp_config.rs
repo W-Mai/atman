@@ -78,26 +78,40 @@ pub(super) async fn edit(service: &SessionService, request: McpConfigEdit) -> Re
     let (hub, scope, _) = config_scope(service, &request.flow).await?;
     anyhow::ensure!(scope == request.scope, "Configuration source changed");
     let original = request.original;
-    let key = original.clone();
-    let name = tokio::task::spawn_blocking(move || {
-        hub.change_mcp(&key, |entry| {
-            if entry.map(|e| &e.revision) != request.expected_revision.as_ref() {
-                return Err(ConfigError::Invalid(
-                    "MCP registration changed. Reload its settings.".into(),
-                ));
-            }
-            let changed = change(entry, &key, request.change)?;
-            let name = changed.as_ref().map(|c| c.name.clone());
-            Ok((changed, name))
-        })
-    })
-    .await??;
+    let name = apply_edit(
+        hub,
+        original.clone(),
+        request.expected_revision,
+        request.change,
+    )
+    .await?;
     Ok(serde_json::to_value(McpConfigReceipt {
         flow: request.flow,
         scope,
         original,
         name,
     })?)
+}
+
+pub(super) async fn apply_edit(
+    hub: atman_runtime::config_hub::ConfigHub,
+    key: String,
+    expected_revision: Option<String>,
+    edit: McpConfigChange,
+) -> Result<Option<String>> {
+    Ok(tokio::task::spawn_blocking(move || {
+        hub.change_mcp(&key, |entry| {
+            if entry.map(|e| &e.revision) != expected_revision.as_ref() {
+                return Err(ConfigError::Invalid(
+                    "MCP registration changed. Reload its settings.".into(),
+                ));
+            }
+            let changed = change(entry, &key, edit)?;
+            let name = changed.as_ref().map(|c| c.name.clone());
+            Ok((changed, name))
+        })
+    })
+    .await??)
 }
 
 pub(super) async fn test(service: &SessionService, request: McpConfigTest) -> Result<Value> {

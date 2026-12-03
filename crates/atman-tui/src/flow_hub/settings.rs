@@ -9,8 +9,58 @@ use super::{
 use crate::control::RemoteHost;
 
 mod definition;
-pub(super) use definition::DefinitionEditor;
 pub use definition::{HostDefinitionSelection, SaveHostDefinition};
+mod mcp;
+pub use mcp::{HostMcpSelection, SaveHostMcp};
+
+pub(super) enum SettingsEditor {
+    Model(Box<definition::DefinitionEditor>),
+    Mcp(Box<mcp::McpEditor>),
+}
+
+impl SettingsEditor {
+    pub fn definition(source: HostDefinitionSelection) -> Self {
+        Self::Model(Box::new(definition::DefinitionEditor::new(source)))
+    }
+
+    pub fn mcp(source: HostMcpSelection) -> Self {
+        Self::Mcp(Box::new(mcp::McpEditor::new(source)))
+    }
+
+    pub fn key(&mut self, key: crate::keys::KeyAction) -> Action {
+        match self {
+            Self::Model(editor) => editor.key(key),
+            Self::Mcp(editor) => editor.key(key),
+        }
+    }
+
+    pub fn paste(&mut self, value: &str) {
+        match self {
+            Self::Model(editor) => editor.paste(value),
+            Self::Mcp(editor) => editor.paste(value),
+        }
+    }
+
+    pub fn mouse(&mut self, event: crossterm::event::MouseEvent) -> Action {
+        match self {
+            Self::Model(editor) => editor.mouse(event),
+            Self::Mcp(editor) => editor.mouse(event),
+        }
+    }
+
+    pub fn render(
+        &mut self,
+        frame: &mut ratatui::Frame,
+        area: ratatui::layout::Rect,
+        pending: bool,
+        error: Option<&str>,
+    ) {
+        match self {
+            Self::Model(editor) => editor.render(frame, area, pending, error),
+            Self::Mcp(editor) => editor.render(frame, area, pending, error),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SettingsHost {
@@ -216,21 +266,29 @@ impl SettingsPage {
                     }))
                     .collect()
                 }
-                HostSettingsPage::Mcp { catalog } => catalog
-                    .rows
-                    .iter()
-                    .map(|row| {
-                        item(
-                            row.name.clone(),
-                            format!(
-                                "{} · {}",
-                                row.destination,
-                                if row.disabled { "Disabled" } else { "Enabled" }
-                            ),
-                            Action::None,
-                        )
-                    })
-                    .collect(),
+                HostSettingsPage::Mcp { catalog } => {
+                    let edit = |row| {
+                        Action::EditHostMcp(Box::new(HostMcpSelection {
+                            host: host.clone(),
+                            read: request.clone(),
+                            scope: catalog.scope.clone(),
+                            row,
+                        }))
+                    };
+                    std::iter::once(item("New MCP server".into(), String::new(), edit(None)))
+                        .chain(catalog.rows.iter().map(|row| {
+                            item(
+                                row.name.clone(),
+                                format!(
+                                    "{} · {}",
+                                    row.destination,
+                                    if row.disabled { "Disabled" } else { "Enabled" }
+                                ),
+                                edit(Some(row.clone())),
+                            )
+                        }))
+                        .collect()
+                }
             },
         }
     }

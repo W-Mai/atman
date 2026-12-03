@@ -172,6 +172,8 @@ fn openapi_endpoint() {}
         atman_proto::model_definitions::ModelDefinitionEdit,
         atman_proto::model_definitions::ModelDefinitionReceipt,
         atman_proto::mcp_browser::McpConfigEdit,
+        atman_proto::mcp_browser::EditHostMcpRequest,
+        atman_proto::mcp_browser::HostMcpReceipt,
         atman_proto::mcp_browser::McpConfigReceipt,
         atman_proto::mcp_browser::McpReloadReceipt,
         atman_proto::knowledge::KnowledgeFields,

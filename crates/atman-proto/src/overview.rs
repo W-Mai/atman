@@ -53,7 +53,7 @@ pub struct OverviewMcpServer {
     pub tool_count: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OverviewMcpTransport {
     Stdio,

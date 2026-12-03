@@ -32,6 +32,7 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
             | HubRequest::SettingsCatalog { .. },
         )
         | Action::SaveHostDefinition(_)
+        | Action::SaveHostMcp(_)
         | Action::Focus(_)
         | Action::Float(_)
         | Action::NewSession
