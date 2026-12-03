@@ -23,6 +23,7 @@ pub(crate) struct DecisionOperation {
     pub request: DecisionRequest,
     pub members: Vec<PermissionRequestId>,
     pub result: Option<DecisionResult>,
+    settled: bool,
     feedback: String,
     failed: bool,
 }
@@ -34,14 +35,12 @@ pub(crate) struct Decisions {
 
 impl Decisions {
     pub fn is_waiting(&self) -> bool {
-        self.operations
-            .iter()
-            .any(|operation| operation.result.is_none())
+        self.operations.iter().any(|operation| !operation.settled)
     }
 
     pub fn blocks(&self, members: &[PermissionRequestId]) -> bool {
         self.operations.iter().any(|operation| {
-            operation.result.is_none() && operation.members.iter().any(|id| members.contains(id))
+            !operation.settled && operation.members.iter().any(|id| members.contains(id))
         })
     }
 
@@ -50,6 +49,7 @@ impl Decisions {
             request,
             members,
             result: None,
+            settled: false,
             feedback: "Submitting".into(),
             failed: false,
         });
@@ -59,7 +59,7 @@ impl Decisions {
         let Some(operation) = self
             .operations
             .iter_mut()
-            .find(|operation| operation.request.id == id && operation.result.is_none())
+            .find(|operation| operation.request.id == id && !operation.settled)
         else {
             return false;
         };
@@ -76,36 +76,55 @@ impl Decisions {
                         _ => 3,
                     }] += 1;
                 }
-                let parts = counts
-                    .into_iter()
-                    .zip(["allowed", "denied", "cancelled", "rejected"])
-                    .filter(|(count, _)| *count > 0)
-                    .map(|(count, label)| format!("{count} {label}"))
-                    .collect::<Vec<_>>();
-                (
-                    if parts.is_empty() {
-                        "0 decisions".into()
-                    } else {
-                        parts.join(" · ")
-                    },
-                    counts[3] > 0,
-                )
+                (decision_message(counts), counts[3] > 0)
             }
         };
         operation.feedback = message;
         operation.failed = failed;
         operation.result = Some(result);
+        operation.settled = true;
+        self.prune();
+        true
+    }
+
+    pub fn finish_remote(
+        &mut self,
+        id: Uuid,
+        decisions: &[atman_proto::approvals::FlowApprovalDecision],
+    ) -> bool {
+        use atman_proto::approvals::ApprovalDecisionAction as Action;
+        let Some(operation) = self
+            .operations
+            .iter_mut()
+            .find(|operation| operation.request.id == id && !operation.settled)
+        else {
+            return false;
+        };
+        let mut counts = [0usize; 4];
+        for decision in decisions {
+            counts[match decision.decision.action {
+                Action::Approved => 0,
+                Action::Denied => 1,
+                Action::Cancelled => 2,
+            }] += 1;
+        }
+        operation.feedback = decision_message(counts);
+        operation.settled = true;
+        self.prune();
+        true
+    }
+
+    fn prune(&mut self) {
         while self.operations.len() > 32 {
             let Some(index) = self
                 .operations
                 .iter()
-                .position(|operation| operation.result.is_some())
+                .position(|operation| operation.settled)
             else {
                 break;
             };
             self.operations.remove(index);
         }
-        true
     }
 
     pub fn feedback(&self, id: Uuid) -> Option<(&str, bool)> {
@@ -124,7 +143,7 @@ impl Decisions {
                 (
                     operation.feedback.as_str(),
                     operation.failed,
-                    operation.result.is_none(),
+                    !operation.settled,
                 )
             })
     }
@@ -139,10 +158,27 @@ impl Decisions {
     }
 }
 
+fn decision_message(counts: [usize; 4]) -> String {
+    let parts = counts
+        .into_iter()
+        .zip(["allowed", "denied", "cancelled", "rejected"])
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| format!("{count} {label}"))
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        "0 decisions".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 pub(crate) fn grant_scope(
     request: &crate::app::PendingPermission,
     index: u8,
 ) -> Option<GrantScope> {
+    if request.one_time_only && index != 0 {
+        return None;
+    }
     match index {
         0 => Some(GrantScope::CurrentCall),
         1 => Some(GrantScope::ChildRunSameTool {

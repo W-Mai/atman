@@ -347,7 +347,13 @@ pub(crate) fn handle_approval_key(
                                     std::path::Path::new(path).strip_prefix(root).is_ok()
                                 })
                     });
-                let available = if has_path_scope { 3 } else { 2 };
+                let available = if canonical.iter().any(|request| request.one_time_only) {
+                    1
+                } else if has_path_scope {
+                    3
+                } else {
+                    2
+                };
                 app.approval_scope_index = (app.approval_scope_index + 1) % available;
                 let label = match app.approval_scope_index {
                     0 => "call",
@@ -2758,6 +2764,8 @@ mod tests {
         let request_id = PermissionRequestId::now();
         let run_id = FlowRunId::now();
         crate::app::PendingPermission {
+            one_time_only: false,
+            preview: None,
             request_id: request_id.clone(),
             revision,
             payload: PermissionRequestAudit {

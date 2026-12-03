@@ -7,6 +7,7 @@ use atman_proto::{
     conversation::{
         ConversationBody, ConversationPage, ConversationRole, ConversationUsageLocator,
     },
+    history::HistoryHead as WireHistoryHead,
     live::FlowDraftSnapshot,
     overview::{FlowOverviewResponse, OverviewPlanning, OverviewTodoStatus},
 };
@@ -47,6 +48,14 @@ pub struct RemoteResources {
 pub struct RemoteLive {
     pub drafts: Option<Arc<FlowDraftSnapshot>>,
     pub workflow: Option<Arc<RemoteWorkflow>>,
+    pub approvals: Option<Arc<RemoteApprovals>>,
+}
+
+pub struct RemoteApprovals {
+    pub head: WireHistoryHead,
+    pub generation: String,
+    pub requests: Vec<crate::app::PendingPermission>,
+    pub groups: Vec<crate::app::PendingPermissionGroup>,
 }
 
 pub struct RemoteWorkflow {

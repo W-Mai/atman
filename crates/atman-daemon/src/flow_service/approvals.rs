@@ -100,20 +100,23 @@ fn project_queue(
     let Some(context) = loaded_context(state, &request.flow) else {
         return encode(FlowApprovalQueueResponse::Unavailable { flow: request.flow });
     };
-    let Some((mut requests, mut groups)) = context.permission_broker().inspect_user_queue(
-        &context.id().to_string(),
-        MAX_ROWS,
-        copy_queue,
-    ) else {
-        return encode(FlowApprovalQueueResponse::Capacity { flow: request.flow });
-    };
     let configured = context.sink().redactor();
     let redactor = configured
         .as_deref()
         .unwrap_or_else(|| BUILTIN_REDACTOR.get_or_init(Redactor::builtin));
+    let Some((mut requests, mut groups)) = context.permission_broker().inspect_user_queue(
+        &context.id().to_string(),
+        MAX_ROWS,
+        |requests, groups| copy_queue(requests, groups, !scoped),
+    ) else {
+        return encode(FlowApprovalQueueResponse::Capacity { flow: request.flow });
+    };
     let request_addr = &request.flow;
     for request in &mut requests {
         redact_row(request, redactor);
+        if let Some(audit) = &mut request.native_audit {
+            redactor.redact_json(audit);
+        }
         if scoped {
             request.same_tool_grant = None;
             request.workspace_relative_grant_path = None;
@@ -132,12 +135,23 @@ fn project_queue(
         requests,
         groups,
     };
-    let value = encode(response)?;
-    if serde_json::to_vec(&value)
-        .map_err(|_| JsonRpcError::internal("approval queue could not be encoded"))?
-        .len()
-        > MAX_RESPONSE_BYTES
+    let mut value = encode(response)?;
+    let encoded_size = |value: &Value| {
+        serde_json::to_vec(value)
+            .map(|bytes| bytes.len())
+            .map_err(|_| JsonRpcError::internal("approval queue could not be encoded"))
+    };
+    if !scoped
+        && encoded_size(&value)? > MAX_RESPONSE_BYTES
+        && let Some(requests) = value["requests"].as_array_mut()
     {
+        for request in requests {
+            if let Some(fields) = request.as_object_mut() {
+                fields.remove("native_audit");
+            }
+        }
+    }
+    if encoded_size(&value)? > MAX_RESPONSE_BYTES {
         return encode(FlowApprovalQueueResponse::Capacity { flow: request.flow });
     }
     Ok(value)
@@ -323,13 +337,14 @@ fn operation_response(
 fn copy_queue(
     mut requests: Vec<&PermissionRequest>,
     groups: Vec<&PermissionGroup>,
+    native: bool,
 ) -> (Vec<FlowApprovalRow>, Vec<PermissionGroupView>) {
     requests.sort_by_key(|request| (request.requested_at, request.request_id.0));
     let revisions = requests
         .iter()
         .map(|request| (request.request_id.0, request.revision))
         .collect::<HashMap<_, _>>();
-    let groups = groups
+    let groups: Vec<_> = groups
         .into_iter()
         .filter(|group| {
             group.request_ids.iter().all(|id| {
@@ -345,7 +360,28 @@ fn copy_queue(
             revision: group.revision,
         })
         .collect();
-    (requests.into_iter().map(row).collect(), groups)
+    let requests = requests
+        .into_iter()
+        .map(|request| {
+            let mut row = row(request);
+            if native {
+                let memberships = groups
+                    .iter()
+                    .filter(|group| group.request_ids.contains(&request.request_id.0))
+                    .map(|group| PermissionGroupId(group.group_id))
+                    .collect();
+                let audit = atman_runtime::permission_audit::PermissionRequestAudit::from_request(
+                    request,
+                    memberships,
+                    None,
+                    request.requested_at,
+                );
+                row.native_audit = serde_json::to_value(audit).ok();
+            }
+            row
+        })
+        .collect();
+    (requests, groups)
 }
 
 fn bounded(text: &str, limit: usize) -> Option<String> {
@@ -463,6 +499,7 @@ fn row(request: &PermissionRequest) -> FlowApprovalRow {
             .workspace_relative_path()
             .filter(|path| path.len() <= MAX_TEXT_BYTES),
         same_tool_grant: None,
+        native_audit: None,
         tool,
         tier: match intent.tier {
             Tier::Zero => ApprovalTier::Zero,

@@ -10,6 +10,10 @@ use std::{
 
 use atman_proto::{
     JsonRpcRequest, JsonRpcResponse,
+    approvals::{
+        ApplyFlowApprovalRequest, FlowApprovalOperation, FlowApprovalOperationResponse,
+        FlowApprovalQueueResponse, ReadFlowApprovalQueueRequest,
+    },
     capabilities::{CapabilitiesRequest, CapabilitiesResponse},
     client::{CapabilitySet, decode_response},
     composer::{
@@ -149,6 +153,57 @@ impl HttpClient {
         );
         self.capabilities = Arc::new(OnceCell::new());
         Ok((self, host))
+    }
+
+    pub fn host_generation(&self) -> Option<&str> {
+        self.generation.as_ref()?.to_str().ok()
+    }
+
+    pub async fn approval_queue(
+        &self,
+        request: ReadFlowApprovalQueueRequest,
+    ) -> Result<FlowApprovalQueueResponse> {
+        flow_identity(&request.flow)?;
+        let response = self.typed(Method::FlowApprovalQueue, &request).await?;
+        let flow = match &response {
+            FlowApprovalQueueResponse::Ready { flow, .. }
+            | FlowApprovalQueueResponse::Unavailable { flow }
+            | FlowApprovalQueueResponse::Capacity { flow } => flow,
+        };
+        if flow != &request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn apply_approval(
+        &self,
+        request: ApplyFlowApprovalRequest,
+    ) -> Result<FlowApprovalOperationResponse> {
+        flow_identity(&request.operation.flow)?;
+        let response: FlowApprovalOperationResponse =
+            self.typed(Method::FlowApprovalApply, &request).await?;
+        if response.operation.flow != request.operation.flow
+            || response.operation.operation_id != request.operation.operation_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn approval_status(
+        &self,
+        operation: FlowApprovalOperation,
+    ) -> Result<FlowApprovalOperationResponse> {
+        flow_identity(&operation.flow)?;
+        let response: FlowApprovalOperationResponse =
+            self.typed(Method::FlowApprovalStatus, &operation).await?;
+        if response.operation.flow != operation.flow
+            || response.operation.operation_id != operation.operation_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
     }
 
     pub async fn management_profile(&self) -> Result<ManagementProfileView> {

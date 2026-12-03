@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use crate::host_catalog::HostCatalog;
 
+mod approvals;
 mod drafts;
 mod interactions;
 mod model;
@@ -171,6 +172,7 @@ pub(crate) fn attach<'a>(
         let (initial, cursor) = capture(&client, &flow).await?;
         let (projection, view) = watch::channel(Arc::new(initial));
         let (live_updates, live) = watch::channel(RemoteLive::default());
+        let approval_view = live.clone();
         let (controls, incoming) = mpsc::unbounded_channel();
         let mut handle = TuiHandle::from_remote(
             view.clone(),
@@ -191,6 +193,11 @@ pub(crate) fn attach<'a>(
         tokio::spawn(workflow::observe(
             clients.clone(),
             view.clone(),
+            live_updates.clone(),
+        ));
+        tokio::spawn(approvals::observe(
+            clients.clone(),
+            view.clone(),
             live_updates,
         ));
         let pending = interactions::Interactions::start(&mut handle, clients.clone(), view);
@@ -201,7 +208,15 @@ pub(crate) fn attach<'a>(
                 _ = observe(host, &connections, &observed_flow, cursor, &projection, &mut refresh_requested) => {},
             }
         });
-        tokio::spawn(control(clients, flow, binding, pending, incoming, refresh));
+        tokio::spawn(control(
+            clients,
+            flow,
+            binding,
+            pending,
+            incoming,
+            refresh,
+            approval_view,
+        ));
         Ok(handle)
     })
 }
@@ -555,12 +570,31 @@ async fn control(
     pending: interactions::Interactions,
     mut incoming: mpsc::UnboundedReceiver<BoundControl>,
     refresh: mpsc::Sender<()>,
+    approval_view: watch::Receiver<RemoteLive>,
 ) {
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
             continue;
         }
         match request.command {
+            TuiControl::ResolvePermission(decision) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let client = clients.borrow().clone();
+                let queue = approval_view.borrow().approvals.clone();
+                let result =
+                    approvals::apply(&client, &flow, &request.ticket, &decision, queue).await;
+                let id = decision.id;
+                let _ = replies.send(match result {
+                    Ok(decisions) => TuiCommand::RemoteApprovalApplied { id, decisions },
+                    Err(error) => TuiCommand::PermissionDecisionResult {
+                        id,
+                        result: Err(format!("{error:#}")),
+                    },
+                });
+                let _ = refresh.try_send(());
+            }
             TuiControl::CancelFlow | TuiControl::HardStop => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;

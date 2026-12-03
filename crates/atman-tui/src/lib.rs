@@ -27,8 +27,8 @@ mod read_work;
 pub mod workflow;
 pub use control::ControlSender;
 pub use instance_view::{
-    FlowViewContent, FlowViewSource, RemoteConversation, RemoteLive, RemoteResources,
-    RemoteWorkflow,
+    FlowViewContent, FlowViewSource, RemoteApprovals, RemoteConversation, RemoteLive,
+    RemoteResources, RemoteWorkflow,
 };
 mod directional_selector;
 mod flow_activity;
@@ -388,6 +388,10 @@ pub enum TuiCommand {
     PermissionDecisionResult {
         id: uuid::Uuid,
         result: approval::DecisionResult,
+    },
+    RemoteApprovalApplied {
+        id: uuid::Uuid,
+        decisions: Vec<atman_proto::approvals::FlowApprovalDecision>,
     },
     HistorySearchResults {
         result: Result<atman_runtime::history_search::SearchResults, String>,

@@ -50,6 +50,10 @@ pub struct FlowApprovalRow {
     /// Whether the original tool identity is available for a same-tool grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_tool_grant: Option<bool>,
+    /// Redacted native renderer data. The ordinary paired surface omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Object)]
+    pub native_audit: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]

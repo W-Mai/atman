@@ -4796,12 +4796,16 @@ fn render_tool_dispatch(
             ToolCallStatus::Running => (spinner_char(ctx.animation_frame), t.accent),
             ToolCallStatus::Ok => ("✓", t.success),
             ToolCallStatus::Error => ("✗", t.error),
+            ToolCallStatus::Recorded => ("○", t.subtle_fg),
         };
         let elapsed = call
             .ended_at
             .unwrap_or_else(Instant::now)
             .saturating_duration_since(call.started_at);
-        let elapsed = if call.status == ToolCallStatus::Running {
+        let elapsed = if matches!(
+            call.status,
+            ToolCallStatus::Running | ToolCallStatus::Recorded
+        ) {
             String::new()
         } else {
             format_tool_elapsed(elapsed)

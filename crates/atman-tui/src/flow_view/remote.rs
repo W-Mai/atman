@@ -1,6 +1,6 @@
 //! Install remote previews and the records that replace them in the native document.
 
-use std::{io, sync::Arc, time::Instant};
+use std::{collections::HashMap, io, sync::Arc, time::Instant};
 
 use atman_proto::{
     composer::FlowComposerResponse,
@@ -22,9 +22,9 @@ use uuid::Uuid;
 
 use super::{FlowDocument, FlowViewModel, OutputMutation};
 use crate::{
-    app::{Disclosure, NoteLevel, OutputItem, OutputRevision},
+    app::{Disclosure, NoteLevel, OutputItem, OutputRevision, ToolCallStatus, ToolCallView},
     control::ViewAddress,
-    instance_view::{RemoteConversation, RemoteWorkflow},
+    instance_view::{RemoteApprovals, RemoteConversation, RemoteWorkflow},
 };
 
 #[derive(Default)]
@@ -37,12 +37,14 @@ pub(crate) struct RemoteDocument {
     pub(crate) composer: Option<Arc<FlowComposerResponse>>,
     pub(crate) goal: Option<GoalRecord>,
     pub(crate) overview: Option<Arc<FlowOverviewResponse>>,
+    pub(crate) approvals: Option<Arc<RemoteApprovals>>,
     pub(crate) turn_active: bool,
     drafts: Option<Arc<FlowDraftSnapshot>>,
     previews: Vec<PreviewKey>,
     work_anchor: Option<(InputTurn, usize)>,
     workflow: Option<(Arc<RemoteWorkflow>, usize)>,
     workflow_count: usize,
+    calls: HashMap<String, usize>,
 }
 
 impl RemoteDocument {
@@ -161,6 +163,7 @@ impl FlowViewModel {
             self.remote.work_anchor = None;
             self.remote.workflow = None;
             self.remote.workflow_count = 0;
+            self.remote.calls.clear();
         } else {
             let tail = self.document.take_tail(preview_start);
             previous = std::mem::take(&mut self.remote.previews)
@@ -170,13 +173,16 @@ impl FlowViewModel {
                 .collect();
         }
         for item in fresh {
+            self.attach_tool_results(item);
             let anchor = self.document.len();
-            for (ordinal, output) in items(item) {
+            for (ordinals, output) in items(item) {
                 let prior = drafts
                     .as_deref()
                     .filter(|_| same_worker)
                     .and_then(|drafts| {
-                        let ordinal = ordinal?;
+                        if ordinals.is_empty() {
+                            return None;
+                        }
                         let work = item.work.as_ref()?;
                         let publication = work.publication?;
                         let handoff = drafts.handoffs.iter().find(|handoff| {
@@ -190,11 +196,18 @@ impl FlowViewModel {
                             key.lease == handoff.lease
                                 && key.run == handoff.run
                                 && handoff.parts.iter().any(|part| {
-                                    part.live == key.part && part.published_parts == [ordinal]
+                                    part.live == key.part && part.published_parts == ordinals
                                 })
-                                && same_text(old, &output)
+                                && same_publication(old, &output)
                         })
                     });
+                if let OutputItem::ToolDispatch { calls } = &output {
+                    for call in calls {
+                        self.remote
+                            .calls
+                            .insert(call.id.clone(), self.document.len());
+                    }
+                }
                 append(&mut self.document, output, prior);
             }
             if let Some(work) = &item.work
@@ -315,9 +328,75 @@ impl FlowViewModel {
         // The graph arrives independently of the messages. Keep the existing tail item identities.
         self.document.values[index..].rotate_right(1);
         self.document.revisions[index..].rotate_right(1);
+        for call in self
+            .remote
+            .calls
+            .values_mut()
+            .filter(|call| **call >= index)
+        {
+            *call += 1;
+        }
         self.remote.workflow = Some((workflow, index));
         self.updated_workflows.push(index);
         true
+    }
+
+    fn attach_tool_results(&mut self, item: &ConversationItem) {
+        let ConversationBody::Message {
+            role: ConversationRole::Tool,
+            parts,
+            ..
+        } = &item.body
+        else {
+            return;
+        };
+        for part in parts {
+            let ConversationPart::ToolResult {
+                failed,
+                call_key,
+                preview,
+                preview_truncated,
+                ..
+            } = part
+            else {
+                continue;
+            };
+            let detail = preview.as_ref().map(|preview| {
+                Arc::new(OutputItem::SystemNote {
+                    text: if *preview_truncated {
+                        format!("{preview}\n…")
+                    } else {
+                        preview.clone()
+                    },
+                    level: if *failed {
+                        NoteLevel::Error
+                    } else {
+                        NoteLevel::Info
+                    },
+                })
+            });
+            let attached = call_key
+                .as_ref()
+                .and_then(|key| {
+                    let index = *self.remote.calls.get(key)?;
+                    let mut detail = detail.clone();
+                    Some(
+                        self.document
+                            .mutate(index, OutputMutation::Semantic, |item| {
+                                crate::history::finish_restored_call_shared(
+                                    std::slice::from_mut(item),
+                                    key,
+                                    *failed,
+                                    &mut detail,
+                                )
+                            }),
+                    )
+                })
+                .unwrap_or(false);
+            if !attached && let Some(detail) = detail {
+                self.push(Arc::unwrap_or_clone(detail));
+            }
+        }
     }
 }
 
@@ -346,7 +425,8 @@ fn previews(snapshot: &FlowDraftSnapshot) -> Vec<(PreviewKey, OutputItem)> {
         if &call.lease != active || call.lease.flow != snapshot.flow {
             continue;
         }
-        for (index, part) in call.parts.iter().enumerate() {
+        let mut parts = call.parts.iter().enumerate().peekable();
+        while let Some((index, part)) = parts.next() {
             if part.id.call != call.id || part.id.attempt != call.attempt {
                 continue;
             }
@@ -364,7 +444,21 @@ fn previews(snapshot: &FlowDraftSnapshot) -> Vec<(PreviewKey, OutputItem)> {
                     disclosure: Disclosure::Summary,
                     retried: false,
                 },
-                FlowDraftPartBody::Tool { .. } => continue,
+                FlowDraftPartBody::Tool { .. } => {
+                    let Some(first) = live_tool(part) else {
+                        continue;
+                    };
+                    let mut calls = vec![first];
+                    while let Some((_, next)) = parts.peek()
+                        && next.id.call == call.id
+                        && next.id.attempt == call.attempt
+                        && let Some(view) = live_tool(next)
+                    {
+                        parts.next();
+                        calls.push(view);
+                    }
+                    OutputItem::ToolDispatch { calls }
+                }
             };
             previews.push((
                 PreviewKey {
@@ -377,6 +471,46 @@ fn previews(snapshot: &FlowDraftSnapshot) -> Vec<(PreviewKey, OutputItem)> {
         }
     }
     previews
+}
+
+fn live_tool(part: &atman_proto::live::FlowDraftPart) -> Option<ToolCallView> {
+    let FlowDraftPartBody::Tool {
+        index,
+        name,
+        approval_key,
+        action_label,
+        ..
+    } = &part.body
+    else {
+        return None;
+    };
+    if name.text == atman_runtime::tools::final_answer::FINAL_ANSWER_TOOL {
+        return None;
+    }
+    let id = approval_key
+        .clone()
+        .unwrap_or_else(|| format!("draft:{}:{index}", part.id.call));
+    let mut view = tool(id, name.text.clone(), action_label.as_deref());
+    view.status = ToolCallStatus::Running;
+    view.draft_index = Some(*index);
+    Some(view)
+}
+
+fn tool(id: String, name: String, intent: Option<&str>) -> ToolCallView {
+    ToolCallView {
+        id,
+        intent: intent.unwrap_or(&name).into(),
+        tool: name,
+        input: serde_json::Value::Null,
+        status: ToolCallStatus::Recorded,
+        disclosure: Disclosure::Summary,
+        detail: None,
+        draft_index: None,
+        draft_preview: Default::default(),
+        applied_edit: None,
+        started_at: Instant::now(),
+        ended_at: None,
+    }
 }
 
 type DetachedPreview = (PreviewKey, (Arc<OutputItem>, OutputRevision));
@@ -397,12 +531,16 @@ fn take_preview(
     })
 }
 
-fn same_text(old: &OutputItem, current: &OutputItem) -> bool {
+fn same_publication(old: &OutputItem, current: &OutputItem) -> bool {
     match (old, current) {
         (OutputItem::AssistantMd { md: old, .. }, OutputItem::AssistantMd { md: next, .. })
         | (OutputItem::Thinking { text: old, .. }, OutputItem::Thinking { text: next, .. }) => {
             old == next
         }
+        (OutputItem::ToolDispatch { calls: old }, OutputItem::ToolDispatch { calls: next }) => old
+            .iter()
+            .map(|call| (&call.id, &call.tool))
+            .eq(next.iter().map(|call| (&call.id, &call.tool))),
         _ => false,
     }
 }
@@ -413,9 +551,24 @@ fn preserve_disclosure(old: &OutputItem, next: &mut OutputItem) {
         OutputItem::Thinking {
             disclosure: next, ..
         },
-    ) = (old, next)
+    ) = (old, &mut *next)
     {
         *next = *disclosure;
+    }
+    if let (OutputItem::ToolDispatch { calls: old }, OutputItem::ToolDispatch { calls: next }) =
+        (old, next)
+    {
+        for call in next {
+            if let Some(previous) = old.iter().find(|previous| {
+                previous.id == call.id
+                    || call
+                        .draft_index
+                        .is_some_and(|index| previous.draft_index == Some(index))
+            }) {
+                call.disclosure = previous.disclosure;
+                call.started_at = previous.started_at;
+            }
+        }
     }
 }
 
@@ -425,9 +578,15 @@ fn append(
     previous: Option<(Arc<OutputItem>, OutputRevision)>,
 ) {
     if let Some((old, revision)) = previous {
+        let impact = if matches!(&output, OutputItem::ToolDispatch { calls } if calls.iter().all(|call| call.draft_index.is_none()))
+        {
+            OutputMutation::Semantic
+        } else {
+            OutputMutation::SemanticPreserveSource
+        };
         preserve_disclosure(&old, &mut output);
         document.restore_item(output, revision);
-        document.touch(document.len() - 1, OutputMutation::SemanticPreserveSource);
+        document.touch(document.len() - 1, impact);
     } else {
         document.push(output);
     }
@@ -435,11 +594,15 @@ fn append(
 
 fn update_preview(document: &mut FlowDocument, index: usize, mut output: OutputItem) -> bool {
     let old = &document[index];
-    if same_text(old, &output)
+    if same_publication(old, &output)
         && !matches!((old, &output), (
             OutputItem::Thinking { done: old, .. },
             OutputItem::Thinking { done: next, .. },
         ) if old != next)
+        && !matches!((old, &output), (
+            OutputItem::ToolDispatch { calls: old },
+            OutputItem::ToolDispatch { calls: next },
+        ) if !old.iter().map(|call| &call.intent).eq(next.iter().map(|call| &call.intent)))
     {
         return false;
     }
@@ -448,10 +611,10 @@ fn update_preview(document: &mut FlowDocument, index: usize, mut output: OutputI
     true
 }
 
-fn items(item: &ConversationItem) -> Vec<(Option<usize>, OutputItem)> {
+fn items(item: &ConversationItem) -> Vec<(Vec<usize>, OutputItem)> {
     let ConversationBody::Message { role, parts, .. } = &item.body else {
         return vec![(
-            None,
+            Vec::new(),
             OutputItem::SystemNote {
                 text: "Message exceeds this conversation page’s size limit".into(),
                 level: NoteLevel::Warn,
@@ -476,7 +639,7 @@ fn items(item: &ConversationItem) -> Vec<(Option<usize>, OutputItem)> {
             .map(|_| "Remote image".into())
             .collect();
         return vec![(
-            None,
+            Vec::new(),
             OutputItem::UserTurn {
                 presentation: Some(UserInputPresentation {
                     prompt: text.clone(),
@@ -488,56 +651,83 @@ fn items(item: &ConversationItem) -> Vec<(Option<usize>, OutputItem)> {
             },
         )];
     }
-    parts
-        .iter()
-        .enumerate()
-        .map(|(index, part)| {
-            let ordinal = item
-                .source_parts
-                .as_ref()
-                .and_then(|parts| parts.get(index))
-                .copied()
-                .flatten();
-            (ordinal, part)
-        })
-        .filter_map(|(ordinal, part)| {
-            Some((
-                ordinal,
-                match part {
-                    ConversationPart::Text { text } if *role == ConversationRole::Assistant => {
-                        OutputItem::AssistantMd {
-                            md: text.clone(),
-                            streaming: false,
-                            retried: false,
-                        }
-                    }
-                    ConversationPart::Text { text } => OutputItem::SystemNote {
-                        text: text.clone(),
-                        level: NoteLevel::Info,
-                    },
-                    ConversationPart::Thinking { text } => OutputItem::Thinking {
-                        text: text.clone(),
-                        done: true,
-                        disclosure: Disclosure::Summary,
-                        retried: false,
-                    },
-                    ConversationPart::ToolResult {
-                        failed,
-                        preview: Some(text),
-                        ..
-                    } => OutputItem::SystemNote {
-                        text: text.clone(),
-                        level: if *failed {
-                            NoteLevel::Error
-                        } else {
-                            NoteLevel::Info
+    let mut output = Vec::new();
+    let mut parts = parts.iter().enumerate().peekable();
+    let ordinal = |index: usize| {
+        item.source_parts
+            .as_ref()
+            .and_then(|parts| parts.get(index))
+            .copied()
+            .flatten()
+    };
+    while let Some((index, part)) = parts.next() {
+        let mut ordinals = ordinal(index).into_iter().collect::<Vec<_>>();
+        let value = match part {
+            ConversationPart::Text { text } if *role == ConversationRole::Assistant => {
+                OutputItem::AssistantMd {
+                    md: text.clone(),
+                    streaming: false,
+                    retried: false,
+                }
+            }
+            ConversationPart::Text { text } => OutputItem::SystemNote {
+                text: text.clone(),
+                level: NoteLevel::Info,
+            },
+            ConversationPart::Thinking { text } => OutputItem::Thinking {
+                text: text.clone(),
+                done: true,
+                disclosure: Disclosure::Summary,
+                retried: false,
+            },
+            ConversationPart::ToolCall { name, .. }
+                if name != atman_runtime::tools::final_answer::FINAL_ANSWER_TOOL =>
+            {
+                let mut calls = Vec::new();
+                let mut current = (index, part);
+                loop {
+                    let (
+                        index,
+                        ConversationPart::ToolCall {
+                            name,
+                            action_label,
+                            intent,
+                            approval_key,
                         },
-                    },
-                    _ => return None,
-                },
-            ))
-        })
-        .collect()
+                    ) = current
+                    else {
+                        unreachable!("tool group contains a non-tool part");
+                    };
+                    let id = approval_key.clone().unwrap_or_else(|| {
+                        format!(
+                            "{}:{}:{}:{}:{index}",
+                            item.id.commit, item.id.fact, item.id.item, item.id.message
+                        )
+                    });
+                    calls.push(tool(
+                        id,
+                        name.clone(),
+                        intent.as_deref().or(action_label.as_deref()),
+                    ));
+                    let Some((index, next @ ConversationPart::ToolCall { name, .. })) =
+                        parts.peek().copied()
+                    else {
+                        break;
+                    };
+                    if name == atman_runtime::tools::final_answer::FINAL_ANSWER_TOOL {
+                        break;
+                    }
+                    parts.next();
+                    ordinals.extend(ordinal(index));
+                    current = (index, next);
+                }
+                OutputItem::ToolDispatch { calls }
+            }
+            _ => continue,
+        };
+        output.push((ordinals, value));
+    }
+    output
 }
 
 #[cfg(test)]
@@ -602,6 +792,25 @@ mod tests {
             attempt: 0,
             part: 0,
         };
+        let draft_tool = |index, key: &str| FlowDraftPart {
+            id: FlowDraftId {
+                part: index + 1,
+                ..part.clone()
+            },
+            body: FlowDraftPartBody::Tool {
+                index,
+                call_id: DraftText {
+                    text: key.into(),
+                    truncated: false,
+                },
+                approval_key: Some(key.into()),
+                action_label: None,
+                name: DraftText {
+                    text: "fs.read".into(),
+                    truncated: false,
+                },
+            },
+        };
         let draft = Arc::new(FlowDraftSnapshot {
             flow: flow.clone(),
             head,
@@ -618,15 +827,19 @@ mod tests {
                 attempt: 0,
                 revision: 1,
                 publication_pending: true,
-                parts: vec![FlowDraftPart {
-                    id: part.clone(),
-                    body: FlowDraftPartBody::Thinking {
-                        value: DraftText {
-                            text: "retained thinking".into(),
-                            truncated: false,
+                parts: vec![
+                    FlowDraftPart {
+                        id: part.clone(),
+                        body: FlowDraftPartBody::Thinking {
+                            value: DraftText {
+                                text: "retained thinking".into(),
+                                truncated: false,
+                            },
                         },
                     },
-                }],
+                    draft_tool(0, "first"),
+                    draft_tool(1, "second"),
+                ],
             }],
             final_answer: None,
             handoffs: Vec::new(),
@@ -639,6 +852,7 @@ mod tests {
                 .unwrap()
         );
         let id = view.document.revisions()[0].id;
+        let dispatch_id = view.document.revisions()[1].id;
         view.document
             .mutate(0, OutputMutation::Interaction, |output| {
                 let OutputItem::Thinking { disclosure, .. } = output else {
@@ -655,16 +869,26 @@ mod tests {
             message: 0,
         };
         let publication = Uuid::now_v7();
+        let committed_tool = |key: &str| ConversationPart::ToolCall {
+            name: "fs.read".into(),
+            action_label: None,
+            intent: None,
+            approval_key: Some(key.into()),
+        };
         let committed = ConversationItem {
             id: item,
             body: ConversationBody::Message {
                 role: ConversationRole::Assistant,
                 turn: lease.turn,
-                parts: vec![ConversationPart::Thinking {
-                    text: "retained thinking".into(),
-                }],
+                parts: vec![
+                    ConversationPart::Thinking {
+                        text: "retained thinking".into(),
+                    },
+                    committed_tool("first"),
+                    committed_tool("second"),
+                ],
             },
-            source_parts: Some(vec![Some(0)]),
+            source_parts: Some(vec![Some(0), Some(1), Some(2)]),
             user_turn: None,
             completed_turn: None,
             imported_from: None,
@@ -685,10 +909,16 @@ mod tests {
                 publication,
                 receipt: cursor(2),
                 item,
-                parts: vec![FlowDraftHandoffPart {
-                    live: part,
-                    published_parts: vec![0],
-                }],
+                parts: vec![
+                    FlowDraftHandoffPart {
+                        live: part.clone(),
+                        published_parts: vec![0],
+                    },
+                    FlowDraftHandoffPart {
+                        live: FlowDraftId { part: 1, ..part },
+                        published_parts: vec![1, 2],
+                    },
+                ],
             }],
             ..draft.as_ref().clone()
         });
@@ -701,9 +931,13 @@ mod tests {
         conversation.page.items.push(committed);
         conversation.page.source.cursor = cursor(2);
         assert!(!view.sync_remote(&conversation, Some(draft)).unwrap());
-        assert!(view.sync_remote(&conversation, Some(published)).unwrap());
-        assert_eq!(view.document.len(), 1);
+        assert!(
+            view.sync_remote(&conversation, Some(published.clone()))
+                .unwrap()
+        );
+        assert_eq!(view.document.len(), 2);
         assert_eq!(view.document.revisions()[0].id, id);
+        assert_eq!(view.document.revisions()[1].id, dispatch_id);
         assert!(matches!(
             &view.document[0],
             OutputItem::Thinking {
@@ -712,5 +946,37 @@ mod tests {
                 ..
             }
         ));
+        conversation.page.items.push(ConversationItem {
+            id: ConversationItemId { commit: 3, ..item },
+            body: ConversationBody::Message {
+                role: ConversationRole::Tool,
+                turn: lease.turn,
+                parts: vec![ConversationPart::ToolResult {
+                    failed: false,
+                    call_key: Some("second".into()),
+                    preview: Some("from the original owner".into()),
+                    preview_truncated: false,
+                    recorded_bytes: None,
+                    artifact: None,
+                }],
+            },
+            ..conversation.page.items[0].clone()
+        });
+        conversation.page.source.cursor = cursor(3);
+        let published = Arc::new(FlowDraftSnapshot {
+            after: cursor(3),
+            ..published.as_ref().clone()
+        });
+        assert!(view.sync_remote(&conversation, Some(published)).unwrap());
+        assert_eq!(view.document.len(), 2);
+        assert_eq!(view.document.revisions()[1].id, dispatch_id);
+        let OutputItem::ToolDispatch { calls } = &view.document[1] else {
+            unreachable!()
+        };
+        assert!(matches!(calls[0].status, ToolCallStatus::Recorded));
+        assert!(matches!(calls[1].status, ToolCallStatus::Ok));
+        assert!(
+            matches!(calls[1].detail.as_deref(), Some(OutputItem::SystemNote { text, .. }) if text == "from the original owner")
+        );
     }
 }

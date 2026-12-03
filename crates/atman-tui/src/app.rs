@@ -36,6 +36,7 @@ pub enum ToolCallStatus {
     Running,
     Ok,
     Error,
+    Recorded,
 }
 
 fn tool_result_reports_running(tool: &str, content: &str) -> bool {
@@ -778,6 +779,8 @@ pub struct ToastNote {
 
 #[derive(Debug, Clone)]
 pub struct PendingPermission {
+    pub one_time_only: bool,
+    pub preview: Option<String>,
     pub request_id: atman_runtime::permission::PermissionRequestId,
     pub revision: u64,
     pub payload: atman_runtime::permission_audit::PermissionRequestAudit,
@@ -3108,6 +3111,8 @@ impl AppState {
                     self.pending_permissions.insert(
                         request_id.clone(),
                         PendingPermission {
+                            one_time_only: false,
+                            preview: None,
                             request_id,
                             revision: payload.revision,
                             payload: payload.clone(),

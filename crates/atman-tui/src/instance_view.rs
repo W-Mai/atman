@@ -17,7 +17,9 @@ mod live;
 pub use live::LiveSource;
 mod remote;
 pub(crate) use remote::reasoning_selection;
-pub use remote::{RemoteConversation, RemoteLive, RemoteResources, RemoteSource, RemoteWorkflow};
+pub use remote::{
+    RemoteApprovals, RemoteConversation, RemoteLive, RemoteResources, RemoteSource, RemoteWorkflow,
+};
 pub(crate) mod reading;
 
 /// A live commit reader or a complete immutable archive, independent of surface placement.
@@ -483,6 +485,8 @@ impl AppState {
                 (
                     request.request_id.clone(),
                     crate::app::PendingPermission {
+                        one_time_only: false,
+                        preview: None,
                         request_id: request.request_id,
                         revision: request.revision,
                         payload,
@@ -528,6 +532,7 @@ impl AppState {
         let mut view = view.into();
         if let FlowViewContent::Remote {
             conversation: remote,
+            live,
             ..
         } = &view
         {
@@ -554,6 +559,20 @@ impl AppState {
                     .clone()
                     .unwrap_or_else(|| remote.activity.clone()),
             );
+            let observed = live
+                .approvals
+                .as_ref()
+                .filter(|queue| remote.disconnected.is_none() && queue.head == remote.page.head);
+            let current = self.items.remote.approvals.as_ref();
+            let changed = match (current, observed) {
+                (Some(current), Some(observed)) => !std::sync::Arc::ptr_eq(current, observed),
+                (None, None) => false,
+                _ => true,
+            };
+            if changed {
+                self.items.remote.approvals = observed.cloned();
+                self.install_remote_approvals(observed.map(std::sync::Arc::as_ref));
+            }
         }
         if let FlowViewContent::Initial { history, .. } = &mut view {
             self.prepared_input_history = Some(std::mem::take(history));
@@ -638,6 +657,30 @@ impl AppState {
         }
         self.mark_visual_dirty();
         Ok(())
+    }
+
+    fn install_remote_approvals(&mut self, queue: Option<&RemoteApprovals>) {
+        self.approval_scope_index = 0;
+        let requests = queue.into_iter().flat_map(|queue| &queue.requests);
+        self.pending_permissions = requests
+            .map(|request| (request.request_id.clone(), request.clone()))
+            .collect();
+        let groups = queue.into_iter().flat_map(|queue| &queue.groups);
+        self.pending_permission_groups = groups
+            .map(|group| {
+                let mut group = group.clone();
+                group.expanded = self
+                    .pending_permission_groups
+                    .get(&group.group_id)
+                    .is_some_and(|previous| previous.expanded);
+                (group.group_id.clone(), group)
+            })
+            .collect();
+        self.grouped_permission_request_ids = self
+            .pending_permission_groups
+            .values()
+            .flat_map(|group| group.payload.request_ids.iter().cloned())
+            .collect();
     }
 
     pub(crate) fn goal_record(&self) -> Option<atman_runtime::memory::goal::GoalRecord> {

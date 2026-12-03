@@ -2577,21 +2577,31 @@ fn apply_view_command(
         }
         TuiCommand::PermissionDecisionResult { id, result } => {
             if app.app.approval_decisions.finish(id, result) {
-                if let Some((message, failed)) = app.app.approval_decisions.feedback(id) {
-                    let message = message.to_owned();
-                    app.app.push_toast(
-                        message,
-                        if failed {
-                            crate::app::NoteLevel::Error
-                        } else {
-                            crate::app::NoteLevel::Info
-                        },
-                        std::time::Duration::from_secs(5),
-                        crate::app::ToastPosition::TopRight,
-                    );
-                }
+                approval_feedback(&mut app.app, id);
                 app.app.sync_instance_permissions();
-                app.app.mark_visual_dirty();
+            }
+        }
+        TuiCommand::RemoteApprovalApplied { id, decisions } => {
+            if app.app.approval_decisions.finish_remote(id, &decisions) {
+                for decision in &decisions {
+                    let request =
+                        atman_runtime::permission::PermissionRequestId(decision.request_id);
+                    app.app.pending_permissions.remove(&request);
+                }
+                app.app.pending_permission_groups.retain(|_, group| {
+                    group
+                        .payload
+                        .request_ids
+                        .iter()
+                        .all(|id| app.app.pending_permissions.contains_key(id))
+                });
+                app.app.grouped_permission_request_ids = app
+                    .app
+                    .pending_permission_groups
+                    .values()
+                    .flat_map(|group| group.payload.request_ids.iter().cloned())
+                    .collect();
+                approval_feedback(&mut app.app, id);
             }
         }
         TuiCommand::ProjectFoldersLoaded {
@@ -3160,6 +3170,22 @@ fn apply_view_command(
             app.app.replace_mcp_prompts(name, prompts);
         }
     }
+}
+
+fn approval_feedback(app: &mut AppState, id: uuid::Uuid) {
+    if let Some((message, failed)) = app.approval_decisions.feedback(id) {
+        app.push_toast(
+            message.to_owned(),
+            if failed {
+                crate::app::NoteLevel::Error
+            } else {
+                crate::app::NoteLevel::Info
+            },
+            Duration::from_secs(5),
+            crate::app::ToastPosition::TopRight,
+        );
+    }
+    app.mark_visual_dirty();
 }
 
 fn apply_provider_catalog_changed(app: &mut UiState, added_provider: Option<String>) {

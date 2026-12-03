@@ -375,6 +375,9 @@ fn request_details(rows: &mut Rows, request: &PendingPermission, audit: bool) {
     let provenance = &payload.provenance;
     let (title, _) = approval_labels(&payload.tool, payload.call_intent.as_ref());
     rows.detail(&title, &payload.tool);
+    if let Some(preview) = &request.preview {
+        rows.detail("Preview", preview);
+    }
     if let Some(root) = &provenance.workspace_root {
         rows.detail("Workspace", root);
     }
