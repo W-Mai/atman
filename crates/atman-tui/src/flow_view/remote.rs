@@ -32,6 +32,8 @@ pub(crate) struct RemoteDocument {
     pub(crate) head: Option<HistoryHead>,
     tail: Option<ConversationItemId>,
     cursor: Option<FlowCursor>,
+    source: Option<atman_proto::history::HistorySource>,
+    user_turns: HashMap<u64, atman_proto::history::ConversationCutoff>,
     pub(crate) mcp_counts: Option<(usize, usize)>,
     pub(crate) composer: Option<Arc<FlowComposerResponse>>,
     pub(crate) goal: Option<Arc<RemoteGoal>>,
@@ -61,6 +63,23 @@ struct PreviewKey {
 }
 
 impl FlowViewModel {
+    pub(crate) fn remote_fork_boundary(
+        &self,
+        index: usize,
+    ) -> Option<atman_proto::history::ForkSourceReviewRequest> {
+        let source = self.remote.source.as_ref()?;
+        let head = self.remote.head.as_ref()?;
+        let id = self.document.revisions().get(index)?.id;
+        Some(atman_proto::history::ForkSourceReviewRequest {
+            observed: source.clone(),
+            expected_head: atman_proto::history::HistoryHead {
+                branch: *head.branch.as_uuid(),
+                version: head.version.get(),
+            },
+            cutoff: Some(self.remote.user_turns.get(&id)?.clone()),
+        })
+    }
+
     pub(crate) fn sync_remote(
         &mut self,
         remote: &RemoteConversation,
@@ -133,6 +152,7 @@ impl FlowViewModel {
             return Ok(false);
         }
         self.remote.cursor = Some(cursor.clone());
+        self.remote.source = Some(remote.page.source.clone());
         let current = &self.remote;
         let drafts = drafts.filter(|drafts| covers(cursor, &drafts.after));
         if start.is_some() && fresh.is_empty() && same_snapshot(&current.drafts, &drafts) {
@@ -164,6 +184,7 @@ impl FlowViewModel {
             self.remote.workflow = None;
             self.remote.workflow_count = 0;
             self.remote.calls.clear();
+            self.remote.user_turns.clear();
         } else {
             let tail = self.document.take_tail(preview_start);
             previous = std::mem::take(&mut self.remote.previews)
@@ -209,6 +230,12 @@ impl FlowViewModel {
                     }
                 }
                 append(&mut self.document, output, prior);
+            }
+            if let Some(cutoff) = &item.user_turn
+                && matches!(self.document.get(anchor), Some(OutputItem::UserTurn { .. }))
+                && let Some(revision) = self.document.revisions().get(anchor)
+            {
+                self.remote.user_turns.insert(revision.id, cutoff.clone());
             }
             if let Some(work) = &item.work
                 && self

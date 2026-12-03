@@ -34,6 +34,10 @@ use atman_proto::{
         InputStatusRequest, InvokeFlowRequest, ListFlowsRequest, ManagementProfileView,
         ManagementRequest, ReadFlowEventsRequest, SessionRequest, SubmitFlowRequest,
     },
+    history::{
+        CreateForkRequest, ForkOperationResponse, ForkProgress, ForkSourceReviewRequest,
+        ForkSourceReviewResponse, ForkStatusRequest,
+    },
     hosts::{
         EditHostModelDefinitionsRequest, GENERATION_HEADER, HostDescription,
         HostModelDefinitionReceipt, HostSettingsPage, HostSettingsSection, ReadHostSettingsRequest,
@@ -785,6 +789,46 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub async fn review_fork(
+        &self,
+        request: &ForkSourceReviewRequest,
+    ) -> Result<ForkSourceReviewResponse> {
+        flow_identity(&request.observed.flow)?;
+        let response: ForkSourceReviewResponse =
+            self.typed(Method::FlowForkSourceReview, request).await?;
+        if response.observed != request.observed
+            || response.head != request.expected_head
+            || response.source.flow != request.observed.flow
+            || response.source.branch != request.observed.branch
+            || response.source.cursor.journal_id != request.observed.cursor.journal_id
+            || response.source.cursor.sequence > request.observed.cursor.sequence
+            || response.catalog.journal_id != request.observed.flow.session_id.0
+            || request
+                .cutoff
+                .as_ref()
+                .is_some_and(|cutoff| response.selected.as_ref() != Some(cutoff))
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn create_fork(&self, request: &CreateForkRequest) -> Result<ForkOperationResponse> {
+        let response = self.typed(Method::SessionForkCreate, request).await?;
+        fork_response(
+            &request.review.observed.flow,
+            request.operation_id,
+            &response,
+        )?;
+        Ok(response)
+    }
+
+    pub async fn fork_status(&self, request: &ForkStatusRequest) -> Result<ForkOperationResponse> {
+        let response = self.typed(Method::SessionForkStatus, request).await?;
+        fork_response(&request.source, request.operation_id, &response)?;
+        Ok(response)
+    }
+
     pub async fn edit_session(&self, request: EditSessionRequest) -> Result<EditSessionResponse> {
         let response: EditSessionResponse = self.typed(Method::SessionEdit, &request).await?;
         if !match &response {
@@ -1124,4 +1168,41 @@ impl HttpClient {
         }
         Ok(())
     }
+}
+
+fn fork_response(
+    source: &atman_proto::flows::FlowAddress,
+    operation_id: uuid::Uuid,
+    response: &ForkOperationResponse,
+) -> Result<()> {
+    if &response.source != source || response.operation_id != operation_id {
+        return Err(ClientError::ResponseSource);
+    }
+    let destination = match &response.progress {
+        ForkProgress::Ready {
+            destination,
+            activation,
+            publication_digest,
+        } => {
+            if activation.journal_id != destination.instance_id
+                || activation.sequence == 0
+                || publication_digest.len() != 64
+                || !publication_digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+            {
+                return Err(ClientError::ResponseSource);
+            }
+            destination
+        }
+        ForkProgress::Preparing { destination } | ForkProgress::RetryRequired { destination } => {
+            destination
+        }
+        ForkProgress::Unseen => return Ok(()),
+    };
+    flow_identity(destination)?;
+    if destination.session_id == source.session_id {
+        return Err(ClientError::ResponseSource);
+    }
+    Ok(())
 }

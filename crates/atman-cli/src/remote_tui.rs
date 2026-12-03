@@ -35,6 +35,7 @@ use crate::host_catalog::HostCatalog;
 
 mod approvals;
 mod drafts;
+mod fork;
 mod interactions;
 pub(crate) mod links;
 mod model;
@@ -606,6 +607,41 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::ConversationHistory(command) => {
+                let replies = if matches!(
+                    command,
+                    atman_tui::conversation_history::Command::ForkCreate(_)
+                ) {
+                    let Some(replies) = request.replies.begin_publication() else {
+                        continue;
+                    };
+                    replies
+                } else {
+                    request.replies
+                };
+                let (client, flow) = (clients.borrow().clone(), flow.clone());
+                let catalog_refresh = replies.observation();
+                let ViewAddress::Remote { host, .. } = &binding.flow else {
+                    continue;
+                };
+                let alias = host.alias.to_string();
+                tokio::spawn(async move {
+                    let result = fork::dispatch(&client, &flow, command, &request.ticket)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let created = matches!(&result, Ok(atman_tui::conversation_history::Response::ForkStatus(
+                        status
+                    )) if matches!(status.progress, atman_proto::history::ForkProgress::Ready { .. }));
+                    let _ = replies.send(TuiCommand::ConversationHistory {
+                        result,
+                        finished: true,
+                    });
+                    drop(replies);
+                    if created {
+                        let _ = catalog_refresh.send(retry_project(alias).await);
+                    }
+                });
+            }
             TuiControl::EditRemoteGoal { request_id, edit } => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;

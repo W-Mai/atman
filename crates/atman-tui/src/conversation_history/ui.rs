@@ -7,6 +7,7 @@ use crate::{
     app::{AppState, OutputItem},
     input::InputEditor,
 };
+use atman_proto::history::{ForkLocation, ForkProgress};
 use atman_runtime::flow_store::{
     history_operation::HistoryOperationStatus,
     source_capture::{ConversationBranchId, ConversationCutoff, SourceSelection},
@@ -14,10 +15,35 @@ use atman_runtime::flow_store::{
 
 #[derive(Clone)]
 pub(crate) struct CapturedTurn {
-    head: HistoryHead,
-    source: SourceSelection,
-    cutoff: Box<ConversationCutoff>,
+    boundary: TurnBoundary,
     label: String,
+}
+
+#[derive(Clone)]
+enum TurnBoundary {
+    Native {
+        head: HistoryHead,
+        source: SourceSelection,
+        cutoff: Box<ConversationCutoff>,
+    },
+    Remote(Box<ForkSourceReviewRequest>),
+}
+
+impl CapturedTurn {
+    fn input(&self) -> Option<Uuid> {
+        match &self.boundary {
+            TurnBoundary::Native { cutoff, .. } => match &**cutoff {
+                ConversationCutoff::BeforeUserTurn { input, .. } => Some(*input),
+                _ => None,
+            },
+            TurnBoundary::Remote(review) => match review.cutoff.as_ref()? {
+                atman_proto::history::ConversationCutoff::BeforeUserTurn { input, .. } => {
+                    Some(*input)
+                }
+                _ => None,
+            },
+        }
+    }
 }
 
 pub(crate) enum Intent {
@@ -38,6 +64,7 @@ enum Action {
     },
     Send(Command),
     Draft(RecoveryKey),
+    OpenFork(atman_proto::flows::FlowAddress),
     Overview,
 }
 
@@ -57,15 +84,22 @@ pub(crate) struct State {
     recoveries: Vec<RecoveryKey>,
     candidates: Vec<(Uuid, Vec<Uuid>)>,
     recovery_requested: std::collections::HashSet<(Uuid, Uuid)>,
+    fork_request: Option<Box<CreateForkRequest>>,
 }
 
 pub(crate) fn capture_turn(app: &AppState, index: usize) -> Option<CapturedTurn> {
     if app.question.is_some() || app.conversation_closed {
         return None;
     }
-    let cutoff = app.items.user_turn_boundary(index)?.clone();
-    let head = app.items.snapshot()?.status.history_head.clone()?;
-    let source = app.items.source_selection()?;
+    let boundary = if let Some(review) = app.items.remote_fork_boundary(index) {
+        TurnBoundary::Remote(Box::new(review))
+    } else {
+        TurnBoundary::Native {
+            head: app.items.snapshot()?.status.history_head.clone()?,
+            source: app.items.source_selection()?,
+            cutoff: Box::new(app.items.user_turn_boundary(index)?.clone()),
+        }
+    };
     let text = match app.items.get(index)? {
         OutputItem::UserTurn {
             text, presentation, ..
@@ -78,12 +112,7 @@ pub(crate) fn capture_turn(app: &AppState, index: usize) -> Option<CapturedTurn>
         _ => return None,
     };
     let label = crate::width::truncate(text, 64).replace(['\n', '\r'], " ");
-    Some(CapturedTurn {
-        head,
-        source,
-        cutoff: Box::new(cutoff),
-        label,
-    })
+    Some(CapturedTurn { boundary, label })
 }
 
 pub(crate) fn update(ui: &mut UiState, editor: &mut InputEditor, controls: Option<&ControlSender>) {
@@ -173,6 +202,9 @@ impl State {
             .ok_or("History requires a native view")?;
         self.pending.ticket = Some(ticket);
         self.pending.running = true;
+        if let Command::ForkCreate(request) = &command {
+            self.fork_request = Some(request.clone());
+        }
         self.last = Some(command);
         if visible {
             self.show(
@@ -186,27 +218,35 @@ impl State {
     }
 
     fn turn(&mut self, ui: &mut UiState, turn: CapturedTurn) -> Result<(), String> {
-        self.show(
-            ui,
-            format!("Before\n{}", turn.label),
-            vec![
-                (
-                    "↶ Revert to here".into(),
-                    Action::Review {
-                        head: turn.head,
-                        target: HistoryOperationTarget::Revert {
-                            observed: turn.source,
-                            cutoff: turn.cutoff,
-                            branch: ConversationBranchId::random(),
-                        },
-                        label: Some(turn.label.clone()),
+        let native = matches!(turn.boundary, TurnBoundary::Native { .. });
+        let action = match turn.boundary {
+            TurnBoundary::Native {
+                head,
+                source,
+                cutoff,
+            } => (
+                "↶ Revert to here".into(),
+                Action::Review {
+                    head,
+                    target: HistoryOperationTarget::Revert {
+                        observed: source,
+                        cutoff,
+                        branch: ConversationBranchId::random(),
                     },
-                ),
-                ("⑂ Branches".into(), Action::Overview),
-                ("Close".into(), Action::Close),
-            ],
-            false,
-        )
+                    label: Some(turn.label.clone()),
+                },
+            ),
+            TurnBoundary::Remote(review) => (
+                "⑂ Fork Session here".into(),
+                Action::Send(Command::ForkReview(review)),
+            ),
+        };
+        let mut choices = vec![action];
+        if native {
+            choices.push(("⑂ Branches".into(), Action::Overview));
+        }
+        choices.push(("Close".into(), Action::Close));
+        self.show(ui, format!("Before\n{}", turn.label), choices, false)
     }
 
     fn turns(&mut self, ui: &mut UiState, before: usize) -> Result<(), String> {
@@ -216,8 +256,8 @@ impl State {
         for index in (0..before.min(ui.app.items.len())).rev().take(512) {
             next = index;
             if let Some(turn) = capture_turn(&ui.app, index)
-                && let ConversationCutoff::BeforeUserTurn { input, .. } = &*turn.cutoff
-                && seen.insert(*input)
+                && let Some(input) = turn.input()
+                && seen.insert(input)
             {
                 choices.push((turn.label.clone(), Action::Turn(turn)));
                 if choices.len() == 32 {
@@ -267,6 +307,25 @@ impl State {
             }
             Action::Send(command) => self.send(ui, controls, command, true),
             Action::Draft(key) => ui.app.exchange_recovered_draft(editor, &key),
+            Action::OpenFork(flow) => {
+                let crate::control::ViewAddress::Remote { host, .. } = &controls
+                    .and_then(|controls| controls.binding())
+                    .ok_or("The source view is disconnected")?
+                    .flow
+                else {
+                    return Err("The Fork belongs to a remote Host".into());
+                };
+                ui.app.open_flow_hub = Some(crate::flow_hub::Action::Focus(
+                    crate::control::ViewAddress::Remote {
+                        host: host.clone(),
+                        flow: atman_runtime::flow_store::FlowRef {
+                            session_id: flow.session_id.0.into(),
+                            instance_id: atman_rt::FlowInstanceId(flow.instance_id.into()),
+                        },
+                    },
+                ));
+                Ok(())
+            }
             Action::Overview => self.send(ui, controls, Command::Pending, true),
         }
     }
@@ -394,10 +453,106 @@ impl State {
                         "Check operation".into(),
                         Action::Send(Command::Status(request.id)),
                     ));
+                } else if let Some(Command::ForkCreate(request)) = &self.last {
+                    choices.push((
+                        "Check Fork".into(),
+                        Action::Send(Command::ForkStatus(ForkStatusRequest {
+                            operation_id: request.operation_id,
+                            source: request.review.observed.flow.clone(),
+                        })),
+                    ));
                 } else if let Some(command) = &self.last {
                     choices.push(("Retry".into(), Action::Send(command.clone())));
                 }
                 self.show(ui, error, choices, false)
+            }
+            Ok(Response::ForkReview(review)) => {
+                if !visible {
+                    return Ok(());
+                }
+                let Some(Command::ForkReview(intent)) = &self.last else {
+                    return Ok(());
+                };
+                let operation_id = Uuid::now_v7();
+                let mut choices = vec![("Cancel".into(), Action::Close)];
+                for (path, location, label) in [
+                    (
+                        review.session_project.as_deref(),
+                        ForkLocation::SourceProject,
+                        "Fork in source project",
+                    ),
+                    (
+                        review.working_directory.as_deref(),
+                        ForkLocation::SourceWorkingDirectory,
+                        "Fork in source directory",
+                    ),
+                ] {
+                    if let Some(path) = path {
+                        choices.push((
+                            format!("{label} · {path}"),
+                            Action::Send(Command::ForkCreate(Box::new(CreateForkRequest {
+                                operation_id,
+                                review: (**intent).clone(),
+                                source: review.source.clone(),
+                                catalog: review.catalog.clone(),
+                                asset_copy_bytes: review.asset_copy_bytes,
+                                location,
+                                title: "Forked session".into(),
+                            }))),
+                        ));
+                    }
+                }
+                let prompt = if choices.len() == 1 {
+                    "The source has no project or working directory available for a Fork".into()
+                } else {
+                    format!(
+                        "Fork Session\n{} history records · {} later turns omitted\nNew Session access · Host operator only",
+                        review.history_records, review.excluded_turns
+                    )
+                };
+                self.show(ui, prompt, choices, false)
+            }
+            Ok(Response::ForkStatus(status)) => {
+                if !visible {
+                    if let ForkProgress::Ready { destination, .. } = status.progress {
+                        ui.app.push_note(
+                            format!("Forked Session {} is ready", destination.session_id.0),
+                            crate::app::NoteLevel::Info,
+                        );
+                    }
+                    return Ok(());
+                }
+                let mut choices = vec![("Close".into(), Action::Close)];
+                let prompt = match status.progress {
+                    ForkProgress::Ready { destination, .. } => {
+                        choices.push(("Open new Session".into(), Action::OpenFork(destination)));
+                        "Forked Session ready"
+                    }
+                    ForkProgress::Preparing { .. } => {
+                        choices.push((
+                            "Check Fork".into(),
+                            Action::Send(Command::ForkStatus(ForkStatusRequest {
+                                operation_id: status.operation_id,
+                                source: status.source,
+                            })),
+                        ));
+                        "Fork is preparing"
+                    }
+                    ForkProgress::RetryRequired { .. } | ForkProgress::Unseen => {
+                        if let Some(request) = self
+                            .fork_request
+                            .as_ref()
+                            .filter(|request| request.operation_id == status.operation_id)
+                        {
+                            choices.push((
+                                "Retry Fork".into(),
+                                Action::Send(Command::ForkCreate(request.clone())),
+                            ));
+                        }
+                        "Fork is ready to retry"
+                    }
+                };
+                self.show(ui, prompt.into(), choices, false)
             }
             Ok(Response::Branches(page)) => {
                 if !visible {

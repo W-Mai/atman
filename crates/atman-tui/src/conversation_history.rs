@@ -1,5 +1,9 @@
 //! View-bound conversation history intents and owner receipts.
 
+use atman_proto::history::{
+    CreateForkRequest, ForkOperationResponse, ForkSourceReviewRequest, ForkSourceReviewResponse,
+    ForkStatusRequest,
+};
 use atman_runtime::flow_store::{
     branches::{HistoryBranchPage, HistoryHead},
     history_operation::{
@@ -77,11 +81,17 @@ pub enum Command {
         input: Uuid,
     },
     Abort(Uuid),
+    ForkReview(Box<ForkSourceReviewRequest>),
+    ForkCreate(Box<CreateForkRequest>),
+    ForkStatus(ForkStatusRequest),
 }
 
 impl Command {
     pub(crate) fn durable(&self) -> bool {
-        matches!(self, Self::Confirm(_) | Self::Abort(_))
+        matches!(
+            self,
+            Self::Confirm(_) | Self::Abort(_) | Self::ForkCreate(_)
+        )
     }
 }
 
@@ -91,6 +101,8 @@ pub enum Response {
     Review(Box<HistoryOperationReview>),
     Operation(Option<Box<HistoryOperationRecord>>),
     Recovered(Box<PreparedRecovery>),
+    ForkReview(Box<ForkSourceReviewResponse>),
+    ForkStatus(ForkOperationResponse),
 }
 
 /// The same ticket receives progress and the final outcome; hidden views retain their owner.
