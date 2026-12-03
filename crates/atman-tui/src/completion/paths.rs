@@ -34,6 +34,28 @@ impl PathCompletion {
         )
     }
 
+    pub(super) fn request_remote(&mut self, prefix: &str, controls: &crate::ControlSender) -> bool {
+        if self.query.as_deref() == Some(prefix) {
+            return false;
+        }
+        self.cancel();
+        self.query = Some(prefix.into());
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return true;
+        };
+        let (reply, pending) = tokio::sync::oneshot::channel();
+        if controls
+            .send(crate::TuiControl::CompleteRemotePaths {
+                prefix: prefix.into(),
+                reply,
+            })
+            .is_ok()
+        {
+            self.worker = Some(runtime.spawn(async move { pending.await.unwrap_or_default() }));
+        }
+        true
+    }
+
     fn request_with_limit(&mut self, prefix: &str, limit: Arc<Semaphore>) -> bool {
         if self.query.as_deref() == Some(prefix) {
             return false;

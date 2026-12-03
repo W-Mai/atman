@@ -1,10 +1,13 @@
 //! Browse the selected Profile's published workspace roots and open with its original receipt.
 
 use anyhow::{Result, bail};
+use atman_client::HttpClient;
 use atman_proto::projects::{
     ListWorkspaceFoldersRequest, OpenWorkspaceRequest, WorkspaceBrowseFailure,
     WorkspaceFolderResponse, WorkspaceOpenFailure, WorkspaceOpenProgress, WorkspaceRootsResponse,
 };
+use atman_proto::{composer::ImagePathQuery, flows::FlowAddress};
+use atman_tui::completion::CompletionItem;
 use atman_tui::{
     TuiCommand,
     flow_hub::{FlowHubPage, RemoteProjectOpen, RemoteProjectPage, RemoteProjectRequest},
@@ -98,6 +101,47 @@ pub(crate) async fn open(intent: RemoteProjectOpen, native: NativeControls) -> R
         | None => "The Session is still unavailable. Retry the original operation.",
     };
     bail!("{reason}")
+}
+
+pub(super) async fn complete_paths(
+    client: HttpClient,
+    flow: FlowAddress,
+    prefix: String,
+    mut reply: tokio::sync::oneshot::Sender<Vec<CompletionItem>>,
+) {
+    let query = ImagePathQuery { flow, prefix };
+    let response = tokio::select! {
+        biased;
+        _ = reply.closed() => return,
+        response = client.path_completions(&query) => response,
+    };
+    let Ok(response) = response else {
+        return;
+    };
+    let parent = query
+        .prefix
+        .rfind(['/', '\\'])
+        .map_or("./", |index| &query.prefix[..=index]);
+    let entries = response
+        .entries
+        .into_iter()
+        .filter_map(|entry| {
+            let path = format!("{parent}{}", entry.name);
+            let insert = if entry.directory {
+                let slash = if parent.ends_with('\\') { '\\' } else { '/' };
+                format!("@{path}{slash}")
+            } else if path.chars().any(char::is_whitespace) {
+                format!("@{} ", serde_json::to_string(&path).ok()?)
+            } else {
+                format!("@{path} ")
+            };
+            Some(CompletionItem {
+                insert,
+                hint: if entry.directory { "dir" } else { "file" }.into(),
+            })
+        })
+        .collect();
+    let _ = reply.send(entries);
 }
 
 fn browse_error(reason: WorkspaceBrowseFailure) -> &'static str {

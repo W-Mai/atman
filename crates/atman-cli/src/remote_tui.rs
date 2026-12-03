@@ -1028,6 +1028,15 @@ async fn control(
                         .send(TuiCommand::EarlierConversation(result));
                 });
             }
+            TuiControl::CompleteRemotePaths { prefix, reply } => {
+                let client = clients.borrow().clone();
+                tokio::spawn(projects::complete_paths(
+                    client,
+                    flow.clone(),
+                    prefix,
+                    reply,
+                ));
+            }
             TuiControl::ReadRemoteKnowledge(read) if read.flow == flow => {
                 let client = clients.borrow().clone();
                 tokio::spawn(async move {

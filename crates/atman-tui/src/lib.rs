@@ -227,6 +227,10 @@ pub enum TuiControl {
     SetRemoteProjectPinned(Box<project_hub::RemoteProjectPin>),
     OpenRemoteProject(Box<flow_hub::RemoteProjectOpen>),
     ReadEarlierConversation(atman_proto::conversation::ConversationBefore),
+    CompleteRemotePaths {
+        prefix: String,
+        reply: tokio::sync::oneshot::Sender<Vec<completion::CompletionItem>>,
+    },
     ReadRemoteToolOutput(window::output_panel::remote::Read),
     Submit(TuiSubmission),
     UpdateTrust(atman_runtime::trust::TrustConfig),

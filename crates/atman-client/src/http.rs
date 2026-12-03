@@ -18,7 +18,7 @@ use atman_proto::{
     client::{CapabilitySet, decode_response},
     composer::{
         ComposerPreferenceResponse, ComposerPreferenceStatusRequest, FlowComposerRequest,
-        FlowComposerResponse, SetComposerPreferenceRequest,
+        FlowComposerResponse, ImagePathCompletions, ImagePathQuery, SetComposerPreferenceRequest,
     },
     conversation::{
         ConversationUsageLocator, ReadConversationRequest, ReadConversationResponse,
@@ -397,6 +397,22 @@ impl HttpClient {
             &ListWorkspaceRootsRequest::default(),
         )
         .await
+    }
+
+    pub async fn path_completions(&self, request: &ImagePathQuery) -> Result<ImagePathCompletions> {
+        flow_identity(&request.flow)?;
+        let result = self.typed(Method::FlowPathCompletions, request).await;
+        let response: ImagePathCompletions = match result {
+            Err(ClientError::Capability(_)) => self.typed(Method::FlowImagePaths, request).await?,
+            result => result?,
+        };
+        if response.flow != request.flow
+            || response.prefix != request.prefix
+            || response.entries.len() > 32
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
     }
 
     pub async fn workspace_folders(

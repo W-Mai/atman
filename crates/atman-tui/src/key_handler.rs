@@ -1051,7 +1051,7 @@ pub(crate) fn handle_key(
                     editor.replace_with(&item.insert);
                     app.prune_composer_images(editor);
                 }
-                app.refresh_popup(editor.buf());
+                app.refresh_bound_popup(editor.buf(), control_tx);
                 return;
             }
             _ => {
@@ -1558,7 +1558,7 @@ pub(crate) fn handle_key(
     }
     if edited {
         app.prune_composer_images(editor);
-        app.refresh_popup(editor.buf());
+        app.refresh_bound_popup(editor.buf(), control_tx);
     }
 }
 

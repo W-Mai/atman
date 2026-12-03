@@ -2665,11 +2665,51 @@ impl AppState {
     }
 
     pub fn refresh_popup(&mut self, editor_buf: &str) {
+        self.refresh_bound_popup(editor_buf, None);
+    }
+
+    pub(crate) fn refresh_bound_popup(
+        &mut self,
+        editor_buf: &str,
+        controls: Option<&crate::ControlSender>,
+    ) {
         if let Some(prefix) = editor_buf
             .strip_prefix('@')
             .filter(|_| !editor_buf.contains('\n'))
         {
-            self.popup.request_paths(prefix);
+            let remote_question = self
+                .question
+                .as_ref()
+                .is_some_and(|question| question.remote_host.is_some());
+            let remote_controls = controls.filter(|controls| {
+                controls.binding().is_some_and(|binding| {
+                    matches!(binding.flow, crate::control::ViewAddress::Remote { .. })
+                        || remote_question
+                })
+            });
+            if remote_controls.is_some()
+                || remote_question
+                || matches!(
+                    self.items.remote.address,
+                    Some(crate::control::ViewAddress::Remote { .. })
+                )
+            {
+                let quoted_path_selected = prefix.starts_with('"')
+                    && serde_json::Deserializer::from_str(prefix)
+                        .into_iter::<String>()
+                        .next()
+                        .is_some_and(|path| path.is_ok());
+                if let Some(controls) =
+                    remote_controls.filter(|_| !prefix.ends_with(' ') && !quoted_path_selected)
+                {
+                    self.popup
+                        .request_remote_paths(prefix.strip_prefix('"').unwrap_or(prefix), controls);
+                } else {
+                    self.popup.close();
+                }
+            } else {
+                self.popup.request_paths(prefix);
+            }
             return;
         }
         let builtins = crate::completion::builtins();

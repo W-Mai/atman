@@ -52,6 +52,13 @@ impl PopupState {
         }
     }
 
+    pub(crate) fn request_remote_paths(&mut self, prefix: &str, controls: &crate::ControlSender) {
+        if self.paths.request_remote(prefix, controls) {
+            self.items.clear();
+            self.selected = 0;
+        }
+    }
+
     pub(crate) async fn next_update(&mut self) {
         self.items = self.paths.next().await;
         self.selected = 0;

@@ -126,6 +126,15 @@ async fn draft(
             continue;
         }
         match request.command {
+            TuiControl::CompleteRemotePaths { prefix, reply } => {
+                let client = origin.clients.borrow().clone();
+                tokio::spawn(super::projects::complete_paths(
+                    client,
+                    origin.flow.clone(),
+                    prefix,
+                    reply,
+                ));
+            }
             TuiControl::Submit(submission) if accepted.is_none() => {
                 let Some(delivery) = request.replies.begin_publication() else {
                     continue;
@@ -551,6 +560,14 @@ async fn live(
         }
         let client = origin.clients.borrow().clone();
         match request.command {
+            TuiControl::CompleteRemotePaths { prefix, reply } => {
+                tokio::spawn(super::projects::complete_paths(
+                    client,
+                    origin.flow.clone(),
+                    prefix,
+                    reply,
+                ));
+            }
             TuiControl::Question(Command::Installed {
                 kind: HandoffKind::Launch,
                 ..

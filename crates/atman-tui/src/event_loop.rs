@@ -1206,7 +1206,7 @@ pub(crate) async fn run_frames(
                                 } else {
                                     editor.ingest_paste(&s);
                                     interrupt_prompt = None;
-                                    app.app.refresh_popup(editor.buf());
+                                    app.app.refresh_bound_popup(editor.buf(), handle.control_tx.as_ref());
                                 }
                             }
                         }
@@ -1586,13 +1586,13 @@ pub(crate) async fn run_frames(
                                         .map(|(t, _)| t.clone());
                                     if let Some(tid) = hit_kill {
                                         app.app.request_task_kill(tid);
-                                    } else if let Some((handle, _)) = hm
+                                    } else if let Some((task_handle, _)) = hm
                                         .insert_rects
                                         .iter()
                                         .find(|(_, ir)| rect_contains(*ir, me.column, me.row))
                                     {
-                                        editor.prefill(&format!("{handle} "));
-                                        app.app.refresh_popup(editor.buf());
+                                        editor.prefill(&format!("{task_handle} "));
+                                        app.app.refresh_bound_popup(editor.buf(), handle.control_tx.as_ref());
                                         app.app.clear_kill_arm();
                                     } else if let Some((kind, _)) = hm
                                         .group_header_rects
