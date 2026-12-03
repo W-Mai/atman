@@ -2738,7 +2738,20 @@ fn apply_view_command(
             }
         }
         TuiCommand::SessionChoiceRenamed { result } => {
-            app.wm.modals.session_switcher.renamed(ticket, result)
+            if let Ok(change) = &result
+                && let crate::project_hub::SessionTarget::Remote { host, .. } =
+                    &change.selection.target
+                && let Some(tx) = control_tx
+            {
+                if tx
+                    .binding()
+                    .is_some_and(|binding| binding.flow.session_target() == change.selection.target)
+                {
+                    app.app.session_name.clone_from(&change.title);
+                }
+                let _ = tx.send(TuiControl::RetryHostDirectory(host.alias.to_string()));
+            }
+            app.wm.modals.session_switcher.renamed(ticket, result);
         }
         TuiCommand::SessionProjectChanged { session, project } => {
             let mut sidebar = app.app.project_sidebar.lock().unwrap();

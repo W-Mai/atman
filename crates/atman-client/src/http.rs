@@ -54,8 +54,8 @@ use atman_proto::{
         FlowOverviewResponse, FlowWorkspaceDetails,
     },
     projects::{
-        EditSessionRequest, EditSessionResponse, ProjectDirectoryRows, ProjectDirectoryTarget,
-        ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
+        EditSessionRequest, EditSessionResponse, NameSessionRequest, ProjectDirectoryRows,
+        ProjectDirectoryTarget, ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
     },
     providers::{EditHostProviderRequest, HostProviderReceipt},
     responses::{
@@ -800,6 +800,20 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn auto_name_session(&self, request: NameSessionRequest) -> Result<SessionView> {
+        flow_identity(&request.flow)?;
+        let response = self.typed(Method::SessionAutoName, &request).await?;
+        match response {
+            EditSessionResponse::Updated { view }
+                if view.session_id == request.flow.session_id
+                    && view.catalog.journal_id == view.session_id.0 =>
+            {
+                Ok(view)
+            }
+            _ => Err(ClientError::ResponseSource),
+        }
     }
 
     pub async fn list_flows(&self, request: ListFlowsRequest) -> Result<FlowListPage> {

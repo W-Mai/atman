@@ -114,6 +114,7 @@ pub struct SessionSwitcher {
     pub rename_mode: bool,
     pub rename_buf: crate::input::InputEditor,
     pub rename_target: Option<String>,
+    rename_selection: Option<SessionSelection>,
     viewport_offset: usize,
     hovered: Option<usize>,
     list_rect: Option<Rect>,
@@ -766,6 +767,7 @@ impl SessionSwitcher {
     pub fn begin_rename(&mut self) -> Option<&str> {
         let row = self.rows.get(self.selected)?;
         self.rename_target = Some(row.id.clone());
+        self.rename_selection = row.selection.clone();
         self.rename_buf
             .replace_with(row.name.as_deref().unwrap_or_default());
         self.rename_mode = true;
@@ -797,6 +799,7 @@ impl SessionSwitcher {
         self.rename_mode = false;
         self.rename_buf.clear();
         self.rename_target = None;
+        self.rename_selection = None;
     }
 
     pub fn rename_push(&mut self, c: char) {
@@ -859,9 +862,7 @@ fn row_matches_filter(row: &SessionPickerRow, needle: &str) -> bool {
     if row.id.to_lowercase().contains(needle) {
         return true;
     }
-    if let Some(name) = row.name.as_deref()
-        && name.to_lowercase().contains(needle)
-    {
+    if session_display_name(row).to_lowercase().contains(needle) {
         return true;
     }
     if let Some(g) = row.goal.as_deref()
@@ -875,6 +876,17 @@ fn row_matches_filter(row: &SessionPickerRow, needle: &str) -> bool {
         return true;
     }
     false
+}
+
+fn session_display_name(row: &SessionPickerRow) -> std::borrow::Cow<'_, str> {
+    let title = row.name.as_deref().unwrap_or("Untitled session");
+    if let Some(SessionTarget::Remote { host, .. }) =
+        row.selection.as_ref().map(|selection| &selection.target)
+    {
+        format!("{} · {title}", host.alias).into()
+    } else {
+        title.into()
+    }
 }
 
 impl crate::wm::modal::ModalOverlay for SessionSwitcher {
@@ -1152,10 +1164,7 @@ impl crate::wm::modal::ModalOverlay for SessionSwitcher {
                 .max(12);
             let name_column_width = name_width.saturating_sub(2);
             let name = crate::width::pad_right(
-                &crate::width::truncate(
-                    row.name.as_deref().unwrap_or("Untitled session"),
-                    name_column_width,
-                ),
+                &crate::width::truncate(&session_display_name(&row), name_column_width),
                 name_column_width,
             );
             let timestamp = crate::width::pad_right(&format_local_timestamp(&row.updated_at), 11);
@@ -1250,11 +1259,7 @@ impl crate::wm::modal::ModalOverlay for SessionSwitcher {
                 }
                 KeyAction::Submit | KeyAction::Save => {
                     if self.native {
-                        if let Some(selection) = self
-                            .all_rows
-                            .iter()
-                            .find(|row| self.rename_target.as_ref() == Some(&row.id))
-                            .and_then(|row| row.selection.clone())
+                        if let Some(selection) = self.rename_selection.clone()
                             && let Some(tx) = tx
                         {
                             let title = self.rename_buf.buf().trim();

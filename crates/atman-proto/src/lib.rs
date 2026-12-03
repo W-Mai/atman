@@ -274,6 +274,9 @@ pub struct PersistentSessionSummary {
     /// None for an offline catalog; zero means an attached catalog has no loaded flows.
     pub loaded_flows: Option<usize>,
     pub catalog_sequence: Option<u64>,
+    /// Exact receipt paired with the title and membership in this observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<flows::FlowCursor>,
     /// Recorded incomplete bytes, left untouched by discovery. None for an owner observation.
     pub trailing_bytes: Option<u64>,
     pub unavailable: Option<String>,

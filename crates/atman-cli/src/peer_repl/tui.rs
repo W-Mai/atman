@@ -1129,6 +1129,15 @@ impl Workspace {
                                 continue;
                             }
                             TuiControl::RenameSessionChoice(change) => {
+                                if matches!(change.selection.target, atman_tui::project_hub::SessionTarget::Remote { .. }) {
+                                    let Some(replies) = replies.begin_publication() else { continue; };
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = crate::remote_tui::name_session(change.selection, crate::remote_tui::SessionNaming::Manual(change.title))
+                                            .await.map_err(|error| format!("{error:#}"));
+                                        (replies, Ok(Navigation::Reply(Box::new(TuiCommand::SessionChoiceRenamed { result }))))
+                                    });
+                                    continue;
+                                }
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move {
                                     let title = change.title.clone();
@@ -1140,6 +1149,15 @@ impl Workspace {
                                 continue;
                             }
                             TuiControl::AutoNameSessionChoice(selection) => {
+                                if matches!(selection.target, atman_tui::project_hub::SessionTarget::Remote { .. }) {
+                                    let Some(replies) = replies.begin_publication() else { continue; };
+                                    spawn_navigation(&mut navigation, async move {
+                                        let result = crate::remote_tui::name_session(*selection, crate::remote_tui::SessionNaming::Auto)
+                                            .await.map_err(|error| format!("{error:#}"));
+                                        (replies, Ok(Navigation::Reply(Box::new(TuiCommand::SessionChoiceRenamed { result }))))
+                                    });
+                                    continue;
+                                }
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move {
                                     let result = scopes.auto_name_session_choice(*selection).await.map_err(|error| format!("{error:#}"));

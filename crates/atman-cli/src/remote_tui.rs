@@ -332,15 +332,22 @@ pub(crate) async fn session_choices(current: ViewAddress, hidden: BTreeSet<Strin
                                     host: host.clone(),
                                     session,
                                 };
-                                let name = if row.title.is_empty() {
-                                    "Session"
-                                } else {
-                                    &row.title
-                                };
+                                let expected = summary
+                                    .catalog
+                                    .filter(|catalog| {
+                                        catalog.journal_id == session && catalog.sequence > 0
+                                    })
+                                    .map(|catalog| {
+                                        atman_runtime::event_log::journal::CommitReceipt {
+                                            journal_id: catalog.journal_id,
+                                            sequence: catalog.sequence,
+                                            digest: catalog.digest,
+                                        }
+                                    });
                                 Some(atman_tui::SessionPickerRow {
                                     id: format!("{alias}:{}:{session}", host.profile),
                                     is_current: &target == current,
-                                    name: Some(format!("{alias} · {name}")),
+                                    name: (!row.title.is_empty()).then_some(row.title),
                                     project: row.project_root,
                                     message_count: 0,
                                     updated_at: String::new(),
@@ -349,7 +356,7 @@ pub(crate) async fn session_choices(current: ViewAddress, hidden: BTreeSet<Strin
                                         atman_tui::session_switcher::SessionSelection {
                                             target,
                                             destination: None,
-                                            expected: None,
+                                            expected,
                                             unavailable: summary.unavailable,
                                         },
                                     ),
@@ -760,6 +767,26 @@ async fn control(
                 placement,
             } => {
                 navigate(request.replies, host, session, None, placement);
+            }
+            TuiControl::RenameSessionChoice(_) | TuiControl::AutoNameSessionChoice(_) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let (selection, naming) = match request.command {
+                    TuiControl::RenameSessionChoice(change) => {
+                        (change.selection, SessionNaming::Manual(change.title))
+                    }
+                    TuiControl::AutoNameSessionChoice(selection) => {
+                        (*selection, SessionNaming::Auto)
+                    }
+                    _ => unreachable!(),
+                };
+                tokio::spawn(async move {
+                    let result = name_session(selection, naming)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::SessionChoiceRenamed { result });
+                });
             }
             TuiControl::CreateRemoteSession {
                 host,
@@ -1226,6 +1253,83 @@ pub(crate) async fn open_session(
     placement: atman_tui::control::FlowPlacement,
 ) -> Result<TuiCommand> {
     open_flow(host, session, None, placement).await
+}
+
+pub(crate) enum SessionNaming {
+    Manual(Option<String>),
+    Auto,
+}
+
+pub(crate) async fn name_session(
+    mut selection: atman_tui::session_switcher::SessionSelection,
+    naming: SessionNaming,
+) -> Result<atman_tui::session_switcher::RenameChoice> {
+    use atman_proto::projects::{
+        EditSessionRequest, EditSessionResponse, NameSessionRequest, SessionDirectoryChange,
+    };
+    use atman_tui::project_hub::SessionTarget;
+    let SessionTarget::Remote { host, session } = &selection.target else {
+        anyhow::bail!("A remote Session is required");
+    };
+    let receipt = selection
+        .expected
+        .as_ref()
+        .context("The Host did not return a Session catalog receipt")?;
+    if let Some(error) = &selection.unavailable {
+        anyhow::bail!("{error}");
+    }
+    let expected_catalog = FlowCursor {
+        journal_id: receipt.journal_id,
+        sequence: receipt.sequence,
+        digest: receipt.digest.clone(),
+    };
+    let (client, _, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let session_id = SessionId(*session);
+    let opened = client
+        .open_session(SessionRequest {
+            session_id: session_id.clone(),
+        })
+        .await?;
+    ensure!(
+        opened.catalog == expected_catalog,
+        "Session catalog changed. Reopen the picker to review the current name."
+    );
+    let view = match naming {
+        SessionNaming::Manual(title) => match client
+            .edit_session(EditSessionRequest {
+                session_id,
+                expected_catalog,
+                change: SessionDirectoryChange::Rename { title },
+            })
+            .await?
+        {
+            EditSessionResponse::Updated { view } => view,
+            _ => anyhow::bail!("Host returned an unrelated Session edit"),
+        },
+        SessionNaming::Auto => {
+            let instance_id = opened
+                .default_flow
+                .context("Session has no default Flow for automatic naming")?;
+            client
+                .auto_name_session(NameSessionRequest {
+                    flow: FlowAddress {
+                        session_id,
+                        instance_id,
+                    },
+                    expected_catalog,
+                })
+                .await?
+        }
+    };
+    selection.expected = Some(atman_runtime::event_log::journal::CommitReceipt {
+        journal_id: view.catalog.journal_id,
+        sequence: view.catalog.sequence,
+        digest: view.catalog.digest,
+    });
+    Ok(atman_tui::session_switcher::RenameChoice {
+        selection,
+        title: view.title,
+    })
 }
 
 pub(crate) async fn create_session(
