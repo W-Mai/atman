@@ -428,9 +428,13 @@ async fn capture(
         status.execution.state,
         InstanceState::Open(InstanceActivity::Active(_))
     );
-    let goal = (status.history_head.as_ref() == Some(&page.head))
-        .then_some(status.goal)
-        .flatten();
+    let same_head = status.history_head.as_ref() == Some(&page.head);
+    let goal = Arc::new(atman_tui::RemoteGoal {
+        flow: flow.clone(),
+        head: page.head.clone(),
+        record: same_head.then_some(status.goal).flatten(),
+        editable: same_head && matches!(status.execution.state, InstanceState::Open(_)),
+    });
     let overview = overview
         .ok()
         .filter(|overview| overview.cursor == cursor || overview.cursor.sequence < cursor.sequence)
@@ -515,7 +519,11 @@ async fn observe(
             },
             Err(error) => error.to_string(),
         };
-        projection.send_modify(|view| Arc::make_mut(view).disconnected = Some(error));
+        projection.send_modify(|view| {
+            let view = Arc::make_mut(view);
+            view.disconnected = Some(error);
+            Arc::make_mut(&mut view.goal).editable = false;
+        });
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let result = async {
@@ -588,6 +596,39 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::EditRemoteGoal { request_id, edit } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let client = clients.borrow().clone();
+                let result = async {
+                    ensure!(edit.flow == flow, "Goal belongs to another Flow");
+                    if let Err(error) = client.edit_goal(&edit).await {
+                        let status = client
+                            .goal_panel(atman_proto::overview::FlowGoalPanelRequest {
+                                flow: edit.flow,
+                                request_id: Some(edit.request_id),
+                            })
+                            .await;
+                        if !status.is_ok_and(|view| view.committed_request == Some(edit.request_id))
+                        {
+                            return Err(error.into());
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(())
+                }
+                .await
+                .map_err(|error| format!("{error:#}"));
+                let _ = refresh.try_send(());
+                if let Some(request_id) = request_id {
+                    let _ = replies.send(TuiCommand::GoalSaved { request_id, result });
+                } else if let Err(message) = result {
+                    let _ = replies.send(TuiCommand::Toast {
+                        message,
+                        level: NoteLevel::Warn,
+                    });
+                }
+            }
             TuiControl::ReadRemoteInbox { offset } => {
                 inbox_page.send_replace(offset);
             }

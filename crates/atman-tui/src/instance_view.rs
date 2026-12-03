@@ -18,7 +18,8 @@ pub use live::LiveSource;
 mod remote;
 pub(crate) use remote::reasoning_selection;
 pub use remote::{
-    RemoteApprovals, RemoteConversation, RemoteLive, RemoteResources, RemoteSource, RemoteWorkflow,
+    RemoteApprovals, RemoteConversation, RemoteGoal, RemoteLive, RemoteResources, RemoteSource,
+    RemoteWorkflow,
 };
 pub(crate) mod reading;
 
@@ -539,7 +540,11 @@ impl AppState {
         } = &view
         {
             inbox = Some((address.clone(), remote.clone()));
-            self.goal = remote.goal.as_ref().map(|goal| goal.objective.clone());
+            self.goal = remote
+                .goal
+                .record
+                .as_ref()
+                .map(|goal| goal.objective.clone());
             let same_head = self.items.remote.head.as_ref() == Some(&remote.head());
             if let Some(overview) = &remote.overview
                 && (!same_head
@@ -693,8 +698,8 @@ impl AppState {
         if let Some(snapshot) = self.items.snapshot() {
             return snapshot.status.goal.clone();
         }
-        if self.items.remote.head.is_some() {
-            return self.items.remote.goal.clone();
+        if let Some(remote) = &self.items.remote.goal {
+            return remote.record.clone();
         }
         self.session
             .as_ref()
@@ -708,12 +713,12 @@ impl AppState {
                 snapshot,
             ));
         }
-        if self.items.remote.head.is_some() {
-            let goal = self.items.remote.goal.as_ref()?;
-            let mut presentation =
-                crate::agent_presentation::GoalPresentation::for_record(goal, false);
-            presentation.action_label = "";
-            return Some(presentation);
+        if let Some(remote) = &self.items.remote.goal {
+            let goal = remote.record.as_ref()?;
+            return Some(crate::agent_presentation::GoalPresentation::for_record(
+                goal,
+                remote.editable,
+            ));
         }
         let snapshot = self.session.as_ref()?.goal_control.snapshot();
         snapshot.goal.as_ref()?;
@@ -723,6 +728,16 @@ impl AppState {
     pub(crate) fn goal_toggle_control(&self) -> Option<TuiControl> {
         let goal = self.goal_record()?;
         let action = self.goal_presentation()?.action?;
+        if let Some(remote) = &self.items.remote.goal {
+            return Some(TuiControl::EditRemoteGoal {
+                request_id: None,
+                edit: Box::new(remote.edit(
+                    remote.head.clone(),
+                    Some((goal.id, goal.revision)),
+                    action,
+                )),
+            });
+        }
         Some(TuiControl::GoalControl {
             request_id: None,
             target: None,

@@ -9,7 +9,10 @@ use atman_proto::{
     },
     history::HistoryHead as WireHistoryHead,
     live::FlowDraftSnapshot,
-    overview::{FlowOverviewResponse, OverviewPlanning, OverviewTodoStatus},
+    overview::{
+        FlowGoalEdit, FlowOverviewResponse, OverviewPlanning, OverviewTodoStatus,
+        WorkbenchGoalAction,
+    },
 };
 use atman_runtime::{
     flow_store::branches::HistoryHead,
@@ -31,12 +34,48 @@ pub struct RemoteConversation {
     pub page: ConversationPage,
     pub activity: String,
     pub turn_active: bool,
-    pub goal: Option<atman_runtime::memory::goal::GoalRecord>,
+    pub goal: Arc<RemoteGoal>,
     pub overview: Option<Arc<FlowOverviewResponse>>,
     pub inbox: Option<Arc<atman_proto::inbox::ReadFlowInboxResponse>>,
     pub inbox_offset: usize,
     pub context: Option<RemoteResources>,
     pub disconnected: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct RemoteGoal {
+    pub flow: atman_proto::flows::FlowAddress,
+    pub head: WireHistoryHead,
+    pub record: Option<atman_runtime::memory::goal::GoalRecord>,
+    pub editable: bool,
+}
+
+impl RemoteGoal {
+    pub(crate) fn edit(
+        &self,
+        expected_head: WireHistoryHead,
+        expected_revision: Option<(String, u64)>,
+        action: atman_runtime::goal::GoalAction,
+    ) -> FlowGoalEdit {
+        use atman_runtime::goal::GoalAction;
+        let (action, text) = match action {
+            GoalAction::Set { text } => (WorkbenchGoalAction::Set, Some(text)),
+            GoalAction::Create { text } => (WorkbenchGoalAction::Create, Some(text)),
+            GoalAction::Pause => (WorkbenchGoalAction::Pause, None),
+            GoalAction::Resume => (WorkbenchGoalAction::Resume, None),
+            GoalAction::Clear => (WorkbenchGoalAction::Clear, None),
+        };
+        let (goal_id, expected_revision) = expected_revision.unzip();
+        FlowGoalEdit {
+            flow: self.flow.clone(),
+            head: expected_head,
+            request_id: uuid::Uuid::now_v7(),
+            goal_id,
+            expected_revision,
+            action,
+            text,
+        }
+    }
 }
 
 #[derive(Clone)]

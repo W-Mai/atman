@@ -1293,7 +1293,18 @@ impl WindowManager {
                 }
             }
             PaletteEntryId::ManageGoal => {
-                if let Some(session) = app.session.clone() {
+                let content = app
+                    .session
+                    .as_ref()
+                    .map(|session| {
+                        crate::window::goal_panel::GoalPanelContent::new(session.clone())
+                    })
+                    .or_else(|| {
+                        app.items.remote.goal.as_ref().map(|goal| {
+                            crate::window::goal_panel::GoalPanelContent::remote(goal.clone())
+                        })
+                    });
+                if let Some(content) = content {
                     if let Some(id) = self
                         .panels
                         .iter()
@@ -1321,9 +1332,7 @@ impl WindowManager {
                         panel.rect.x = canvas.x + canvas.width.saturating_sub(panel.rect.width) / 2;
                         panel.rect.y =
                             canvas.y + canvas.height.saturating_sub(panel.rect.height) / 2;
-                        panel.content = Some(Box::new(
-                            crate::window::goal_panel::GoalPanelContent::new(session),
-                        ));
+                        panel.content = Some(Box::new(content));
                         if let Some(snapshot) = app.items.snapshot() {
                             panel
                                 .content
@@ -1571,6 +1580,14 @@ impl WindowManager {
         }
     }
 
+    pub(crate) fn remote_goal(&mut self, goal: std::sync::Arc<crate::RemoteGoal>) {
+        for panel in &mut self.panels {
+            if let Some(content) = panel.content.as_mut() {
+                content.set_remote_goal(goal.clone());
+            }
+        }
+    }
+
     pub fn apply_commands(
         &mut self,
         app: &mut crate::app::AppState,
@@ -1615,6 +1632,17 @@ impl WindowManager {
                         .is_ok()
                     });
                     if !sent && let Some(request_id) = request_id {
+                        self.goal_saved(request_id, Err("Goal controls are unavailable".into()));
+                    }
+                }
+                WmCommand::EditRemoteGoal { request_id, edit } => {
+                    if !control_tx.is_some_and(|tx| {
+                        tx.send(crate::TuiControl::EditRemoteGoal {
+                            request_id: Some(request_id),
+                            edit,
+                        })
+                        .is_ok()
+                    }) {
                         self.goal_saved(request_id, Err("Goal controls are unavailable".into()));
                     }
                 }

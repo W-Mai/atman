@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use atman_proto::{GoalRequest, JsonRpcError, methods};
+use atman_proto::{GoalRequest, JsonRpcError, methods, overview::WorkbenchGoalAction};
 use atman_runtime::flow_store::{
     goal::{GoalRequest as StoredRequest, GoalVersion},
     inbox::SenderIdentity,
@@ -39,9 +39,17 @@ pub(crate) async fn dispatch(
             "persistent goal changes require instance_id, request_id and a paired goal_id/expected_revision",
         ));
     }
+    let action = match method.as_str() {
+        methods::GOAL_GET => None,
+        methods::GOAL_SET => Some(WorkbenchGoalAction::Set),
+        methods::GOAL_PAUSE => Some(WorkbenchGoalAction::Pause),
+        methods::GOAL_RESUME => Some(WorkbenchGoalAction::Resume),
+        methods::GOAL_CLEAR => Some(WorkbenchGoalAction::Clear),
+        _ => return Err(JsonRpcError::method_not_found(&method)),
+    };
     // The single-writer operation survives a disconnected caller.
     tokio::spawn(async move {
-        let (flow, view, committed) = apply(&state, &method, request).await?;
+        let (flow, view, committed) = apply(&state, action, request).await?;
         Ok(json!({"flow": flow, "goal": view.goal, "history_head": super::wire::head(&view.history_head),
             "execution": execution(&view.execution), "committed": committed}))
     })
@@ -64,7 +72,7 @@ pub(super) async fn panel(
     edit: Option<atman_proto::overview::FlowGoalEdit>,
     check: Option<uuid::Uuid>,
 ) -> Result<Value> {
-    use atman_proto::overview::{FlowGoalPanel, WorkbenchGoalAction};
+    use atman_proto::overview::FlowGoalPanel;
     let mut request = GoalRequest {
         session_id: flow.session_id,
         instance_id: Some(flow.instance_id),
@@ -75,22 +83,17 @@ pub(super) async fn panel(
         expected_head: None,
         text: None,
     };
-    let method = if let Some(edit) = edit {
+    let action = if let Some(edit) = edit {
         request.expected_head = Some(edit.head);
         request.goal_id = edit.goal_id;
         request.expected_revision = edit.expected_revision;
         request.request_id = Some(edit.request_id);
         request.text = edit.text;
-        match edit.action {
-            WorkbenchGoalAction::Set => methods::GOAL_SET,
-            WorkbenchGoalAction::Pause => methods::GOAL_PAUSE,
-            WorkbenchGoalAction::Resume => methods::GOAL_RESUME,
-            WorkbenchGoalAction::Clear => methods::GOAL_CLEAR,
-        }
+        Some(edit.action)
     } else {
-        methods::GOAL_GET
+        None
     };
-    let (flow, view, mut committed) = apply(state, method, request).await?;
+    let (flow, view, mut committed) = apply(state, action, request).await?;
     if let Some(id) = check {
         let service = state.session_service.get().context("session unavailable")?;
         let worker = service.host.flow(&core_address(flow.clone())).await?;
@@ -110,7 +113,11 @@ pub(super) async fn panel(
     })?)
 }
 
-async fn apply(state: &DaemonState, method: &str, request: GoalRequest) -> Result<Applied> {
+async fn apply(
+    state: &DaemonState,
+    action: Option<WorkbenchGoalAction>,
+    request: GoalRequest,
+) -> Result<Applied> {
     ensure!(!state.is_stopping(), "daemon is stopping");
     let service = state
         .session_service
@@ -128,24 +135,24 @@ async fn apply(state: &DaemonState, method: &str, request: GoalRequest) -> Resul
         .context("persistent session is not attached")?,
     );
     let worker = service.host.flow(&flow).await?;
-    let committed = if method == methods::GOAL_GET {
-        None
-    } else {
-        let edit = match method {
-            methods::GOAL_PAUSE => GoalEdit::Pause {
+    let committed = if let Some(action) = action {
+        let edit = match action {
+            WorkbenchGoalAction::Pause => GoalEdit::Pause {
                 actor: GoalActor::User,
                 reason: GoalPauseReason::UserRequested,
                 summary: String::new(),
             },
-            methods::GOAL_RESUME => GoalEdit::Resume {
+            WorkbenchGoalAction::Resume => GoalEdit::Resume {
                 actor: GoalActor::User,
             },
-            methods::GOAL_CLEAR => GoalEdit::Clear,
-            methods::GOAL_SET => GoalEdit::Set {
+            WorkbenchGoalAction::Clear => GoalEdit::Clear,
+            WorkbenchGoalAction::Set => GoalEdit::Set {
                 text: request.text.unwrap_or_default(),
                 replace_completed: false,
             },
-            _ => anyhow::bail!("unknown goal operation"),
+            WorkbenchGoalAction::Create => GoalEdit::Create {
+                text: request.text.unwrap_or_default(),
+            },
         };
         Some(
             worker
@@ -160,12 +167,14 @@ async fn apply(state: &DaemonState, method: &str, request: GoalRequest) -> Resul
                             .zip(request.expected_revision)
                             .map(|(id, revision)| GoalVersion { id, revision }),
                         edit,
-                        start_turn: method == methods::GOAL_RESUME,
+                        start_turn: matches!(action, WorkbenchGoalAction::Resume),
                     },
                     |_| Ok(()),
                 )
                 .await?,
         )
+    } else {
+        None
     };
     let view = worker.goal().await?;
     // A fast turn may already have changed the goal again; keep the command receipt separate.

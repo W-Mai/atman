@@ -1014,6 +1014,7 @@ impl Request {
                 let set = matches!(
                     request.action,
                     atman_proto::overview::WorkbenchGoalAction::Set
+                        | atman_proto::overview::WorkbenchGoalAction::Create
                 );
                 if request.request_id.is_nil()
                     || request.head.branch.is_nil()

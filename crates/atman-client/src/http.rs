@@ -43,7 +43,10 @@ use atman_proto::{
     },
     live::{ReadFlowDraftsRequest, ReadFlowDraftsResponse},
     methods::Method,
-    overview::{FlowOverviewResourcesResponse, FlowOverviewResponse, FlowWorkspaceDetails},
+    overview::{
+        FlowGoalEdit, FlowGoalPanel, FlowGoalPanelRequest, FlowOverviewResourcesResponse,
+        FlowOverviewResponse, FlowWorkspaceDetails,
+    },
     projects::{
         ProjectDirectoryRows, ProjectDirectoryTarget, ReadProjectDirectoryRequest,
         ReadProjectDirectoryResponse,
@@ -480,6 +483,28 @@ impl HttpClient {
         flow_identity(&request.flow)?;
         let response: FlowOverviewResponse = self.typed(Method::FlowOverview, &request).await?;
         if response.flow != request.flow || response.cursor.journal_id != request.flow.instance_id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn goal_panel(&self, request: FlowGoalPanelRequest) -> Result<FlowGoalPanel> {
+        flow_identity(&request.flow)?;
+        let response: FlowGoalPanel = self.typed(Method::FlowGoalPanel, &request).await?;
+        if response.flow != request.flow
+            || response
+                .committed_request
+                .is_some_and(|id| Some(id) != request.request_id)
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn edit_goal(&self, request: &FlowGoalEdit) -> Result<FlowGoalPanel> {
+        flow_identity(&request.flow)?;
+        let response: FlowGoalPanel = self.typed(Method::FlowGoalEdit, request).await?;
+        if response.flow != request.flow || response.committed_request != Some(request.request_id) {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

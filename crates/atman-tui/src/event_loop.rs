@@ -462,6 +462,8 @@ fn update_flow_view(
             update_live_output(ui, handle);
             if let Some(snapshot) = ui.app.items.snapshot() {
                 ui.wm.flow_snapshot(snapshot.clone());
+            } else if let Some(goal) = &ui.app.items.remote.goal {
+                ui.wm.remote_goal(goal.clone());
             }
         }
         Err(error) => disconnect_view(ui, &error),

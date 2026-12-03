@@ -27,7 +27,7 @@ mod read_work;
 pub mod workflow;
 pub use control::ControlSender;
 pub use instance_view::{
-    FlowViewContent, FlowViewSource, RemoteApprovals, RemoteConversation, RemoteLive,
+    FlowViewContent, FlowViewSource, RemoteApprovals, RemoteConversation, RemoteGoal, RemoteLive,
     RemoteResources, RemoteWorkflow,
 };
 mod directional_selector;
@@ -208,6 +208,10 @@ pub enum TuiControl {
         goal_id: Option<String>,
         revision: Option<u64>,
         action: atman_runtime::goal::GoalAction,
+    },
+    EditRemoteGoal {
+        request_id: Option<u64>,
+        edit: Box<atman_proto::overview::FlowGoalEdit>,
     },
     HardStop,
     EditQueuedSubmission {

@@ -85,6 +85,10 @@ pub enum WmCommand {
         revision: Option<u64>,
         action: atman_runtime::goal::GoalAction,
     },
+    EditRemoteGoal {
+        request_id: u64,
+        edit: Box<atman_proto::overview::FlowGoalEdit>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -284,6 +288,8 @@ pub trait WindowComponent: Send {
         _snapshot: std::sync::Arc<atman_runtime::flow_runtime::FlowViewSnapshot>,
     ) {
     }
+
+    fn set_remote_goal(&mut self, _goal: std::sync::Arc<crate::RemoteGoal>) {}
 
     fn project_browse_details(
         &mut self,

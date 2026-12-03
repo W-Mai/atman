@@ -32,7 +32,8 @@ pub(crate) fn command(
 }
 
 pub struct GoalPanelContent {
-    session: Arc<atman_runtime::Session>,
+    session: Option<Arc<atman_runtime::Session>>,
+    remote: Option<Arc<crate::RemoteGoal>>,
     snapshot: Option<Arc<atman_runtime::flow_runtime::FlowViewSnapshot>>,
     selected: usize,
     focus: usize,
@@ -41,6 +42,7 @@ pub struct GoalPanelContent {
     text_rect: Rect,
     editor: Option<InputEditor>,
     edit_revision: Option<(String, u64)>,
+    edit_head: Option<atman_proto::history::HistoryHead>,
     edit_target: Option<String>,
     creating: bool,
     scroll: u16,
@@ -52,8 +54,20 @@ pub struct GoalPanelContent {
 
 impl GoalPanelContent {
     pub fn new(session: Arc<atman_runtime::Session>) -> Self {
+        Self::with_source(Some(session), None)
+    }
+
+    pub fn remote(goal: Arc<crate::RemoteGoal>) -> Self {
+        Self::with_source(None, Some(goal))
+    }
+
+    fn with_source(
+        session: Option<Arc<atman_runtime::Session>>,
+        remote: Option<Arc<crate::RemoteGoal>>,
+    ) -> Self {
         Self {
             session,
+            remote,
             snapshot: None,
             selected: 0,
             focus: 4,
@@ -62,6 +76,7 @@ impl GoalPanelContent {
             text_rect: Rect::default(),
             editor: None,
             edit_revision: None,
+            edit_head: None,
             edit_target: None,
             creating: false,
             scroll: 0,
@@ -72,17 +87,20 @@ impl GoalPanelContent {
         }
     }
 
-    fn choices(&self) -> Vec<(Option<String>, Arc<GoalController>)> {
-        let mut entries = vec![(None, self.session.goal_control.clone())];
+    fn choices(&self) -> Vec<(Option<String>, Option<Arc<GoalController>>)> {
+        let Some(session) = &self.session else {
+            return vec![(None, None)];
+        };
+        let mut entries = vec![(None, Some(session.goal_control.clone()))];
         if self.snapshot.is_some() {
             return entries;
         }
         entries.extend(
-            self.session
+            session
                 .flow_registry
                 .managed_goals()
                 .into_iter()
-                .map(|(h, c)| (Some(h), c)),
+                .map(|(h, c)| (Some(h), Some(c))),
         );
         entries
     }
@@ -90,48 +108,99 @@ impl GoalPanelContent {
     fn presentation(
         &self,
         target: &Option<String>,
-        control: &GoalController,
+        control: Option<&GoalController>,
     ) -> crate::agent_presentation::GoalPresentation {
         if let Some(snapshot) = &self.snapshot {
             return crate::agent_presentation::GoalPresentation::for_instance(snapshot);
         }
+        if let Some(remote) = &self.remote {
+            return remote.record.as_ref().map_or_else(
+                || crate::agent_presentation::GoalPresentation {
+                    status: "No goal".into(),
+                    action: None,
+                    action_label: "No goal",
+                },
+                |goal| {
+                    crate::agent_presentation::GoalPresentation::for_record(goal, remote.editable)
+                },
+            );
+        }
         target
             .as_ref()
-            .and_then(|handle| self.session.flow_registry.lookup(handle).ok())
+            .and_then(|handle| self.session.as_ref()?.flow_registry.lookup(handle).ok())
             .and_then(|entry| crate::agent_presentation::GoalPresentation::for_flow(&entry))
             .unwrap_or_else(|| {
-                crate::agent_presentation::GoalPresentation::new(&control.snapshot())
+                crate::agent_presentation::GoalPresentation::new(
+                    &control.expect("native goal controller").snapshot(),
+                )
             })
     }
 
-    fn record(&self, control: &GoalController) -> Option<atman_runtime::memory::goal::GoalRecord> {
-        self.snapshot
-            .as_ref()
-            .map_or_else(|| control.record(), |snapshot| snapshot.status.goal.clone())
+    fn record(
+        &self,
+        control: Option<&GoalController>,
+    ) -> Option<atman_runtime::memory::goal::GoalRecord> {
+        if let Some(remote) = &self.remote {
+            return remote.record.clone();
+        }
+        self.snapshot.as_ref().map_or_else(
+            || control.and_then(GoalController::record),
+            |snapshot| snapshot.status.goal.clone(),
+        )
     }
 
     fn goal_command(
-        &self,
-        control: &GoalController,
+        &mut self,
+        control: Option<&GoalController>,
         target: Option<String>,
         action: GoalAction,
     ) -> WmCommand {
         let record = self.record(control);
+        self.send_goal(target, record.map(|g| (g.id, g.revision)), action, false)
+    }
+
+    fn send_goal(
+        &mut self,
+        target: Option<String>,
+        expected: Option<(String, u64)>,
+        action: GoalAction,
+        saving: bool,
+    ) -> WmCommand {
+        static NEXT_SAVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request_id = (saving || self.remote.is_some())
+            .then(|| NEXT_SAVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.pending_save = request_id;
+        self.save_error = None;
+        if let Some(remote) = &self.remote {
+            let head = self
+                .edit_head
+                .clone()
+                .filter(|_| saving)
+                .unwrap_or_else(|| remote.head.clone());
+            return WmCommand::EditRemoteGoal {
+                request_id: request_id.expect("remote goal requests are tracked"),
+                edit: Box::new(remote.edit(head, expected, action)),
+            };
+        }
+        let (goal_id, revision) = expected.unzip();
         WmCommand::GoalControl {
-            request_id: None,
+            request_id,
             target,
-            goal_id: record.as_ref().map(|g| g.id.clone()),
-            revision: record.map(|g| g.revision),
+            goal_id,
+            revision,
             action,
         }
     }
 
     fn activate(&mut self, index: usize) -> Vec<WmCommand> {
-        if self.pending_save.is_some() {
+        if self.pending_save.is_some()
+            || self.remote.as_ref().is_some_and(|remote| !remote.editable)
+        {
             return vec![];
         }
         let choices = self.choices();
         let (target, control) = &choices[self.selected.min(choices.len() - 1)];
+        let control = control.as_deref();
         match index {
             0 if self.editor.is_none() => {
                 self.selected = (self.selected + 1) % choices.len();
@@ -150,27 +219,18 @@ impl GoalPanelContent {
                         self.save_error = Some("Enter an objective before saving.".into());
                         return vec![];
                     }
-                    static NEXT_SAVE: std::sync::atomic::AtomicU64 =
-                        std::sync::atomic::AtomicU64::new(1);
-                    let request_id = NEXT_SAVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    self.pending_save = Some(request_id);
-                    self.save_error = None;
-                    let expected = self.edit_revision.clone();
-                    vec![WmCommand::GoalControl {
-                        request_id: Some(request_id),
-                        target: self.edit_target.clone(),
-                        goal_id: expected.as_ref().map(|e| e.0.clone()),
-                        revision: expected.map(|e| e.1),
-                        action: if self.creating {
-                            GoalAction::Create {
-                                text: editor.buf().into(),
-                            }
-                        } else {
-                            GoalAction::Set {
-                                text: editor.buf().into(),
-                            }
-                        },
-                    }]
+                    let text = editor.buf().into();
+                    let action = if self.creating {
+                        GoalAction::Create { text }
+                    } else {
+                        GoalAction::Set { text }
+                    };
+                    vec![self.send_goal(
+                        self.edit_target.clone(),
+                        self.edit_revision.clone(),
+                        action,
+                        true,
+                    )]
                 } else {
                     let record = self.record(control);
                     if record.is_none() {
@@ -181,6 +241,7 @@ impl GoalPanelContent {
                         editor.insert_str(&goal.objective);
                     }
                     self.edit_revision = record.map(|g| (g.id, g.revision));
+                    self.edit_head = self.remote.as_ref().map(|remote| remote.head.clone());
                     self.creating = self.edit_revision.is_none();
                     self.edit_target = target.clone();
                     self.editor = Some(editor);
@@ -201,6 +262,7 @@ impl GoalPanelContent {
             }
             4 if self.editor.is_none() => {
                 self.edit_revision = self.record(control).map(|g| (g.id, g.revision));
+                self.edit_head = self.remote.as_ref().map(|remote| remote.head.clone());
                 self.edit_target = target.clone();
                 self.creating = true;
                 self.editor = Some(InputEditor::default());
@@ -219,6 +281,15 @@ impl WindowComponent for GoalPanelContent {
     fn set_flow_snapshot(&mut self, snapshot: Arc<atman_runtime::flow_runtime::FlowViewSnapshot>) {
         self.snapshot = Some(snapshot);
     }
+    fn set_remote_goal(&mut self, goal: Arc<crate::RemoteGoal>) {
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(|current| current.flow == goal.flow)
+        {
+            self.remote = Some(goal);
+        }
+    }
     fn render_content(&mut self, area: Rect, frame: &mut Frame, _: &RenderCtx) -> Vec<HitRegion> {
         self.hits.clear();
         self.cursor_visible = false;
@@ -233,13 +304,17 @@ impl WindowComponent for GoalPanelContent {
         let choices = self.choices();
         self.selected = self.selected.min(choices.len() - 1);
         let (target, control) = &choices[self.selected];
-        let record = self.record(control);
-        let presentation = self.presentation(target, control);
-        let name = target.as_deref().unwrap_or(if self.snapshot.is_some() {
-            "Selected flow"
-        } else {
-            "Main agent"
-        });
+        let record = self.record(control.as_deref());
+        let presentation = self.presentation(target, control.as_deref());
+        let unavailable = self.remote.as_ref().is_some_and(|remote| !remote.editable);
+        let name =
+            target
+                .as_deref()
+                .unwrap_or(if self.snapshot.is_some() || self.remote.is_some() {
+                    "Selected flow"
+                } else {
+                    "Main agent"
+                });
         render_action(
             frame,
             top,
@@ -248,7 +323,7 @@ impl WindowComponent for GoalPanelContent {
                 shortcut: "← →",
                 focused: self.focus == 0,
                 hovered: self.hover == Some(0),
-                disabled: self.editor.is_some(),
+                disabled: self.editor.is_some() || self.remote.is_some(),
             },
             &t,
         );
@@ -262,7 +337,7 @@ impl WindowComponent for GoalPanelContent {
                 shortcut: "N",
                 focused: self.focus == 4,
                 hovered: self.hover == Some(4),
-                disabled: self.editor.is_some(),
+                disabled: self.editor.is_some() || unavailable,
             },
             &t,
         );
@@ -380,6 +455,7 @@ impl WindowComponent for GoalPanelContent {
                     hovered: self.hover == Some(index),
                     disabled: (index == 1 && presentation.action.is_none())
                         || self.pending_save.is_some()
+                        || unavailable
                         || (index == 2 && self.editor.is_none() && record.is_none())
                         || (index != 2 && (record.is_none() || self.editor.is_some())),
                 },
@@ -412,6 +488,7 @@ impl WindowComponent for GoalPanelContent {
                     Ok(()) => {
                         self.editor = None;
                         self.edit_revision = None;
+                        self.edit_head = None;
                         self.save_error = None;
                         self.scroll = 0;
                     }
@@ -455,6 +532,7 @@ impl WindowComponent for GoalPanelContent {
                 KeyAction::Escape => {
                     self.editor = None;
                     self.edit_revision = None;
+                    self.edit_head = None;
                     self.save_error = None;
                     self.confirm_clear = false;
                 }

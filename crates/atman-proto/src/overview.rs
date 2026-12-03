@@ -233,12 +233,13 @@ pub struct FlowGoalPanel {
 #[serde(rename_all = "snake_case")]
 pub enum WorkbenchGoalAction {
     Set,
+    Create,
     Pause,
     Resume,
     Clear,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FlowGoalEdit {
     pub flow: FlowAddress,
