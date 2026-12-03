@@ -546,9 +546,13 @@ pub(crate) async fn read_project_directory(
     TuiCommand::RemoteDirectoryPage { request, result }
 }
 
-pub(crate) async fn pin_project(
-    change: Box<atman_tui::project_hub::RemoteProjectPin>,
+pub(crate) async fn edit_project(
+    change: Box<atman_tui::project_hub::RemoteProjectChange>,
 ) -> TuiCommand {
+    use atman_proto::projects::{
+        EditProjectRequest, EditProjectResponse, ProjectDirectoryEdit, SetProjectPinnedRequest,
+    };
+    use atman_tui::project_hub::RemoteProjectEdit;
     let result = async {
         let (client, _, _) = connect(
             &HostCatalog::load()?,
@@ -556,11 +560,37 @@ pub(crate) async fn pin_project(
             Some(change.host.profile),
         )
         .await?;
-        Ok::<_, anyhow::Error>(client.set_project_pinned(&change.request).await?)
+        let edit = match change.edit {
+            RemoteProjectEdit::Pin(pinned) => {
+                let receipt = client
+                    .set_project_pinned(&SetProjectPinnedRequest {
+                        fingerprint: change.fingerprint.clone(),
+                        expected_revision: change.expected_revision.clone(),
+                        pinned,
+                    })
+                    .await?;
+                return Ok(EditProjectResponse {
+                    revision: receipt.revision,
+                    fingerprint: change.fingerprint.clone(),
+                    project: Some(receipt.project),
+                });
+            }
+            RemoteProjectEdit::Archive(archived) => ProjectDirectoryEdit::SetArchived { archived },
+            RemoteProjectEdit::Delete => ProjectDirectoryEdit::Delete,
+        };
+        Ok::<_, anyhow::Error>(
+            client
+                .edit_project(&EditProjectRequest {
+                    fingerprint: change.fingerprint.clone(),
+                    expected_revision: change.expected_revision.clone(),
+                    change: edit,
+                })
+                .await?,
+        )
     }
     .await
     .map_err(|error| format!("{error:#}"));
-    TuiCommand::RemoteProjectPinned { change, result }
+    TuiCommand::RemoteProjectEdited { change, result }
 }
 
 pub(crate) async fn session_choices(
@@ -1323,12 +1353,12 @@ async fn control(
                     let _ = request.replies.send(read_project_directory(read).await);
                 });
             }
-            TuiControl::SetRemoteProjectPinned(change) => {
+            TuiControl::EditRemoteProject(change) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
                 tokio::spawn(async move {
-                    let _ = replies.send(pin_project(change).await);
+                    let _ = replies.send(edit_project(change).await);
                 });
             }
             TuiControl::ListRemoteSessionChoices { hidden } => {

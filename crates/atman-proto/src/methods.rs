@@ -105,6 +105,7 @@ methods! {
     IndexedHistoryRecover, INDEXED_HISTORY_RECOVER, "history.index_recover", Command, Some("RecoverIndexedHistoryRequest"), Some("RecoveredIndexedHistory");
     ProjectDirectory, PROJECT_DIRECTORY, "project.directory", Query, Some("ReadProjectDirectoryRequest"), Some("ReadProjectDirectoryResponse");
     ProjectSetPinned, PROJECT_SET_PINNED, "project.set_pinned", Command, Some("SetProjectPinnedRequest"), Some("SetProjectPinnedResponse");
+    ProjectEdit, PROJECT_EDIT, "project.edit", Command, Some("EditProjectRequest"), Some("EditProjectResponse");
     ProjectWorkspaceRoots, PROJECT_WORKSPACE_ROOTS, "project.workspaceRoots", Query, Some("ListWorkspaceRootsRequest"), Some("WorkspaceRootsResponse");
     ProjectWorkspaceFolders, PROJECT_WORKSPACE_FOLDERS, "project.workspaceFolders", Query, Some("ListWorkspaceFoldersRequest"), Some("WorkspaceFolderResponse");
     ProjectOpenWorkspace, PROJECT_OPEN_WORKSPACE, "project.openWorkspace", Command, Some("OpenWorkspaceRequest"), Some("WorkspaceOpenResponse");

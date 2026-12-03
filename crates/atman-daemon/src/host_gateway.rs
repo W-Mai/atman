@@ -637,6 +637,9 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::ProjectSetPinned => crate::project_directory::parse_pin(params.clone())
             .ok()
             .map(|_| Target::Profile),
+        Method::ProjectEdit => crate::project_directory::parse_edit(params.clone())
+            .ok()
+            .map(|_| Target::Profile),
         Method::ProjectWorkspaceRoots => crate::workspace_directory::parse_roots(params.clone())
             .ok()
             .map(|_| Target::Profile),

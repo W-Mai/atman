@@ -689,6 +689,14 @@ async fn dispatch_with_routing(
                 Err(error) => JsonRpcResponse::err(id, error),
             }
         }
+        Method::ProjectEdit => {
+            match project_directory::edit(&state, req.params.unwrap_or(json!({})), principal_id)
+                .await
+            {
+                Ok(receipt) => typed_response(id, receipt),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
         Method::ProjectWorkspaceRoots => {
             match workspace_directory::roots(&state, req.params.unwrap_or(json!({})), principal_id)
                 .await

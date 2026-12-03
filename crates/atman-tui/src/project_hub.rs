@@ -48,9 +48,18 @@ pub struct RemoteProjects {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemoteProjectPin {
+pub struct RemoteProjectChange {
     pub host: crate::control::RemoteHost,
-    pub request: atman_proto::projects::SetProjectPinnedRequest,
+    pub fingerprint: String,
+    pub expected_revision: String,
+    pub edit: RemoteProjectEdit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteProjectEdit {
+    Pin(bool),
+    Archive(bool),
+    Delete,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

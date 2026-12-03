@@ -31,6 +31,17 @@ pub struct ProjectCatalogObservation {
     pub revision: String,
 }
 
+pub enum ObservedProjectEdit {
+    Pin(bool),
+    Archive(bool),
+    Delete,
+}
+
+pub struct ObservedProjectReceipt {
+    pub revision: String,
+    pub project: Option<ProjectRecord>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProjectRecord {
     pub fingerprint: String,
@@ -210,12 +221,30 @@ impl ProjectCatalogStore {
     }
 
     /// Apply an absolute Pin state to the observed Project, without changing activity or Session state.
+    #[cfg(test)]
     pub(crate) fn set_pinned_observed(
         &self,
         fingerprint: &str,
         expected_revision: &str,
         pinned: bool,
     ) -> io::Result<(ProjectRecord, String)> {
+        let receipt = self.edit_observed(
+            fingerprint,
+            expected_revision,
+            ObservedProjectEdit::Pin(pinned),
+        )?;
+        Ok((
+            receipt.project.expect("Pin keeps the project"),
+            receipt.revision,
+        ))
+    }
+
+    pub(crate) fn edit_observed(
+        &self,
+        fingerprint: &str,
+        expected_revision: &str,
+        edit: ObservedProjectEdit,
+    ) -> io::Result<ObservedProjectReceipt> {
         let _lock = self.lock()?;
         let path = self.catalog_path();
         let bytes = read_catalog_bytes(&path, Some(MAX_OBSERVED_CATALOG_BYTES))?;
@@ -234,9 +263,19 @@ impl ProjectCatalogStore {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, "Project is no longer registered")
             })?;
-        // An already satisfied absolute command can reconcile even if its previous reply was lost.
-        if project.pinned == pinned {
-            return Ok((project.clone(), revision));
+        let flag = match edit {
+            ObservedProjectEdit::Pin(pinned) => Some((&mut project.pinned, pinned)),
+            ObservedProjectEdit::Archive(archived) => Some((&mut project.archived, archived)),
+            ObservedProjectEdit::Delete => None,
+        };
+        if flag
+            .as_ref()
+            .is_some_and(|(value, desired)| **value == *desired)
+        {
+            return Ok(ObservedProjectReceipt {
+                project: Some(project.clone()),
+                revision,
+            });
         }
         if revision != expected_revision {
             return Err(io::Error::new(
@@ -244,9 +283,20 @@ impl ProjectCatalogStore {
                 "Project directory changed; refresh before retrying",
             ));
         }
-        project.pinned = pinned;
-        let updated = project.clone();
-        sort_projects(&mut catalog.projects);
+        let (project, deletion) = if let Some((value, desired)) = flag {
+            *value = desired;
+            let updated = project.clone();
+            sort_projects(&mut catalog.projects);
+            (Some(updated), None)
+        } else {
+            (
+                None,
+                Some(
+                    self.remove_archived_project(&mut catalog, fingerprint, None)
+                        .map_err(io::Error::other)?,
+                ),
+            )
+        };
         let bytes = encode_json(&catalog).map_err(io::Error::other)?;
         if bytes.len() as u64 > MAX_OBSERVED_CATALOG_BYTES {
             return Err(io::Error::new(
@@ -255,7 +305,11 @@ impl ProjectCatalogStore {
             ));
         }
         persist_json(&path, &bytes).map_err(io::Error::other)?;
-        Ok((updated, catalog_revision(&bytes)))
+        drop(deletion);
+        Ok(ObservedProjectReceipt {
+            revision: catalog_revision(&bytes),
+            project,
+        })
     }
 
     pub fn set_archived(&self, fingerprint: &str, archived: bool) -> Result<bool> {
@@ -268,28 +322,39 @@ impl ProjectCatalogStore {
         active_project_fingerprint: Option<&str>,
     ) -> Result<ProjectCatalog> {
         let (catalog, _deletion) = self.mutate(|catalog| {
-            let index = catalog
-                .projects
-                .iter()
-                .position(|project| project.fingerprint == fingerprint)
-                .with_context(|| format!("project {fingerprint} is not registered"))?;
-            let project = catalog.projects[index].clone();
-            anyhow::ensure!(project.archived, "archive this project before deleting it");
-            anyhow::ensure!(
-                fingerprint_from_root(&canonical_root(&project.root)) == project.fingerprint,
-                "project identity does not match its catalog root"
-            );
-            anyhow::ensure!(
-                active_project_fingerprint != Some(fingerprint),
-                "cannot delete active session project"
-            );
-            let runtime = RuntimeStore::open(&self.data_dir)?;
-            let deletion = ProjectDeletion::purge_closed_sessions(&runtime, &project.root)?;
-            purge_project_data(&self.data_dir, &project)?;
-            catalog.projects.remove(index);
+            let deletion =
+                self.remove_archived_project(catalog, fingerprint, active_project_fingerprint)?;
             Ok((catalog.clone(), deletion))
         })?;
         Ok(catalog)
+    }
+
+    fn remove_archived_project(
+        &self,
+        catalog: &mut ProjectCatalog,
+        fingerprint: &str,
+        active_project_fingerprint: Option<&str>,
+    ) -> Result<ProjectDeletion> {
+        let index = catalog
+            .projects
+            .iter()
+            .position(|project| project.fingerprint == fingerprint)
+            .with_context(|| format!("project {fingerprint} is not registered"))?;
+        let project = &catalog.projects[index];
+        anyhow::ensure!(project.archived, "archive this project before deleting it");
+        anyhow::ensure!(
+            fingerprint_from_root(&canonical_root(&project.root)) == project.fingerprint,
+            "project identity does not match its catalog root"
+        );
+        anyhow::ensure!(
+            active_project_fingerprint != Some(fingerprint),
+            "cannot delete active session project"
+        );
+        let runtime = RuntimeStore::open(&self.data_dir)?;
+        let deletion = ProjectDeletion::purge_closed_sessions(&runtime, &project.root)?;
+        purge_project_data(&self.data_dir, project)?;
+        catalog.projects.remove(index);
+        Ok(deletion)
     }
 
     fn set_flag(&self, fingerprint: &str, update: impl FnOnce(&mut ProjectRecord)) -> Result<bool> {

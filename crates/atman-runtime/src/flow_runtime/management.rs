@@ -82,11 +82,11 @@ enum Command {
         oneshot::Sender<io::Result<ProfileView>>,
     ),
     Edit(ProfileEdit, oneshot::Sender<io::Result<CommitReceipt>>),
-    SetProjectPinned {
+    EditProject {
         fingerprint: String,
         expected_revision: String,
-        pinned: bool,
-        reply: oneshot::Sender<ProjectPinResult>,
+        edit: crate::project_catalog::ObservedProjectEdit,
+        reply: oneshot::Sender<io::Result<crate::project_catalog::ObservedProjectReceipt>>,
         operation: crate::flow_runtime::host::HostOperationToken,
     },
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -727,16 +727,37 @@ impl ProfileHandle {
         pinned: bool,
         operation: crate::flow_runtime::host::HostOperationToken,
     ) -> ProjectPinResult {
+        let receipt = self
+            .edit_project(
+                fingerprint,
+                expected_revision,
+                crate::project_catalog::ObservedProjectEdit::Pin(pinned),
+                operation,
+            )
+            .await?;
+        Ok((
+            receipt.project.expect("Pin keeps the project"),
+            receipt.revision,
+        ))
+    }
+
+    pub async fn edit_project(
+        &self,
+        fingerprint: String,
+        expected_revision: String,
+        edit: crate::project_catalog::ObservedProjectEdit,
+        operation: crate::flow_runtime::host::HostOperationToken,
+    ) -> io::Result<crate::project_catalog::ObservedProjectReceipt> {
         if !self.is_local_owner() {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
-                "Project Pin requires the current Profile owner",
+                "Project editing requires the current Profile owner",
             ));
         }
-        self.request(|reply| Command::SetProjectPinned {
+        self.request(|reply| Command::EditProject {
             fingerprint,
             expected_revision,
-            pinned,
+            edit,
             reply,
             operation,
         })
@@ -1016,18 +1037,17 @@ async fn serve(
             Command::Snapshot(reply) => {
                 let _ = reply.send(Ok(state.borrow().clone()));
             }
-            Command::SetProjectPinned {
+            Command::EditProject {
                 fingerprint,
                 expected_revision,
-                pinned,
+                edit,
                 reply,
                 operation,
             } => {
                 let projects = crate::project_catalog::ProjectCatalogStore::new(store.data_dir());
                 let result = tokio::task::spawn_blocking(move || {
                     let _leases = (authority, operation);
-                    let result =
-                        projects.set_pinned_observed(&fingerprint, &expected_revision, pinned);
+                    let result = projects.edit_observed(&fingerprint, &expected_revision, edit);
                     let _ = reply.send(result);
                 })
                 .await;

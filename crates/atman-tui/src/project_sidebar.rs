@@ -24,7 +24,7 @@ use crate::{
     host_registration::HostRegistration,
     project_hub::{
         ProjectDirectory, ProjectRequest, RemoteDirectoryPage, RemoteDirectoryRequest,
-        SessionTarget,
+        RemoteProjectChange, RemoteProjectEdit, SessionTarget,
     },
 };
 
@@ -97,7 +97,9 @@ enum Action {
     RemoveHost(String),
     RetryHost(String),
     RemoteProject(crate::control::RemoteHost, Option<String>),
-    PinRemote(Box<crate::project_hub::RemoteProjectPin>),
+    EditRemoteProject(Box<RemoteProjectChange>),
+    ReviewRemoteProject(Box<RemoteProjectChange>),
+    CancelRemoteProjectReview,
     NewRemote(RemoteHost, Option<String>),
     BrowseRemoteProjects(RemoteHost),
     RemotePage(
@@ -142,7 +144,8 @@ impl Action {
             Self::OpenHostFilter => "Filter Hosts · :hosts",
             Self::RetryHost(_) => "Retry loading this Host",
             Self::RemoteProject(..) => "Expand or collapse project",
-            Self::PinRemote(_) => "Update the Project pin on this Host",
+            Self::EditRemoteProject(_) => "Update the project on this Host",
+            Self::ReviewRemoteProject(_) => "Review the project change on this Host",
             Self::RemotePage(..) => "Read the next page from this Host",
             Self::Session(..) => "Open conversation · Enter",
             Self::Panel(..) => "Open as panel · O",
@@ -219,7 +222,8 @@ pub(crate) struct ProjectSidebar {
     remote_sessions: HashMap<(RemoteHost, Option<String>), RemoteSessions>,
     remote_requests: Vec<RemoteDirectoryRequest>,
     remote_errors: Vec<(RemoteDirectoryRequest, String)>,
-    remote_pins: HashMap<RemoteHost, crate::control::ControlTicket>,
+    remote_edits: HashMap<RemoteHost, crate::control::ControlTicket>,
+    remote_project_review: Option<RemoteProjectChange>,
 }
 
 impl Default for ProjectSidebar {
@@ -266,7 +270,8 @@ impl Default for ProjectSidebar {
             remote_sessions: HashMap::new(),
             remote_requests: Vec::new(),
             remote_errors: Vec::new(),
-            remote_pins: HashMap::new(),
+            remote_edits: HashMap::new(),
+            remote_project_review: None,
         }
     }
 }
@@ -684,6 +689,7 @@ impl ProjectSidebar {
         self.visible = false;
         self.drawer = false;
         self.focused = false;
+        self.remote_project_review = None;
         self.reveal_hovered = false;
         self.host_filter = None;
     }
@@ -880,7 +886,14 @@ impl ProjectSidebar {
             .retain(|request| unchanged(&request.host.alias));
         self.remote_errors
             .retain(|(request, _)| unchanged(&request.host.alias));
-        self.remote_pins.retain(|host, _| unchanged(&host.alias));
+        self.remote_edits.retain(|host, _| unchanged(&host.alias));
+        if self
+            .remote_project_review
+            .as_ref()
+            .is_some_and(|review| !unchanged(&review.host.alias))
+        {
+            self.remote_project_review = None;
+        }
         self.expanded_remote
             .retain(|(host, _)| unchanged(&host.alias));
         for alias in registrations.keys() {
@@ -1011,17 +1024,17 @@ impl ProjectSidebar {
         }
     }
 
-    pub(crate) fn remote_pin_result(
+    pub(crate) fn remote_project_result(
         &mut self,
         ticket: Option<&crate::control::ControlTicket>,
-        change: crate::project_hub::RemoteProjectPin,
-        result: Result<atman_proto::projects::SetProjectPinnedResponse, String>,
+        change: RemoteProjectChange,
+        result: Result<atman_proto::projects::EditProjectResponse, String>,
         tx: Option<&ControlSender>,
     ) {
-        if ticket.is_none() || self.remote_pins.get(&change.host) != ticket {
+        if ticket.is_none() || self.remote_edits.get(&change.host) != ticket {
             return;
         }
-        self.remote_pins.remove(&change.host);
+        self.remote_edits.remove(&change.host);
         let alias = change.host.alias.as_ref();
         let Some(Some(Ok(projects))) = self.hosts.get_mut(alias) else {
             return;
@@ -1030,14 +1043,21 @@ impl ProjectSidebar {
             return;
         }
         match result {
-            Ok(receipt) if projects.catalog_revision == change.request.expected_revision => {
-                if let Some(record) = projects
-                    .groups
-                    .iter_mut()
-                    .filter_map(|group| group.record.as_mut())
-                    .find(|record| record.fingerprint == receipt.project.fingerprint)
-                {
-                    *record = receipt.project;
+            Ok(receipt) if projects.catalog_revision == change.expected_revision => {
+                if let Some(index) = projects.groups.iter().position(|group| {
+                    group
+                        .record
+                        .as_ref()
+                        .is_some_and(|record| record.fingerprint == receipt.fingerprint)
+                }) {
+                    if let Some(project) = receipt.project {
+                        projects.groups[index].record = Some(project);
+                    } else {
+                        let removed = projects.groups.remove(index);
+                        let key = (change.host, removed.project_root);
+                        self.expanded_remote.retain(|expanded| expanded != &key);
+                        self.remote_sessions.remove(&key);
+                    }
                     projects.catalog_revision = receipt.revision;
                     return;
                 }
@@ -1170,36 +1190,30 @@ impl ProjectSidebar {
                             group.project_root.clone(),
                         ),
                         label: title,
-                        detail: group.project_root.as_ref().map(|root| {
-                            if group.record.as_ref().is_some_and(|record| record.pinned) {
-                                format!("Pinned · {root}")
-                            } else {
-                                root.clone()
-                            }
+                        detail: group.project_root.as_ref().map(|root| match &group.record {
+                            Some(record) if record.archived => format!("Archived · {root}"),
+                            Some(record) if record.pinned => format!("Pinned · {root}"),
+                            _ => root.clone(),
                         }),
                         disabled: false,
                     });
                     if expanded {
                         if let Some(record) = &group.record {
-                            let pending = self.remote_pins.contains_key(&groups.host);
+                            let pending = self.remote_edits.contains_key(&groups.host);
+                            let change = |edit| RemoteProjectChange {
+                                host: groups.host.clone(),
+                                fingerprint: record.fingerprint.clone(),
+                                expected_revision: groups.catalog_revision.clone(),
+                                edit,
+                            };
                             rows.push(Row {
                                 disabled: pending,
                                 ..row(
-                                    Action::PinRemote(Box::new(
-                                        crate::project_hub::RemoteProjectPin {
-                                            host: groups.host.clone(),
-                                            request:
-                                                atman_proto::projects::SetProjectPinnedRequest {
-                                                    fingerprint: record.fingerprint.clone(),
-                                                    expected_revision: groups
-                                                        .catalog_revision
-                                                        .clone(),
-                                                    pinned: !record.pinned,
-                                                },
-                                        },
-                                    )),
+                                    Action::EditRemoteProject(Box::new(change(
+                                        RemoteProjectEdit::Pin(!record.pinned),
+                                    ))),
                                     if pending {
-                                        "Saving pin…"
+                                        "Saving project…"
                                     } else if record.pinned {
                                         "Unpin project"
                                     } else {
@@ -1207,8 +1221,55 @@ impl ProjectSidebar {
                                     },
                                 )
                             });
+                            if record.archived {
+                                rows.push(Row {
+                                    disabled: pending,
+                                    ..row(
+                                        Action::EditRemoteProject(Box::new(change(
+                                            RemoteProjectEdit::Archive(false),
+                                        ))),
+                                        "Restore project",
+                                    )
+                                });
+                            }
+                            let (edit, label, confirm) = if record.archived {
+                                (
+                                    RemoteProjectEdit::Delete,
+                                    "Review deletion",
+                                    "Delete project data",
+                                )
+                            } else {
+                                (
+                                    RemoteProjectEdit::Archive(true),
+                                    "Archive project",
+                                    "Confirm archive",
+                                )
+                            };
+                            let review = change(edit);
+                            if self.remote_project_review.as_ref() == Some(&review) {
+                                rows.push(Row {
+                                    disabled: pending,
+                                    detail: Some(if record.archived {
+                                        format!(
+                                            "{} · {} Sessions · Removes Atman data",
+                                            groups.host.alias, group.session_count
+                                        )
+                                    } else {
+                                        format!("{} · Archive {}", groups.host.alias, group.label)
+                                    }),
+                                    ..row(Action::EditRemoteProject(Box::new(review)), confirm)
+                                });
+                                rows.push(row(Action::CancelRemoteProjectReview, "Cancel review"));
+                            } else {
+                                rows.push(Row {
+                                    disabled: pending,
+                                    ..row(Action::ReviewRemoteProject(Box::new(review)), label)
+                                });
+                            }
                         }
-                        if let Some(root) = &group.project_root {
+                        if let Some(root) = &group.project_root
+                            && group.record.as_ref().is_none_or(|record| !record.archived)
+                        {
                             rows.push(Row {
                                 disabled: self.creating.is_some(),
                                 ..row(
@@ -2028,20 +2089,27 @@ pub(crate) fn handle_event(
                 sidebar.hosts.insert(alias, None);
             }
         }
-        Action::PinRemote(change) => {
-            if sidebar.remote_pins.contains_key(&change.host) {
+        Action::ReviewRemoteProject(change) => {
+            sidebar.remote_project_review = Some(*change);
+            sidebar.error = None;
+        }
+        Action::CancelRemoteProjectReview => sidebar.remote_project_review = None,
+        Action::EditRemoteProject(change) => {
+            if sidebar.remote_edits.contains_key(&change.host) {
                 return true;
             }
             let host = change.host.clone();
-            match tx.map(|tx| tx.send_tracked(TuiControl::SetRemoteProjectPinned(change))) {
+            match tx.map(|tx| tx.send_tracked(TuiControl::EditRemoteProject(change))) {
                 Some(Ok(Some(ticket))) => {
-                    sidebar.remote_pins.insert(host, ticket);
+                    sidebar.remote_edits.insert(host, ticket);
+                    sidebar.remote_project_review = None;
                     sidebar.error = None;
                 }
-                _ => sidebar.error = Some(format!("{} · Project pin is unavailable", host.alias)),
+                _ => sidebar.error = Some(format!("{} · Project edit is unavailable", host.alias)),
             }
         }
         Action::RemoteProject(host, root) => {
+            sidebar.remote_project_review = None;
             let key = (host, root);
             if let Some(index) = sidebar.expanded_remote.iter().position(|item| item == &key) {
                 sidebar.expanded_remote.remove(index);

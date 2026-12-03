@@ -3,11 +3,15 @@
 use atman_proto::{
     JsonRpcError,
     projects::{
-        ListProjectsRequest, ProjectListCursor, ProjectListEntry, ProjectListPage,
-        SetProjectPinnedRequest, SetProjectPinnedResponse,
+        EditProjectRequest, EditProjectResponse, ListProjectsRequest, ProjectDirectoryEdit,
+        ProjectListCursor, ProjectListEntry, ProjectListPage, SetProjectPinnedRequest,
+        SetProjectPinnedResponse,
     },
 };
-use atman_runtime::project_catalog::{ProjectCatalogStore, ProjectRecord};
+use atman_runtime::{
+    flow_runtime::host::{HostOperationToken, ProfileHandle},
+    project_catalog::{ObservedProjectEdit, ProjectCatalogStore, ProjectRecord},
+};
 use serde_json::Value;
 
 use crate::DaemonState;
@@ -47,12 +51,24 @@ fn lower_hex(value: &str, len: usize) -> bool {
 pub(crate) fn parse_pin(params: Value) -> Result<SetProjectPinnedRequest, JsonRpcError> {
     let request: SetProjectPinnedRequest = serde_json::from_value(params)
         .map_err(|_| JsonRpcError::invalid_params("Invalid Project Pin command"))?;
-    if !lower_hex(&request.fingerprint, 16) || !lower_hex(&request.expected_revision, 64) {
+    validate_project_revision(&request.fingerprint, &request.expected_revision)?;
+    Ok(request)
+}
+
+pub(crate) fn parse_edit(params: Value) -> Result<EditProjectRequest, JsonRpcError> {
+    let request: EditProjectRequest = serde_json::from_value(params)
+        .map_err(|_| JsonRpcError::invalid_params("Invalid Project edit command"))?;
+    validate_project_revision(&request.fingerprint, &request.expected_revision)?;
+    Ok(request)
+}
+
+fn validate_project_revision(fingerprint: &str, revision: &str) -> Result<(), JsonRpcError> {
+    if !lower_hex(fingerprint, 16) || !lower_hex(revision, 64) {
         return Err(JsonRpcError::invalid_params(
             "Invalid Project fingerprint or directory revision",
         ));
     }
-    Ok(request)
+    Ok(())
 }
 
 pub(crate) async fn set_pinned(
@@ -62,17 +78,7 @@ pub(crate) async fn set_pinned(
 ) -> Result<SetProjectPinnedResponse, JsonRpcError> {
     crate::flow_service::authorize_operator(principal)?;
     let request = parse_pin(params)?;
-    let host = state.runtime_host();
-    let operation = host
-        .retain_host_operation()
-        .map_err(|error| JsonRpcError::application(error.to_string()))?;
-    let owner = match host.profile_control_port() {
-        Some(owner) => owner,
-        None => host
-            .open_profile(state.data_dir())
-            .await
-            .map_err(|_| JsonRpcError::application("Project Profile owner is unavailable"))?,
-    };
+    let (owner, operation) = project_owner(state).await?;
     let (record, revision) = owner
         .set_project_pinned(
             request.fingerprint,
@@ -93,6 +99,51 @@ pub(crate) async fn set_pinned(
         revision,
         project: entry(record),
     })
+}
+
+pub(crate) async fn edit(
+    state: &DaemonState,
+    params: Value,
+    principal: &str,
+) -> Result<EditProjectResponse, JsonRpcError> {
+    crate::flow_service::authorize_operator(principal)?;
+    let request = parse_edit(params)?;
+    let edit = match request.change {
+        ProjectDirectoryEdit::SetArchived { archived } => ObservedProjectEdit::Archive(archived),
+        ProjectDirectoryEdit::Delete => ObservedProjectEdit::Delete,
+    };
+    let (owner, operation) = project_owner(state).await?;
+    let receipt = owner
+        .edit_project(
+            request.fingerprint.clone(),
+            request.expected_revision,
+            edit,
+            operation,
+        )
+        .await
+        .map_err(|error| JsonRpcError::application(error.to_string()))?;
+    Ok(EditProjectResponse {
+        revision: receipt.revision,
+        fingerprint: request.fingerprint,
+        project: receipt.project.map(entry),
+    })
+}
+
+async fn project_owner(
+    state: &DaemonState,
+) -> Result<(ProfileHandle, HostOperationToken), JsonRpcError> {
+    let host = state.runtime_host();
+    let operation = host
+        .retain_host_operation()
+        .map_err(|error| JsonRpcError::application(error.to_string()))?;
+    let owner = match host.profile_control_port() {
+        Some(owner) => owner,
+        None => host
+            .open_profile(state.data_dir())
+            .await
+            .map_err(|_| JsonRpcError::application("Project Profile owner is unavailable"))?,
+    };
+    Ok((owner, operation))
 }
 
 fn entry(record: ProjectRecord) -> ProjectListEntry {

@@ -149,6 +149,28 @@ pub struct SetProjectPinnedResponse {
     pub project: ProjectListEntry,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProjectDirectoryEdit {
+    SetArchived { archived: bool },
+    Delete,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditProjectRequest {
+    pub fingerprint: String,
+    pub expected_revision: String,
+    pub change: ProjectDirectoryEdit,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct EditProjectResponse {
+    pub revision: String,
+    pub fingerprint: String,
+    pub project: Option<ProjectListEntry>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListWorkspaceRootsRequest {}

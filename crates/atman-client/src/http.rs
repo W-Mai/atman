@@ -69,12 +69,12 @@ use atman_proto::{
         FlowOverviewResponse, FlowWorkspaceDetails,
     },
     projects::{
-        EditSessionRequest, EditSessionResponse, ListWorkspaceFoldersRequest,
-        ListWorkspaceRootsRequest, NameSessionRequest, OpenWorkspaceRequest, ProjectDirectoryRows,
-        ProjectDirectoryTarget, ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
-        SetProjectPinnedRequest, SetProjectPinnedResponse, WorkspaceFolderResponse,
-        WorkspaceOpenProgress, WorkspaceOpenResponse, WorkspaceOpenStatusRequest,
-        WorkspaceRootsResponse,
+        EditProjectRequest, EditProjectResponse, EditSessionRequest, EditSessionResponse,
+        ListWorkspaceFoldersRequest, ListWorkspaceRootsRequest, NameSessionRequest,
+        OpenWorkspaceRequest, ProjectDirectoryEdit, ProjectDirectoryRows, ProjectDirectoryTarget,
+        ReadProjectDirectoryRequest, ReadProjectDirectoryResponse, SetProjectPinnedRequest,
+        SetProjectPinnedResponse, WorkspaceFolderResponse, WorkspaceOpenProgress,
+        WorkspaceOpenResponse, WorkspaceOpenStatusRequest, WorkspaceRootsResponse,
     },
     providers::{EditHostProviderRequest, HostProviderReceipt},
     questions::{
@@ -461,6 +461,22 @@ impl HttpClient {
             self.typed(Method::ProjectSetPinned, request).await?;
         if response.project.fingerprint != request.fingerprint
             || response.project.pinned != request.pinned
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn edit_project(&self, request: &EditProjectRequest) -> Result<EditProjectResponse> {
+        let response: EditProjectResponse = self.typed(Method::ProjectEdit, request).await?;
+        if response.fingerprint != request.fingerprint
+            || match (&request.change, &response.project) {
+                (ProjectDirectoryEdit::Delete, None) => false,
+                (ProjectDirectoryEdit::SetArchived { archived }, Some(record)) => {
+                    record.fingerprint != request.fingerprint || record.archived != *archived
+                }
+                _ => true,
+            }
         {
             return Err(ClientError::ResponseSource);
         }

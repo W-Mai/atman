@@ -1595,10 +1595,10 @@ impl Workspace {
                                 });
                                 continue;
                             }
-                            TuiControl::SetRemoteProjectPinned(change) => {
+                            TuiControl::EditRemoteProject(change) => {
                                 let Some(replies) = replies.begin_publication() else { continue; };
                                 spawn_navigation(&mut navigation, async move {
-                                    let command = crate::remote_tui::pin_project(change).await;
+                                    let command = crate::remote_tui::edit_project(change).await;
                                     (replies, Ok(Navigation::Reply(Box::new(command))))
                                 });
                                 continue;

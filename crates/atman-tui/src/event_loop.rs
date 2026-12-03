@@ -3296,12 +3296,12 @@ fn apply_view_command(
                 .remote_directory_result(request, result);
             app.app.mark_visual_dirty();
         }
-        TuiCommand::RemoteProjectPinned { change, result } => {
+        TuiCommand::RemoteProjectEdited { change, result } => {
             app.app
                 .project_sidebar
                 .lock()
                 .unwrap()
-                .remote_pin_result(ticket, *change, result, control_tx);
+                .remote_project_result(ticket, *change, result, control_tx);
             app.app.mark_visual_dirty();
         }
         TuiCommand::ProjectCatalogUpdated {
