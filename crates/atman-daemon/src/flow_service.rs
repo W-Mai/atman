@@ -254,6 +254,29 @@ pub async fn edit_host_mcp(
     })
 }
 
+pub async fn edit_host_provider(
+    hub: atman_runtime::config_hub::ConfigHub,
+    request: atman_proto::providers::EditHostProviderRequest,
+) -> Result<atman_proto::providers::HostProviderReceipt> {
+    providers::validate_identity(&request.scope, &request.revision, &request.name)
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    let scope = config_binding(&hub)?;
+    anyhow::ensure!(scope == request.scope, "Configuration source changed");
+    providers::apply_edit(
+        hub,
+        request.revision.clone(),
+        request.name.clone(),
+        request.change,
+        request.prompt_cache_key,
+    )
+    .await?;
+    Ok(atman_proto::providers::HostProviderReceipt {
+        scope,
+        observed_revision: request.revision,
+        name: request.name,
+    })
+}
+
 pub(crate) async fn dispatch(
     state: Arc<DaemonState>,
     method: Method,

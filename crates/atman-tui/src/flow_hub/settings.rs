@@ -12,10 +12,13 @@ mod definition;
 pub use definition::{HostDefinitionSelection, SaveHostDefinition};
 mod mcp;
 pub use mcp::{HostMcpSelection, SaveHostMcp};
+mod provider;
+pub use provider::{HostProviderSelection, SaveHostProvider};
 
 pub(super) enum SettingsEditor {
     Model(Box<definition::DefinitionEditor>),
     Mcp(Box<mcp::McpEditor>),
+    Provider(Box<provider::ProviderEditor>),
 }
 
 impl SettingsEditor {
@@ -27,10 +30,15 @@ impl SettingsEditor {
         Self::Mcp(Box::new(mcp::McpEditor::new(source)))
     }
 
+    pub fn provider(source: HostProviderSelection) -> Self {
+        Self::Provider(Box::new(provider::ProviderEditor::new(source)))
+    }
+
     pub fn key(&mut self, key: crate::keys::KeyAction) -> Action {
         match self {
             Self::Model(editor) => editor.key(key),
             Self::Mcp(editor) => editor.key(key),
+            Self::Provider(editor) => editor.key(key),
         }
     }
 
@@ -38,6 +46,7 @@ impl SettingsEditor {
         match self {
             Self::Model(editor) => editor.paste(value),
             Self::Mcp(editor) => editor.paste(value),
+            Self::Provider(editor) => editor.paste(value),
         }
     }
 
@@ -45,6 +54,7 @@ impl SettingsEditor {
         match self {
             Self::Model(editor) => editor.mouse(event),
             Self::Mcp(editor) => editor.mouse(event),
+            Self::Provider(editor) => editor.mouse(event),
         }
     }
 
@@ -58,6 +68,7 @@ impl SettingsEditor {
         match self {
             Self::Model(editor) => editor.render(frame, area, pending, error),
             Self::Mcp(editor) => editor.render(frame, area, pending, error),
+            Self::Provider(editor) => editor.render(frame, area, pending, error),
         }
     }
 }
@@ -196,17 +207,46 @@ impl SettingsPage {
                 request,
                 page,
             } => match page {
-                HostSettingsPage::Providers { catalog } => catalog
-                    .rows
-                    .iter()
-                    .map(|row| {
+                HostSettingsPage::Providers { catalog } => {
+                    let edit = |original, kind, options| {
+                        Action::EditHostProvider(Box::new(HostProviderSelection {
+                            host: host.clone(),
+                            read: request.clone(),
+                            scope: catalog.scope.clone(),
+                            revision: catalog.revision.clone(),
+                            original,
+                            kind,
+                            options,
+                            types: catalog.types.clone(),
+                        }))
+                    };
+                    let default = catalog
+                        .types
+                        .iter()
+                        .find(|kind| *kind == "openai-compat")
+                        .or_else(|| catalog.types.first())
+                        .cloned()
+                        .unwrap_or_default();
+                    std::iter::once(item(
+                        "New provider".into(),
+                        String::new(),
+                        edit(None, default, None),
+                    ))
+                    .chain(catalog.rows.iter().map(|row| {
                         item(
                             row.name.clone(),
                             format!("{} · {}", row.kind, row.status),
-                            Action::None,
+                            row.options.as_ref().map_or(Action::None, |options| {
+                                edit(
+                                    Some(row.name.clone()),
+                                    row.kind.clone(),
+                                    Some(options.clone()),
+                                )
+                            }),
                         )
-                    })
-                    .collect(),
+                    }))
+                    .collect()
+                }
                 HostSettingsPage::Models { catalog } => {
                     let edit = |original, model, options| {
                         Action::EditHostDefinition(Box::new(HostDefinitionSelection {

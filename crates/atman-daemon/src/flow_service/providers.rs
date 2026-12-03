@@ -109,6 +109,7 @@ pub(super) async fn read_catalog(
                     base_url: endpoint.filter(|_| !endpoint_hidden),
                     endpoint_hidden,
                     api: p.api.map(|a| a.as_str().into()),
+                    prompt_cache_key: p.prompt_cache_key,
                     reasoning_format: p.reasoning_format.map(|f| f.to_string()),
                     max_tokens: p.max_tokens,
                     max_tools: p.max_tools,
@@ -268,14 +269,37 @@ fn resolve_draft(
 pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Result<Value> {
     let (hub, scope, _) = config_scope(service, &request.flow).await?;
     anyhow::ensure!(scope == request.scope, "Configuration source changed");
+    apply_edit(
+        hub,
+        request.revision.clone(),
+        request.name.clone(),
+        request.change,
+        None,
+    )
+    .await?;
+    Ok(serde_json::to_value(ModelDefinitionReceipt {
+        flow: request.flow,
+        scope,
+        observed_revision: request.revision,
+        name: request.name,
+    })?)
+}
+
+pub(super) async fn apply_edit(
+    hub: atman_runtime::config_hub::ConfigHub,
+    revision: String,
+    name: String,
+    change: ProviderChange,
+    prompt_cache_key: Option<bool>,
+) -> Result<()> {
     tokio::task::spawn_blocking(move || {
-        let name = &request.name;
-        let result = match request.change {
-            ProviderChange::Remove => hub.remove_observed_provider(&request.revision, name),
+        let name = name.as_str();
+        let result = match change {
+            ProviderChange::Remove => hub.remove_observed_provider(&revision, name),
             ProviderChange::Save { draft } => {
-                let p = resolve_draft(&hub, &request.revision, name, &draft)?;
+                let p = resolve_draft(&hub, &revision, name, &draft)?;
                 hub.save_observed_provider(
-                    &request.revision,
+                    &revision,
                     draft.create,
                     ProviderConfigUpdate {
                         name,
@@ -287,7 +311,7 @@ pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Res
                         reasoning_format: p.reasoning_format,
                         max_tokens: p.max_tokens,
                         max_tools: p.max_tools,
-                        prompt_cache_key: p.prompt_cache_key,
+                        prompt_cache_key: prompt_cache_key.or(p.prompt_cache_key),
                         enabled: draft.enabled,
                     },
                 )
@@ -296,13 +320,7 @@ pub(super) async fn edit(service: &SessionService, request: ProviderEdit) -> Res
         result.map_err(|e| match e {
             ConfigError::Parse(_) => anyhow::anyhow!("Invalid config.toml"),
             e => anyhow::Error::new(e),
-        })?;
-        Ok(serde_json::to_value(ModelDefinitionReceipt {
-            flow: request.flow,
-            scope,
-            observed_revision: request.revision,
-            name: request.name,
-        })?)
+        })
     })
     .await?
 }

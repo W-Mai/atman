@@ -57,6 +57,7 @@ use atman_proto::{
         EditSessionRequest, EditSessionResponse, ProjectDirectoryRows, ProjectDirectoryTarget,
         ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
     },
+    providers::{EditHostProviderRequest, HostProviderReceipt},
     responses::{
         ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, InputStatusResponse,
         InvokeFlowResponse, ListSessionsRequest, ListSessionsResponse, SessionView,
@@ -518,6 +519,20 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn edit_host_provider(
+        &self,
+        request: EditHostProviderRequest,
+    ) -> Result<HostProviderReceipt> {
+        let receipt: HostProviderReceipt = self.typed(Method::HostProviderEdit, &request).await?;
+        if receipt.scope != request.scope
+            || receipt.observed_revision != request.revision
+            || receipt.name != request.name
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(receipt)
     }
 
     pub async fn edit_host_mcp(&self, request: EditHostMcpRequest) -> Result<HostMcpReceipt> {

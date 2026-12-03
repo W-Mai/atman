@@ -44,8 +44,8 @@ pub use removal::{SessionRemovalPage, SessionRemovalRequest};
 mod search;
 mod settings;
 pub use settings::{
-    HostDefinitionSelection, HostMcpSelection, SaveHostDefinition, SaveHostMcp, SettingsHost,
-    SettingsPage,
+    HostDefinitionSelection, HostMcpSelection, HostProviderSelection, SaveHostDefinition,
+    SaveHostMcp, SaveHostProvider, SettingsHost, SettingsPage,
 };
 mod text;
 mod watch;
@@ -71,6 +71,8 @@ pub(crate) enum Action {
     SaveHostDefinition(Box<SaveHostDefinition>),
     EditHostMcp(Box<HostMcpSelection>),
     SaveHostMcp(Box<SaveHostMcp>),
+    EditHostProvider(Box<HostProviderSelection>),
+    SaveHostProvider(Box<SaveHostProvider>),
     ChangeSessionProject(Box<SessionProjectChange>),
     ArchiveFlow(Box<FlowArchiveChange>),
     SelectDefault(Box<FlowCatalogSelection>),
@@ -621,6 +623,9 @@ impl FlowHub {
                 Some(settings::SettingsEditor::definition(*selection))
             }
             Action::EditHostMcp(selection) => Some(settings::SettingsEditor::mcp(*selection)),
+            Action::EditHostProvider(selection) => {
+                Some(settings::SettingsEditor::provider(*selection))
+            }
             _ => None,
         };
         if let Some(editor) = editor {

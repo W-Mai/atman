@@ -158,6 +158,8 @@ fn openapi_endpoint() {}
         atman_proto::providers::ProviderPage,
         atman_proto::providers::ProviderChange,
         atman_proto::providers::ProviderEdit,
+        atman_proto::providers::EditHostProviderRequest,
+        atman_proto::providers::HostProviderReceipt,
         atman_proto::providers::ProviderProbe,
         atman_proto::providers::ProviderDraft,
         atman_proto::model_definitions::DefinitionSection,

@@ -18,7 +18,7 @@ pub struct ProviderPreset {
     pub base_url: String,
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 pub struct ProviderOptions {
     pub api_key_env: Option<String>,
     pub has_key: bool,
@@ -28,6 +28,8 @@ pub struct ProviderOptions {
     pub reasoning_format: Option<String>,
     pub max_tokens: Option<u32>,
     pub max_tools: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_key: Option<bool>,
     pub enabled: bool,
 }
 
@@ -104,7 +106,7 @@ pub struct ProviderCatalog {
     pub presets: Vec<ProviderPreset>,
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 pub struct ProviderDraft {
     pub create: bool,
     pub provider_type: String,
@@ -120,7 +122,7 @@ pub struct ProviderDraft {
     pub max_tools: Option<usize>,
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderChange {
     Save {
@@ -149,6 +151,24 @@ pub struct ProviderEdit {
     pub revision: String,
     pub name: String,
     pub change: ProviderChange,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditHostProviderRequest {
+    pub scope: String,
+    pub revision: String,
+    pub name: String,
+    pub change: ProviderChange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_key: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct HostProviderReceipt {
+    pub scope: String,
+    pub observed_revision: String,
+    pub name: String,
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]

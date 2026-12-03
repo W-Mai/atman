@@ -1181,6 +1181,14 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::SaveHostProvider(save) => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::settings::save_provider(*save).await.map_err(|error| format!("{error:#}"));
+                                    (replies, Ok(Navigation::Reply(Box::new(TuiCommand::FlowCatalog { result }))))
+                                });
+                                continue;
+                            }
                             TuiControl::ChangeSessionProject(change) => {
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move {
