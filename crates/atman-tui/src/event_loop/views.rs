@@ -1073,7 +1073,7 @@ impl Workspace {
             self.sidebar
                 .lock()
                 .unwrap()
-                .render(frame, None, ui.app.animation_frame);
+                .render(frame, None, ui.app.animation_frame, false);
             crate::render::render_window_layers(frame, ui, |_, _| {});
             self.cursor_visible = ui.app.modal_notification.is_none()
                 && if let Some(kind) = ui.wm.top_kind() {
@@ -1242,13 +1242,16 @@ impl Workspace {
         if !ui.composer_visible() {
             self.composer_rect = None;
         }
+        let focused = self.active.as_ref().map(|key| &key.flow);
         self.sidebar.lock().unwrap().render(
             frame,
-            self.active
-                .as_ref()
-                .and_then(|key| key.flow.session_target())
-                .as_ref(),
+            focused.and_then(ViewAddress::session_target).as_ref(),
             ui.app.animation_frame,
+            ui.app.question.is_none()
+                && matches!(
+                    focused,
+                    Some(ViewAddress::Instance(_) | ViewAddress::Remote { .. })
+                ),
         );
         crate::render::render_window_layers(frame, ui, |frame, ui| {
             crate::render::render_composer(frame, ui, editor, &composer);

@@ -29,7 +29,11 @@ use crate::{
 };
 
 const PROJECTS_TOP: u16 = 9;
-const HEADER_ROWS: usize = 4;
+const HEADER_ROWS: usize = if crate::panel_registry::EXTENDED {
+    5
+} else {
+    4
+};
 
 mod host_filter;
 mod remote_status;
@@ -85,6 +89,7 @@ enum Action {
     Show,
     Hide,
     Hub(Option<String>),
+    OpenFlowHub,
     Refresh,
     NewProject,
     Expand(String),
@@ -118,6 +123,7 @@ impl Action {
     fn symbol(&self) -> Option<&'static str> {
         match self {
             Self::Hub(_) => Some("≡"),
+            Self::OpenFlowHub => Some("Flows"),
             Self::Refresh => Some("↻"),
             Self::New(_) | Self::NewProject => Some("+"),
             Self::Pin(_, false) => Some("×"),
@@ -132,6 +138,7 @@ impl Action {
         match self {
             Self::Hub(None) => "All projects · Ctrl+L",
             Self::Hub(Some(_)) => "All sessions in this project",
+            Self::OpenFlowHub => "FlowHub · Esc",
             Self::Refresh => "Refresh projects · R",
             Self::NewProject => "New project · +",
             Self::New(_) | Self::NewRemote(_, Some(_)) => "New session in this project",
@@ -188,6 +195,7 @@ pub(crate) struct ProjectSidebar {
     reveal: Rect,
     reveal_hosts: Rect,
     reveal_hovered: bool,
+    flow_hub_available: bool,
     expanded: HashSet<String>,
     selected: Option<Action>,
     hover: Option<Action>,
@@ -240,6 +248,7 @@ impl Default for ProjectSidebar {
             reveal: Rect::default(),
             reveal_hosts: Rect::default(),
             reveal_hovered: false,
+            flow_hub_available: false,
             expanded: HashSet::new(),
             selected: None,
             hover: None,
@@ -1126,6 +1135,15 @@ impl ProjectSidebar {
             ),
             row(Action::NewProject, "New project"),
         ];
+        if crate::panel_registry::EXTENDED {
+            rows.insert(
+                2,
+                Row {
+                    disabled: !self.flow_hub_available,
+                    ..row(Action::OpenFlowHub, "Flows")
+                },
+            );
+        }
         if let Some(id) = &self.undo {
             rows.push(row(Action::Pin(id.clone(), true), "Undo unpin"));
         }
@@ -1425,7 +1443,9 @@ impl ProjectSidebar {
         frame: &mut Frame,
         current: Option<&SessionTarget>,
         animation_frame: u32,
+        flow_hub_available: bool,
     ) {
+        self.flow_hub_available = flow_hub_available;
         self.render_projects(frame, current, animation_frame);
         if self.host_filter.is_none() {
             return;
@@ -2017,9 +2037,10 @@ fn record_positions(rows: &[Row], width: u16) -> Vec<Rect> {
     let mut y = 0;
     while index < rows.len() {
         if index == 1 && rows.len() >= HEADER_ROWS {
-            for column in 0..3 {
-                let x = (u32::from(width) * column / 3) as u16;
-                let right = (u32::from(width) * (column + 1) / 3) as u16;
+            let columns = (HEADER_ROWS - 1) as u32;
+            for column in 0..columns {
+                let x = (u32::from(width) * column / columns) as u16;
+                let right = (u32::from(width) * (column + 1) / columns) as u16;
                 positions.push(Rect::new(x, 3, right - x, 3));
             }
             index = HEADER_ROWS;
@@ -2078,6 +2099,13 @@ pub(crate) fn handle_event(
         Action::Consume => {}
         Action::Show => sidebar.toggle(tx),
         Action::Hide => sidebar.hide(),
+        Action::OpenFlowHub => {
+            sidebar.focused = false;
+            if sidebar.drawer {
+                sidebar.hide();
+            }
+            ui.app.open_flow_hub = Some(crate::flow_hub::Action::Return);
+        }
         Action::OpenHostFilter => sidebar.open_host_filter(tx),
         Action::AddHost | Action::EditHost(_) | Action::RemoveHost(_) => {
             let add = action == Action::AddHost;
@@ -2321,6 +2349,55 @@ pub(crate) fn handle_event(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "extended-panels")]
+    #[test]
+    fn flows_toolbar_uses_the_existing_directory_return_action() {
+        use crossterm::event::KeyModifiers;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut ui = crate::UiState::new(crate::app::AppState::new("flows-toolbar".into(), None));
+        let shared = ui.app.project_sidebar.clone();
+        let mut terminal = Terminal::new(TestBackend::new(128, 24)).unwrap();
+        for available in [false, true] {
+            terminal
+                .draw(|frame| {
+                    let mut sidebar = shared.lock().unwrap();
+                    sidebar.layout(frame.area());
+                    sidebar.render(frame, None, 0, available);
+                })
+                .unwrap();
+            let rect = shared
+                .lock()
+                .unwrap()
+                .hits
+                .iter()
+                .find(|(_, row)| row.action == Action::OpenFlowHub)
+                .map(|(rect, _)| *rect)
+                .unwrap();
+            let row: String = (rect.x..rect.right())
+                .map(|x| terminal.backend().buffer()[(x, rect.y + 1)].symbol())
+                .collect();
+            assert_eq!(row.trim(), "Flows");
+            assert!(handle_event(
+                &mut ui,
+                &Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: rect.x + 1,
+                    row: rect.y + 1,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                None
+            ));
+            assert_eq!(
+                matches!(
+                    ui.app.open_flow_hub.take(),
+                    Some(crate::flow_hub::Action::Return)
+                ),
+                available,
+            );
+        }
+    }
+
     #[test]
     fn hosts_is_clickable_before_the_first_registration() {
         use crossterm::event::{KeyModifiers, MouseEvent};
@@ -2331,7 +2408,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
             let draw = |frame: &mut Frame, sidebar: &mut ProjectSidebar| {
                 sidebar.layout(frame.area());
-                sidebar.render(frame, None, 0);
+                sidebar.render(frame, None, 0, false);
             };
             terminal.draw(|frame| draw(frame, &mut sidebar)).unwrap();
             let open = sidebar
@@ -2559,7 +2636,7 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 45)).unwrap();
         terminal
-            .draw(|frame| sidebar.render(frame, None, 0))
+            .draw(|frame| sidebar.render(frame, None, 0, false))
             .unwrap();
         assert!(sidebar.has_active_animation());
 
@@ -2570,7 +2647,7 @@ mod tests {
         );
         assert!(!sidebar.has_active_animation());
         terminal
-            .draw(|frame| sidebar.render(frame, None, 0))
+            .draw(|frame| sidebar.render(frame, None, 0, false))
             .unwrap();
         let (rect, _) = sidebar
             .hits
@@ -2666,7 +2743,7 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 45)).unwrap();
         terminal
-            .draw(|frame| sidebar.render(frame, Some(&target), 0))
+            .draw(|frame| sidebar.render(frame, Some(&target), 0, false))
             .unwrap();
         let controls = sidebar.control_hits.clone();
         assert_eq!(controls.len(), 2);
@@ -2686,7 +2763,7 @@ mod tests {
                 Some(action.clone())
             );
             terminal
-                .draw(|frame| sidebar.render(frame, Some(&target), 0))
+                .draw(|frame| sidebar.render(frame, Some(&target), 0, false))
                 .unwrap();
             assert_eq!(
                 sidebar.event(&Event::Key(KeyEvent::new(
@@ -2818,7 +2895,7 @@ mod tests {
                     Paragraph::new(("UNDERLAY".repeat(20) + "\n").repeat(50)),
                     f.area(),
                 );
-                sidebar.render(f, None, 0);
+                sidebar.render(f, None, 0, false);
             })
             .unwrap();
         assert_eq!(terminal.backend().buffer()[(8, 30)].symbol(), " ");
@@ -2880,7 +2957,7 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 45)).unwrap();
         terminal
-            .draw(|frame| sidebar.render(frame, Some(&target), 0))
+            .draw(|frame| sidebar.render(frame, Some(&target), 0, false))
             .unwrap();
         let all = sidebar
             .hits
@@ -2986,7 +3063,7 @@ mod tests {
         assert_eq!(sidebar.offset, 0);
         let count = sidebar.hits.len();
         terminal
-            .draw(|frame| sidebar.render(frame, Some(&target), 0))
+            .draw(|frame| sidebar.render(frame, Some(&target), 0, false))
             .unwrap();
         assert_eq!(sidebar.hits.len(), count);
     }

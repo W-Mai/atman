@@ -360,28 +360,11 @@ pub(crate) fn render_flow(
         .items
         .snapshot()
         .map(|snapshot| snapshot.status.execution.address().instance_id.to_string());
-    let mut status_area = l.status;
-    app.flow_hub_rect = flow_id
-        .as_ref()
-        .filter(|_| crate::panel_registry::EXTENDED && !question)
-        .map(|_| {
-            let width = 16.min(status_area.width);
-            status_area.width = status_area.width.saturating_sub(width);
-            ratatui::layout::Rect::new(
-                status_area.right(),
-                status_area.y,
-                width,
-                status_area.height,
-            )
-        });
-    if app.flow_hub_rect.is_some() {
-        status_area.width = status_area.width.saturating_sub(2);
-    }
     if app.flow_view_error.is_some() {
         f.render_widget(
             Paragraph::new(" View disconnected · Switch session to reconnect")
                 .style(Style::default().fg(crate::theme::theme().warn.into())),
-            status_area,
+            l.status,
         );
     } else {
         f.render_widget(
@@ -400,20 +383,7 @@ pub(crate) fn render_flow(
                 activity: Some(&app.session_activity),
                 pending_permissions: pending_count,
             }),
-            status_area,
-        );
-    }
-    if let Some(rect) = app.flow_hub_rect {
-        let t = crate::theme::theme();
-        f.render_widget(
-            Paragraph::new(" FlowHub  Esc ").style(Style::default().fg(t.heading.into()).bg(
-                if app.flow_hub_hovered {
-                    t.work_hover_bg.into()
-                } else {
-                    t.work_bg.into()
-                },
-            )),
-            rect,
+            l.status,
         );
     }
     let expanded = app.focus_sidebar_expanded();
@@ -1433,7 +1403,7 @@ mod quote_tests {
                 .map(|cell| cell.symbol())
                 .collect::<String>();
             assert!(text.contains("Question answer remains visible"));
-            for label in ["∴ atman", "Overview", "Activity"] {
+            for label in ["∴ atman", "Overview", "Activity", "FlowHub"] {
                 assert!(!text.contains(label), "nested application chrome: {label}");
             }
             assert_eq!(
@@ -1443,7 +1413,6 @@ mod quote_tests {
                 )))
             );
             assert!(!ui.app.focus_rail.page_open());
-            assert!(ui.app.flow_hub_rect.is_none());
         }
     }
 

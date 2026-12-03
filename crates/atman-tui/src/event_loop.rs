@@ -791,6 +791,7 @@ pub(crate) async fn run_frames(
                             f,
                             flow.session_target().as_ref(),
                             app.app.animation_frame,
+                            false,
                         );
                         app.wm.render(f, area, &mut app.app);
                     } else {
@@ -996,7 +997,6 @@ pub(crate) async fn run_frames(
                     }
                     let escape = matches!(&key, Some(Ok(CtEvent::Key(key))) if map_key(*key) == KeyAction::Escape)
                         && shortcuts && crate::panel_registry::EXTENDED;
-                    let mut clicked = false;
                     if let Some(Ok(CtEvent::Mouse(mouse))) = &key {
                         if app.wm.focused_id().is_none() && !app.wm.modals.any_open() && app.selection_menu.is_none() && app.app.modal_notification.is_none()
                             && !app.app.composer_rect.is_some_and(|r| r.contains((mouse.column, mouse.row).into()))
@@ -1011,10 +1011,8 @@ pub(crate) async fn run_frames(
                             app.app.open_flow_hub = Some(action);
                             continue;
                         }
-                        app.app.flow_hub_hovered = app.app.flow_hub_rect.is_some_and(|rect| rect.contains((mouse.column, mouse.row).into()));
-                        clicked = app.app.flow_hub_hovered && matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) && !app.wm.modals.any_open();
                     }
-                    if escape || clicked {
+                    if escape {
                         app.app.open_flow_hub = Some(crate::flow_hub::Action::Return);
                         continue;
                     }

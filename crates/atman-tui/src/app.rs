@@ -835,8 +835,6 @@ pub struct AppState {
     pub(crate) host_controls: crate::control::ControlWork,
     pub(crate) prepared_provider_added: Option<String>,
     pub(crate) open_flow_hub: Option<crate::flow_hub::Action>,
-    pub(crate) flow_hub_rect: Option<ratatui::layout::Rect>,
-    pub(crate) flow_hub_hovered: bool,
     pub(crate) flow_links: crate::flow_hub::FocusLinks,
     pub(crate) workspace_rect: Option<ratatui::layout::Rect>,
     pub(crate) workspace_hovered: bool,
