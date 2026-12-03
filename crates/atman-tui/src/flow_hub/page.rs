@@ -166,8 +166,19 @@ pub enum HubRequest {
     ProcessSources {
         owner: atman_runtime::flow_store::FlowRef,
     },
+    RemoteProcessSources {
+        owner: super::RemoteWatchOwner,
+    },
     Watchers {
         owner: atman_runtime::flow_store::FlowRef,
+    },
+    RemoteWatchers {
+        owner: super::RemoteWatchOwner,
+        before: Option<Uuid>,
+    },
+    RemoteWatchCatalog {
+        owner: super::RemoteWatchOwner,
+        after: Option<atman_proto::directories::WatchDirectoryPosition>,
     },
     Sessions {
         before: Option<SessionTarget>,
@@ -251,7 +262,17 @@ impl HubRequest {
                 owner: owner.clone(),
                 after: None,
             },
-            Self::Watchers { .. } | Self::ProcessSources { .. } => self.clone(),
+            Self::Watchers { .. }
+            | Self::ProcessSources { .. }
+            | Self::RemoteProcessSources { .. } => self.clone(),
+            Self::RemoteWatchers { owner, .. } => Self::RemoteWatchers {
+                owner: owner.clone(),
+                before: None,
+            },
+            Self::RemoteWatchCatalog { owner, .. } => Self::RemoteWatchCatalog {
+                owner: owner.clone(),
+                after: None,
+            },
             Self::Sessions { .. } => Self::Sessions { before: None },
             Self::Flows { session, .. } => Self::Flows {
                 session: *session,
@@ -346,6 +367,10 @@ pub enum FlowHubPage {
     ProcessSources {
         owner: atman_runtime::flow_store::FlowRef,
         sources: Vec<atman_runtime::flow_runtime::ProcessWatchSource>,
+    },
+    RemoteProcessSources {
+        owner: super::RemoteWatchOwner,
+        sources: Vec<atman_proto::directories::WatcherProcessChoice>,
     },
     Watchers(super::WatchDirectory),
     Sessions(SessionDirectory),
@@ -542,9 +567,22 @@ pub(super) enum RowKey {
         flow: Option<FlowInstanceId>,
     },
     Process(atman_runtime::flow_store::process_watch::ProcessSource),
+    RemoteWatchProcess {
+        owner: super::RemoteWatchOwner,
+        source: atman_runtime::flow_store::process_watch::ProcessSource,
+    },
     Watcher {
         owner: atman_runtime::flow_store::FlowRef,
         id: Uuid,
+    },
+    RemoteWatcher {
+        owner: super::RemoteWatchOwner,
+        id: Uuid,
+    },
+    RemoteWatchOwner(super::RemoteWatchOwner),
+    RemoteWatchFailure {
+        host: crate::control::RemoteHost,
+        reason: String,
     },
     Session(SessionTarget),
     Flow(crate::control::ViewAddress),
@@ -712,7 +750,7 @@ impl FlowHubPage {
                 atman_proto::inbox::InboxHistoryDirection::Received => "Inbox / Received",
                 atman_proto::inbox::InboxHistoryDirection::Sent => "Inbox / Sent",
             },
-            Self::ProcessSources { .. } => "Processes",
+            Self::ProcessSources { .. } | Self::RemoteProcessSources { .. } => "Processes",
             Self::Watchers(directory) => &directory.title,
             Self::Sessions(_) => "Sessions",
             Self::Flows { title, .. }
@@ -736,7 +774,7 @@ impl FlowHubPage {
             Self::Workspace(_) => "worktrees",
             Self::WorkspaceRecord(_) => "details",
             Self::Inbox(_) | Self::RemoteInbox { .. } => "deliveries",
-            Self::ProcessSources { .. } => "processes",
+            Self::ProcessSources { .. } | Self::RemoteProcessSources { .. } => "processes",
             Self::Watchers(_) => "subscriptions",
             Self::Sessions(_) => "sessions",
             Self::Flows { .. } | Self::RemoteFlows { .. } | Self::LegacyFlows { .. } => "flows",
@@ -799,6 +837,9 @@ impl FlowHubPage {
             Self::ProcessSources { owner, .. } => HubRequest::ProcessSources {
                 owner: owner.clone(),
             },
+            Self::RemoteProcessSources { owner, .. } => HubRequest::RemoteProcessSources {
+                owner: owner.clone(),
+            },
             Self::Watchers(directory) => directory.first(),
             Self::Sessions(_) => HubRequest::Sessions { before: None },
             Self::Flows { session, .. } => HubRequest::Flows {
@@ -852,7 +893,7 @@ impl FlowHubPage {
                 })
             }
             Self::Watchers(directory) => directory.next(),
-            Self::ProcessSources { .. } => None,
+            Self::ProcessSources { .. } | Self::RemoteProcessSources { .. } => None,
             Self::Sessions(page) => page.next.clone().map(|before| HubRequest::Sessions {
                 before: Some(before),
             }),
@@ -912,6 +953,7 @@ impl FlowHubPage {
             Self::Inbox(page) => page.total,
             Self::RemoteInbox { page, .. } => page.total,
             Self::ProcessSources { sources, .. } => sources.len(),
+            Self::RemoteProcessSources { sources, .. } => sources.len(),
             Self::Watchers(directory) => directory.total(),
             Self::Sessions(page) => page.total,
             Self::Flows { page, .. } => page.total,
@@ -994,6 +1036,18 @@ impl FlowHubPage {
                     key: RowKey::Process(source.source.clone()),
                     title: source.label.clone(),
                     detail: format!("{} · {:?}", source.source.handle(), source.status),
+                    action: Action::None,
+                })
+                .collect(),
+            Self::RemoteProcessSources { owner, sources } => sources
+                .iter()
+                .map(|choice| Row {
+                    key: RowKey::RemoteWatchProcess {
+                        owner: owner.clone(),
+                        source: super::watch::process_source(choice.source.clone()),
+                    },
+                    title: choice.label.clone(),
+                    detail: format!("{} · {}", owner.host.alias, choice.source.handle),
                     action: Action::None,
                 })
                 .collect(),

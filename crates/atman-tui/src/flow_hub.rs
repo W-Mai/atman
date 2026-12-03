@@ -51,7 +51,7 @@ pub use page::{
     FlowHubPage, HubRequest, RelationProgress, RelationRange, RemoteLinksSource, SessionDirectory,
     SessionRow,
 };
-pub use watch::WatchDirectory;
+pub use watch::{RemoteWatchOwner, WatchDirectory};
 pub use workspaces::{
     FlowWorkspacePage, WorkspaceCursor, WorkspaceDirectory, WorkspaceDirectoryEntry,
     WorkspaceFlowReference, WorkspaceLocation, WorkspaceRecordPage, WorkspaceRemoval,
@@ -82,6 +82,18 @@ pub(crate) enum Action {
     CancelWatcher {
         owner: atman_runtime::flow_store::FlowRef,
         id: uuid::Uuid,
+    },
+    CancelRemoteWatcher {
+        owner: RemoteWatchOwner,
+        id: uuid::Uuid,
+    },
+    EditRemoteWatcher {
+        owner: RemoteWatchOwner,
+        expected: atman_proto::directories::WatcherDefinition,
+    },
+    SaveRemoteWatcher {
+        owner: RemoteWatchOwner,
+        request: Box<atman_proto::directories::SaveWatcherRequest>,
     },
     RegisterWatcher {
         owner: atman_runtime::flow_store::FlowRef,
@@ -228,7 +240,7 @@ impl History {
             && let Ok(page) = &result
             && let FlowHubPage::Watchers(incoming) = &**page
         {
-            if incoming.owner != draft.owner {
+            if incoming.owner != draft.owner || incoming.remote() != draft.remote.as_ref() {
                 hub.failed("Watcher edit returned a different owner".into());
                 return;
             }
@@ -441,7 +453,11 @@ impl FlowHub {
                         && draft.origin.is_some()
                         && let Some(id) = draft.saved_id()
                     {
-                        self.watch_details.open(draft.owner.clone(), id);
+                        if let Some(owner) = &draft.remote {
+                            self.watch_details.open_remote(owner.clone(), id);
+                        } else {
+                            self.watch_details.open(draft.owner.clone(), id);
+                        }
                     }
                     self.create_watch = None;
                 }
@@ -696,6 +712,17 @@ impl FlowHub {
         }
         if let Some(draft) = &mut self.create_watch {
             if let Some(page::Row {
+                key: page::RowKey::RemoteWatchProcess { owner, source },
+                title,
+                ..
+            }) = selected
+                && draft.remote.as_ref() == Some(owner)
+            {
+                draft.choose_process(source.clone(), title.clone());
+                self.error = None;
+                return Action::None;
+            }
+            if let Some(page::Row {
                 key: page::RowKey::Process(source),
                 title,
                 ..
@@ -708,7 +735,16 @@ impl FlowHub {
             let action = selected.map_or(Action::None, |row| row.action.clone());
             return match action {
                 Action::Focus(address) => {
-                    if let Some(source) = address.instance() {
+                    let source = match (&draft.remote, &address) {
+                        (None, crate::control::ViewAddress::Instance(flow)) => Some(flow),
+                        (Some(owner), crate::control::ViewAddress::Remote { host, flow })
+                            if &owner.host == host =>
+                        {
+                            Some(flow)
+                        }
+                        _ => None,
+                    };
+                    if let Some(source) = source {
                         let title = selected.map(|row| row.title.clone()).unwrap_or_default();
                         draft.choose(source.clone(), title);
                         self.error = None;
@@ -717,6 +753,7 @@ impl FlowHub {
                 }
                 Action::Load(
                     HubRequest::Flows { .. }
+                    | HubRequest::RemoteFlows { .. }
                     | HubRequest::Sessions { .. }
                     | HubRequest::SessionOverview { .. }
                     | HubRequest::Overview { .. },
@@ -750,19 +787,44 @@ impl FlowHub {
             ));
             return Action::None;
         }
-        if let Some(page::RowKey::Watcher { owner, id }) = self
+        match self
             .filtered()
             .get(self.selected)
             .map(|index| &self.rows[*index].key)
         {
-            self.watch_details.open(owner.clone(), *id);
-            Action::None
-        } else {
-            self.focus()
+            Some(page::RowKey::Watcher { owner, id }) => {
+                self.watch_details.open(owner.clone(), *id);
+                Action::None
+            }
+            Some(page::RowKey::RemoteWatcher { owner, id }) => {
+                self.watch_details.open_remote(owner.clone(), *id);
+                Action::None
+            }
+            _ => self.focus(),
         }
     }
 
     fn detail_action(&mut self, action: Action) -> Action {
+        if let Action::EditRemoteWatcher { owner, expected } = action {
+            if self.pending.is_none() {
+                match create::Draft::edit_remote(owner, expected) {
+                    Ok(draft) => {
+                        self.create_watch = Some(draft);
+                        self.error = None;
+                        self.watch_details.id = None;
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            return Action::None;
+        }
+        if matches!(action, Action::CancelRemoteWatcher { .. }) {
+            if self.pending.is_some() {
+                return Action::None;
+            }
+            self.error = None;
+            self.watch_details.feedback();
+        }
         if let Action::EditWatcher { owner, expected } = action {
             if self.pending.is_none()
                 && let Some(FlowHubPage::Watchers(directory)) = &self.page
@@ -817,6 +879,7 @@ impl FlowHub {
                     | FlowHubPage::Overview(_)
                     | FlowHubPage::Watchers(_)
                     | FlowHubPage::ProcessSources { .. }
+                    | FlowHubPage::RemoteProcessSources { .. }
                     | FlowHubPage::Workspaces(_)
                     | FlowHubPage::Workspace(_)
                     | FlowHubPage::WorkspaceRecord(_)
@@ -942,24 +1005,23 @@ impl FlowHub {
                 return if draft.back_from_picker() {
                     Action::None
                 } else {
-                    Action::Load(HubRequest::Watchers {
-                        owner: draft.owner.clone(),
-                    })
+                    Action::Load(draft.watch_directory())
                 };
             }
             if matches!(key, KeyAction::NudgePrefill | KeyAction::OpenRelations) {
                 return Action::None;
             }
             if key == KeyAction::CoursePrefill && self.pending.is_none() {
-                let request = if matches!(self.page, Some(FlowHubPage::ProcessSources { .. })) {
-                    HubRequest::Flows {
-                        session: draft.owner.session_id.0,
-                        before: None,
-                    }
+                let request = if matches!(
+                    self.page,
+                    Some(
+                        FlowHubPage::ProcessSources { .. }
+                            | FlowHubPage::RemoteProcessSources { .. }
+                    )
+                ) {
+                    draft.flow_directory(draft.owner.session_id.0)
                 } else {
-                    HubRequest::ProcessSources {
-                        owner: draft.owner.clone(),
-                    }
+                    draft.process_directory()
                 };
                 return self.picker_action(Action::Load(request));
             }
@@ -1159,22 +1221,16 @@ impl FlowHub {
                 let Some(FlowHubPage::Watchers(directory)) = &self.page else {
                     unreachable!()
                 };
-                return Action::Load(if directory.global() {
-                    HubRequest::Watchers {
-                        owner: directory.owner.clone(),
-                    }
-                } else {
-                    HubRequest::WatchCatalog {
-                        owner: directory.owner.clone(),
-                        after: None,
-                    }
-                });
+                return Action::Load(directory.toggle_scope());
             }
             KeyAction::CoursePrefill if matches!(self.page, Some(FlowHubPage::Watchers(_))) => {
                 let Some(FlowHubPage::Watchers(directory)) = &self.page else {
                     unreachable!()
                 };
-                let draft = create::Draft::new(directory.owner.clone());
+                let draft = directory.remote().map_or_else(
+                    || create::Draft::new(directory.owner.clone()),
+                    |owner| create::Draft::new_remote(owner.clone()),
+                );
                 let request = draft.source_directory();
                 self.create_watch = Some(draft);
                 return Action::Load(request);
@@ -1729,7 +1785,10 @@ impl FlowHub {
             self.page,
             Some(FlowHubPage::WorkspaceRecord(_) | FlowHubPage::FlowWorkspace(_))
         );
-        let is_processes = matches!(self.page, Some(FlowHubPage::ProcessSources { .. }));
+        let is_processes = matches!(
+            self.page,
+            Some(FlowHubPage::ProcessSources { .. } | FlowHubPage::RemoteProcessSources { .. })
+        );
         let picking = self.create_watch.is_some()
             || self.edit_management.is_some()
             || self.controls.is_some();
@@ -2223,6 +2282,7 @@ impl FlowHub {
             } else if matches!(
                 row.key,
                 page::RowKey::Watcher { .. }
+                    | page::RowKey::RemoteWatcher { .. }
                     | page::RowKey::Delivery { .. }
                     | page::RowKey::RemoteDelivery { .. }
             ) {

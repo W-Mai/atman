@@ -1,5 +1,6 @@
 //! A watcher draft retains its registration identity across failed host acknowledgements.
 
+use atman_proto::directories::{SaveWatcherRequest, WatcherDefinition};
 use atman_runtime::flow_store::{
     FlowRef,
     process_watch::{ProcessSource, ProcessWatch},
@@ -15,7 +16,7 @@ use ratatui::{
 };
 use uuid::Uuid;
 
-use super::{Action, HubRequest};
+use super::{Action, HubRequest, RemoteWatchOwner};
 use crate::{
     input::InputEditor,
     keys::KeyAction,
@@ -23,6 +24,9 @@ use crate::{
 };
 
 const FIELDS: usize = 6;
+
+mod remote;
+use remote::{definition, wire_definition};
 
 pub use atman_runtime::flow_store::watch_edit::WatchDefinition;
 
@@ -34,6 +38,7 @@ enum Source {
 
 pub(super) struct Draft {
     pub owner: FlowRef,
+    pub remote: Option<RemoteWatchOwner>,
     pub picking: bool,
     pub origin: Option<HubRequest>,
     expected: Option<WatchDefinition>,
@@ -57,6 +62,7 @@ impl Draft {
     pub fn new(owner: FlowRef) -> Self {
         Self {
             owner,
+            remote: None,
             picking: true,
             origin: None,
             expected: None,
@@ -75,6 +81,22 @@ impl Draft {
             buttons: Vec::new(),
             hovered: None,
         }
+    }
+
+    pub fn new_remote(owner: RemoteWatchOwner) -> Self {
+        let mut draft = Self::new(owner.flow_ref());
+        draft.remote = Some(owner);
+        draft
+    }
+
+    pub fn edit_remote(
+        owner: RemoteWatchOwner,
+        expected: WatcherDefinition,
+    ) -> Result<Self, String> {
+        let expected = definition(expected)?;
+        let mut draft = Self::edit(owner.flow_ref(), expected, owner.request());
+        draft.remote = Some(owner);
+        Ok(draft)
     }
 
     pub fn edit(owner: FlowRef, expected: WatchDefinition, origin: HubRequest) -> Self {
@@ -147,19 +169,49 @@ impl Draft {
 
     pub fn source_directory(&self) -> HubRequest {
         if self.is_process() {
-            return HubRequest::ProcessSources {
-                owner: self.owner.clone(),
-            };
+            return self.process_directory();
         }
-        HubRequest::Flows {
-            session: self.source.as_ref().map_or(
-                self.owner.session_id.0,
-                |(source, _)| match source {
+        self.flow_directory(
+            self.source
+                .as_ref()
+                .map_or(self.owner.session_id.0, |(source, _)| match source {
                     Source::Flow(flow) => flow.session_id.0,
                     Source::Process(_) => self.owner.session_id.0,
-                },
-            ),
-            before: None,
+                }),
+        )
+    }
+
+    pub(super) fn flow_directory(&self, session: Uuid) -> HubRequest {
+        match &self.remote {
+            Some(owner) => HubRequest::RemoteFlows {
+                host: owner.host.clone(),
+                session,
+                before: None,
+            },
+            None => HubRequest::Flows {
+                session,
+                before: None,
+            },
+        }
+    }
+
+    pub(super) fn process_directory(&self) -> HubRequest {
+        match &self.remote {
+            Some(owner) => HubRequest::RemoteProcessSources {
+                owner: owner.clone(),
+            },
+            None => HubRequest::ProcessSources {
+                owner: self.owner.clone(),
+            },
+        }
+    }
+
+    pub(super) fn watch_directory(&self) -> HubRequest {
+        match &self.remote {
+            Some(owner) => owner.request(),
+            None => HubRequest::Watchers {
+                owner: self.owner.clone(),
+            },
         }
     }
 
@@ -291,6 +343,16 @@ impl Draft {
         match self.prepare() {
             Ok(registration) => {
                 self.saving = true;
+                if let Some(owner) = &self.remote {
+                    return Action::SaveRemoteWatcher {
+                        owner: owner.clone(),
+                        request: Box::new(SaveWatcherRequest {
+                            flow: owner.flow.clone(),
+                            expected: self.expected.as_ref().map(wire_definition),
+                            replacement: wire_definition(&registration),
+                        }),
+                    };
+                }
                 match &self.expected {
                     Some(expected) => Action::ReplaceWatcher {
                         owner: self.owner.clone(),
@@ -313,9 +375,7 @@ impl Draft {
     pub fn key(&mut self, key: KeyAction, pending: bool) -> Action {
         if key == KeyAction::Escape {
             self.saving = false;
-            return Action::Load(HubRequest::Watchers {
-                owner: self.owner.clone(),
-            });
+            return Action::Load(self.watch_directory());
         }
         if pending {
             return Action::None;

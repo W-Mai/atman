@@ -4725,6 +4725,12 @@ fn dispatch_hub_action(
         crate::flow_hub::Action::CancelWatcher { owner, id } => {
             TuiControl::CancelWatcher { owner, id }
         }
+        crate::flow_hub::Action::CancelRemoteWatcher { owner, id } => {
+            TuiControl::CancelRemoteWatcher { owner, id }
+        }
+        crate::flow_hub::Action::SaveRemoteWatcher { owner, request } => {
+            TuiControl::SaveRemoteWatcher { owner, request }
+        }
         crate::flow_hub::Action::ReplaceWatcher {
             owner,
             expected,

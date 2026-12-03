@@ -40,6 +40,7 @@ pub(crate) mod links;
 mod model;
 mod overview;
 pub(crate) mod settings;
+pub(crate) mod watchers;
 mod workflow;
 
 pub(crate) async fn run(alias: &str, requested: Option<&str>) -> Result<()> {
@@ -866,6 +867,37 @@ async fn control(
                         .map_err(|error| format!("{error:#}"));
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });
                 });
+            }
+            TuiControl::BrowseFlows(
+                read @ (atman_tui::flow_hub::HubRequest::RemoteWatchers { .. }
+                | atman_tui::flow_hub::HubRequest::RemoteWatchCatalog { .. }
+                | atman_tui::flow_hub::HubRequest::RemoteProcessSources { .. }),
+            ) => {
+                let result = watchers::browse(read)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::CancelRemoteWatcher { owner, id } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = watchers::cancel(owner, id)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
+            }
+            TuiControl::SaveRemoteWatcher {
+                owner,
+                request: save,
+            } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = watchers::save(owner, *save)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
             }
             TuiControl::SelectDefaultFlow(change) if change.remote.is_some() => {
                 let Some(replies) = request.replies.begin_publication() else {

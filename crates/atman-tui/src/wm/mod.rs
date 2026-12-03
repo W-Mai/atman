@@ -1219,15 +1219,11 @@ impl WindowManager {
                 }
             }
             PaletteEntryId::OpenWatchHub => {
-                if let Some(flow) = control_tx
+                if let Some(request) = control_tx
                     .and_then(|tx| tx.binding())
-                    .and_then(|binding| binding.flow.instance())
+                    .and_then(|binding| binding.flow.watch_request())
                 {
-                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(
-                        crate::flow_hub::HubRequest::Watchers {
-                            owner: flow.clone(),
-                        },
-                    ));
+                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(request));
                 } else {
                     app.push_toast(
                         "Flow inspection requires a persistent instance",

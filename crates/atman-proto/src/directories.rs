@@ -65,7 +65,7 @@ pub struct FlowLink {
     pub active: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
 pub struct WatchDirectoryPosition {
     pub session_id: Uuid,
     pub before: Option<Uuid>,

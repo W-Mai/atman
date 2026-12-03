@@ -176,6 +176,14 @@ pub enum TuiControl {
         owner: atman_runtime::flow_store::FlowRef,
         id: uuid::Uuid,
     },
+    CancelRemoteWatcher {
+        owner: flow_hub::RemoteWatchOwner,
+        id: uuid::Uuid,
+    },
+    SaveRemoteWatcher {
+        owner: flow_hub::RemoteWatchOwner,
+        request: Box<atman_proto::directories::SaveWatcherRequest>,
+    },
     RegisterWatcher {
         owner: atman_runtime::flow_store::FlowRef,
         registration: flow_hub::WatchDefinition,

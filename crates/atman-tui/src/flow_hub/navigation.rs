@@ -81,7 +81,11 @@ enum Section {
 impl Section {
     fn of(page: Option<&FlowHubPage>) -> Self {
         match page {
-            Some(FlowHubPage::Watchers(_) | FlowHubPage::ProcessSources { .. }) => Self::Watches,
+            Some(
+                FlowHubPage::Watchers(_)
+                | FlowHubPage::ProcessSources { .. }
+                | FlowHubPage::RemoteProcessSources { .. },
+            ) => Self::Watches,
             Some(
                 FlowHubPage::Workspaces(_)
                 | FlowHubPage::Workspace(_)

@@ -1268,6 +1268,22 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::CancelRemoteWatcher { owner, id } => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::watchers::cancel(owner, id).await.map(Navigation::Catalog);
+                                    (replies, result)
+                                });
+                                continue;
+                            }
+                            TuiControl::SaveRemoteWatcher { owner, request } => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::watchers::save(owner, *request).await.map(Navigation::Catalog);
+                                    (replies, result)
+                                });
+                                continue;
+                            }
                             TuiControl::ReplaceWatcher { owner, expected, replacement } => {
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move {
@@ -2094,6 +2110,11 @@ impl scopes::Scopes {
             }
             HubRequest::SelectedHostLinks(read) => {
                 return crate::remote_tui::links::read_selected(read, Some(&self.catalog)).await;
+            }
+            read @ (HubRequest::RemoteWatchers { .. }
+            | HubRequest::RemoteWatchCatalog { .. }
+            | HubRequest::RemoteProcessSources { .. }) => {
+                return crate::remote_tui::watchers::browse(read).await;
             }
             HubRequest::RemoteFlows {
                 host,

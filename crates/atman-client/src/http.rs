@@ -24,7 +24,11 @@ use atman_proto::{
         ConversationUsageLocator, ReadConversationRequest, ReadConversationResponse,
         ReadConversationUsageRequest, ReadConversationWorkflowGraphResponse,
     },
-    directories::{HostLinksPage, LinksPage, ReadHostLinks, ReadLinks},
+    directories::{
+        CancelWatcherRequest, CancelWatcherResponse, FlowWatchersPage, HostLinksPage, LinksPage,
+        ReadFlowWatchers, ReadHostLinks, ReadLinks, ReadWatchDirectory, SaveWatcherRequest,
+        SaveWatcherResponse, WatchDirectoryPage,
+    },
     flows::{
         ControlFlowRequest, FlowRequest, InputStatusRequest, InvokeFlowRequest, ListFlowsRequest,
         ManagementProfileView, ManagementRequest, ReadFlowEventsRequest, SessionRequest,
@@ -554,6 +558,53 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(page)
+    }
+
+    pub async fn watchers(&self, request: ReadFlowWatchers) -> Result<FlowWatchersPage> {
+        flow_identity(&request.flow)?;
+        let page: FlowWatchersPage = self.typed(Method::FlowWatchers, &request).await?;
+        if page.flow != request.flow
+            || page.next.is_some_and(|next| {
+                next.is_nil() || request.before.is_some_and(|before| next >= before)
+            })
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn watch_directory(&self, request: ReadWatchDirectory) -> Result<WatchDirectoryPage> {
+        flow_identity(&request.flow)?;
+        let page: WatchDirectoryPage = self.typed(Method::FlowWatchDirectory, &request).await?;
+        if page.flow != request.flow || page.next.is_some() && page.next == request.after {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn cancel_watcher(
+        &self,
+        request: CancelWatcherRequest,
+    ) -> Result<CancelWatcherResponse> {
+        flow_identity(&request.flow)?;
+        let response: CancelWatcherResponse =
+            self.typed(Method::FlowCancelWatcher, &request).await?;
+        if response.flow != request.flow
+            || response.id != request.id
+            || response.receipt.journal_id != request.flow.instance_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn save_watcher(&self, request: SaveWatcherRequest) -> Result<SaveWatcherResponse> {
+        flow_identity(&request.flow)?;
+        let response: SaveWatcherResponse = self.typed(Method::FlowSaveWatcher, &request).await?;
+        if response.flow != request.flow || response.id != request.replacement.id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
     }
 
     pub async fn inbox_history(&self, request: ReadInboxHistory) -> Result<InboxHistoryView> {

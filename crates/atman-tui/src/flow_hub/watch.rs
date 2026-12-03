@@ -1,5 +1,12 @@
 //! Watcher directory details use the same flow addresses and navigation actions.
 
+use atman_proto::{
+    directories::{
+        FlowWatchersPage, WatchDirectoryPage, WatchDirectoryPosition, WatchEventRule, WatcherRow,
+        WatcherSource, WatcherStatus,
+    },
+    flows::FlowAddress,
+};
 use atman_runtime::{
     flow_runtime::catalog::{
         FlowCatalogCursor, WatchCatalogEntry, WatchCatalogPage, WatchCatalogSnapshot,
@@ -22,7 +29,56 @@ use super::{
     Action,
     page::{Row, RowKey},
 };
-use crate::keys::KeyAction;
+use crate::{
+    control::{RemoteHost, ViewAddress},
+    keys::KeyAction,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteWatchOwner {
+    pub host: RemoteHost,
+    pub flow: FlowAddress,
+}
+
+impl RemoteWatchOwner {
+    pub(super) fn flow_ref(&self) -> FlowRef {
+        FlowRef {
+            session_id: self.flow.session_id.0.into(),
+            instance_id: atman_rt::FlowInstanceId(self.flow.instance_id.into()),
+        }
+    }
+
+    fn address(&self) -> ViewAddress {
+        ViewAddress::Remote {
+            host: self.host.clone(),
+            flow: self.flow_ref(),
+        }
+    }
+
+    pub(super) fn request(&self) -> super::HubRequest {
+        super::HubRequest::RemoteWatchers {
+            owner: self.clone(),
+            before: None,
+        }
+    }
+}
+
+pub(super) fn process_source(
+    value: atman_proto::directories::WatcherProcess,
+) -> atman_runtime::flow_store::process_watch::ProcessSource {
+    use atman_proto::directories::WatcherProcessKind;
+    use atman_runtime::flow_store::process_watch::ProcessSource;
+    match value.kind {
+        WatcherProcessKind::Bash => ProcessSource::Bash {
+            handle: value.handle,
+            incarnation: value.incarnation,
+        },
+        WatcherProcessKind::Terminal => ProcessSource::Terminal {
+            handle: value.handle,
+            incarnation: value.incarnation,
+        },
+    }
+}
 
 pub struct WatchDirectory {
     pub owner: FlowRef,
@@ -35,6 +91,16 @@ enum Scope {
     Catalog {
         after: Option<FlowCatalogCursor>,
         page: WatchCatalogPage,
+    },
+    RemoteFlow {
+        owner: RemoteWatchOwner,
+        before: Option<Uuid>,
+        page: FlowWatchersPage,
+    },
+    RemoteCatalog {
+        owner: RemoteWatchOwner,
+        after: Option<WatchDirectoryPosition>,
+        page: WatchDirectoryPage,
     },
 }
 
@@ -60,10 +126,75 @@ impl WatchDirectory {
     }
 
     pub(super) fn global(&self) -> bool {
-        matches!(self.scope, Scope::Catalog { .. })
+        matches!(
+            self.scope,
+            Scope::Catalog { .. } | Scope::RemoteCatalog { .. }
+        )
+    }
+
+    pub fn remote_flow(
+        owner: RemoteWatchOwner,
+        before: Option<Uuid>,
+        page: FlowWatchersPage,
+    ) -> Self {
+        Self {
+            owner: owner.flow_ref(),
+            title: format!("WatchHub / {} / {}", owner.host.alias, page.title),
+            scope: Scope::RemoteFlow {
+                owner,
+                before,
+                page,
+            },
+        }
+    }
+
+    pub fn remote_catalog(
+        owner: RemoteWatchOwner,
+        after: Option<WatchDirectoryPosition>,
+        page: WatchDirectoryPage,
+    ) -> Self {
+        Self {
+            owner: owner.flow_ref(),
+            title: format!("WatchHub / {} / All sessions", owner.host.alias),
+            scope: Scope::RemoteCatalog { owner, after, page },
+        }
+    }
+
+    pub(super) fn remote(&self) -> Option<&RemoteWatchOwner> {
+        match &self.scope {
+            Scope::RemoteFlow { owner, .. } | Scope::RemoteCatalog { owner, .. } => Some(owner),
+            _ => None,
+        }
+    }
+
+    pub(super) fn toggle_scope(&self) -> super::HubRequest {
+        match &self.scope {
+            Scope::RemoteFlow { owner, .. } => super::HubRequest::RemoteWatchCatalog {
+                owner: owner.clone(),
+                after: None,
+            },
+            Scope::RemoteCatalog { owner, .. } => owner.request(),
+            Scope::Flow(_) => super::HubRequest::WatchCatalog {
+                owner: self.owner.clone(),
+                after: None,
+            },
+            Scope::Catalog { .. } => super::HubRequest::Watchers {
+                owner: self.owner.clone(),
+            },
+        }
     }
 
     pub(super) fn first(&self) -> super::HubRequest {
+        match &self.scope {
+            Scope::RemoteFlow { owner, .. } => return owner.request(),
+            Scope::RemoteCatalog { owner, .. } => {
+                return super::HubRequest::RemoteWatchCatalog {
+                    owner: owner.clone(),
+                    after: None,
+                };
+            }
+            _ => {}
+        }
         if self.global() {
             super::HubRequest::WatchCatalog {
                 owner: self.owner.clone(),
@@ -87,10 +218,76 @@ impl WatchDirectory {
                     })
             }
             Scope::Flow(_) => None,
+            Scope::RemoteFlow { owner, page, .. } => {
+                page.next.map(|before| super::HubRequest::RemoteWatchers {
+                    owner: owner.clone(),
+                    before: Some(before),
+                })
+            }
+            Scope::RemoteCatalog { owner, page, .. } => {
+                page.next
+                    .clone()
+                    .map(|after| super::HubRequest::RemoteWatchCatalog {
+                        owner: owner.clone(),
+                        after: Some(after),
+                    })
+            }
         }
     }
 
     pub(super) fn append(&mut self, previous: Option<&mut Self>) -> Result<(), String> {
+        if let Scope::RemoteFlow {
+            owner,
+            before: Some(before),
+            page,
+        } = &mut self.scope
+        {
+            let Some(Self {
+                scope:
+                    Scope::RemoteFlow {
+                        owner: old_owner,
+                        page: old,
+                        ..
+                    },
+                ..
+            }) = previous
+            else {
+                return Err("Watcher page changed; refresh to restart".into());
+            };
+            if owner != old_owner || old.next != Some(*before) {
+                return Err("Watcher page cursor changed; refresh to restart".into());
+            }
+            let batch = std::mem::replace(&mut page.records, std::mem::take(&mut old.records));
+            page.records.extend(batch);
+            return Ok(());
+        }
+        if let Scope::RemoteCatalog {
+            owner,
+            after: Some(after),
+            page,
+        } = &mut self.scope
+        {
+            let Some(Self {
+                scope:
+                    Scope::RemoteCatalog {
+                        owner: old_owner,
+                        page: old,
+                        ..
+                    },
+                ..
+            }) = previous
+            else {
+                return Err("Watcher catalog changed; refresh to restart".into());
+            };
+            if owner != old_owner || old.next.as_ref() != Some(after) {
+                return Err("Watcher catalog cursor changed; refresh to restart".into());
+            }
+            let batch = std::mem::replace(&mut page.owners, std::mem::take(&mut old.owners));
+            page.owners.extend(batch);
+            page.failures.append(&mut old.failures);
+            page.inspected += old.inspected;
+            return Ok(());
+        }
         let Scope::Catalog {
             after: Some(after),
             page,
@@ -126,6 +323,7 @@ impl WatchDirectory {
                 } if actual == owner => Some(snapshot),
                 _ => None,
             }),
+            Scope::RemoteFlow { .. } | Scope::RemoteCatalog { .. } => None,
         }
     }
 
@@ -156,6 +354,8 @@ impl WatchDirectory {
     pub(super) fn total(&self) -> usize {
         match &self.scope {
             Scope::Flow(snapshot) => snapshot.records.len(),
+            Scope::RemoteFlow { page, .. } => page.records.len(),
+            Scope::RemoteCatalog { page, .. } => page.owners.iter().map(|owner| owner.total).sum(),
             Scope::Catalog { page, .. } => page
                 .entries
                 .iter()
@@ -172,6 +372,15 @@ impl WatchDirectory {
 
     pub(super) fn status(&self, matches: usize, compact: bool) -> String {
         match &self.scope {
+            Scope::RemoteFlow { .. } => {
+                format!("{} subscriptions · {matches} matches", self.total())
+            }
+            Scope::RemoteCatalog { page, .. } => format!(
+                "{} checked / {} sessions · {} errors · {matches} matches",
+                page.inspected,
+                page.total_sessions,
+                page.failures.len()
+            ),
             Scope::Flow(_) if compact => format!("{} subs · {matches} matches", self.total()),
             Scope::Flow(_) => format!(
                 "Recorded snapshot · {} subscriptions · {matches} matches",
@@ -212,6 +421,29 @@ impl WatchDirectory {
     pub(super) fn rows(&self) -> Vec<Row> {
         match &self.scope {
             Scope::Flow(snapshot) => rows(&self.owner, snapshot, None),
+            Scope::RemoteFlow { owner, page, .. } => page.records.iter().map(|row| {
+                let (kind, status, source, condition) = remote_summary(row);
+                Row {
+                    key: RowKey::RemoteWatcher { owner: owner.clone(), id: row.definition.id },
+                    title: format!("{kind} · {status} · {}", if row.definition.once { "once" } else { "persistent" }),
+                    detail: format!("{condition} · {} matched · {} pending · {} input committed · from {source}", row.matched, row.pending, row.input_committed),
+                    action: Action::None,
+                }
+            }).collect(),
+            Scope::RemoteCatalog { owner, page, .. } => page.owners.iter().map(|row| {
+                let target = RemoteWatchOwner { host: owner.host.clone(), flow: row.owner.clone() };
+                Row {
+                    key: RowKey::RemoteWatchOwner(target.clone()),
+                    title: row.title.clone(),
+                    detail: format!("{} · {} active / {} subscriptions", owner.host.alias, row.active, row.total),
+                    action: Action::Load(target.request()),
+                }
+            }).chain(page.failures.iter().map(|reason| Row {
+                key: RowKey::RemoteWatchFailure { host: owner.host.clone(), reason: reason.clone() },
+                title: format!("{} · unavailable", owner.host.alias),
+                detail: reason.clone(),
+                action: Action::None,
+            })).collect(),
             Scope::Catalog { page, .. } => page
                 .entries
                 .iter()
@@ -249,6 +481,44 @@ impl WatchDirectory {
                     }],
                 })
                 .collect(),
+        }
+    }
+}
+
+fn remote_summary(row: &WatcherRow) -> (&'static str, &'static str, String, String) {
+    let status = match row.status {
+        WatcherStatus::Active => "Active",
+        WatcherStatus::Matched => "Matched",
+        WatcherStatus::Cancelled => "Cancelled",
+        WatcherStatus::Expired => "Expired",
+        WatcherStatus::SourceClosed => "Source closed",
+        WatcherStatus::Exited => "Exited",
+        WatcherStatus::SourceLost => "Source lost",
+        WatcherStatus::HistoryGap => "History gap",
+    };
+    match &row.definition.source {
+        WatcherSource::Flow { source, filter } => {
+            let description = match filter {
+                WatchEventRule::FinalAnswers => "Final answers".into(),
+                WatchEventRule::AnswerContains { text } => format!("Answer contains: {text}"),
+                WatchEventRule::AnswersExceptTurn { turn } => {
+                    format!("Final answers except turn {turn}")
+                }
+                WatchEventRule::TurnCompleted { turn } => turn.map_or_else(
+                    || "Turn completed".into(),
+                    |turn| format!("Turn completed: {turn}"),
+                ),
+                WatchEventRule::InstanceClosed => "Flow closed".into(),
+            };
+            (
+                "Flow",
+                status,
+                format!("{}/{}", source.session_id.0, source.instance_id),
+                description,
+            )
+        }
+        WatcherSource::Process { source, pattern } => {
+            ("Process", status, source.handle.clone(), pattern.clone())
         }
     }
 }
@@ -322,6 +592,7 @@ fn summary(record: &WatchRecord) -> (&'static str, String, bool, String) {
 pub(super) struct Details {
     pub id: Option<Uuid>,
     pub owner: Option<FlowRef>,
+    remote: Option<RemoteWatchOwner>,
     scroll: usize,
     selected: usize,
     targets: Vec<(&'static str, Action)>,
@@ -343,6 +614,11 @@ impl Details {
         };
     }
 
+    pub fn open_remote(&mut self, owner: RemoteWatchOwner, id: Uuid) {
+        self.open(owner.flow_ref(), id);
+        self.remote = Some(owner);
+    }
+
     pub fn key(&mut self, key: KeyAction) -> Action {
         match key {
             KeyAction::Escape => self.id = None,
@@ -356,20 +632,22 @@ impl Details {
                 self.selected = (self.selected + count - 1) % count;
             }
             KeyAction::Delete => {
-                if let Some((_, action)) = self
-                    .targets
-                    .iter()
-                    .find(|(_, action)| matches!(action, Action::CancelWatcher { .. }))
-                {
+                if let Some((_, action)) = self.targets.iter().find(|(_, action)| {
+                    matches!(
+                        action,
+                        Action::CancelWatcher { .. } | Action::CancelRemoteWatcher { .. }
+                    )
+                }) {
                     return action.clone();
                 }
             }
             KeyAction::Char('e') => {
-                if let Some((_, action)) = self
-                    .targets
-                    .iter()
-                    .find(|(_, action)| matches!(action, Action::EditWatcher { .. }))
-                {
+                if let Some((_, action)) = self.targets.iter().find(|(_, action)| {
+                    matches!(
+                        action,
+                        Action::EditWatcher { .. } | Action::EditRemoteWatcher { .. }
+                    )
+                }) {
                     return action.clone();
                 }
             }
@@ -427,6 +705,22 @@ impl Details {
         self.targets.clear();
         self.hits.clear();
         self.back = Rect::default();
+        if let Some(remote) = self.remote.clone() {
+            let Scope::RemoteFlow { owner, page, .. } = &directory.scope else {
+                self.id = None;
+                return;
+            };
+            let Some(row) = page
+                .records
+                .iter()
+                .find(|row| remote == *owner && Some(row.definition.id) == self.id)
+            else {
+                self.id = None;
+                return;
+            };
+            self.remote_record(frame, area, owner, row, pending, error);
+            return;
+        }
         let Some(owner) = &self.owner else {
             self.id = None;
             return;
@@ -443,32 +737,6 @@ impl Details {
             self.id = None;
             return;
         };
-        if area.width < 40 || area.height < 16 {
-            frame.render_widget(Paragraph::new("WatchHub needs 40×16 · Esc back"), area);
-            return;
-        }
-        let t = crate::theme::theme();
-        let width = area.width.saturating_sub(4).min(100);
-        let left = area.x + (area.width - width) / 2;
-        let top = area.y + 1;
-        let bottom = area.bottom() - 1;
-        let fg = Style::default().fg(t.heading.into());
-        let muted = Style::default().fg(t.meta_fg.into());
-        frame.render_widget(
-            Paragraph::new("WatchHub / Details").style(fg),
-            Rect::new(left, top, width - 12, 1),
-        );
-        self.back = Rect::new(left + width - 10, top, 10, 3);
-        frame.render_widget(
-            Paragraph::new("\nBack Esc")
-                .alignment(Alignment::Center)
-                .style(muted.bg(if self.back_hovered {
-                    t.work_bg.lerp(t.work_hover_bg, 0.5)
-                } else {
-                    t.work_bg.into_inner()
-                })),
-            self.back,
-        );
         self.targets
             .push(("Recipient", Action::Focus(owner.clone().into())));
         let (kind, status, once, condition) = summary(record);
@@ -593,6 +861,114 @@ impl Details {
             snapshot.cursor.journal_id, snapshot.cursor.sequence, snapshot.trailing_bytes
         ));
         text.push("Reading does not start execution or consume notifications.".into());
+        self.paint(frame, area, text);
+    }
+
+    fn remote_record(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        owner: &RemoteWatchOwner,
+        row: &WatcherRow,
+        pending: bool,
+        error: Option<&str>,
+    ) {
+        let (kind, status, source, condition) = remote_summary(row);
+        let mut text = vec![
+            format!("{} · {kind} · {status}", owner.host.alias),
+            format!("Subscription: {}", row.definition.id),
+            format!(
+                "Recipient: {}/{}",
+                owner.flow.session_id.0, owner.flow.instance_id
+            ),
+            format!("Source: {source}"),
+            format!("Condition: {condition}"),
+            format!("Registered: {}", row.registered_at),
+            format!(
+                "Expires: {}",
+                row.definition
+                    .expires_at
+                    .as_deref()
+                    .unwrap_or("No deadline")
+            ),
+            String::new(),
+            format!("Matches: {}", row.matched),
+            format!("Pending: {}", row.pending),
+            format!("Input committed: {}", row.input_committed),
+            format!("Cancelled: {}", row.cancelled),
+        ];
+        if let Some(last) = &row.last_event {
+            text.push(format!("Last notification: {last}"));
+        }
+        if let Some(error) = error {
+            text.insert(0, error.into());
+        } else if pending {
+            text.insert(0, "Waiting for host acknowledgement…".into());
+        }
+        self.targets
+            .push(("Recipient", Action::Focus(owner.address())));
+        if let WatcherSource::Flow { source, .. } = &row.definition.source {
+            let source = RemoteWatchOwner {
+                host: owner.host.clone(),
+                flow: source.clone(),
+            };
+            self.targets
+                .push(("Source", Action::Focus(source.address())));
+        }
+        if row.status == WatcherStatus::Active {
+            self.targets.push((
+                "Edit E",
+                if pending {
+                    Action::None
+                } else {
+                    Action::EditRemoteWatcher {
+                        owner: owner.clone(),
+                        expected: row.definition.clone(),
+                    }
+                },
+            ));
+            self.targets.push((
+                "Cancel Del",
+                if pending {
+                    Action::None
+                } else {
+                    Action::CancelRemoteWatcher {
+                        owner: owner.clone(),
+                        id: row.definition.id,
+                    }
+                },
+            ));
+        }
+        self.paint(frame, area, text);
+    }
+
+    fn paint(&mut self, frame: &mut Frame, area: Rect, text: Vec<String>) {
+        if area.width < 40 || area.height < 16 {
+            frame.render_widget(Paragraph::new("WatchHub needs 40×16 · Esc back"), area);
+            return;
+        }
+        let t = crate::theme::theme();
+        let width = area.width.saturating_sub(4).min(100);
+        let left = area.x + (area.width - width) / 2;
+        let top = area.y + 1;
+        let bottom = area.bottom() - 1;
+        let fg = Style::default().fg(t.heading.into());
+        let muted = Style::default().fg(t.meta_fg.into());
+        frame.render_widget(
+            Paragraph::new("WatchHub / Details").style(fg),
+            Rect::new(left, top, width - 12, 1),
+        );
+        self.back = Rect::new(left + width - 10, top, 10, 3);
+        frame.render_widget(
+            Paragraph::new("\nBack Esc")
+                .alignment(Alignment::Center)
+                .style(muted.bg(if self.back_hovered {
+                    t.work_bg.lerp(t.work_hover_bg, 0.5)
+                } else {
+                    t.work_bg.into_inner()
+                })),
+            self.back,
+        );
         let lines: Vec<_> = text
             .iter()
             .flat_map(|line| crate::width::word_wrap(line, width.saturating_sub(4) as usize))
@@ -675,17 +1051,32 @@ impl Details {
             self.hits.push((rect, index));
         }
         frame.render_widget(
-            Paragraph::new(if !active {
-                if width < 60 {
-                    "↑↓ scroll · Tab · Enter · Ctrl+O"
+            Paragraph::new(
+                if self.targets.iter().any(|(_, action)| {
+                    matches!(
+                        action,
+                        Action::EditWatcher { .. } | Action::EditRemoteWatcher { .. }
+                    )
+                }) {
+                    if width < 60 {
+                        "↑↓ scroll · Tab · E edit · Del cancel"
+                    } else {
+                        "↑↓ scroll · Tab · Enter select · E edit · Del cancel"
+                    }
+                } else if self
+                    .targets
+                    .iter()
+                    .any(|(_, action)| matches!(action, Action::CancelRemoteWatcher { .. }))
+                {
+                    "↑↓ scroll · Tab target · Enter select · Del cancel"
                 } else {
-                    "↑↓ scroll · Tab target · Enter open · Ctrl+O window"
-                }
-            } else if width < 60 {
-                "↑↓ scroll · Tab · E edit · Del cancel"
-            } else {
-                "↑↓ scroll · Tab · Enter select · E edit · Del cancel"
-            })
+                    if width < 60 {
+                        "↑↓ scroll · Tab · Enter · Ctrl+O"
+                    } else {
+                        "↑↓ scroll · Tab target · Enter open · Ctrl+O window"
+                    }
+                },
+            )
             .style(muted),
             Rect::new(left, bottom, width, 1),
         );
