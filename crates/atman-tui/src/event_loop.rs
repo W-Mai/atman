@@ -2408,6 +2408,11 @@ pub(crate) async fn run_frames(
                                 CatalogReply::Applied => {},
                             }
                         }
+                        TuiCommand::FlowCatalogBatch(batch) => {
+                            if let Some(hub) = hub.as_mut() {
+                                hub.receive_catalog_batch(ticket.as_ref(), batch);
+                            }
+                        }
                         TuiCommand::FlowResolved { flow } => {
                             let Some(hub) = hub.as_mut().filter(|hub| hub.owns_reply(ticket.as_ref())) else { continue; };
                             let action = hub.resolved(flow);
@@ -2846,6 +2851,7 @@ fn apply_view_command(
         }
         // Navigation belongs to the workspace; a late response cannot move a background view.
         TuiCommand::FlowCatalog { .. }
+        | TuiCommand::FlowCatalogBatch(_)
         | TuiCommand::FocusFlow { .. }
         | TuiCommand::QuestionHandoff { .. }
         | TuiCommand::SessionCreated { .. }
@@ -4959,7 +4965,12 @@ fn dispatch_hub_action(
         },
         _ => return,
     };
+    let catalog_stream = matches!(
+        &command,
+        TuiControl::BrowseFlows(crate::flow_hub::HubRequest::SelectedActivity(_))
+    );
     match tx.send_tracked(command) {
+        Ok(Some(ticket)) if catalog_stream => hub.begin_catalog(ticket),
         Ok(Some(ticket)) => hub.begin(ticket),
         _ => hub.failed("Flow directory is disconnected".into()),
     }

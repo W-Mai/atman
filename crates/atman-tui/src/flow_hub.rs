@@ -189,6 +189,7 @@ pub(crate) struct FlowHub {
     property_details: Option<text::TextDetails>,
     watch_refresh: Option<atman_runtime::flow_store::FlowRef>,
     pub pending: Option<ControlTicket>,
+    catalog_pending: Option<ControlTicket>,
     resolve_placement: crate::control::FlowPlacement,
     opening_since: Option<std::time::Instant>,
     pub(crate) opening_focus: Option<crate::wm::WindowId>,
@@ -228,6 +229,11 @@ pub(crate) struct FlowHub {
 pub(crate) struct History {
     pages: Vec<FlowHub>,
     catalog: navigation::Catalog,
+}
+
+pub enum CatalogBatch {
+    Page(Box<FlowHubPage>),
+    Finished(Result<(), String>),
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -383,6 +389,7 @@ impl History {
             .retain(|saved| saved.page.as_ref().unwrap().first() != directory);
         // Accepted host work continues, but its late reply no longer owns navigation.
         hub.pending = None;
+        hub.catalog_pending = None;
         hub.watch_refresh = None;
         hub.requested_index = None;
         self.pages.push(hub);
@@ -459,6 +466,42 @@ impl FlowHub {
         ticket: Option<&ControlTicket>,
         result: Result<Box<FlowHubPage>, String>,
     ) {
+        self.receive_page(ticket, result, false);
+    }
+
+    pub(crate) fn receive_catalog_batch(
+        &mut self,
+        ticket: Option<&ControlTicket>,
+        batch: CatalogBatch,
+    ) {
+        if self
+            .catalog_pending
+            .as_ref()
+            .is_none_or(|pending| Some(pending) != ticket)
+        {
+            return;
+        }
+        match batch {
+            CatalogBatch::Page(page) => {
+                let continued = self.pending.is_none();
+                self.pending = ticket.cloned();
+                self.receive_page(ticket, Ok(page), continued);
+            }
+            CatalogBatch::Finished(result) => {
+                self.catalog_pending = None;
+                if let Err(error) = result {
+                    self.failed(error);
+                }
+            }
+        }
+    }
+
+    fn receive_page(
+        &mut self,
+        ticket: Option<&ControlTicket>,
+        result: Result<Box<FlowHubPage>, String>,
+        continued: bool,
+    ) {
         if !self.owns_reply(ticket) {
             return;
         }
@@ -507,7 +550,12 @@ impl FlowHub {
                     }
                     return;
                 }
-                if let Err(error) = page.append_catalog(self.page.as_mut()) {
+                let merged = if continued {
+                    page.merge_catalog_batch(self.page.as_mut())
+                } else {
+                    page.append_catalog(self.page.as_mut())
+                };
+                if let Err(error) = merged {
                     self.failed(error);
                     return;
                 }
@@ -593,6 +641,7 @@ impl FlowHub {
     pub fn failed(&mut self, message: String) {
         self.watch_refresh = None;
         self.pending = None;
+        self.catalog_pending = None;
         self.requested_index = None;
         self.error = Some(message);
         self.watch_details.feedback();
@@ -969,6 +1018,7 @@ impl FlowHub {
                 FlowHubPage::Relations { .. }
                     | FlowHubPage::SelectedHostLinks(_)
                     | FlowHubPage::SelectedSessions(_)
+                    | FlowHubPage::SelectedActivity(_)
                     | FlowHubPage::Overview(_)
                     | FlowHubPage::Watchers(_)
                     | FlowHubPage::ProcessSources { .. }
@@ -987,6 +1037,7 @@ impl FlowHub {
         ) {
             let step = self.hits.len().max(1);
             if forward
+                && self.catalog_pending.is_none()
                 && self.selected + step >= self.filtered().len()
                 && let Some(next) = self.page.as_ref().and_then(FlowHubPage::next)
             {
@@ -1729,6 +1780,7 @@ impl FlowHub {
                         | FlowHubPage::SessionRemoval(_)
                         | FlowHubPage::IndexedHistory(_)
                         | FlowHubPage::Settings(_)
+                        | FlowHubPage::SelectedActivity(_)
                 )
             )
     }
@@ -1742,6 +1794,12 @@ impl FlowHub {
             self.opening_since = Some(std::time::Instant::now());
         }
         self.pending = Some(ticket);
+        self.catalog_pending = None;
+    }
+
+    pub(crate) fn begin_catalog(&mut self, ticket: ControlTicket) {
+        self.begin(ticket.clone());
+        self.catalog_pending = Some(ticket);
     }
 
     pub(crate) fn resolve_to(&mut self, placement: crate::control::FlowPlacement) {
@@ -2517,6 +2575,8 @@ impl FlowHub {
         let message = self.error.clone().unwrap_or_else(|| {
             if self.pending.is_some() {
                 "Loading…".into()
+            } else if self.catalog_pending.is_some() {
+                format!("{total} loaded · Loading Hosts…")
             } else if matches!(self.page, Some(FlowHubPage::ControlBatch(_))) {
                 format!(
                     "Snapshot · Page {} / {} · Ctrl+R refresh",

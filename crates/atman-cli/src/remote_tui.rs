@@ -153,6 +153,37 @@ async fn project_result(catalog: &HostCatalog, alias: String) -> TuiCommand {
     }
 }
 
+async fn stream_catalog<T>(
+    replies: &ControlReplies,
+    pages: impl futures::Stream<Item = T>,
+    page: impl Fn(Option<T>) -> atman_tui::flow_hub::FlowHubPage,
+) {
+    use atman_tui::flow_hub::CatalogBatch;
+    tokio::pin!(pages);
+    let send = |result| {
+        replies.send(TuiCommand::FlowCatalogBatch(CatalogBatch::Page(Box::new(
+            page(result),
+        ))))
+    };
+    let mut sent = false;
+    loop {
+        let next = tokio::select! {
+            _ = replies.closed() => return,
+            next = pages.next() => next,
+        };
+        let Some(batch) = next else {
+            break;
+        };
+        if send(Some(batch)).is_err() {
+            return;
+        }
+        sent = true;
+    }
+    if !sent {
+        let _ = send(None);
+    }
+}
+
 fn catalog_targets<Cursor: Clone>(
     catalog: &HostCatalog,
     hidden: &BTreeSet<String>,

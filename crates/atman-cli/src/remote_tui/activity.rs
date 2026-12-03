@@ -1,7 +1,10 @@
 use anyhow::Result;
 use atman_proto::activity::HostActivityRequest;
 use atman_runtime::flow_runtime::catalog::SessionCatalog;
-use atman_tui::flow_hub::{ActivityPage, ActivityRequest, CatalogHost, FlowHubPage};
+use atman_tui::{
+    control::ControlReplies,
+    flow_hub::{ActivityPage, ActivityRequest, CatalogHost, FlowHubPage},
+};
 use futures::StreamExt;
 
 use crate::host_catalog::HostCatalog;
@@ -9,7 +12,8 @@ use crate::host_catalog::HostCatalog;
 pub(crate) async fn read_selected(
     request: ActivityRequest,
     local: &SessionCatalog,
-) -> Result<Box<FlowHubPage>> {
+    replies: &ControlReplies,
+) -> Result<()> {
     let catalog = HostCatalog::load()?;
     let local_after = request
         .after
@@ -27,7 +31,7 @@ pub(crate) async fn read_selected(
     } else {
         Vec::new()
     };
-    let local_page = async {
+    let local_page = futures::stream::once(async {
         if !local_selected {
             return None;
         }
@@ -36,7 +40,8 @@ pub(crate) async fn read_selected(
                 .await
                 .map(|page| (CatalogHost::Local, page));
         Some(("local".to_owned(), result))
-    };
+    })
+    .filter_map(std::future::ready);
     let catalog = &catalog;
     let remote_pages = futures::stream::iter(remote_targets)
         .map(|(alias, profile, after)| async move {
@@ -48,21 +53,24 @@ pub(crate) async fn read_selected(
             .await;
             (alias, result)
         })
-        .buffer_unordered(4)
-        .collect::<Vec<_>>();
-    let (local_page, mut results) = tokio::join!(local_page, remote_pages);
-    results.extend(local_page);
-    results.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let mut page = ActivityPage {
-        request,
-        batches: Vec::new(),
-        failures: Vec::new(),
-    };
-    for (alias, result) in results {
-        match result {
-            Ok(batch) => page.batches.push(batch),
-            Err(error) => page.failures.push((alias, format!("{error:#}"))),
-        }
-    }
-    Ok(Box::new(FlowHubPage::SelectedActivity(page)))
+        .buffer_unordered(4);
+    super::stream_catalog(
+        replies,
+        futures::stream::select(local_page, remote_pages),
+        |entry| {
+            let mut page = ActivityPage {
+                request: request.clone(),
+                batches: Vec::new(),
+                failures: Vec::new(),
+            };
+            match entry {
+                Some((_, Ok(batch))) => page.batches.push(batch),
+                Some((alias, Err(error))) => page.failures.push((alias, format!("{error:#}"))),
+                None => {}
+            }
+            FlowHubPage::SelectedActivity(page)
+        },
+    )
+    .await;
+    Ok(())
 }

@@ -502,6 +502,18 @@ pub(super) fn remote_execution_label(
 }
 
 impl FlowHubPage {
+    pub(super) fn merge_catalog_batch(
+        &mut self,
+        previous: Option<&mut Self>,
+    ) -> Result<(), String> {
+        match (self, previous) {
+            (Self::SelectedActivity(page), Some(Self::SelectedActivity(previous))) => {
+                page.merge(previous, true)
+            }
+            _ => Err("Directory changed while Hosts were loading".into()),
+        }
+    }
+
     pub(super) fn relation_request(
         &self,
         range: RelationRange,

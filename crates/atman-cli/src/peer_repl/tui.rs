@@ -991,11 +991,12 @@ impl Workspace {
                                     });
                                     continue;
                                 }
-                                TuiControl::BrowseFlows(request @ atman_tui::flow_hub::HubRequest::SelectedActivity(_)) => {
+                                TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedActivity(request)) => {
                                     let scopes = scopes.clone();
                                     spawn_navigation(&mut navigation, async move {
-                                        let result = scopes.browse(request).await.map(Navigation::Catalog);
-                                        (replies, result)
+                                        let result = crate::remote_tui::activity::read_selected(request, &scopes.catalog, &replies).await.map_err(|error| format!("{error:#}"));
+                                        let command = TuiCommand::FlowCatalogBatch(atman_tui::flow_hub::CatalogBatch::Finished(result));
+                                        (replies, Ok(Navigation::Reply(Box::new(command))))
                                     });
                                     continue;
                                 }
@@ -2378,8 +2379,8 @@ impl scopes::Scopes {
                 )
                 .await;
             }
-            HubRequest::SelectedActivity(read) => {
-                return crate::remote_tui::activity::read_selected(read, &self.catalog).await;
+            HubRequest::SelectedActivity(_) => {
+                anyhow::bail!("Activity requires an attached directory mailbox")
             }
             HubRequest::SelectedManagement { hidden } => {
                 return crate::remote_tui::management::read_selected(hidden, true).await;

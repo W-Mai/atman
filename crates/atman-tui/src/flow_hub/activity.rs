@@ -56,22 +56,47 @@ impl ActivityPage {
             return Ok(());
         }
         let previous = previous.ok_or("Activity directory changed. Refresh to restart.")?;
-        if previous.request.hidden != self.request.hidden
-            || previous.cursors() != self.request.after
+        self.merge(previous, false)
+    }
+
+    pub(super) fn merge(&mut self, previous: &mut Self, continued: bool) -> Result<(), String> {
+        let cursors = previous.cursors();
+        if (continued && previous.request != self.request)
+            || (!continued
+                && (previous.request.hidden != self.request.hidden
+                    || cursors != self.request.after))
         {
             return Err("Activity directory cursor changed. Refresh to restart.".into());
         }
+        let updated = self
+            .batches
+            .iter()
+            .map(|(source, _)| source.alias().to_owned())
+            .chain(self.failures.iter().map(|(alias, _)| alias.clone()))
+            .collect::<BTreeSet<_>>();
         for (source, page) in &self.batches {
-            if !self
+            let scoped = self
                 .request
                 .after
                 .iter()
-                .any(|(host, after)| host == source && Some(after) == page.after.as_ref())
+                .find(|(host, _)| host == source)
+                .map(|(_, after)| after);
+            let observed = cursors
+                .iter()
+                .find(|(host, _)| host == source)
+                .map(|(_, after)| after);
+            if scoped != page.after.as_ref()
+                || observed != scoped
+                || (scoped.is_none() && previous.batches.iter().any(|(host, _)| host == source))
             {
                 return Err("Activity page belongs to a different Host or cursor".into());
             }
         }
         for (source, mut incoming) in std::mem::take(&mut self.batches) {
+            if incoming.after.is_none() {
+                previous.batches.push((source, incoming));
+                continue;
+            }
             let (_, page) = previous
                 .batches
                 .iter_mut()
@@ -82,14 +107,14 @@ impl ActivityPage {
             page.warnings.append(&mut incoming.warnings);
         }
         self.batches = std::mem::take(&mut previous.batches);
-        self.failures
-            .extend(previous.failures.drain(..).filter(|(alias, _)| {
-                !self
-                    .request
-                    .after
-                    .iter()
-                    .any(|(host, _)| host.alias() == alias)
-            }));
+        self.batches
+            .sort_by(|(left, _), (right, _)| left.alias().cmp(right.alias()));
+        self.failures.extend(
+            previous
+                .failures
+                .drain(..)
+                .filter(|(alias, _)| !updated.contains(alias)),
+        );
         Ok(())
     }
 

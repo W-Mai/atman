@@ -477,6 +477,7 @@ pub enum TuiCommand {
     FlowCatalog {
         result: Result<Box<flow_hub::FlowHubPage>, String>,
     },
+    FlowCatalogBatch(flow_hub::CatalogBatch),
     FocusFlow {
         flow: control::ViewAddress,
         placement: control::FlowPlacement,
