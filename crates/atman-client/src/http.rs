@@ -52,7 +52,11 @@ use atman_proto::{
         ReadFlowInteractionsResponse, ReplyFlowInteractionRequest,
     },
     live::{ReadFlowDraftsRequest, ReadFlowDraftsResponse},
-    mcp_browser::{EditHostMcpRequest, HostMcpReceipt, McpConfigChange},
+    mcp_browser::{
+        BrowseMcpRequest, EditHostMcpRequest, HostMcpReceipt, McpBrowsePage, McpBrowseRows,
+        McpBrowseTarget, McpConfigChange, McpConfigPage, McpConfigQuery, McpConfigTest,
+        McpReloadReceipt, McpTestReceipt,
+    },
     methods::Method,
     overview::{
         FlowGoalEdit, FlowGoalPanel, FlowGoalPanelRequest, FlowOverviewResourcesResponse,
@@ -524,6 +528,61 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)
+    }
+
+    pub async fn browse_mcp(&self, request: &BrowseMcpRequest) -> Result<McpBrowsePage> {
+        flow_identity(&request.flow)?;
+        let page: McpBrowsePage = self.typed(Method::FlowMcpBrowse, request).await?;
+        let count = match (&request.target, &page.rows) {
+            (McpBrowseTarget::Servers, McpBrowseRows::Servers { servers }) => servers.len(),
+            (McpBrowseTarget::Entries { .. }, McpBrowseRows::Entries { entries }) => entries.len(),
+            _ => return Err(ClientError::ResponseSource),
+        };
+        if page.flow != request.flow
+            || page.target != request.target
+            || page.offset != request.offset
+            || page.query != request.query
+            || count != page.total.saturating_sub(page.offset).min(48)
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn mcp_config(&self, request: &McpConfigQuery) -> Result<McpConfigPage> {
+        flow_identity(&request.flow)?;
+        let page: McpConfigPage = self.typed(Method::FlowMcpConfig, request).await?;
+        let catalog = &page.catalog;
+        if page.flow != request.flow
+            || catalog.offset != request.offset
+            || catalog.query != request.query
+            || catalog.rows.len() != catalog.total.saturating_sub(catalog.offset).min(48)
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn test_mcp(&self, request: &McpConfigTest) -> Result<McpTestReceipt> {
+        flow_identity(&request.flow)?;
+        let response: McpTestReceipt = self.typed(Method::FlowMcpTest, request).await?;
+        if response.flow != request.flow
+            || response.scope != request.scope
+            || response.name != request.name
+            || response.revision != request.revision
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn reload_mcp(&self, request: &FlowRequest) -> Result<()> {
+        flow_identity(&request.flow)?;
+        let response: McpReloadReceipt = self.typed(Method::FlowMcpReload, request).await?;
+        if response.flow != request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(())
     }
 
     pub async fn composer(&self, request: FlowComposerRequest) -> Result<FlowComposerResponse> {

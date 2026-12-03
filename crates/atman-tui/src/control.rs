@@ -14,6 +14,9 @@ pub(crate) use work::{Completion, ControlWork};
 fn durable(command: &TuiControl) -> bool {
     match command {
         TuiControl::ConversationHistory(command) => command.durable(),
+        TuiControl::RemoteMcp(command) => {
+            matches!(command, crate::mcp_manager::remote::Command::Reload)
+        }
         TuiControl::Question(
             crate::quick_ask::Command::Open(_) | crate::quick_ask::Command::SwitchModel { .. },
         ) => false,

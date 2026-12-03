@@ -40,6 +40,7 @@ mod history;
 mod interactions;
 pub(crate) mod links;
 pub(crate) mod management;
+mod mcp;
 mod model;
 mod overview;
 pub(crate) mod sessions;
@@ -636,6 +637,30 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::RemoteMcp(command) => {
+                let replies = request.replies;
+                let (client, flow, refresh) =
+                    (clients.borrow().clone(), flow.clone(), refresh.clone());
+                tokio::spawn(async move {
+                    let reloading =
+                        matches!(command, atman_tui::mcp_manager::remote::Command::Reload);
+                    let replies = if reloading {
+                        let Some(replies) = replies.begin_publication() else {
+                            return;
+                        };
+                        replies
+                    } else {
+                        replies
+                    };
+                    let result = mcp::run(&client, &flow, command)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    if reloading && result.is_ok() {
+                        let _ = refresh.try_send(());
+                    }
+                    let _ = replies.send(TuiCommand::RemoteMcpResult(result));
+                });
+            }
             TuiControl::SearchHistory {
                 request: search,
                 cancellation,

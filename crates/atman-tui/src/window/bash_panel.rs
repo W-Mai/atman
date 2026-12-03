@@ -542,6 +542,7 @@ mod tests {
             remove_armed: None,
             resources: &empty_resources,
             prompts: &empty_prompts,
+            remote: None,
         };
         let handle_index = std::collections::HashMap::from([("bg_s_1".to_string(), 0)]);
         let detached_task_details = std::collections::HashMap::new();
@@ -615,6 +616,7 @@ mod tests {
             remove_armed: None,
             resources: &empty_resources,
             prompts: &empty_prompts,
+            remote: None,
         };
         let ctx = RenderCtx {
             window_id: crate::wm::WindowId(1),

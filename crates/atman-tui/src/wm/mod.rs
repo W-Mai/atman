@@ -924,6 +924,53 @@ impl WindowManager {
         (false, Vec::new())
     }
 
+    pub(crate) fn open_mcp(
+        &mut self,
+        app: &mut crate::app::AppState,
+        control_tx: Option<&crate::ControlSender>,
+    ) {
+        let canvas = app.last_transcript_rect.unwrap_or_default();
+        let source = control_tx
+            .and_then(crate::ControlSender::binding)
+            .filter(|binding| matches!(&binding.flow, crate::control::ViewAddress::Remote { .. }));
+        if app.remote_mcp.as_ref().map(|browser| &browser.binding) != source
+            || !self
+                .panels
+                .iter()
+                .any(|panel| panel.content_key == ContentKey::Mcp)
+        {
+            let was_remote = app.remote_mcp.is_some();
+            app.remote_mcp = control_tx.and_then(crate::mcp_manager::remote::Browser::open);
+            if was_remote || app.remote_mcp.is_some() {
+                app.mcp_selected = 0;
+                app.expanded_mcp_servers.clear();
+                app.mcp_remove_armed = None;
+                app.mcp_content_revision = app.mcp_content_revision.wrapping_add(1);
+            }
+        }
+        let title = app.remote_mcp.as_ref().map_or_else(
+            || "MCP Servers".to_owned(),
+            |remote| format!("MCP Servers · {}", remote.host.alias),
+        );
+        self.open(
+            "mcp-manager",
+            ContentKey::Mcp,
+            WindowContent::Mcp,
+            &title,
+            canvas,
+        );
+        if let Some(panel) = self
+            .panels
+            .iter_mut()
+            .find(|p| p.content_key == ContentKey::Mcp)
+            && panel.content.is_none()
+        {
+            panel.content = Some(Box::new(
+                crate::window::mcp_panel::McpPanelContent::default(),
+            ));
+        }
+    }
+
     /// Execute a colon command through the same action path as the palette.
     pub(crate) fn dispatch_meta_command(
         &mut self,
@@ -1286,23 +1333,7 @@ impl WindowManager {
                 self.modals.model_picker.open_for(app);
             }
             PaletteEntryId::ManageMcp => {
-                let canvas = app.last_transcript_rect.unwrap_or_default();
-                self.open(
-                    "mcp-manager",
-                    crate::wm::ContentKey::Mcp,
-                    crate::wm::WindowContent::Mcp,
-                    "MCP Servers",
-                    canvas,
-                );
-                if let Some(p) = self
-                    .panels
-                    .iter_mut()
-                    .find(|p| p.content_key == crate::wm::ContentKey::Mcp)
-                {
-                    p.content = Some(Box::new(
-                        crate::window::mcp_panel::McpPanelContent::default(),
-                    ));
-                }
+                self.open_mcp(app, control_tx);
             }
             PaletteEntryId::ManageGoal => {
                 let content = app
@@ -3706,6 +3737,7 @@ mod tests {
             remove_armed: None,
             resources: &resources,
             prompts: &prompts,
+            remote: None,
         };
         terminal
             .draw(|frame| {
@@ -3797,6 +3829,7 @@ mod tests {
             remove_armed: None,
             resources: &mcp_resources,
             prompts: &mcp_prompts,
+            remote: None,
         };
 
         terminal
@@ -3875,6 +3908,7 @@ mod tests {
             remove_armed: None,
             resources: &mcp_resources,
             prompts: &mcp_prompts,
+            remote: None,
         };
 
         terminal

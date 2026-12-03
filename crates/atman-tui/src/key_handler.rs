@@ -582,6 +582,15 @@ pub(crate) fn handle_mcp_panel_key(
     }) else {
         return false;
     };
+    if app.remote_mcp.is_some() {
+        app.wm.interaction.last_hitmap.mcp_action_rects.clear();
+        app.wm.interaction.last_hitmap.mcp_row_rects.clear();
+        if matches!(action, KeyAction::Char('q')) {
+            app.wm.request_close(id, &mut app.app);
+            return true;
+        }
+        return control_tx.is_some_and(|tx| handle_remote_mcp_key(action, &mut app.app, tx));
+    }
     if app.mcp_pending_mutation.is_some() && matches!(action, KeyAction::Char('d' | 'r')) {
         return true;
     }
@@ -705,6 +714,103 @@ pub(crate) fn handle_mcp_panel_key(
         _ => {}
     }
     false
+}
+
+fn handle_remote_mcp_key(
+    action: &KeyAction,
+    app: &mut crate::app::AppState,
+    tx: &crate::ControlSender,
+) -> bool {
+    use crate::mcp_manager::remote::Command;
+    let Some(browser) = &mut app.remote_mcp else {
+        return false;
+    };
+    if tx.binding() != Some(&browser.binding) {
+        return false;
+    }
+    let selected = browser.servers.get(app.mcp_selected);
+    let entry = selected
+        .filter(|server| server.is_ok() && app.expanded_mcp_servers.contains(&server.name))
+        .map(|server| server.name.clone());
+    if browser.pending.is_some()
+        && matches!(
+            action,
+            KeyAction::Tab | KeyAction::Submit | KeyAction::Char('t' | 'R' | 'f' | '[' | ']')
+        )
+    {
+        return true;
+    }
+    match action {
+        KeyAction::HistoryUp | KeyAction::Char('k') => {
+            app.mcp_selected = app.mcp_selected.saturating_sub(1);
+        }
+        KeyAction::HistoryDown | KeyAction::Char('j') => {
+            app.mcp_selected = (app.mcp_selected + 1).min(browser.servers.len().saturating_sub(1));
+        }
+        KeyAction::Submit => {
+            if let Some(server) = selected {
+                let was_open = app.expanded_mcp_servers.remove(&server.name);
+                app.expanded_mcp_servers.clear();
+                if !was_open {
+                    let (name, connected) = (server.name.clone(), server.is_ok());
+                    app.expanded_mcp_servers.insert(name.clone());
+                    if connected {
+                        browser.entries(tx, name, app.mcp_browser_tab, 0);
+                    }
+                }
+            }
+        }
+        KeyAction::Tab => {
+            app.mcp_browser_tab = app.mcp_browser_tab.next();
+            if let Some(server) = browser
+                .servers
+                .iter()
+                .find(|server| server.is_ok() && app.expanded_mcp_servers.contains(&server.name))
+            {
+                browser.entries(tx, server.name.clone(), app.mcp_browser_tab, 0);
+            }
+        }
+        KeyAction::Char('t') => {
+            if let Some(server) = selected {
+                browser.request(
+                    tx,
+                    Command::Test {
+                        server: server.name.clone(),
+                    },
+                );
+            }
+        }
+        KeyAction::Char('R') => browser.request(tx, Command::Reload),
+        KeyAction::Char('f' | '[' | ']') => {
+            let page = browser.current_page(entry.as_deref(), app.mcp_browser_tab);
+            let offset = match action {
+                KeyAction::Char('f') => Some(page.map_or(0, |page| page.offset)),
+                _ => page.and_then(|page| page.target(*action == KeyAction::Char(']'))),
+            };
+            if let Some(offset) = offset {
+                match entry {
+                    Some(server) => browser.entries(tx, server, app.mcp_browser_tab, offset),
+                    None => browser.servers(tx, offset),
+                }
+            }
+        }
+        KeyAction::Char('e') => {
+            use crate::flow_hub::{Action, HubRequest};
+            use atman_proto::hosts::{HostSettingsSection, ReadHostSettingsRequest};
+            app.open_flow_hub = Some(Action::Load(HubRequest::SettingsCatalog {
+                host: crate::flow_hub::SettingsHost::Remote(browser.host.clone()),
+                request: ReadHostSettingsRequest {
+                    section: HostSettingsSection::Mcp,
+                    query: String::new(),
+                    offset: 0,
+                },
+            }));
+        }
+        // Configuration editing lives in the original Host Settings directory.
+        KeyAction::Char('a' | 'd' | 'r') => {}
+        _ => return false,
+    }
+    true
 }
 
 fn ensure_mcp_tab_data(app: &mut UiState, control_tx: Option<&crate::ControlSender>) {

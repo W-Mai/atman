@@ -1006,6 +1006,7 @@ mod tests {
                 remove_armed: None,
                 resources: &resources,
                 prompts: &prompts,
+                remote: None,
             };
             let until = Instant::now() + std::time::Duration::from_secs(3);
             loop {
@@ -1501,6 +1502,7 @@ mod tests {
             remove_armed: None,
             resources: &resources,
             prompts: &prompts,
+            remote: None,
         };
         let mut panel = FlowPanelContent {
             document: Default::default(),

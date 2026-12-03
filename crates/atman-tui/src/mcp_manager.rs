@@ -10,6 +10,8 @@ use crate::wm::WmHitmap;
 use crate::wm::component::McpPanelAction;
 use std::collections::HashSet;
 
+pub mod remote;
+
 const SERVER_RECORD_HEIGHT: usize = 4;
 
 pub struct McpBrowserState<'a> {
@@ -19,6 +21,7 @@ pub struct McpBrowserState<'a> {
     pub remove_armed: Option<&'a str>,
     pub resources: &'a std::collections::HashMap<String, Vec<atman_runtime::mcp::McpResource>>,
     pub prompts: &'a std::collections::HashMap<String, Vec<atman_runtime::mcp::McpPrompt>>,
+    pub remote: Option<&'a remote::Browser>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,7 +188,28 @@ pub fn render_panel(
     *scroll = clamp_scroll(*scroll, projection.total_rows(), content_area.height);
 
     let (ok, total) = atman_runtime::mcp::mcp_counts(servers);
-    let status = if area.width < 58 {
+    let selected_entry = servers
+        .get(selected)
+        .filter(|server| server.is_ok() && expanded.contains(&server.name))
+        .map(|server| server.name.as_str());
+    let remote_page = browser
+        .remote
+        .and_then(|remote| remote.current_page(selected_entry, browser.tab));
+    let status = if let Some(remote) = browser.remote {
+        if remote.pending.is_some() {
+            "Loading from Host…".to_owned()
+        } else if let Some(page) = remote_page.filter(|page| page.count > 0) {
+            let section = selected_entry.map_or("Servers", |_| browser.tab.label());
+            format!(
+                "{section} · {}–{}/{} · f refresh",
+                page.offset + 1,
+                page.offset + page.count,
+                page.total
+            )
+        } else {
+            format!("{} · f refresh", browser.tab.label())
+        }
+    } else if area.width < 58 {
         format!(
             "{} · Tab · {}–{}/{}",
             browser.tab.label(),
@@ -308,6 +332,15 @@ pub fn render_panel(
             (McpPanelAction::Remove, "Confirm", "Enter"),
             (McpPanelAction::CancelRemove, "Cancel", "Esc"),
         ]
+    } else if browser.remote.is_some() {
+        &[
+            (McpPanelAction::Test, "Test", "t"),
+            (McpPanelAction::Reload, "Reload", "R"),
+            (McpPanelAction::Settings, "Settings", "e"),
+            (McpPanelAction::Previous, "Prev", "["),
+            (McpPanelAction::Next, "Next", "]"),
+            (McpPanelAction::NextTab, "Section", "Tab"),
+        ]
     } else {
         &[
             (McpPanelAction::Add, "Add", "a"),
@@ -332,7 +365,21 @@ pub fn render_panel(
         if rect.height == 0 {
             continue;
         }
-        let disabled = action != McpPanelAction::Add && !has_selection;
+        let disabled = if let Some(remote) = browser.remote {
+            (remote.pending.is_some() && action != McpPanelAction::Settings)
+                || match action {
+                    McpPanelAction::Previous => {
+                        remote_page.and_then(|page| page.target(false)).is_none()
+                    }
+                    McpPanelAction::Next => {
+                        remote_page.and_then(|page| page.target(true)).is_none()
+                    }
+                    McpPanelAction::Test => !has_selection,
+                    _ => false,
+                }
+        } else {
+            action != McpPanelAction::Add && !has_selection
+        };
         let (label, shortcut) = match action {
             McpPanelAction::Remove if armed => {
                 ("Confirm", if rect.width >= 16 { "Enter" } else { "↵" })
@@ -358,7 +405,10 @@ pub fn render_panel(
             hitmap_out.mcp_action_rects.push((window_id, action, rect));
         }
     }
-    let help = if armed {
+    let help = if let Some(feedback) = browser.remote.and_then(|remote| remote.feedback.as_deref())
+    {
+        feedback
+    } else if armed {
         "  Enter confirm · Esc cancel"
     } else if area.width < 58 {
         "  Enter expand · Esc close"
@@ -389,7 +439,15 @@ fn build_projected_rows(
     if servers.is_empty() {
         push_wrapped(
             &mut rows,
-            "No MCP servers configured.\n\nUse Add to connect a server.",
+            if let Some(remote) = browser.remote {
+                if remote.pending.is_some() {
+                    "Reading MCP servers…"
+                } else {
+                    "No MCP servers on this page. Open Settings to configure servers."
+                }
+            } else {
+                "No MCP servers configured.\n\nUse Add to connect a server."
+            },
             width,
             t.subtle_fg.into(),
         );
@@ -404,6 +462,34 @@ fn build_projected_rows(
             McpServerState::Connected { tools, .. } => {
                 push_wrapped(&mut rows, browser.tab.label(), width, t.subtle_fg.into());
                 rows.push(McpProjectedRow::Static(Line::default()));
+                if let Some(remote) = browser.remote {
+                    if let Some(entries) = remote.current_entries(&server.name, browser.tab) {
+                        if entries.rows.is_empty() {
+                            push_wrapped(&mut rows, "No entries.", width, t.subtle_fg.into());
+                        }
+                        for entry in &entries.rows {
+                            push_named_description(
+                                &mut rows,
+                                &entry.name,
+                                Some(&entry.description),
+                                width,
+                                &t,
+                                wrap_count,
+                            );
+                            if !entry.detail.is_empty() {
+                                push_wrapped(&mut rows, &entry.detail, width, t.subtle_fg.into());
+                            }
+                        }
+                    } else {
+                        push_wrapped(
+                            &mut rows,
+                            "Entries pending · f refresh",
+                            width,
+                            t.subtle_fg.into(),
+                        );
+                    }
+                    continue;
+                }
                 match browser.tab {
                     McpBrowserTab::Tools => {
                         if tools.is_empty() {
@@ -471,7 +557,11 @@ fn build_projected_rows(
             }
             McpServerState::Disabled => push_wrapped(
                 &mut rows,
-                "Disabled. Toggle to enable this server.",
+                if browser.remote.is_some() {
+                    "Disabled. Enable this server in Host Settings."
+                } else {
+                    "Disabled. Toggle to enable this server."
+                },
                 width,
                 t.subtle_fg.into(),
             ),
@@ -1539,6 +1629,7 @@ mod tests {
                         remove_armed: None,
                         resources: &resources,
                         prompts: &prompts,
+                        remote: None,
                     },
                     crate::wm::WindowId(1),
                     &mut projection,
@@ -1583,6 +1674,7 @@ mod tests {
                         remove_armed: Some("server"),
                         resources: &resources,
                         prompts: &prompts,
+                        remote: None,
                     },
                     crate::wm::WindowId(1),
                     &mut projection,
@@ -1644,6 +1736,7 @@ mod tests {
                             remove_armed: armed,
                             resources: &resources,
                             prompts: &prompts,
+                            remote: None,
                         },
                         crate::wm::WindowId(1),
                         &mut projection,
@@ -1752,6 +1845,7 @@ mod tests {
                     remove_armed: None,
                     resources: &resources,
                     prompts: &prompts,
+                    remote: None,
                 },
             );
             assert_eq!(projection.total_rows(), expected_rows);
@@ -1783,6 +1877,7 @@ mod tests {
             remove_armed: None,
             resources: &resources,
             prompts: &prompts,
+            remote: None,
         };
         let mut projection = McpPanelProjection::default();
 
@@ -1839,6 +1934,7 @@ mod tests {
             remove_armed: None,
             resources: &resources,
             prompts: &prompts,
+            remote: None,
         };
         let mut projection = McpPanelProjection::default();
         let mut hitmap = WmHitmap::default();
@@ -1889,6 +1985,7 @@ mod tests {
                 remove_armed: None,
                 resources: &resources,
                 prompts: &prompts,
+                remote: None,
             },
         );
         let area = Rect::new(0, 0, 40, 8);
@@ -1920,6 +2017,7 @@ mod tests {
             remove_armed: None,
             resources: &resources,
             prompts: &prompts,
+            remote: None,
         };
         let mut projection = McpPanelProjection::default();
         projection.update(34, &servers, &HashSet::from(["failed".into()]), &browser);
@@ -1984,6 +2082,7 @@ mod tests {
             remove_armed: None,
             resources: &resources,
             prompts: &prompts,
+            remote: None,
         };
         let mut projection = McpPanelProjection::default();
 

@@ -25,7 +25,9 @@ impl WindowComponent for McpPanelContent {
             frame,
             area,
             &mut self.scroll,
-            ctx.mcp_servers,
+            ctx.mcp_browser
+                .remote
+                .map_or(ctx.mcp_servers, |remote| &remote.servers),
             ctx.expanded_mcp_servers,
             ctx.mcp_selected,
             ctx.hovered_mcp_row,

@@ -1029,6 +1029,7 @@ pub struct AppState {
     pub mcp_remove_armed: Option<String>,
     pub(crate) mcp_pending_mutation: Option<uuid::Uuid>,
     pub mcp_browser_tab: crate::mcp_manager::McpBrowserTab,
+    pub(crate) remote_mcp: Option<crate::mcp_manager::remote::Browser>,
     pub mcp_content_revision: u64,
     pub mcp_resources_cache:
         std::collections::HashMap<String, Vec<atman_runtime::mcp::McpResource>>,
@@ -1841,11 +1842,20 @@ impl AppState {
             remove_armed: self.mcp_remove_armed.as_deref(),
             resources: &self.mcp_resources_cache,
             prompts: &self.mcp_prompts_cache,
+            remote: self.remote_mcp.as_ref(),
         }
     }
 
+    pub(crate) fn mcp_panel_servers(&self) -> &[atman_runtime::mcp::McpServerStatus] {
+        self.remote_mcp
+            .as_ref()
+            .map_or(self.context.mcp_servers.as_slice(), |browser| {
+                &browser.servers
+            })
+    }
+
     pub fn replace_context_snapshot(&mut self, context: atman_runtime::ContextSnapshot) {
-        if self.context.mcp_servers != context.mcp_servers {
+        if self.remote_mcp.is_none() && self.context.mcp_servers != context.mcp_servers {
             let selected = self.context.mcp_servers.get(self.mcp_selected);
             self.mcp_selected = selected
                 .and_then(|selected| {
@@ -9486,6 +9496,7 @@ mod terminal_e2e_tests {
                     remove_armed: None,
                     resources: &empty_resources,
                     prompts: &empty_prompts,
+                    remote: None,
                 };
                 crate::wm::content::render_panel_content(
                     f,

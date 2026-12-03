@@ -129,6 +129,10 @@ pub enum McpPanelAction {
     Remove,
     CancelRemove,
     NextTab,
+    Reload,
+    Previous,
+    Next,
+    Settings,
 }
 
 #[derive(Debug, Clone)]

@@ -1790,6 +1790,7 @@ mod tests {
             content_revision: 0,
             resources: &resources,
             prompts: &prompts,
+            remote: None,
             hovered_action: None,
             remove_armed: None,
         };

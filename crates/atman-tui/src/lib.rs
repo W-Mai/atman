@@ -331,6 +331,7 @@ pub enum TuiControl {
         name: String,
     },
     McpReload,
+    RemoteMcp(mcp_manager::remote::Command),
     McpListResources {
         name: String,
     },
@@ -539,6 +540,7 @@ pub enum TuiCommand {
         ok: bool,
     },
     McpReloaded,
+    RemoteMcpResult(Result<mcp_manager::remote::Reply, String>),
     SettingsMutationResult {
         request: settings::SettingsMutationRequest,
         result: Result<String, String>,

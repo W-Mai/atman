@@ -1433,13 +1433,16 @@ pub(crate) async fn run_frames(
                                             crate::wm::component::McpPanelAction::Remove => KeyAction::Char('r'),
                                             crate::wm::component::McpPanelAction::CancelRemove => KeyAction::Escape,
                                             crate::wm::component::McpPanelAction::NextTab => KeyAction::Tab,
+                                            crate::wm::component::McpPanelAction::Reload => KeyAction::Char('R'),
+                                            crate::wm::component::McpPanelAction::Previous => KeyAction::Char('['),
+                                            crate::wm::component::McpPanelAction::Next => KeyAction::Char(']'),
+                                            crate::wm::component::McpPanelAction::Settings => KeyAction::Char('e'),
                                         };
                                         crate::key_handler::handle_mcp_panel_key(&key, &mut app, handle.control_tx.as_ref());
                                     } else if let Some(name) = mcp_hit {
                                         if let Some(index) = app
                                             .app
-                                            .context
-                                            .mcp_servers
+                                            .mcp_panel_servers()
                                             .iter()
                                             .position(|server| server.name == name)
                                         {
@@ -1471,21 +1474,7 @@ pub(crate) async fn run_frames(
                                 } else if let Some(r) = app.app.last_sidebar_more_rect
                                     && rect_contains(r, me.column, me.row)
                                 {
-                                    let canvas = app.app.last_transcript_rect.unwrap_or_default();
-                                    app.wm.open(
-                                        "mcp-manager",
-                                        crate::wm::ContentKey::Mcp,
-                                        crate::wm::WindowContent::Mcp,
-                                        "MCP Servers",
-                                        canvas,
-                                    );
-                                    if let Some(p) =
-                                        app.wm.panels.iter_mut().find(|p| p.content_key == crate::wm::ContentKey::Mcp)
-                                    {
-                                        p.content = Some(Box::new(
-                                            crate::window::mcp_panel::McpPanelContent::default(),
-                                        ));
-                                    }
+                                    app.wm.open_mcp(&mut app.app, handle.control_tx.as_ref());
                                 } else if let Some(r) = app.app.last_goal_hdr_rect
                                     && rect_contains(r, me.column, me.row)
                                 {
@@ -2994,6 +2983,35 @@ fn apply_view_command(
                 std::time::Duration::from_secs(3),
                 app::ToastPosition::TopRight,
             );
+        }
+        TuiCommand::RemoteMcpResult(result) => {
+            if let Some(browser) = &mut app.app.remote_mcp
+                && browser
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| ticket == Some(pending))
+            {
+                use crate::mcp_manager::remote::Reply;
+                browser.pending = None;
+                match result {
+                    Ok(reply) => {
+                        if matches!(reply, Reply::Servers { .. } | Reply::Reloaded) {
+                            app.app.mcp_selected = 0;
+                            app.app.expanded_mcp_servers.clear();
+                        }
+                        let reloaded = matches!(reply, Reply::Reloaded);
+                        browser.apply(reply);
+                        if reloaded && let Some(tx) = control_tx {
+                            browser.servers(tx, 0);
+                            browser.feedback = Some("MCP servers reloaded".into());
+                        }
+                    }
+                    Err(error) => browser.feedback = Some(error),
+                }
+                app.app.mcp_content_revision = app.app.mcp_content_revision.wrapping_add(1);
+                app.wm.interaction.last_hitmap.mcp_action_rects.clear();
+                app.wm.interaction.last_hitmap.mcp_row_rects.clear();
+            }
         }
         TuiCommand::KnowledgeResult { request_id, result } => {
             let mut state = app.app.knowledge_state.lock().unwrap();

@@ -65,7 +65,7 @@ pub(super) async fn resources(client: &HttpClient, flow: &FlowAddress) -> Option
     })
 }
 
-fn server_status(server: OverviewMcpServer) -> McpServerStatus {
+pub(super) fn server_status(server: OverviewMcpServer) -> McpServerStatus {
     let transport = match server.transport {
         OverviewMcpTransport::Stdio => TransportKind::Stdio,
         OverviewMcpTransport::Http => TransportKind::Http,
