@@ -1619,6 +1619,16 @@ async fn control(
                 let _ = refresh.try_send(());
                 let _ = replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::SaveHostAccount(save) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = settings::save_account(*save)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = refresh.try_send(());
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
+            }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
                     message: "This action is unavailable on the connected Host".into(),

@@ -277,6 +277,23 @@ pub async fn edit_host_provider(
     })
 }
 
+pub async fn edit_host_provider_account(
+    lifecycle: atman_runtime::ProviderLifecycle,
+    request: atman_proto::providers::HostProviderAccountRequest,
+) -> Result<atman_proto::providers::HostProviderAccountReceipt> {
+    providers::validate_identity(&request.scope, &request.revision, &request.id)
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    let scope = config_binding(lifecycle.config_hub())?;
+    anyhow::ensure!(scope == request.scope, "Configuration source changed");
+    let refreshed_models =
+        providers::apply_account(&lifecycle, &request.id, &request.revision, request.action)
+            .await?;
+    Ok(atman_proto::providers::HostProviderAccountReceipt {
+        request,
+        refreshed_models,
+    })
+}
+
 pub(crate) async fn dispatch(
     state: Arc<DaemonState>,
     method: Method,

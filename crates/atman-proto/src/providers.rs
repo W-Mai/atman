@@ -52,7 +52,7 @@ pub struct ProviderRow {
     pub account: Option<ProviderAccount>,
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
 pub struct ProviderAccount {
     pub id: String,
     pub revision: String,
@@ -83,6 +83,21 @@ pub struct ProviderAccountRequest {
 #[derive(Deserialize, Serialize, ToSchema)]
 pub struct ProviderAccountReceipt {
     pub request: ProviderAccountRequest,
+    pub refreshed_models: Option<usize>,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostProviderAccountRequest {
+    pub scope: String,
+    pub id: String,
+    pub revision: String,
+    pub action: AccountAction,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct HostProviderAccountReceipt {
+    pub request: HostProviderAccountRequest,
     pub refreshed_models: Option<usize>,
 }
 

@@ -361,32 +361,40 @@ pub(super) async fn account(
     service: &SessionService,
     request: ProviderAccountRequest,
 ) -> Result<Value> {
-    use atman_runtime::oauth::create_supported_managed_oauth_provider;
     let lifecycle = lifecycle(state, service, &request.flow, &request.scope).await?;
+    let refreshed_models =
+        apply_account(&lifecycle, &request.id, &request.revision, request.action).await?;
+    Ok(serde_json::to_value(ProviderAccountReceipt {
+        request,
+        refreshed_models,
+    })?)
+}
+
+pub(super) async fn apply_account(
+    lifecycle: &atman_runtime::ProviderLifecycle,
+    id: &str,
+    revision: &str,
+    action: AccountAction,
+) -> Result<Option<usize>> {
+    use atman_runtime::oauth::create_supported_managed_oauth_provider;
     let hub = lifecycle.config_hub().clone();
-    let (provider, request) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let provider = hub
-            .load_auth()
+    let (lookup_id, lookup_revision) = (id.to_owned(), revision.to_owned());
+    let provider = tokio::task::spawn_blocking(move || -> Result<_> {
+        hub.load_auth()
             .map_err(|_| anyhow::anyhow!("Cannot read the sign-in catalog"))?
             .providers
             .into_iter()
-            .find(|p| p.id == request.id && p.registration_revision() == request.revision)
-            .context("Sign-in changed. Reload the provider list.")?;
-        Ok((provider, request))
+            .find(|p| p.id == lookup_id && p.registration_revision() == lookup_revision)
+            .context("Sign-in changed. Reload the provider list.")
     })
     .await??;
-    let refreshed_models = match request.action {
+    let refreshed_models = match action {
         AccountAction::Enable => {
             anyhow::ensure!(!provider.enabled, "This account is already enabled");
             let live =
                 create_supported_managed_oauth_provider(&provider, lifecycle.config_hub().clone())?;
             lifecycle
-                .enable_observed_provider(
-                    &provider.id,
-                    provider.kind,
-                    live,
-                    Some(&request.revision),
-                )
+                .enable_observed_provider(&provider.id, provider.kind, live, Some(revision))
                 .await?;
             None
         }
@@ -396,7 +404,7 @@ pub(super) async fn account(
                 "Enable the account before refreshing models"
             );
             let delta = lifecycle
-                .refresh_observed_models(&provider.id, Some(&request.revision))
+                .refresh_observed_models(&provider.id, Some(revision))
                 .await
                 .map_err(|_| {
                     anyhow::anyhow!(
@@ -406,12 +414,13 @@ pub(super) async fn account(
             Some(delta.total)
         }
         AccountAction::Remove | AccountAction::Disable => {
-            let remove = request.action == AccountAction::Remove;
+            let remove = action == AccountAction::Remove;
             anyhow::ensure!(
                 remove || provider.enabled,
                 "This account is already disabled"
             );
-            let revision = request.revision.clone();
+            let lifecycle = lifecycle.clone();
+            let revision = revision.to_owned();
             tokio::task::spawn_blocking(move || {
                 lifecycle.retire_observed_account(&provider.id, &revision, remove)
             })
@@ -419,10 +428,7 @@ pub(super) async fn account(
             None
         }
     };
-    Ok(serde_json::to_value(ProviderAccountReceipt {
-        request,
-        refreshed_models,
-    })?)
+    Ok(refreshed_models)
 }
 
 pub(super) async fn test(

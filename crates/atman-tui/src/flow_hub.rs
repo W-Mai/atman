@@ -50,8 +50,8 @@ mod sessions_selected;
 mod settings;
 pub use sessions_selected::{SelectedSessionCursor, SelectedSessionsPage, SelectedSessionsRequest};
 pub use settings::{
-    HostDefinitionSelection, HostMcpSelection, HostProviderSelection, SaveHostDefinition,
-    SaveHostMcp, SaveHostProvider, SettingsHost, SettingsPage,
+    HostAccountSelection, HostDefinitionSelection, HostMcpSelection, HostProviderSelection,
+    SaveHostAccount, SaveHostDefinition, SaveHostMcp, SaveHostProvider, SettingsHost, SettingsPage,
 };
 mod text;
 mod watch;
@@ -82,6 +82,8 @@ pub(crate) enum Action {
     SaveHostMcp(Box<SaveHostMcp>),
     EditHostProvider(Box<HostProviderSelection>),
     SaveHostProvider(Box<SaveHostProvider>),
+    EditHostAccount(Box<HostAccountSelection>),
+    SaveHostAccount(Box<SaveHostAccount>),
     ChangeSessionProject(Box<SessionProjectChange>),
     ArchiveFlow(Box<FlowArchiveChange>),
     SelectDefault(Box<FlowCatalogSelection>),
@@ -665,6 +667,9 @@ impl FlowHub {
             Action::EditHostMcp(selection) => Some(settings::SettingsEditor::mcp(*selection)),
             Action::EditHostProvider(selection) => {
                 Some(settings::SettingsEditor::provider(*selection))
+            }
+            Action::EditHostAccount(selection) => {
+                Some(settings::SettingsEditor::account(*selection))
             }
             _ => None,
         };

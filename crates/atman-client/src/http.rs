@@ -1100,6 +1100,23 @@ impl HttpClient {
         Ok(receipt)
     }
 
+    pub async fn edit_host_provider_account(
+        &self,
+        request: atman_proto::providers::HostProviderAccountRequest,
+    ) -> Result<atman_proto::providers::HostProviderAccountReceipt> {
+        use atman_proto::providers::HostProviderAccountReceipt;
+        let receipt: HostProviderAccountReceipt =
+            self.typed(Method::HostProviderAccount, &request).await?;
+        if receipt.request.scope != request.scope
+            || receipt.request.revision != request.revision
+            || receipt.request.id != request.id
+            || receipt.request.action != request.action
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(receipt)
+    }
+
     pub async fn edit_host_mcp(&self, request: EditHostMcpRequest) -> Result<HostMcpReceipt> {
         let receipt: HostMcpReceipt = self.typed(Method::HostMcpEdit, &request).await?;
         let name = match &request.change {

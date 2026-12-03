@@ -14,11 +14,14 @@ mod mcp;
 pub use mcp::{HostMcpSelection, SaveHostMcp};
 mod provider;
 pub use provider::{HostProviderSelection, SaveHostProvider};
+mod account;
+pub use account::{HostAccountSelection, SaveHostAccount};
 
 pub(super) enum SettingsEditor {
     Model(Box<definition::DefinitionEditor>),
     Mcp(Box<mcp::McpEditor>),
     Provider(Box<provider::ProviderEditor>),
+    Account(Box<account::Editor>),
 }
 
 impl SettingsEditor {
@@ -34,11 +37,16 @@ impl SettingsEditor {
         Self::Provider(Box::new(provider::ProviderEditor::new(source)))
     }
 
+    pub fn account(source: HostAccountSelection) -> Self {
+        Self::Account(Box::new(account::Editor::new(source)))
+    }
+
     pub fn key(&mut self, key: crate::keys::KeyAction) -> Action {
         match self {
             Self::Model(editor) => editor.key(key),
             Self::Mcp(editor) => editor.key(key),
             Self::Provider(editor) => editor.key(key),
+            Self::Account(editor) => editor.key(key),
         }
     }
 
@@ -47,6 +55,7 @@ impl SettingsEditor {
             Self::Model(editor) => editor.paste(value),
             Self::Mcp(editor) => editor.paste(value),
             Self::Provider(editor) => editor.paste(value),
+            Self::Account(_) => {}
         }
     }
 
@@ -55,6 +64,7 @@ impl SettingsEditor {
             Self::Model(editor) => editor.mouse(event),
             Self::Mcp(editor) => editor.mouse(event),
             Self::Provider(editor) => editor.mouse(event),
+            Self::Account(editor) => editor.mouse(event),
         }
     }
 
@@ -69,6 +79,7 @@ impl SettingsEditor {
             Self::Model(editor) => editor.render(frame, area, pending, error),
             Self::Mcp(editor) => editor.render(frame, area, pending, error),
             Self::Provider(editor) => editor.render(frame, area, pending, error),
+            Self::Account(editor) => editor.render(frame, area, pending, error),
         }
     }
 }
@@ -236,13 +247,23 @@ impl SettingsPage {
                         item(
                             row.name.clone(),
                             format!("{} · {}", row.kind, row.status),
-                            row.options.as_ref().map_or(Action::None, |options| {
+                            if let Some(account) = &row.account {
+                                Action::EditHostAccount(Box::new(HostAccountSelection {
+                                    host: host.clone(),
+                                    read: request.clone(),
+                                    scope: catalog.scope.clone(),
+                                    name: row.name.clone(),
+                                    account: account.clone(),
+                                }))
+                            } else if let Some(options) = &row.options {
                                 edit(
                                     Some(row.name.clone()),
                                     row.kind.clone(),
                                     Some(options.clone()),
                                 )
-                            }),
+                            } else {
+                                Action::None
+                            },
                         )
                     }))
                     .collect()
