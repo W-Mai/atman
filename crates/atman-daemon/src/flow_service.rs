@@ -53,6 +53,7 @@ mod management;
 mod mcp_browser;
 mod mcp_config;
 mod model_definitions;
+pub(crate) mod operator_session;
 pub(crate) mod overview;
 mod preview;
 mod project_storage;

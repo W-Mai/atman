@@ -8,7 +8,7 @@ use crate::{
     DaemonState,
     config::default_config_path,
     host_directory::{HostPublication, HostRecord, HostRegistration, HostRole},
-    http::{HttpState, router},
+    http::{HttpState, router_with_local_routes},
     pidfile,
     remote::RemoteAccess,
 };
@@ -16,6 +16,13 @@ use anyhow::Result;
 
 /// Run the standalone daemon through shutdown in the current process.
 pub async fn serve_standalone() -> Result<()> {
+    serve_standalone_with_routes(|_| axum::Router::new()).await
+}
+
+/// Install the embedding product's operator routes under the same bearer middleware.
+pub async fn serve_standalone_with_routes(
+    routes: impl FnOnce(&Arc<DaemonState>) -> axum::Router<Arc<HttpState>>,
+) -> Result<()> {
     atman_runtime::notify::install(Arc::new(atman_runtime::notify::CliSink));
     let data_dir = default_data_dir()?;
     let pid_path = pidfile::default_pid_path()?;
@@ -101,7 +108,7 @@ pub async fn serve_standalone() -> Result<()> {
     let publication = HostPublication::start(registration.clone(), host);
     let shutdown = state.shutdown_signal();
     let http_shutdown = shutdown.clone();
-    let mut app = router(http_state);
+    let mut app = router_with_local_routes(http_state, routes(&state));
     if let Some(remote) = &remote {
         app = app.merge(remote.operator_routes(config.auth_token));
     }

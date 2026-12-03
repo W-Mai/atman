@@ -1,13 +1,9 @@
-//! Transparent editor stdio bridge to the Session's authenticated native host.
+//! Transparent editor stdio bridge to the Session's authenticated host.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use atman_daemon::{
-    config::DaemonConfig,
-    host_directory::{self, HostRole},
-    host_gateway::GENERATION_HEADER,
-};
+use atman_daemon::{config::DaemonConfig, host_directory, host_gateway::GENERATION_HEADER};
 use futures::AsyncWriteExt;
 use reqwest::header::{CONNECTION, UPGRADE};
 use serde::Deserialize;
@@ -31,12 +27,12 @@ pub(crate) async fn connect_native(root: &Path, target: AttachTarget) -> Result<
     let root = root.to_owned();
     let (record, config) = tokio::task::spawn_blocking(move || -> Result<_> {
         let records = host_directory::discover(&root)?;
-        let mut owners = records.into_iter().filter(|record| {
-            record.role == HostRole::Tui && record.sessions.contains(&target.session)
-        });
+        let mut owners = records
+            .into_iter()
+            .filter(|record| record.sessions.contains(&target.session));
         let record = owners
             .next()
-            .context("No native TUI host owns the selected Session")?;
+            .context("No running host owns the selected Session")?;
         ensure!(
             owners.next().is_none(),
             "Multiple hosts claim the selected Session"
@@ -67,10 +63,7 @@ pub(crate) async fn connect_native(root: &Path, target: AttachTarget) -> Result<
         .await?;
     if response.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
         let status = response.status();
-        anyhow::bail!(
-            "Native ACP attach failed ({status}): {}",
-            response.text().await?
-        );
+        anyhow::bail!("ACP attach failed ({status}): {}", response.text().await?);
     }
     ensure!(
         response
@@ -83,7 +76,7 @@ pub(crate) async fn connect_native(root: &Path, target: AttachTarget) -> Result<
                 .get(UPGRADE)
                 .and_then(|header| header.to_str().ok())
                 == Some(PROTOCOL),
-        "Native ACP transport identity changed"
+        "ACP transport identity changed"
     );
     let (read, write) = tokio::io::split(response.upgrade().await?);
     let incoming = async {

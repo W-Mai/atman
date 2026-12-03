@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 mod fork;
 pub(crate) mod provider_routes;
-pub(super) mod takeover;
+pub(crate) mod takeover;
 
 const OPERATOR: LocalOperator = LocalOperator::NATIVE;
 const MARKER: &str = ".acp-session-v1";
@@ -63,10 +63,16 @@ pub(crate) struct Session {
     pub id: Uuid,
     pub cwd: PathBuf,
     pub worker: FlowWorker,
-    attachment: Attachment,
+    attachment: SessionAttachment,
     native: bool,
     pending: Arc<Mutex<HashMap<Uuid, Acceptance>>>,
     closing: CancellationToken,
+}
+
+#[derive(Clone)]
+enum SessionAttachment {
+    Local(Arc<Attachment>),
+    Daemon(Arc<atman_daemon::OperatorSession>),
 }
 
 impl Host {
@@ -309,7 +315,7 @@ impl Host {
             id,
             cwd: info.cwd,
             worker,
-            attachment,
+            attachment: SessionAttachment::Local(Arc::new(attachment)),
             native: false,
             pending: Default::default(),
             closing: CancellationToken::new(),
@@ -332,7 +338,7 @@ impl Host {
             if cwd.as_ref().is_some_and(|cwd| cwd != &native.cwd) {
                 return Ok(Vec::new());
             }
-            let snapshot = native.attachment.session.snapshot().await?;
+            let snapshot = native.owner().snapshot().await?;
             return Ok(vec![SessionInfo {
                 id: native.id,
                 cwd: native.cwd.clone(),
@@ -441,27 +447,26 @@ impl Session {
             matches!(status.execution.state(), InstanceState::Open(_)),
             "The selected native Flow is not open"
         );
-        let cwd = worker
-            .launch_record()
-            .await?
-            .and_then(|record| record.input.execution)
-            .and_then(|execution| execution.authority.workspace_root)
-            .or_else(|| {
-                attachment
-                    .project
-                    .as_ref()
-                    .map(|project| project.root().to_owned())
-            })
-            .context("The native Flow has no recorded working directory")?;
-        ensure!(
-            directory(&cwd).await? == cwd,
-            "The native Flow's working directory changed"
-        );
+        let cwd = borrowed_directory(&worker, attachment.project.as_ref()).await?;
         Ok(Self {
             id: attachment.session.id(),
             cwd,
             worker,
-            attachment,
+            attachment: SessionAttachment::Local(Arc::new(attachment)),
+            native: true,
+            pending: Default::default(),
+            closing: CancellationToken::new(),
+        })
+    }
+
+    async fn from_daemon(attachment: atman_daemon::OperatorSession) -> Result<Self> {
+        let project = attachment.worker.project().await?;
+        let cwd = borrowed_directory(&attachment.worker, project.as_ref()).await?;
+        Ok(Self {
+            id: attachment.owner.id(),
+            cwd,
+            worker: attachment.worker.clone(),
+            attachment: SessionAttachment::Daemon(Arc::new(attachment)),
             native: true,
             pending: Default::default(),
             closing: CancellationToken::new(),
@@ -475,25 +480,42 @@ impl Session {
     /// Native child creation enrolls approval endpoints before starting their runtimes.
     /// The connection must enable its child observer before the first prompt is accepted.
     pub(crate) fn enable_child_approvals(&self) {
-        if let Some(permissions) = &self.attachment.permissions {
+        if let SessionAttachment::Local(attachment) = &self.attachment
+            && let Some(permissions) = &attachment.permissions
+        {
             permissions.connect();
         }
     }
 
     pub(crate) fn owner(&self) -> &atman_runtime::flow_runtime::host::SessionHandle {
-        &self.attachment.session
+        match &self.attachment {
+            SessionAttachment::Local(attachment) => &attachment.session,
+            SessionAttachment::Daemon(attachment) => &attachment.owner,
+        }
     }
 
     pub(crate) fn config(&self) -> &ConfigHub {
-        &self.attachment.config
+        match &self.attachment {
+            SessionAttachment::Local(attachment) => &attachment.config,
+            SessionAttachment::Daemon(attachment) => &attachment.config,
+        }
+    }
+
+    pub(crate) fn form_registries(&self) -> Vec<Arc<atman_runtime::session::FormRegistry>> {
+        match &self.attachment {
+            SessionAttachment::Local(_) => vec![self.worker.context().forms()],
+            SessionAttachment::Daemon(attachment) => attachment.forms.clone(),
+        }
     }
 
     pub(crate) fn set_editor_resources(
         &self,
         resources: Option<Arc<dyn atman_runtime::editor_resources::EditorResources>>,
     ) {
-        if !self.native {
-            self.attachment.executors.set_editor_resources(resources);
+        if !self.native
+            && let SessionAttachment::Local(attachment) = &self.attachment
+        {
+            attachment.executors.set_editor_resources(resources);
         }
     }
 
@@ -530,7 +552,10 @@ impl Session {
             delivery: DeliveryMode::NextTurn,
             expected_head: status.history_head,
         };
-        let input = self.attachment.human_input_service(&self.worker);
+        let input = match &self.attachment {
+            SessionAttachment::Local(attachment) => attachment.human_input_service(&self.worker),
+            SessionAttachment::Daemon(attachment) => attachment.input.clone(),
+        };
         if input.accepted(OPERATOR, &request).await?.is_none() {
             match status.execution.state() {
                 InstanceState::Open(InstanceActivity::Interrupted {
@@ -580,8 +605,7 @@ impl Session {
     ) -> Result<InputObservation> {
         let mut commits = self.worker.subscribe_commits();
         let mut scheduling = self
-            .attachment
-            .session
+            .owner()
             .scheduling_status(self.worker.address().instance_id.clone())
             .await?;
         loop {
@@ -726,12 +750,15 @@ impl Session {
             pending.clear();
             return Ok(());
         }
+        let SessionAttachment::Local(attachment) = &self.attachment else {
+            bail!("Owned ACP Session has no local services");
+        };
         let mut failure = {
-            if let Some(permissions) = &self.attachment.permissions {
+            if let Some(permissions) = &attachment.permissions {
                 permissions.disconnect();
             }
             self.set_editor_resources(None);
-            self.attachment
+            attachment
                 .session
                 .stop_scheduling(self.worker.address().instance_id.clone())
                 .await
@@ -743,10 +770,28 @@ impl Session {
                 failure.get_or_insert(error);
             }
         }
-        self.attachment.prompts.disconnect();
-        self.attachment.host.shutdown().await?;
+        attachment.prompts.disconnect();
+        attachment.host.shutdown().await?;
         failure.map_or(Ok(()), Err)
     }
+}
+
+async fn borrowed_directory(
+    worker: &FlowWorker,
+    project: Option<&ProjectContext>,
+) -> Result<PathBuf> {
+    let cwd = worker
+        .launch_record()
+        .await?
+        .and_then(|record| record.input.execution)
+        .and_then(|execution| execution.authority.workspace_root)
+        .or_else(|| project.map(|project| project.root().to_owned()))
+        .context("The Flow has no recorded working directory")?;
+    ensure!(
+        directory(&cwd).await? == cwd,
+        "The Flow's working directory changed"
+    );
+    Ok(cwd)
 }
 
 fn runtime_host(permissions: Option<&Arc<PermissionClients>>) -> RuntimeHost {

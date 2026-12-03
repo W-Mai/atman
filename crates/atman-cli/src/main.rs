@@ -55,7 +55,7 @@ enum Cmd {
         /// Absolute path to Atman on a POSIX remote host.
         #[arg(long, requires = "ssh", value_name = "PATH")]
         remote_atman: Option<String>,
-        /// Attach to this Session on its existing native TUI host.
+        /// Attach to this Session on its existing TUI or daemon host.
         #[arg(long, value_name = "SESSION")]
         attach: Option<uuid::Uuid>,
         /// Select a specific Flow within the attached Session.
@@ -472,7 +472,10 @@ async fn async_main() -> Result<()> {
             action: DaemonAction::Serve,
         })
     ) {
-        return atman_daemon::serve_standalone().await;
+        return atman_daemon::serve_standalone_with_routes(
+            peer_repl::acp_host::takeover::daemon_routes,
+        )
+        .await;
     }
     // History operations must not trigger unrelated config migration or notifier writes.
     match &cli.cmd {

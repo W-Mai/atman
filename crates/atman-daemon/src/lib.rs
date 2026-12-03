@@ -105,7 +105,8 @@ pub mod unix;
 mod web;
 
 pub use embedded::{EmbeddedRpcServer, SharedHostServices, SharedPrompts};
-pub use standalone::serve_standalone;
+pub use flow_service::operator_session::OperatorSession;
+pub use standalone::{serve_standalone, serve_standalone_with_routes};
 pub use state::{DaemonState, LiveSession};
 
 mod capabilities;

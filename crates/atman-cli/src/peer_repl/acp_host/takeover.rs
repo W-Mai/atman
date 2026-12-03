@@ -1,4 +1,4 @@
-//! Bind the ACP transport to exactly one Session on the original native host.
+//! Bind the ACP transport to one Session on its original host.
 
 use std::{collections::HashSet, sync::Mutex as SyncMutex, time::Duration};
 
@@ -28,10 +28,32 @@ use crate::acp::{
 pub(in crate::peer_repl) struct Takeover {
     root: PathBuf,
     host: RuntimeHost,
-    scopes: Arc<Mutex<HashMap<Uuid, Attachment>>>,
+    source: Source,
+    generation: String,
     leased: Arc<SyncMutex<HashSet<Uuid>>>,
     stop: CancellationToken,
     tasks: TaskTracker,
+}
+
+#[derive(Clone)]
+enum Source {
+    Native(Arc<Mutex<HashMap<Uuid, Attachment>>>),
+    Daemon(std::sync::Weak<atman_daemon::DaemonState>),
+}
+
+pub(crate) fn daemon_routes(
+    state: &Arc<atman_daemon::DaemonState>,
+) -> axum::Router<Arc<HttpState>> {
+    Takeover {
+        root: state.data_dir().to_owned(),
+        host: state.runtime_host(),
+        source: Source::Daemon(Arc::downgrade(state)),
+        generation: state.daemon_generation().to_owned(),
+        leased: Default::default(),
+        stop: state.shutdown_signal(),
+        tasks: TaskTracker::new(),
+    }
+    .router()
 }
 
 impl Takeover {
@@ -42,8 +64,9 @@ impl Takeover {
     ) -> Self {
         Self {
             root,
+            generation: host.generation().to_string(),
             host,
-            scopes,
+            source: Source::Native(scopes),
             leased: Default::default(),
             stop: CancellationToken::new(),
             tasks: TaskTracker::new(),
@@ -69,16 +92,15 @@ impl Takeover {
 
     async fn accept(self, Query(target): Query<AttachTarget>, mut request: Request) -> Response {
         if self.stop.is_cancelled() {
-            return (StatusCode::SERVICE_UNAVAILABLE, "native host is retiring").into_response();
+            return (StatusCode::SERVICE_UNAVAILABLE, "ACP host is retiring").into_response();
         }
-        // This handler is inside the native operator bearer middleware. Require the exact
+        // This handler is inside the operator bearer middleware. Require the exact
         // advertised generation and the dedicated transport before looking up a Session.
-        let generation = self.host.generation().to_string();
         let headers = request.headers();
         if headers
             .get(GENERATION_HEADER)
             .and_then(|value| value.to_str().ok())
-            != Some(&generation)
+            != Some(self.generation.as_str())
             || headers.get(UPGRADE).and_then(|value| value.to_str().ok()) != Some(PROTOCOL)
             || request
                 .extensions()
@@ -87,7 +109,7 @@ impl Takeover {
         {
             return (
                 StatusCode::BAD_REQUEST,
-                "native ACP upgrade requires the host generation",
+                "ACP upgrade requires the host generation",
             )
                 .into_response();
         }
@@ -101,15 +123,23 @@ impl Takeover {
         let acquired = async {
             let owner = self.host.session(target.session)?;
             let operation = owner.retain_operation().await?;
-            let attachment = self
-                .scopes
-                .lock()
-                .await
-                .get(&target.session)
-                .cloned()
-                .filter(|source| source.session.same_owner(&owner))
-                .context("The selected Session has no native TUI attachment")?;
-            let session = Session::from_native(attachment, target.flow).await?;
+            let session = match &self.source {
+                Source::Native(scopes) => {
+                    let attachment = scopes
+                        .lock()
+                        .await
+                        .get(&target.session)
+                        .cloned()
+                        .filter(|source| source.session.same_owner(&owner))
+                        .context("The selected Session has no native TUI attachment")?;
+                    Session::from_native(attachment, target.flow).await?
+                }
+                Source::Daemon(state) => {
+                    let state = state.upgrade().context("The selected daemon has retired")?;
+                    let attachment = state.borrow_operator_session(owner, target.flow).await?;
+                    Session::from_daemon(attachment).await?
+                }
+            };
             Result::<_>::Ok((operation, session))
         }
         .await;
@@ -134,7 +164,7 @@ impl Takeover {
             let stream = ByteStreams::new(write.compat_write(), read.compat());
             if let Err(error) = crate::acp::run_connected(&task.root, host, stream, task.stop).await
             {
-                atman_runtime::notify!(warn, "Native ACP attachment retired: {error}");
+                atman_runtime::notify!(warn, "Borrowed ACP attachment retired: {error}");
             }
         });
         (

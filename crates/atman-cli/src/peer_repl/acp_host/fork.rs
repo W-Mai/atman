@@ -1,8 +1,8 @@
 //! ACP fork requests carried through the original native source review and publication.
 
 use super::{
-    ConfigHub, FlowWorker, Host, OPERATOR, ProjectContext, RuntimeHost, Session, directory,
-    disconnected_prompts, execution, recorded_session, runtime_host,
+    ConfigHub, FlowWorker, Host, OPERATOR, ProjectContext, RuntimeHost, Session, SessionAttachment,
+    directory, disconnected_prompts, execution, recorded_session, runtime_host,
 };
 use anyhow::{Context, Result, bail, ensure};
 use atman_runtime::{
@@ -59,11 +59,10 @@ impl Host {
         let mut attached = self.attached.lock().await;
         ensure!(!self.stopping.is_cancelled(), "ACP host is shutting down");
         let (source_host, worker, temporary) = if let Some(session) = attached.get(&source_id) {
-            (
-                session.attachment.host.clone(),
-                session.worker.clone(),
-                false,
-            )
+            let SessionAttachment::Local(attachment) = &session.attachment else {
+                bail!("Fork requires an ACP-owned Session");
+            };
+            (attachment.host.clone(), session.worker.clone(), false)
         } else {
             let data = self.root.clone();
             let source =

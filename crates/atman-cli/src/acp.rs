@@ -779,7 +779,8 @@ impl Binding {
             return;
         }
         let binding = self.clone();
-        let mut forms = Forms::new(&self.session.worker);
+        let mut forms =
+            Forms::from_registries(&self.session.worker, self.session.form_registries());
         tokio::spawn(async move {
             if !binding.wait_ready().await {
                 return;

@@ -288,8 +288,8 @@ fn bounded_path(path: &std::path::Path, complete: &mut bool) -> Option<PathBuf> 
 
 pub(super) struct Forms {
     worker: FlowWorker,
-    registry: Arc<FormRegistry>,
-    updates: watch::Receiver<Vec<PendingForm>>,
+    registries: Vec<Arc<FormRegistry>>,
+    updates: Vec<watch::Receiver<Vec<PendingForm>>>,
 }
 
 pub(super) struct FormOffer {
@@ -297,6 +297,7 @@ pub(super) struct FormOffer {
     head: HistoryHead,
     timing: FormAnswerTiming,
     flow: FlowRef,
+    registry: Arc<FormRegistry>,
 }
 
 impl FormOffer {
@@ -307,12 +308,18 @@ impl FormOffer {
 
 impl Forms {
     pub fn new(worker: &FlowWorker) -> Self {
-        let context = worker.context();
-        let registry = context.forms();
-        let updates = registry.subscribe_for(context.deferred_form_inbox());
+        Self::from_registries(worker, vec![worker.context().forms()])
+    }
+
+    pub fn from_registries(worker: &FlowWorker, registries: Vec<Arc<FormRegistry>>) -> Self {
+        let inbox = worker.context();
+        let updates = registries
+            .iter()
+            .map(|registry| registry.subscribe_for(inbox.deferred_form_inbox()))
+            .collect();
         Self {
             worker: worker.clone(),
-            registry,
+            registries,
             updates,
         }
     }
@@ -322,17 +329,36 @@ impl Forms {
         let Some(head) = inbox.history_head() else {
             return Vec::new();
         };
-        self.registry
-            .inspect_for_flow(&inbox, &head, MAX_PENDING, |form, timing| FormOffer {
-                form: form.clone(),
-                head: head.clone(),
-                timing,
-                flow: self.worker.address().clone(),
-            })
+        let mut pending = Vec::new();
+        for registry in &self.registries {
+            pending.extend(registry.inspect_for_flow(
+                &inbox,
+                &head,
+                MAX_PENDING - pending.len(),
+                |form, timing| FormOffer {
+                    form: form.clone(),
+                    head: head.clone(),
+                    timing,
+                    flow: self.worker.address().clone(),
+                    registry: registry.clone(),
+                },
+            ));
+            if pending.len() >= MAX_PENDING {
+                break;
+            }
+        }
+        pending
     }
 
     pub async fn changed(&mut self) -> bool {
-        self.updates.changed().await.is_ok()
+        futures::future::select_all(
+            self.updates
+                .iter_mut()
+                .map(|update| Box::pin(update.changed())),
+        )
+        .await
+        .0
+        .is_ok()
     }
 
     /// Form mode describes choices with index identifiers. The submitted labels are
@@ -409,7 +435,7 @@ impl Forms {
             offer.form.form.accepts(&submission),
             "Form answer does not match its constraints"
         );
-        Ok(self
+        Ok(offer
             .registry
             .submit_for_flow(
                 &self.worker,
