@@ -297,7 +297,7 @@ async fn start(
     let owner_generation = status
         .owner_generation
         .context("The source Session is unavailable")?;
-    let active = super::conversation_page(&client, &origin.flow, None).await?;
+    let active = super::conversation_page(&client, &origin.flow, None, None).await?;
     ensure!(
         active.head.branch == *origin.ask.source.branch.as_uuid(),
         "The source branch changed. Open a new Quick Ask"
@@ -833,7 +833,7 @@ async fn refresh(
         .ask
         .remote_position()
         .context("Wait for the Question transcript")?;
-    let source = super::conversation_page(client, &origin.flow, None).await?;
+    let source = super::conversation_page(client, &origin.flow, None, None).await?;
     ensure!(
         source.head.branch == *origin.ask.source.branch.as_uuid(),
         "The original source branch is no longer selected"

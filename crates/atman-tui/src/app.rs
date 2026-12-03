@@ -2743,7 +2743,7 @@ impl AppState {
             && control.is_some_and(|control| self.items.read_earlier(control))
         {
             self.push_toast(
-                "Loading earlier messages…",
+                "Loading earlier history…",
                 NoteLevel::Info,
                 std::time::Duration::from_secs(2),
                 ToastPosition::TopRight,

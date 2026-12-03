@@ -227,6 +227,7 @@ pub enum TuiControl {
     EditRemoteProject(Box<project_hub::RemoteProjectChange>),
     OpenRemoteProject(Box<flow_hub::RemoteProjectOpen>),
     ReadEarlierConversation(atman_proto::conversation::ConversationBefore),
+    ReadInheritedLogs(atman_proto::conversation::ConversationInheritedLogCursor),
     CompleteRemotePaths {
         prefix: String,
         reply: tokio::sync::oneshot::Sender<Vec<completion::CompletionItem>>,
@@ -655,6 +656,7 @@ pub enum TuiCommand {
         result: Result<atman_proto::projects::EditProjectResponse, String>,
     },
     EarlierConversation(Result<atman_proto::conversation::ConversationPage, String>),
+    InheritedLogs(Result<atman_proto::conversation::ConversationPage, String>),
     QueueMutationRejected(String),
     GoalSaved {
         request_id: u64,

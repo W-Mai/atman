@@ -2492,8 +2492,17 @@ fn apply_view_command(
         sidebar.refresh_after_creation(control_tx, flow);
     }
     match command {
-        TuiCommand::EarlierConversation(result) => {
-            match app.app.items.install_earlier(ticket, result) {
+        TuiCommand::EarlierConversation(_) | TuiCommand::InheritedLogs(_) => {
+            let installed = match command {
+                TuiCommand::EarlierConversation(result) => {
+                    app.app.items.install_earlier(ticket, result)
+                }
+                TuiCommand::InheritedLogs(result) => {
+                    app.app.items.install_inherited_log_page(ticket, result)
+                }
+                _ => unreachable!("conversation history page"),
+            };
+            match installed {
                 Ok(true) => {
                     app.app.hovered_thinking_idx = None;
                     app.app.hovered_output_node = None;

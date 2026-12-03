@@ -705,7 +705,7 @@ async fn capture(
     let capture_conversation = async {
         tokio::try_join!(
             async { Ok(client.get_flow(FlowRequest { flow: flow.clone() }).await?) },
-            conversation_page(client, flow, None),
+            conversation_page(client, flow, None, None),
         )
     };
     let (captured, context, overview, inbox) = tokio::join!(
@@ -780,17 +780,18 @@ async fn conversation_page(
     client: &HttpClient,
     flow: &FlowAddress,
     before: Option<ConversationBefore>,
+    inherited: Option<atman_proto::conversation::ConversationInheritedLogCursor>,
 ) -> Result<ConversationPage> {
-    let mut limit = 32;
+    let mut limit = if inherited.is_some() { 1 } else { 32 };
     loop {
         let request = ReadConversationRequest {
             flow: flow.clone(),
             before: before.clone(),
             limit,
             include_source_parts: true,
-            include_work_diffs: true,
+            include_work_diffs: inherited.is_none(),
             include_work_logs: true,
-            inherited_logs_after: None,
+            inherited_logs_after: inherited.clone(),
         };
         match client.conversation(request).await? {
             ReadConversationResponse::Ready { page } => return Ok(*page),
@@ -1050,12 +1051,24 @@ async fn control(
                 let client = clients.borrow().clone();
                 let flow = flow.clone();
                 tokio::spawn(async move {
-                    let result = conversation_page(&client, &flow, Some(before))
+                    let result = conversation_page(&client, &flow, Some(before), None)
                         .await
                         .map_err(|error| error.to_string());
                     let _ = request
                         .replies
                         .send(TuiCommand::EarlierConversation(result));
+                });
+            }
+            TuiControl::ReadInheritedLogs(cursor)
+                if cursor.activation.journal_id == flow.instance_id =>
+            {
+                let client = clients.borrow().clone();
+                let flow = flow.clone();
+                tokio::spawn(async move {
+                    let result = conversation_page(&client, &flow, None, Some(cursor))
+                        .await
+                        .map_err(|error| error.to_string());
+                    let _ = request.replies.send(TuiCommand::InheritedLogs(result));
                 });
             }
             TuiControl::CompleteRemotePaths { prefix, reply } => {

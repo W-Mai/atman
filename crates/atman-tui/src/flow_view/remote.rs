@@ -34,6 +34,7 @@ use crate::{
     window::output_panel::remote::{Source as ToolOutputSource, Target as ToolOutputTarget},
 };
 
+mod inherited;
 mod terminal;
 mod work;
 
@@ -44,6 +45,7 @@ pub(crate) struct RemoteDocument {
     tail: Option<ConversationItemId>,
     before: Option<ConversationBefore>,
     earlier: Option<(ControlTicket, ConversationBefore)>,
+    inherited: Option<inherited::Directory>,
     cursor: Option<FlowCursor>,
     pub(super) position: Option<FlowPosition>,
     source: Option<atman_proto::history::HistorySource>,
@@ -91,20 +93,24 @@ struct PreviewKey {
 
 impl FlowViewModel {
     pub(crate) fn read_earlier(&mut self, control: &crate::ControlSender) -> bool {
-        if self.remote.earlier.is_some()
-            || control.binding().map(|binding| &binding.flow) != self.remote.address.as_ref()
-        {
+        if control.binding().map(|binding| &binding.flow) != self.remote.address.as_ref() {
             return false;
         }
-        let Some(before) = self.remote.before.clone() else {
-            return false;
+        let inherited = self.read_inherited_logs(control);
+        let Some(before) = self
+            .remote
+            .before
+            .clone()
+            .filter(|_| self.remote.earlier.is_none())
+        else {
+            return inherited;
         };
         match control.send_tracked(crate::TuiControl::ReadEarlierConversation(before.clone())) {
             Ok(Some(ticket)) => {
                 self.remote.earlier = Some((ticket, before));
                 true
             }
-            _ => false,
+            _ => inherited,
         }
     }
 
@@ -325,9 +331,11 @@ impl FlowViewModel {
             self.remote.workflow_count = 0;
             self.remote.calls.clear();
             self.remote.tool_outputs.clear();
+            self.remote.inherited = None;
             self.remote.user_turns.clear();
             self.remote.turn_workflows.clear();
             self.remote.terminal_rows.clear();
+            self.install_first_inherited_logs(&remote.page);
         } else {
             let tail = self.document.take_tail(preview_start);
             previous = std::mem::take(&mut self.remote.previews)
