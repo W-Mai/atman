@@ -36,18 +36,19 @@ fn sanitize_shadow_cell(buf: &mut Buffer, area: Rect, x: u16, y: u16) {
 }
 
 fn shadow_ring_cells(rect: Rect, area: Rect) -> HashSet<(u16, u16)> {
+    if rect.is_empty() || area.is_empty() {
+        return HashSet::new();
+    }
     let max_x = area.x.saturating_add(area.width).saturating_sub(1);
     let max_y = area.y.saturating_add(area.height).saturating_sub(1);
     let top_y = rect.y.saturating_sub(1);
     let bot_y = (rect.y + rect.height).min(max_y);
     let lx0 = rect.x.saturating_sub(2);
-    let lx1 = rect.x.saturating_sub(1);
-    let rx0 = (rect.x + rect.width).min(max_x);
     let rx1 = (rect.x + rect.width + 1).min(max_x);
     let mut cells = HashSet::new();
     for y in top_y.max(area.y)..=bot_y {
         for x in lx0.max(area.x)..=rx1 {
-            if y == top_y || y == bot_y || x == lx0 || x == lx1 || x == rx0 || x == rx1 {
+            if !rect.contains((x, y).into()) {
                 cells.insert((x, y));
             }
         }
@@ -56,11 +57,24 @@ fn shadow_ring_cells(rect: Rect, area: Rect) -> HashSet<(u16, u16)> {
 }
 
 fn render_shadow_to_buffer(buf: &mut Buffer, rect: Rect, shadow: Color, factor: Color) {
+    render_shadow_group(buf, &[rect], shadow, factor);
+}
+
+fn render_shadow_group(buf: &mut Buffer, rects: &[Rect], shadow: Color, factor: Color) {
     let area = *buf.area();
-    if area.is_empty() {
-        return;
+    let mut ring = HashSet::new();
+    let mut sides = HashSet::new();
+    for rect in rects {
+        for (x, y) in shadow_ring_cells(*rect, area) {
+            if rects.iter().any(|panel| panel.contains((x, y).into())) {
+                continue;
+            }
+            ring.insert((x, y));
+            if x < rect.x || x >= rect.right() {
+                sides.insert((x, y));
+            }
+        }
     }
-    let ring = shadow_ring_cells(rect, area);
     let transparent_continuations = ring
         .iter()
         .copied()
@@ -73,16 +87,8 @@ fn render_shadow_to_buffer(buf: &mut Buffer, rect: Rect, shadow: Color, factor: 
                 && matches!(buf[(x - 1, y)].bg, Color::Reset)
         })
         .collect::<HashSet<_>>();
-    let top_y = rect.y.saturating_sub(1);
-    let bot_y = (rect.y + rect.height).min(area.y + area.height - 1);
-    let lx1 = rect.x.saturating_sub(1);
-    let rx0 = (rect.x + rect.width).min(area.x + area.width - 1);
-    for &(x, y) in &ring {
-        let horizontal = y == top_y || y == bot_y;
-        let side_segment = x <= lx1 || x >= rx0;
-        if !horizontal || side_segment {
-            sanitize_shadow_cell(buf, area, x, y);
-        }
+    for (x, y) in sides {
+        sanitize_shadow_cell(buf, area, x, y);
     }
     for (x, y) in ring {
         let cell = &mut buf[(x, y)];
@@ -100,6 +106,11 @@ pub fn render_shadow(f: &mut Frame, rect: Rect, t: &crate::theme::Theme) {
     render_shadow_to_buffer(f.buffer_mut(), rect, shadow, factor);
 }
 
+pub(crate) fn render_adjacent_shadows(f: &mut Frame, panels: &[Rect], t: &crate::theme::Theme) {
+    let shadow = t.shadow.into();
+    let factor = lerp_color(Color::Rgb(255, 255, 255), shadow, 0.6);
+    render_shadow_group(f.buffer_mut(), panels, shadow, factor);
+}
 pub fn render_backdrop(f: &mut Frame, t: &crate::theme::Theme) {
     let buf = f.buffer_mut();
     let area = *buf.area();
@@ -298,6 +309,26 @@ mod tests {
     use ratatui::style::{Color, Style};
 
     const SHADOW: Color = Color::Rgb(48, 48, 48);
+
+    #[test]
+    fn adjacent_sidebar_shadows_keep_one_aligned_gutter() {
+        let area = Rect::new(0, 0, 12, 12);
+        let original = Color::Rgb(120, 120, 120);
+        let factor = Color::Rgb(128, 128, 128);
+        let mut buf = Buffer::empty(area);
+        for cell in &mut buf.content {
+            cell.bg = original;
+        }
+        let panels = [Rect::new(3, 1, 9, 3), Rect::new(3, 5, 9, 3)];
+        render_shadow_group(&mut buf, &panels, SHADOW, factor);
+        let shaded = multiply_color(original, factor);
+        for y in 0..=8 {
+            assert_eq!(buf[(1, y)].bg, shaded);
+        }
+        assert_eq!(buf[(7, 4)].bg, shaded);
+        assert_eq!(buf[(11, 2)].bg, original);
+        assert_eq!(buf[(11, 6)].bg, original);
+    }
 
     #[test]
     fn shadow_is_clipped_to_the_surface_coordinate_space() {

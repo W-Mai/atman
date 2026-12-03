@@ -5,16 +5,7 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const GOAL_MAX_LINES: usize = 5;
-const PANEL_CHROME: u16 = 3;
-const CONTEXT_PREFIX_WIDTH: usize = 10;
-
-fn goal_has_control(inputs: &SidebarInputs<'_>) -> bool {
-    !inputs.goal_collapsed
-        && inputs.goal.is_some()
-        && inputs
-            .goal_status
-            .is_some_and(|goal| !goal.action_label.is_empty())
-}
+const GOAL_CONTROL_ROWS: u16 = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarPopupKind {
@@ -26,6 +17,7 @@ pub struct WorkspaceSummary<'a> {
     pub request: Option<&'a atman_runtime::flow_store::workspace::WorkspaceRequest>,
     pub remote: Option<&'a atman_proto::overview::OverviewWorkspace>,
     pub hovered: bool,
+    pub auxiliary_page: bool,
 }
 
 pub struct SidebarInputs<'a> {
@@ -159,8 +151,10 @@ pub fn render(
     let upper_collapsed = inputs.upper_collapsed || inputs.sidebar_collapsed;
     let lower_collapsed = inputs.lower_collapsed || inputs.sidebar_collapsed;
 
-    let panel_bg = crate::surface::Role::ProjectRail.background();
-    let content_bg_hover = t.work_bg.lerp(t.work_hover_bg, 0.5);
+    // Don't blanket-clear the entire sidebar area — only clear where panels
+    // actually render. This avoids black gaps next to collapsed stripes.
+    let panel_bg = t.modal_bg.into();
+    let content_bg_hover: ratatui::style::Color = t.modal_bg.lerp(t.work_hover_bg, 0.3);
 
     let gap: u16 = 1;
 
@@ -187,53 +181,47 @@ pub fn render(
     };
 
     // Calculate content needs
-    let goal_rows = if inputs.goal_collapsed {
-        Vec::new()
+    let goal_lines = if inputs.goal_collapsed {
+        2
     } else {
-        inputs.goal.map_or_else(Vec::new, |goal| {
-            crate::width::word_wrap(goal, usize::from(area.width.saturating_sub(8)).max(1))
-        })
+        GOAL_MAX_LINES as u16
+            + 4
+            + inputs
+                .goal_status
+                .map_or(0, |goal| if goal.action_label.is_empty() { 2 } else { 5 })
     };
-    let goal_has_control = goal_has_control(&inputs);
-    let goal_lines = 1
-        + goal_rows.len().min(GOAL_MAX_LINES) as u16
-        + u16::from(goal_rows.len() > GOAL_MAX_LINES)
-        + u16::from(goal_has_control);
-    let plan = inputs.plans.iter().max_by_key(|p| p.updated_at);
+    let plan_steps = inputs
+        .plans
+        .iter()
+        .max_by_key(|p| p.updated_at)
+        .map(|p| p.steps.len() as u16)
+        .unwrap_or(0);
     let plan_lines = if inputs.plan_collapsed {
-        1
+        0
     } else {
-        plan.map_or(1, |plan| 2 + plan.steps.len() as u16)
+        2 + plan_steps
     };
     let todo_count = inputs.todos.len() as u16;
     let todo_lines = if inputs.todo_collapsed {
-        1
+        0
     } else {
-        1 + todo_count
+        2 + todo_count * 2
     };
-    let upper_need = PANEL_CHROME + goal_lines + 1 + plan_lines + 1 + todo_lines;
+    // upper content = sections + 2 gaps + 4 padding (top+title+blockpad+contentpad) + 1 bottom
+    let upper_need: u16 = 4 + 1 + goal_lines + 1 + plan_lines + 1 + todo_lines + 1;
 
-    let ctx_rows = if lower_collapsed || inputs.context_collapsed {
-        Vec::new()
-    } else {
-        context_rows(&inputs)
-    };
-    let ctx_lines = if inputs.context_collapsed {
-        1
-    } else {
-        1 + ctx_rows.len().max(1) as u16
-    };
+    let ctx_lines = if inputs.context_collapsed { 0 } else { 7 };
     let mcp_count = inputs.context.mcp_servers.len() as u16;
     let mcp_lines = if inputs.mcp_collapsed {
-        1
+        0
     } else {
         1 + mcp_count + 1 // header + servers + more row
     };
-    let lower_need = PANEL_CHROME + ctx_lines + 1 + mcp_lines;
+    let lower_need: u16 = 4 + 1 + ctx_lines + 1 + mcp_lines + 1;
 
     // Meta only visible when both panels expanded
     let meta_height: u16 = if !upper_collapsed && !lower_collapsed {
-        if inputs.workspace.is_some() { 7 } else { 4 }
+        if inputs.workspace.is_some() { 8 } else { 4 }
     } else {
         0
     };
@@ -250,10 +238,13 @@ pub fn render(
     let (upper_expanded_h, lower_expanded_h) = if !upper_collapsed && !lower_collapsed {
         // Preserve one selectable objective row and the complete action before
         // allocating the remaining height to context.
-        let upper_min =
-            PANEL_CHROME + 5 + u16::from(!goal_rows.is_empty()) + u16::from(goal_has_control);
-        let lower_h = lower_need.min(available.saturating_sub(available.min(upper_min)));
-        let upper_h = upper_need.min(available.saturating_sub(lower_h));
+        let upper_min = if inputs.goal_status.is_some() && !inputs.goal_collapsed {
+            4 + GOAL_CONTROL_ROWS + 1
+        } else {
+            12
+        };
+        let lower_h = lower_need.min(available.saturating_sub(available.min(upper_min) + gap));
+        let upper_h = available.saturating_sub(lower_h + gap).max(4);
         (upper_h, lower_h)
     } else if !upper_collapsed {
         // Only upper expanded — clamp to available minus collapsed stripe
@@ -316,7 +307,7 @@ pub fn render(
             lower_area = Some(r);
         }
         y += h + gap;
-        if !is_upper && neighbor_height > 0 {
+        if is_upper && neighbor_height > 0 {
             neighbor_area =
                 Some(Rect::new(area.x, y, area.width, neighbor_height).intersection(area));
             y += neighbor_height + gap;
@@ -325,7 +316,7 @@ pub fn render(
 
     let meta_area = Rect {
         x: area.x,
-        y,
+        y: y + gap,
         width: area.width,
         height: meta_height,
     }
@@ -358,7 +349,7 @@ pub fn render(
                 f,
                 upper_area,
                 panel_bg,
-                "Planning",
+                "Goal / Plan / Todos",
                 &t,
                 inputs.hovered_hamburger,
             );
@@ -374,12 +365,12 @@ pub fn render(
                 width: upper_area.width,
                 height: 1,
             });
-            if upper_area.height > PANEL_CHROME {
+            if upper_area.height > 4 {
                 let inner = Rect {
                     x: upper_area.x + 2,
-                    y: upper_area.y + 2,
+                    y: upper_area.y + 3,
                     width: upper_area.width.saturating_sub(4),
-                    height: upper_area.height.saturating_sub(PANEL_CHROME),
+                    height: upper_area.height.saturating_sub(4),
                 };
                 if inner.height > 0 && inner.width > 0 {
                     result = render_upper_content(
@@ -391,7 +382,6 @@ pub fn render(
                         &inputs,
                         &t,
                         result,
-                        &goal_rows,
                     );
                 }
             }
@@ -423,7 +413,7 @@ pub fn render(
                 f,
                 lower_area,
                 panel_bg,
-                "Resources",
+                "Context / MCP",
                 &t,
                 inputs.hovered_lower,
             );
@@ -433,12 +423,12 @@ pub fn render(
                 width: lower_area.width,
                 height: 1,
             });
-            if lower_area.height > PANEL_CHROME {
+            if lower_area.height > 4 {
                 let inner = Rect {
                     x: lower_area.x + 2,
-                    y: lower_area.y + 2,
+                    y: lower_area.y + 3,
                     width: lower_area.width.saturating_sub(4),
-                    height: lower_area.height.saturating_sub(PANEL_CHROME),
+                    height: lower_area.height.saturating_sub(4),
                 };
                 if inner.height > 0 && inner.width > 0 {
                     result = render_lower_content(
@@ -450,12 +440,14 @@ pub fn render(
                         &inputs,
                         &t,
                         result,
-                        &ctx_rows,
                     );
                 }
             }
         }
     }
+
+    let panels = [upper_area, neighbor_area, lower_area].map(Option::unwrap_or_default);
+    crate::wm::shadow::render_adjacent_shadows(f, &panels, &t);
 
     // ── Meta (only when both panels expanded) ──
     if !upper_collapsed && !lower_collapsed {
@@ -805,22 +797,6 @@ fn render_panel_frame(
     );
 }
 
-fn section_heading(
-    title: &str,
-    detail: &str,
-    width: usize,
-    accent: Style,
-    theme: &crate::theme::Theme,
-) -> Line<'static> {
-    let remaining = width.saturating_sub(crate::width::width(title));
-    let detail = crate::width::truncate(detail, remaining.saturating_sub(1));
-    Line::from(vec![
-        Span::styled(title.to_owned(), accent),
-        Span::raw(" ".repeat(remaining.saturating_sub(crate::width::width(&detail)))),
-        Span::styled(detail, Style::default().fg(theme.meta_fg.into())),
-    ])
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_upper_content(
     f: &mut ratatui::Frame,
@@ -831,61 +807,80 @@ fn render_upper_content(
     inputs: &SidebarInputs<'_>,
     t: &crate::theme::Theme,
     mut result: SidebarRenderResult,
-    goal_rows: &[String],
 ) -> SidebarRenderResult {
     let accent = Style::default()
         .fg(t.accent.into())
         .add_modifier(Modifier::BOLD);
 
     let mut lines: Vec<Line<'_>> = Vec::new();
-    let goal_has_control = goal_has_control(inputs);
-    let preview_space = area.height.saturating_sub(5 + u16::from(goal_has_control));
-    let clipped = goal_rows.len() > usize::from(preview_space).min(GOAL_MAX_LINES);
-    let goal_preview_rows = goal_rows.len().min(GOAL_MAX_LINES).min(usize::from(
-        preview_space.saturating_sub(u16::from(clipped && preview_space > 1)),
-    ));
+    let goal_has_control = inputs
+        .goal_status
+        .is_some_and(|goal| !goal.action_label.is_empty());
+    let goal_preview_rows = GOAL_MAX_LINES.min(area.height.saturating_sub(if goal_has_control {
+        GOAL_CONTROL_ROWS
+    } else {
+        5
+    }) as usize);
 
+    // ── Goal section ──
+    lines.push(Line::from(""));
     let goal_glyph = if inputs.goal_collapsed { "›" } else { "⌄" };
     let goal_hdr = format!("{goal_glyph} Goal");
-    let hint = match (inputs.goal, inputs.goal_status) {
-        (Some(_), Some(goal)) => format!("{}  ›", goal.status),
-        (Some(_), None) => "Open  ›".into(),
-        (None, _) => "Set goal  ›".into(),
-    };
-    let header_area = Rect::new(area.x, area.y, area.width, 1);
     result.goal_hdr_rect = Some(Rect {
+        x: area.x,
+        y: area.y + lines.len() as u16,
         width: 2.min(area.width),
-        ..header_area
+        height: 1,
     });
-    lines.push(section_heading(&goal_hdr, &hint, content_w, accent, t));
+    let hint = "Open · :goal";
+    let gap = content_w
+        .saturating_sub(crate::width::width(&goal_hdr) + crate::width::width(hint) + 2)
+        .max(1);
+    lines.push(Line::from(vec![
+        Span::styled(goal_hdr, accent),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(hint, Style::default().fg(t.subtle_fg.into())),
+    ]));
+    lines.push(Line::from(""));
 
     if !inputs.goal_collapsed {
-        for line in goal_rows.iter().take(goal_preview_rows) {
+        let goal_text = inputs.goal.unwrap_or("No goal yet. Click to create one.");
+        let goal_w = content_w.saturating_sub(4); // "  " indent
+        let wrapped = crate::width::word_wrap(goal_text, goal_w);
+        for l in wrapped.iter().take(goal_preview_rows) {
             lines.push(Line::from(Span::styled(
-                format!("  {line}"),
+                format!("  {l}"),
                 Style::default().fg(t.tinted_fg.into()),
             )));
         }
-        if clipped && preview_space > 1 {
+        if wrapped.len() > goal_preview_rows {
             lines.push(Line::from(Span::styled(
                 "  …",
-                Style::default().fg(t.meta_fg.into()),
+                Style::default().fg(t.subtle_fg.into()),
             )));
         }
-        if goal_has_control && let Some(goal) = inputs.goal_status {
-            let width = (crate::width::width(goal.action_label) + "  Ctrl+Y".len() + 2) as u16;
-            let action = Rect::new(
-                area.x + 2,
-                area.y + lines.len() as u16,
-                width.min(area.width.saturating_sub(3)),
-                1,
-            );
-            if action.bottom() <= area.bottom() {
-                result.strip_rects.insert("goal-control".into(), action);
-            }
+        if let Some(presentation) = inputs.goal_status {
             lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("  {}", presentation.status),
+                Style::default().fg(t.subtle_fg.into()),
+            )));
+            if goal_has_control {
+                lines.push(Line::from(""));
+                let action = Rect::new(
+                    area.x + 1,
+                    area.y + lines.len() as u16,
+                    area.width.saturating_sub(2),
+                    3,
+                );
+                if action.bottom() <= area.bottom() {
+                    result.strip_rects.insert("goal-control".into(), action);
+                }
+                lines.extend([Line::from(""), Line::from(""), Line::from("")]);
+            }
         }
     }
+    lines.push(Line::from(""));
     result.goal_rect =
         Some(Rect::new(area.x, area.y, area.width, lines.len() as u16).intersection(area));
     let goal_bg = if matches!(inputs.hovered_row, Some("goal-card" | "goal-control")) {
@@ -900,130 +895,135 @@ fn render_upper_content(
 
     // ── Plan section ──
     let plan_glyph = if inputs.plan_collapsed { "›" } else { "⌄" };
-    let latest = inputs.plans.iter().max_by_key(|p| p.updated_at);
-    let plan_state = latest.map_or_else(
-        || "None".into(),
-        |plan| {
-            let (done, total) = inputs
-                .remote_planning
-                .and_then(|source| source.plan.as_ref())
-                .map_or_else(|| plan.progress(), |plan| (plan.done, plan.total));
-            format!("{done}/{total}")
-        },
-    );
-    let plan_y = area.y + lines.len() as u16;
-    result.plan_hdr_rect = Some(Rect::new(area.x, plan_y, area.width, 1));
-    lines.push(section_heading(
-        &format!("{plan_glyph} Plan"),
-        &plan_state,
-        content_w,
-        accent,
-        t,
-    ));
+    let plan_hdr = {
+        let latest = inputs.plans.iter().max_by_key(|p| p.updated_at);
+        match latest {
+            Some(p) => {
+                let (done, total) = inputs
+                    .remote_planning
+                    .and_then(|source| source.plan.as_ref())
+                    .map_or_else(|| p.progress(), |plan| (plan.done, plan.total));
+                format!("{plan_glyph} Plan ({done}/{total})")
+            }
+            None => format!("{plan_glyph} Plan"),
+        }
+    };
+    result.plan_hdr_rect = Some(Rect {
+        x: area.x,
+        y: area.y + lines.len() as u16,
+        width: area.width,
+        height: 1,
+    });
+    lines.push(Line::from(Span::styled(plan_hdr, accent)));
 
     if !inputs.plan_collapsed {
-        if let Some(p) = latest {
-            let title_max = content_w.saturating_sub(2);
-            lines.push(Line::from(Span::styled(
-                crate::width::truncate(&p.title, title_max),
-                Style::default()
-                    .fg(t.tinted_fg.into())
-                    .add_modifier(Modifier::BOLD),
-            )));
-            let total = p.steps.len();
-            let step_max = content_w.saturating_sub(8);
-
-            // Build all plan body lines into a temp vector
-            let mut plan_body: Vec<(usize, Line<'_>)> = Vec::new();
-            for (i, step) in p.steps.iter().enumerate() {
-                let row_key = format!("plan:{i}");
-                let is_hovered = inputs.hovered_row == Some(row_key.as_str());
-                let (glyph, glyph_style, text_style) = if step.done {
-                    (
-                        "✓",
-                        Style::default().fg(t.success.into()),
-                        Style::default().fg(t.meta_fg.into()),
-                    )
-                } else {
-                    (
-                        "○",
-                        Style::default().fg(t.subtle_fg.into()),
-                        Style::default().fg(t.tinted_fg.into()),
-                    )
-                };
-                let indent = if total <= 1 { " " } else { "│" };
-                let display = crate::width::truncate(&step.text, step_max);
-                let bg = if is_hovered {
-                    content_bg_hover
-                } else {
-                    content_bg
-                };
-                plan_body.push((
-                    i,
-                    Line::from(vec![
-                        Span::styled(
-                            format!(" {indent} "),
-                            Style::default().fg(t.subtle_fg.into()).bg(bg),
-                        ),
-                        Span::styled(format!("{glyph} "), glyph_style.bg(bg)),
-                        Span::styled(
-                            format!("{:>2}. ", i + 1),
-                            Style::default().fg(t.meta_fg.into()).bg(bg),
-                        ),
-                        Span::styled(display, text_style.bg(bg)),
-                    ]),
-                ));
+        let latest = inputs.plans.iter().max_by_key(|p| p.updated_at);
+        match latest {
+            None => {
+                lines.push(Line::from(Span::styled(
+                    "  (no active plan)",
+                    Style::default().fg(t.subtle_fg.into()),
+                )));
             }
+            Some(p) => {
+                let title_max = content_w.saturating_sub(2);
+                lines.push(Line::from(Span::styled(
+                    crate::width::truncate(&p.title, title_max),
+                    Style::default()
+                        .fg(t.tinted_fg.into())
+                        .add_modifier(Modifier::BOLD),
+                )));
+                let total = p.steps.len();
+                let step_max = content_w.saturating_sub(8);
 
-            // Calculate visible height: remaining space minus todo minimum (header + 1 item)
-            let lines_so_far = lines.len() as u16;
-            let todo_min = if inputs.todo_collapsed || inputs.todos.is_empty() {
-                1
-            } else {
-                2
-            };
-            let avail = area
-                .height
-                .saturating_sub(lines_so_far + 1 + todo_min)
-                .max(1) as usize;
-            let body_len = plan_body.len();
-            let scroll = (inputs.plans_scroll as usize).min(body_len.saturating_sub(avail));
-            let visible_count = body_len.min(avail);
-            let can_scroll_up = scroll > 0;
-            let can_scroll_down = scroll + visible_count < body_len;
-
-            for (vi, (step_idx, mut line)) in plan_body
-                .into_iter()
-                .skip(scroll)
-                .take(visible_count)
-                .enumerate()
-            {
-                let row_key = format!("plan:{step_idx}");
-                let row_y = area.y + lines.len() as u16;
-                result.strip_rects.insert(
-                    row_key,
-                    Rect {
-                        x: area.x,
-                        y: row_y,
-                        width: area.width,
-                        height: 1,
-                    },
-                );
-                // Fade first visible if can scroll up, last visible if can scroll down
-                if (vi == 0 && can_scroll_up) || (vi == visible_count - 1 && can_scroll_down) {
-                    line.spans
-                        .iter_mut()
-                        .for_each(|s| s.style = s.style.add_modifier(Modifier::DIM));
+                // Build all plan body lines into a temp vector
+                let mut plan_body: Vec<(usize, Line<'_>)> = Vec::new();
+                for (i, step) in p.steps.iter().enumerate() {
+                    let row_key = format!("plan:{i}");
+                    let is_hovered = inputs.hovered_row == Some(row_key.as_str());
+                    let (glyph, glyph_style, text_style) = if step.done {
+                        (
+                            "✓",
+                            Style::default().fg(t.success.into()),
+                            Style::default().fg(t.meta_fg.into()),
+                        )
+                    } else {
+                        (
+                            "○",
+                            Style::default().fg(t.subtle_fg.into()),
+                            Style::default().fg(t.tinted_fg.into()),
+                        )
+                    };
+                    let indent = if total <= 1 { " " } else { "│" };
+                    let display = crate::width::truncate(&step.text, step_max);
+                    let bg = if is_hovered {
+                        content_bg_hover
+                    } else {
+                        content_bg
+                    };
+                    plan_body.push((
+                        i,
+                        Line::from(vec![
+                            Span::styled(
+                                format!(" {indent} "),
+                                Style::default().fg(t.subtle_fg.into()).bg(bg),
+                            ),
+                            Span::styled(format!("{glyph} "), glyph_style.bg(bg)),
+                            Span::styled(
+                                format!("{:>2}. ", i + 1),
+                                Style::default().fg(t.meta_fg.into()).bg(bg),
+                            ),
+                            Span::styled(display, text_style.bg(bg)),
+                        ]),
+                    ));
                 }
-                lines.push(line);
+
+                // Calculate visible height: remaining space minus todo minimum (header + 1 item)
+                let lines_so_far = lines.len() as u16;
+                let todo_min = if inputs.todo_collapsed { 1 } else { 2 };
+                let avail = area
+                    .height
+                    .saturating_sub(lines_so_far + 1 + todo_min)
+                    .max(1) as usize;
+                let body_len = plan_body.len();
+                let scroll = (inputs.plans_scroll as usize).min(body_len.saturating_sub(avail));
+                let visible_count = body_len.min(avail);
+                let can_scroll_up = scroll > 0;
+                let can_scroll_down = scroll + visible_count < body_len;
+
+                for (vi, (step_idx, mut line)) in plan_body
+                    .into_iter()
+                    .skip(scroll)
+                    .take(visible_count)
+                    .enumerate()
+                {
+                    let row_key = format!("plan:{step_idx}");
+                    let row_y = area.y + lines.len() as u16;
+                    result.strip_rects.insert(
+                        row_key,
+                        Rect {
+                            x: area.x,
+                            y: row_y,
+                            width: area.width,
+                            height: 1,
+                        },
+                    );
+                    // Fade first visible if can scroll up, last visible if can scroll down
+                    if (vi == 0 && can_scroll_up) || (vi == visible_count - 1 && can_scroll_down) {
+                        line.spans
+                            .iter_mut()
+                            .for_each(|s| s.style = s.style.add_modifier(Modifier::DIM));
+                    }
+                    lines.push(line);
+                }
             }
         }
-        result.plan_rect = Some(Rect::new(
-            area.x,
-            plan_y,
-            area.width,
-            (area.y + lines.len() as u16).saturating_sub(plan_y),
-        ));
+        result.plan_rect = Some(Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: lines.len() as u16,
+        });
     } else {
         result.plan_rect = None;
     }
@@ -1048,24 +1048,23 @@ fn render_upper_content(
                     counts.done + counts.cancelled + counts.in_progress + counts.pending,
                 )
             });
-        if total == 0 {
-            "None".into()
-        } else {
-            format!("{done}/{total}")
-        }
+        format!("{todo_glyph} Todos ({done}/{total})")
     };
-    let todo_y = area.y + lines.len() as u16;
-    result.todo_hdr_rect = Some(Rect::new(area.x, todo_y, area.width, 1));
-    lines.push(section_heading(
-        &format!("{todo_glyph} Todos"),
-        &todo_hdr,
-        content_w,
-        accent,
-        t,
-    ));
+    result.todo_hdr_rect = Some(Rect {
+        x: area.x,
+        y: area.y + lines.len() as u16,
+        width: area.width,
+        height: 1,
+    });
+    lines.push(Line::from(Span::styled(todo_hdr, accent)));
 
     if !inputs.todo_collapsed {
-        if !inputs.todos.is_empty() {
+        if inputs.todos.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  (no todos)",
+                Style::default().fg(t.subtle_fg.into()),
+            )));
+        } else {
             let todo_max = content_w.saturating_sub(4);
 
             // Build all todo body lines into a temp vector
@@ -1138,22 +1137,24 @@ fn render_upper_content(
                 lines.push(line);
             }
         }
-        result.todo_rect = Some(Rect::new(
-            area.x,
-            todo_y,
-            area.width,
-            (area.y + lines.len() as u16).saturating_sub(todo_y),
-        ));
+        result.todo_rect = Some(Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: lines.len() as u16,
+        });
     } else {
         result.todo_rect = None;
     }
 
     // Build source-aware body projections from the same visible row geometry.
     if !inputs.goal_collapsed {
+        let goal = inputs.goal.unwrap_or("No goal yet. Click to create one.");
+        let wrapped = crate::width::word_wrap(goal, content_w.saturating_sub(4));
         let mut atoms = Vec::new();
         let mut source_start = 0;
-        for (index, line) in goal_rows.iter().take(goal_preview_rows).enumerate() {
-            let row = area.y.saturating_add(1 + index as u16);
+        for (index, line) in wrapped.iter().take(goal_preview_rows).enumerate() {
+            let row = area.y.saturating_add(3 + index as u16);
             if row >= area.bottom() {
                 break;
             }
@@ -1179,7 +1180,12 @@ fn render_upper_content(
             .selection
             .surfaces
             .push(crate::sidebar_selection::SidebarSurface::goal(
-                goal_rows[..goal_preview_rows].join("\n"),
+                wrapped
+                    .iter()
+                    .take(goal_preview_rows)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 atoms,
             ));
     }
@@ -1269,102 +1275,6 @@ fn render_upper_content(
     result
 }
 
-fn context_rows(inputs: &SidebarInputs<'_>) -> Vec<(&'static str, String)> {
-    let ctx = inputs.context;
-    let model = if ctx.model.is_empty() {
-        "—".to_string()
-    } else {
-        ctx.model.clone()
-    };
-    use atman_runtime::humanize::format_count;
-    let window = if ctx.window_budget == 0 && ctx.window_tokens == 0 {
-        "—".to_string()
-    } else if ctx.window_budget == 0 {
-        format_count(ctx.window_tokens)
-    } else {
-        let raw_percent = ctx.window_tokens as f64 / ctx.window_budget as f64 * 100.0;
-        let percent = if raw_percent > 100.0 {
-            "100%+".to_owned()
-        } else {
-            format!("{}%", raw_percent as u64)
-        };
-        format!(
-            "{} / {} ({})",
-            format_count(ctx.window_tokens),
-            format_count(ctx.window_budget),
-            percent
-        )
-    };
-    let primary = ctx.primary_usage();
-    let primary_tokens_in = primary.map_or(ctx.tokens_in, |usage| usage.tokens_in);
-    let primary_tokens_out = primary.map_or(ctx.tokens_out, |usage| usage.tokens_out);
-    let primary_cache_read = primary.map_or(ctx.cache_read, |usage| usage.cache_read);
-    let primary_cache_write = primary.map_or(ctx.cache_write, |usage| usage.cache_write);
-    let main = format!(
-        "↑{} · ↓{}",
-        format_count(primary_tokens_in),
-        format_count(primary_tokens_out)
-    );
-    let cache_val = if primary_cache_read > 0 || primary_cache_write > 0 {
-        let hit_rate = if primary_tokens_in > 0 {
-            (primary_cache_read as f64 / primary_tokens_in as f64 * 100.0) as u64
-        } else {
-            0
-        };
-        format!(
-            "read {} · write {} · {}%",
-            format_count(primary_cache_read),
-            format_count(primary_cache_write),
-            hit_rate,
-        )
-    } else {
-        "—".to_string()
-    };
-    let auxiliary_calls = ctx
-        .usage_buckets
-        .iter()
-        .filter(|usage| usage.call_purpose != atman_runtime::ContextCallPurpose::General)
-        .map(|usage| usage.calls)
-        .sum::<u64>();
-    let child_calls = ctx
-        .usage_buckets
-        .iter()
-        .filter(|usage| usage.call_scope == atman_runtime::ContextCallScope::Child)
-        .map(|usage| usage.calls)
-        .sum::<u64>();
-    let other = (auxiliary_calls > 0 || child_calls > 0)
-        .then(|| format!("aux {auxiliary_calls} · child {child_calls}"));
-    let last = format!(
-        "ttft {} · {:.0} tok/s",
-        if ctx.last_ttft_ms > 0 {
-            format!("{}ms", ctx.last_ttft_ms)
-        } else {
-            "—".to_string()
-        },
-        ctx.last_tokens_per_sec
-    );
-    [
-        ("model", model),
-        ("window", window),
-        ("main", main),
-        ("cache", cache_val),
-        ("last", last),
-        ("attach", inputs.attach_count.to_string()),
-        ("memory", format!("recent×{}", ctx.memory_recent_count)),
-    ]
-    .into_iter()
-    .chain(other.into_iter().map(|value| ("other", value)))
-    .filter(|(key, value)| match *key {
-        "model" | "window" | "cache" => value != "—",
-        "main" => primary_tokens_in > 0 || primary_tokens_out > 0,
-        "last" => ctx.last_ttft_ms > 0 || ctx.last_tokens_per_sec > 0.0,
-        "attach" => inputs.attach_count > 0,
-        "memory" => ctx.memory_recent_count > 0,
-        _ => true,
-    })
-    .collect()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_lower_content(
     f: &mut ratatui::Frame,
@@ -1375,7 +1285,6 @@ fn render_lower_content(
     inputs: &SidebarInputs<'_>,
     t: &crate::theme::Theme,
     mut result: SidebarRenderResult,
-    context_rows: &[(&str, String)],
 ) -> SidebarRenderResult {
     let accent = Style::default()
         .fg(t.accent.into())
@@ -1400,22 +1309,100 @@ fn render_lower_content(
     lines.push(Line::from(Span::styled(ctx_hdr, accent)));
 
     if !inputs.context_collapsed {
+        let ctx = inputs.context;
+        let model = if ctx.model.is_empty() {
+            "—".to_string()
+        } else {
+            ctx.model.clone()
+        };
+        use atman_runtime::humanize::format_count;
+        let window = if ctx.window_budget == 0 && ctx.window_tokens == 0 {
+            "—".to_string()
+        } else if ctx.window_budget == 0 {
+            format_count(ctx.window_tokens)
+        } else {
+            let raw_percent = ctx.window_tokens as f64 / ctx.window_budget as f64 * 100.0;
+            let percent = if raw_percent > 100.0 {
+                "100%+".to_owned()
+            } else {
+                format!("{}%", raw_percent as u64)
+            };
+            format!(
+                "{} / {} ({})",
+                format_count(ctx.window_tokens),
+                format_count(ctx.window_budget),
+                percent
+            )
+        };
         let kv_w = content_w.saturating_sub(2);
-        if context_rows.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "  No usage yet",
-                Style::default().fg(t.meta_fg.into()),
-            )));
-        }
-        for (key, value) in context_rows {
+        let primary = ctx.primary_usage();
+        let primary_tokens_in = primary.map_or(ctx.tokens_in, |usage| usage.tokens_in);
+        let primary_tokens_out = primary.map_or(ctx.tokens_out, |usage| usage.tokens_out);
+        let primary_cache_read = primary.map_or(ctx.cache_read, |usage| usage.cache_read);
+        let primary_cache_write = primary.map_or(ctx.cache_write, |usage| usage.cache_write);
+        let main = format!(
+            "↑{} · ↓{}",
+            format_count(primary_tokens_in),
+            format_count(primary_tokens_out)
+        );
+        let cache_val = if primary_cache_read > 0 || primary_cache_write > 0 {
+            let hit_rate = if primary_tokens_in > 0 {
+                (primary_cache_read as f64 / primary_tokens_in as f64 * 100.0) as u64
+            } else {
+                0
+            };
+            format!(
+                "read {} · write {} · {}%",
+                format_count(primary_cache_read),
+                format_count(primary_cache_write),
+                hit_rate,
+            )
+        } else {
+            "—".to_string()
+        };
+        let auxiliary_calls = ctx
+            .usage_buckets
+            .iter()
+            .filter(|usage| usage.call_purpose != atman_runtime::ContextCallPurpose::General)
+            .map(|usage| usage.calls)
+            .sum::<u64>();
+        let child_calls = ctx
+            .usage_buckets
+            .iter()
+            .filter(|usage| usage.call_scope == atman_runtime::ContextCallScope::Child)
+            .map(|usage| usage.calls)
+            .sum::<u64>();
+        let other = (auxiliary_calls > 0 || child_calls > 0)
+            .then(|| format!("aux {auxiliary_calls} · child {child_calls}"));
+        let last = format!(
+            "ttft {} · {:.0} tok/s",
+            if ctx.last_ttft_ms > 0 {
+                format!("{}ms", ctx.last_ttft_ms)
+            } else {
+                "—".to_string()
+            },
+            ctx.last_tokens_per_sec
+        );
+        let context_rows: Vec<(&str, String)> = [
+            ("model", model),
+            ("window", window),
+            ("main", main),
+            ("cache", cache_val),
+            ("last", last),
+            ("attach", inputs.attach_count.to_string()),
+            ("memory", format!("recent×{}", ctx.memory_recent_count)),
+        ]
+        .into_iter()
+        .chain(other.into_iter().map(|value| ("other", value)))
+        .collect();
+        for (key, value) in &context_rows {
             lines.push(kv_line_bg(key, value, plain, kv_w, content_bg));
         }
         let mut atoms = Vec::new();
         let context_start = area.y + 1;
         for (index, (key, value)) in context_rows.iter().enumerate() {
             let row = context_start + index as u16;
-            let key_width = CONTEXT_PREFIX_WIDTH;
-            let value = crate::width::truncate(value, kv_w.saturating_sub(key_width));
+            let key_width = crate::width::width(&format!("  {key}:"));
             let rect = Rect {
                 x: area.x,
                 y: row,
@@ -1426,7 +1413,7 @@ fn render_lower_content(
                 rect,
                 rect.x
                     .saturating_add(u16::try_from(key_width).unwrap_or(u16::MAX)),
-                &value,
+                value,
                 context_rows[..index]
                     .iter()
                     .map(|(previous_key, previous_value)| {
@@ -1436,8 +1423,7 @@ fn render_lower_content(
                             + 1
                     })
                     .sum::<usize>()
-                    + key.len()
-                    + 2,
+                    + key_width.saturating_sub(2),
             ));
         }
         result
@@ -1459,67 +1445,101 @@ fn render_lower_content(
         let (ok, total) = atman_runtime::mcp::mcp_counts(&inputs.context.mcp_servers);
         (ok.into(), total.into())
     });
+    let mcp_hdr = format!("{mcp_glyph} MCP ({ok}/{total})");
     result.mcp_hdr_rect = Some(Rect {
         x: area.x,
         y: area.y + lines.len() as u16,
         width: area.width,
         height: 1,
     });
-    lines.push(section_heading(
-        &format!("{mcp_glyph} MCP"),
-        &format!("{ok}/{total}"),
-        content_w,
-        accent,
-        t,
-    ));
+    lines.push(Line::from(Span::styled(mcp_hdr, accent)));
+
+    if !inputs.mcp_collapsed {
+        for s in &inputs.context.mcp_servers {
+            let transport = match s.transport {
+                atman_runtime::mcp::TransportKind::Stdio => "stdio",
+                atman_runtime::mcp::TransportKind::Http => "http",
+                atman_runtime::mcp::TransportKind::Sse => "sse",
+            };
+            let (glyph, color, detail) = match &s.state {
+                atman_runtime::mcp::McpServerState::Disabled => ("◌", t.subtle_fg, String::new()),
+                atman_runtime::mcp::McpServerState::Pending => ("○", t.subtle_fg, String::new()),
+                atman_runtime::mcp::McpServerState::Connecting => {
+                    ("◐", t.warn, "connecting".into())
+                }
+                atman_runtime::mcp::McpServerState::Connected { tool_count, .. } => {
+                    ("●", t.success, format!("{tool_count} tools"))
+                }
+                atman_runtime::mcp::McpServerState::Error { message } => {
+                    ("✗", t.error, crate::width::truncate(message, 16))
+                }
+                atman_runtime::mcp::McpServerState::Disconnected { message } => {
+                    ("⏏", t.error, crate::width::truncate(message, 16))
+                }
+                atman_runtime::mcp::McpServerState::Timeout { message } => {
+                    ("⏱", t.warn, crate::width::truncate(message, 16))
+                }
+            };
+            let name_max = content_w.saturating_sub(16);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {glyph} "),
+                    Style::default().fg(color.into()).bg(content_bg),
+                ),
+                Span::styled(
+                    crate::width::pad_right(&crate::width::truncate(&s.name, name_max), name_max),
+                    Style::default().fg(t.tinted_fg.into()).bg(content_bg),
+                ),
+                Span::styled(
+                    format!(" {transport:<5} {detail}"),
+                    Style::default().fg(t.subtle_fg.into()).bg(content_bg),
+                ),
+            ]));
+        }
+    }
 
     if !inputs.mcp_collapsed {
         let mut source_rows = Vec::new();
         let mut atoms = Vec::new();
-        let mut source_start = 0;
-        for server in &inputs.context.mcp_servers {
-            use atman_runtime::mcp::{McpServerState, TransportKind};
+        for (index, server) in inputs.context.mcp_servers.iter().enumerate() {
             let transport = match server.transport {
-                TransportKind::Stdio => "stdio",
-                TransportKind::Http => "http",
-                TransportKind::Sse => "sse",
+                atman_runtime::mcp::TransportKind::Stdio => "stdio",
+                atman_runtime::mcp::TransportKind::Http => "http",
+                atman_runtime::mcp::TransportKind::Sse => "sse",
             };
-            let (glyph, color, state) = match &server.state {
-                McpServerState::Disabled => ("◌", t.meta_fg, "Disabled".into()),
-                McpServerState::Pending => ("○", t.meta_fg, "Pending".into()),
-                McpServerState::Connecting => ("◐", t.warn, "Connecting".into()),
-                McpServerState::Connected { tool_count, .. } => {
-                    ("●", t.success, format!("{tool_count} tools"))
+            let state = match &server.state {
+                atman_runtime::mcp::McpServerState::Disabled => "disabled".to_string(),
+                atman_runtime::mcp::McpServerState::Pending => "pending".to_string(),
+                atman_runtime::mcp::McpServerState::Connecting => "connecting".to_string(),
+                atman_runtime::mcp::McpServerState::Connected { tool_count, .. } => {
+                    format!("{tool_count} tools")
                 }
-                McpServerState::Error { message } => ("✗", t.error, message.clone()),
-                McpServerState::Disconnected { message } => ("⏏", t.error, message.clone()),
-                McpServerState::Timeout { message } => ("⏱", t.warn, message.clone()),
+                atman_runtime::mcp::McpServerState::Error { message }
+                | atman_runtime::mcp::McpServerState::Disconnected { message }
+                | atman_runtime::mcp::McpServerState::Timeout { message } => message.clone(),
             };
-            let (detail, name_width) = {
-                let detail =
-                    crate::width::truncate(&format!("{transport} · {state}"), content_w / 2);
-                let name_width = content_w.saturating_sub(crate::width::width(&detail) + 6);
-                (detail, name_width)
+            let source = format!("{} — {} — {}", server.name, transport, state);
+            let source_start = source_rows
+                .iter()
+                .map(|item: &String| item.graphemes(true).count() + 1)
+                .sum::<usize>();
+            let row_y = result
+                .mcp_hdr_rect
+                .map_or(area.y, |rect| rect.y.saturating_add(1))
+                .saturating_add(index as u16);
+            let row_rect = Rect {
+                x: area.x,
+                y: row_y,
+                width: area.width,
+                height: 1,
             };
-            let name = crate::width::truncate(&server.name, name_width);
-            let row = Rect::new(area.x, area.y + lines.len() as u16, area.width, 1);
             atoms.extend(crate::sidebar_selection::row_atoms(
-                row,
+                row_rect,
                 area.x.saturating_add(4),
-                &name,
+                &server.name,
                 source_start,
             ));
-            let source = format!("{} — {transport} — {state}", server.name);
-            source_start += source.graphemes(true).count() + 1;
             source_rows.push(source);
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {glyph} "), Style::default().fg(color.into())),
-                Span::styled(
-                    crate::width::pad_right(&name, name_width),
-                    Style::default().fg(t.tinted_fg.into()),
-                ),
-                Span::styled(format!(" {detail}"), Style::default().fg(t.meta_fg.into())),
-            ]));
         }
         result
             .selection
@@ -1532,7 +1552,7 @@ fn render_lower_content(
             });
     }
 
-    // The management action uses the same row as its mouse hit.
+    // ── "More" row (··· centered) — opens MCP settings panel ──
     if !inputs.mcp_collapsed {
         let more_y = area.y + lines.len() as u16;
         let more_bg = if inputs.hovered_more {
@@ -1546,12 +1566,14 @@ fn render_lower_content(
             t.subtle_fg.into()
         };
         let w = area.width as usize;
-        let label = "MCP settings  ›";
-        let left_pad = w.saturating_sub(crate::width::width(label) + 1);
+        let dots = "···";
+        let dots_w = crate::width::width(dots);
+        let left_pad = w.saturating_sub(dots_w) / 2;
+        let right_pad = w.saturating_sub(left_pad + dots_w);
         lines.push(Line::from(vec![
             Span::styled(" ".repeat(left_pad), Style::default().bg(more_bg)),
-            Span::styled(label, Style::default().fg(more_fg).bg(more_bg)),
-            Span::styled(" ", Style::default().bg(more_bg)),
+            Span::styled(dots, Style::default().fg(more_fg).bg(more_bg)),
+            Span::styled(" ".repeat(right_pad), Style::default().bg(more_bg)),
         ]));
         result.mcp_more_rect = Some(Rect {
             x: area.x,
@@ -1609,17 +1631,18 @@ fn render_workspace_summary(
             "No managed worktree".to_owned(),
         ),
     };
+    let shortcut = if workspace.auxiliary_page {
+        "W"
+    } else {
+        ":workspace"
+    };
     f.render_widget(
         ratatui::widgets::Block::default().style(Style::default().bg(bg)),
         rect,
     );
     for (offset, text, color) in [
-        (
-            1,
-            format!("Workspace{}›", " ".repeat(usize::from(rect.width - 14))),
-            t.heading,
-        ),
-        (2, path, t.tinted_fg),
+        (1, format!("Workspace  {shortcut}"), t.heading),
+        (2, path, t.meta_fg),
         (3, source, t.meta_fg),
     ] {
         f.render_widget(
@@ -1771,7 +1794,7 @@ fn kv_line_bg<'a>(
     max_w: usize,
     bg: ratatui::style::Color,
 ) -> Line<'a> {
-    let key_str = format!("  {key:<6}  ");
+    let key_str = format!("  {key}:");
     let key_w = crate::width::width(&key_str);
     let val_max = max_w.saturating_sub(key_w);
     let val = crate::width::truncate(value, val_max);

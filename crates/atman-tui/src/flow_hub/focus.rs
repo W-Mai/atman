@@ -6,6 +6,7 @@ use ratatui::{
     Frame,
     layout::Rect,
     style::Style,
+    text::{Line, Span},
     widgets::{Clear, Paragraph},
 };
 
@@ -75,7 +76,7 @@ impl FocusLinks {
             .as_ref()
             .filter(|snapshot| &snapshot.owner == owner)
             .map_or(0, |snapshot| snapshot.rows.len());
-        3 + rows.min(3).min(usize::from((limit - 3) / 2)) as u16 * 2
+        3 + rows.min(3).min(usize::from((limit - 3) / 4)) as u16 * 4
     }
     pub fn update(&mut self, snapshot: NeighborSnapshot) {
         self.snapshot = Some(snapshot);
@@ -118,62 +119,63 @@ impl FocusLinks {
             .snapshot
             .as_ref()
             .filter(|snapshot| &snapshot.owner == owner);
-        let count = snapshot
-            .map_or(0, |snapshot| snapshot.rows.len())
-            .min(3)
-            .min(usize::from(area.height.saturating_sub(3) / 2));
         let height = self.height(owner, area.height);
+        let count = usize::from((height - 3) / 4);
         let theme = crate::theme::theme();
         let panel = Rect::new(area.x, area.y, area.width, height);
         crate::sanitize_widget_edges(frame, panel);
         frame.render_widget(Clear, panel);
         frame.render_widget(
-            crate::surface::block(crate::surface::Role::ProjectRail),
+            Paragraph::new("").style(Style::default().bg(theme.modal_bg.into())),
             panel,
         );
         if let Some(snapshot) = snapshot {
             for (index, row) in snapshot.rows.iter().take(count).enumerate() {
-                let rect = Rect::new(area.x + 1, area.y + 2 + index as u16 * 2, area.width - 2, 2);
-                let bg = crate::settings_form::record_background(
-                    &theme,
-                    false,
-                    self.hovered == Some(index),
-                );
+                let rect = Rect::new(area.x + 1, area.y + 2 + index as u16 * 4, area.width - 2, 4);
+                let bg = if self.hovered == Some(index) {
+                    theme.work_bg.lerp(theme.work_hover_bg, 0.5)
+                } else {
+                    theme.work_bg.into_inner()
+                };
                 frame.render_widget(Paragraph::new("").style(Style::default().bg(bg)), rect);
                 frame.render_widget(
                     Paragraph::new(row.title.as_str())
                         .style(Style::default().fg(theme.heading.into()).bg(bg)),
-                    Rect::new(rect.x + 2, rect.y, rect.width - 4, 1),
+                    Rect::new(rect.x + 2, rect.y + 1, rect.width - 4, 1),
                 );
                 frame.render_widget(
                     Paragraph::new(row.detail.as_str())
                         .style(Style::default().fg(theme.meta_fg.into()).bg(bg)),
-                    Rect::new(rect.x + 2, rect.y + 1, rect.width - 4, 1),
+                    Rect::new(rect.x + 2, rect.y + 2, rect.width - 4, 1),
                 );
                 self.hits.push((rect, row.action.clone()));
             }
         }
         let button = Rect::new(area.x + 1, area.y + 1, area.width - 2, 1);
-        let bg = crate::settings_form::record_background(
-            &theme,
-            false,
-            self.hovered == Some(self.hits.len()),
-        );
-        let label = snapshot.map_or_else(
-            || " Links".into(),
-            |snapshot| {
-                let count = snapshot.rows.len();
-                if snapshot.title == "Partial global" {
-                    format!(" Links  {count}+")
-                } else {
-                    format!(" Links  {count}")
-                }
-            },
-        );
-        let space = usize::from(button.width).saturating_sub(crate::width::width(&label) + 2);
+        let bg = if self.hovered == Some(self.hits.len()) {
+            theme.modal_bg.lerp(theme.work_hover_bg, 0.3)
+        } else {
+            theme.modal_bg.into_inner()
+        };
+        let summary =
+            snapshot.map_or_else(String::new, |snapshot| format!("  {}", snapshot.rows.len()));
+        let hint = snapshot.map_or("Open Links", |snapshot| snapshot.title);
+        let label = if self.hovered == Some(self.hits.len()) {
+            hint
+        } else {
+            "›"
+        };
+        let label = crate::width::truncate(label, usize::from(button.width.saturating_sub(12)));
+        let gap = usize::from(button.width)
+            .saturating_sub(8 + crate::width::width(&summary) + crate::width::width(&label));
         frame.render_widget(
-            Paragraph::new(format!("{label}{}› ", " ".repeat(space)))
-                .style(Style::default().fg(theme.heading.into()).bg(bg)),
+            Paragraph::new(Line::from(vec![
+                Span::raw(" Links"),
+                Span::styled(summary, Style::default().fg(theme.meta_fg.into())),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(label, Style::default().fg(theme.meta_fg.into())),
+            ]))
+            .style(Style::default().fg(theme.heading.into()).bg(bg)),
             button,
         );
         self.hits.push((

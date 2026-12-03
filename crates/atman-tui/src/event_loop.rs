@@ -7255,7 +7255,7 @@ mod tests {
             let card = ui.app.last_goal_rect.expect("visible goal card");
             let arrow = ui.app.last_goal_hdr_rect.unwrap();
             let control = ui.app.last_sidebar_strip_rects["goal-control"];
-            assert_eq!(control.height, 1);
+            assert_eq!(control.height, 3);
             assert!(card.contains((control.x, control.bottom() - 1).into()));
             let before = terminal.backend().buffer()[(card.x, card.y)].bg;
             ui.app.hovered_sidebar_row = Some("goal-card".into());
@@ -7286,7 +7286,7 @@ mod tests {
                 );
             }
             let x = card.x + 3;
-            let y = card.y + 1;
+            let y = card.y + 3;
             let down = mouse(MouseEventKind::Down(MouseButton::Left), x, y);
             assert!(!handle_goal_card_mouse(&mut ui, &down, None));
             handle_sidebar_selection_mouse(&mut ui.app, &down);
@@ -7305,8 +7305,8 @@ mod tests {
                 None
             ));
             assert!(ui.wm.panels.is_empty());
-            // The open affordance and body share the goal card's hitbox.
-            for (column, row) in [(card.right() - 2, card.y), (x, y)] {
+            // Padding and body text both use the card's actual rendered hitbox.
+            for (column, row) in [(card.x + 1, card.y), (x, y)] {
                 handle_goal_card_mouse(
                     &mut ui,
                     &mouse(MouseEventKind::Down(MouseButton::Left), column, row),
