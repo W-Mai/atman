@@ -11,13 +11,16 @@ pub struct TerminalQuery {
     pub offset: usize,
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct TerminalTask {
     pub id: Uuid,
     pub label: String,
     pub command: Option<String>,
     pub status: String,
     pub finished: bool,
+    /// Same presentation identity as the originating conversation tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_key: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]

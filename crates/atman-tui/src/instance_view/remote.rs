@@ -94,6 +94,7 @@ pub struct RemoteLive {
     pub workflow: Option<Arc<RemoteWorkflow>>,
     pub approvals: Option<Arc<RemoteApprovals>>,
     pub waiting_interaction: Option<(String, WireHistoryHead)>,
+    pub terminals: Option<Arc<crate::remote_terminal::RemoteTerminals>>,
 }
 
 pub struct RemoteApprovals {

@@ -49,6 +49,7 @@ pub mod onboarding;
 pub mod project_hub;
 pub mod project_picker;
 mod project_sidebar;
+pub mod remote_terminal;
 pub mod settings;
 mod settings_form;
 mod surface;

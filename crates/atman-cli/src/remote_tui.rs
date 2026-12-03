@@ -51,6 +51,7 @@ mod overview;
 mod question;
 pub(crate) mod sessions;
 pub(crate) mod settings;
+mod terminals;
 pub(crate) mod watchers;
 mod workflow;
 pub(crate) mod worktrees;
@@ -338,6 +339,11 @@ fn attach_with_keep<'a>(
             live_updates.clone(),
         ));
         tokio::spawn(approvals::observe(
+            clients.clone(),
+            view.clone(),
+            live_updates.clone(),
+        ));
+        tokio::spawn(terminals::observe(
             clients.clone(),
             view.clone(),
             live_updates.clone(),
@@ -808,6 +814,10 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::TermResize { handle, rows, cols } => {
+                let client = clients.borrow().clone();
+                let _ = terminals::resize(&client, &flow, &handle, rows, cols).await;
+            }
             TuiControl::Question(atman_tui::quick_ask::Command::Installed {
                 kind: atman_tui::quick_ask::HandoffKind::Keep,
                 request_id,

@@ -105,6 +105,7 @@ use tokio::sync::OnceCell;
 use crate::{ClientError, EventSubscription, FlowObservation, Result, flow_identity, limit};
 
 mod history;
+mod terminals;
 
 const RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 

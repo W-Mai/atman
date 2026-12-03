@@ -34,6 +34,7 @@ use crate::{
     window::output_panel::remote::{Source as ToolOutputSource, Target as ToolOutputTarget},
 };
 
+mod terminal;
 mod work;
 
 #[derive(Default)]
@@ -66,6 +67,8 @@ pub(crate) struct RemoteDocument {
     workflow_count: usize,
     calls: HashMap<String, usize>,
     tool_outputs: HashMap<String, ToolOutputTarget>,
+    terminal_rows: HashMap<Uuid, u64>,
+    terminals: Option<Arc<crate::remote_terminal::RemoteTerminals>>,
 }
 
 impl RemoteDocument {
@@ -322,6 +325,7 @@ impl FlowViewModel {
             self.remote.calls.clear();
             self.remote.tool_outputs.clear();
             self.remote.user_turns.clear();
+            self.remote.terminal_rows.clear();
         } else {
             let tail = self.document.take_tail(preview_start);
             previous = std::mem::take(&mut self.remote.previews)

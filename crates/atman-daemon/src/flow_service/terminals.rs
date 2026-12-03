@@ -12,7 +12,7 @@ const PAGE_ROWS: u16 = 64;
 const PAGE_COLS: u16 = 160;
 static DEFAULT_REDACTOR: OnceLock<Redactor> = OnceLock::new();
 
-fn task_row(task: TaskSnapshot, redactor: &Redactor) -> TerminalTask {
+fn task_row(task: TaskSnapshot, redactor: &Redactor, call_key: Option<String>) -> TerminalTask {
     let text = |text: String| history_search::bounded(redactor.redact(&text).0, 1024);
     TerminalTask {
         id: task.id.0,
@@ -20,6 +20,7 @@ fn task_row(task: TaskSnapshot, redactor: &Redactor) -> TerminalTask {
         command: task.command.map(text),
         status: task.status.display_label().into(),
         finished: task.status.is_terminal(),
+        call_key,
     }
 }
 
@@ -46,18 +47,34 @@ pub(super) async fn list(service: &SessionService, query: TerminalQuery) -> Resu
         });
         Ok(serde_json::to_value(TerminalDirectory {
             total: tasks.len(),
-            flow: query.flow,
+            flow: query.flow.clone(),
             offset: query.offset,
             tasks: tasks
                 .into_iter()
                 .rev()
                 .skip(query.offset)
                 .take(32)
-                .map(|t| task_row(t, redactor))
+                .map(|task| {
+                    let key = terminal_key(&worker, &query.flow, &task);
+                    task_row(task, redactor, key)
+                })
                 .collect(),
         })?)
     })
     .await?
+}
+
+fn terminal_key(worker: &FlowWorker, flow: &FlowAddress, task: &TaskSnapshot) -> Option<String> {
+    let entry = worker
+        .resources()
+        .terminals()
+        .lookup(&task.source_handle, &task.session_id)
+        .ok()?;
+    if entry.task_id.lock().unwrap().as_ref() != Some(&task.id) {
+        return None;
+    }
+    let origin = entry.origin()?;
+    super::approvals::tool_call_key(flow, origin.run.0.0, &origin.tool_use_id)
 }
 
 fn source(worker: &FlowWorker, id: Uuid) -> Result<(TaskSnapshot, Arc<TermEntry>)> {
@@ -259,9 +276,12 @@ pub(super) async fn screen(service: &SessionService, query: TerminalScreenQuery)
                 .flat_map(|line| runs(line, redactor))
                 .collect()
         });
+        let call_key = entry.origin().and_then(|origin| {
+            super::approvals::tool_call_key(&query.flow, origin.run.0.0, &origin.tool_use_id)
+        });
         Ok(serde_json::to_value(TerminalFrame {
             flow: query.flow,
-            task: task_row(task, redactor),
+            task: task_row(task, redactor, call_key),
             rows,
             cols,
             top,

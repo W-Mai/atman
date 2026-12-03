@@ -94,7 +94,9 @@ impl crate::flow_view::FlowViewModel {
             } => {
                 self.remote.address = Some(address);
                 let changed = self.sync_remote(&conversation, live.drafts)?;
-                Ok(self.sync_remote_workflow(&conversation, live.workflow) || changed)
+                let workflow = self.sync_remote_workflow(&conversation, live.workflow);
+                let terminals = self.sync_remote_terminals(&conversation, live.terminals, changed);
+                Ok(workflow || terminals || changed)
             }
             FlowViewContent::RemoteQuestion { address, view } => {
                 self.sync_remote_question(address, &view)

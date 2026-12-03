@@ -594,6 +594,9 @@ pub fn resolve_task_detail<'a>(
         return Some((index, item));
     }
     items.iter().enumerate().rev().find_map(|(index, item)| {
+        if item.handle() == Some(handle) {
+            return Some((index, item));
+        }
         let OutputItem::ToolDispatch { calls } = item else {
             return None;
         };
@@ -2059,18 +2062,19 @@ impl AppState {
         maximized: bool,
         background: bool,
     ) -> bool {
-        let item = self.items.iter().rev().find_map(|item| {
-            if item.handle() == Some(handle) {
-                return Some(item);
+        let item = resolve_task_detail(
+            handle,
+            &self.items,
+            &self.handle_index,
+            &self.detached_task_details,
+        )
+        .map(|(index, item)| {
+            if index != usize::MAX
+                && self.items.get(index).and_then(OutputItem::handle) == Some(handle)
+            {
+                self.handle_index.insert(handle.to_owned(), index);
             }
-            let OutputItem::ToolDispatch { calls } = item else {
-                return None;
-            };
-            calls.iter().find_map(|call| {
-                call.detail
-                    .as_deref()
-                    .filter(|detail| detail.handle() == Some(handle))
-            })
+            item
         });
         let snap = self
             .task_snapshots
@@ -2081,12 +2085,16 @@ impl AppState {
         let (kind, label, pw, ph) = if let Some(item) = item {
             match item {
                 crate::app::OutputItem::Terminal {
-                    handle: h, screen, ..
+                    handle: h,
+                    screen,
+                    title,
+                    ..
                 } => {
                     let (pw, ph) = (screen.cols + 8, screen.rows + 5);
                     let label = snap
                         .as_ref()
                         .map(|s| s.label.clone())
+                        .or_else(|| title.clone())
                         .unwrap_or_else(|| h.clone());
                     (atman_runtime::TaskKind::Terminal, label, pw, ph)
                 }
