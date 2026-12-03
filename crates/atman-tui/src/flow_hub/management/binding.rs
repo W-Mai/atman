@@ -1,3 +1,7 @@
+use atman_proto::{
+    SessionId,
+    flows::{FlowCursor, SelectManagementRequest},
+};
 use atman_runtime::event_log::journal::CommitReceipt;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Frame, layout::Rect, style::Style, widgets::Paragraph};
@@ -5,7 +9,11 @@ use uuid::Uuid;
 
 use super::ManagementPage;
 use crate::{
-    flow_hub::{Action, HubRequest, page::RowKey, text::TextDetails},
+    control::RemoteHost,
+    flow_hub::{
+        Action, HubRequest, RemoteManagementChange, RemoteManagementPage, page::RowKey,
+        text::TextDetails,
+    },
     keys::KeyAction,
     project_hub::SessionTarget,
     settings_form,
@@ -20,11 +28,12 @@ pub struct ManagementSelection {
 }
 
 pub(in crate::flow_hub) struct Draft {
+    host: Option<RemoteHost>,
     expected: CommitReceipt,
     previous: Option<Uuid>,
     grants: usize,
     destination: Option<Uuid>,
-    request: Option<ManagementSelection>,
+    request: Option<Action>,
     picking: bool,
     selected: usize,
     reader: TextDetails,
@@ -35,20 +44,41 @@ pub(in crate::flow_hub) struct Draft {
 
 impl Draft {
     pub fn new(page: &ManagementPage) -> Self {
+        let binding = page.view.profile.management.as_ref();
+        Self::from_profile(
+            None,
+            page.view.profile.cursor.clone(),
+            binding.map(|binding| binding.session.id),
+            binding.map_or(0, |binding| binding.grants.len()),
+        )
+    }
+
+    pub fn new_remote(page: &RemoteManagementPage) -> Self {
+        let cursor = &page.view.profile.cursor;
+        let binding = page.view.profile.management.as_ref();
+        Self::from_profile(
+            Some(page.host.clone()),
+            CommitReceipt {
+                journal_id: cursor.journal_id,
+                sequence: cursor.sequence,
+                digest: cursor.digest.clone(),
+            },
+            binding.map(|binding| binding.session.id.0),
+            binding.map_or(0, |binding| binding.grants.len()),
+        )
+    }
+
+    fn from_profile(
+        host: Option<RemoteHost>,
+        expected: CommitReceipt,
+        previous: Option<Uuid>,
+        grants: usize,
+    ) -> Self {
         let mut draft = Self {
-            expected: page.view.profile.cursor.clone(),
-            previous: page
-                .view
-                .profile
-                .management
-                .as_ref()
-                .map(|binding| binding.session.id),
-            grants: page
-                .view
-                .profile
-                .management
-                .as_ref()
-                .map_or(0, |binding| binding.grants.len()),
+            host,
+            expected,
+            previous,
+            grants,
             destination: None,
             request: None,
             picking: false,
@@ -80,22 +110,48 @@ impl Draft {
     }
 
     pub fn picker_request(&self) -> Option<HubRequest> {
-        self.picking
-            .then_some(HubRequest::Sessions { before: None })
+        self.picking.then(|| {
+            self.host
+                .as_ref()
+                .map_or(HubRequest::Sessions { before: None }, |host| {
+                    HubRequest::RemoteSessions {
+                        host: host.clone(),
+                        before: None,
+                    }
+                })
+        })
+    }
+
+    fn session(&self, row: &RowKey) -> Option<Uuid> {
+        match (&self.host, row) {
+            (None, RowKey::Session(SessionTarget::Persistent(id))) => Some(*id),
+            (
+                Some(host),
+                RowKey::Session(SessionTarget::Remote {
+                    host: actual,
+                    session,
+                }),
+            ) if host == actual => Some(*session),
+            _ => None,
+        }
+    }
+
+    pub fn allows_row(&self, row: &RowKey) -> bool {
+        self.session(row).is_some()
     }
 
     pub fn choose(&mut self, key: &RowKey) -> Result<bool, String> {
         if !self.picking {
             return Ok(false);
         }
-        let RowKey::Session(SessionTarget::Persistent(id)) = key else {
+        let Some(id) = self.session(key) else {
             return Err("Select an existing persistent Session".into());
         };
-        if Some(*id) == self.previous {
+        if Some(id) == self.previous {
             return Err("This Session is already bound; its grants will not be changed".into());
         }
-        if self.destination != Some(*id) {
-            self.destination = Some(*id);
+        if self.destination != Some(id) {
+            self.destination = Some(id);
             self.request = None;
         }
         self.picking = false;
@@ -111,7 +167,13 @@ impl Draft {
                 self.picking = false;
                 return Action::None;
             }
-            return Action::Load(HubRequest::Management { grant: None });
+            return Action::Load(self.host.as_ref().map_or(
+                HubRequest::Management { grant: None },
+                |host| HubRequest::RemoteManagement {
+                    host: host.clone(),
+                    grant: None,
+                },
+            ));
         }
         if pending {
             self.reader.key(key);
@@ -140,12 +202,30 @@ impl Draft {
         let Some(session_id) = self.destination else {
             return Action::None;
         };
-        let request = self.request.get_or_insert_with(|| ManagementSelection {
-            request_id: Uuid::now_v7(),
-            expected: self.expected.clone(),
-            session_id,
+        let action = self.request.get_or_insert_with(|| {
+            let request_id = Uuid::now_v7();
+            match &self.host {
+                Some(host) => Action::UpdateRemoteManagement(Box::new(RemoteManagementChange {
+                    host: host.clone(),
+                    request: SelectManagementRequest {
+                        request_id,
+                        expected: FlowCursor {
+                            journal_id: self.expected.journal_id,
+                            sequence: self.expected.sequence,
+                            digest: self.expected.digest.clone(),
+                        },
+                        session_id: SessionId(session_id),
+                        grants: Vec::new(),
+                    },
+                })),
+                None => Action::SelectManagement(Box::new(ManagementSelection {
+                    request_id,
+                    expected: self.expected.clone(),
+                    session_id,
+                })),
+            }
         });
-        Action::SelectManagement(Box::new(request.clone()))
+        action.clone()
     }
 
     pub fn mouse(&mut self, event: MouseEvent, pending: bool) -> Action {

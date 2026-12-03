@@ -1,5 +1,9 @@
 use std::collections::BTreeSet;
 
+use atman_proto::{
+    SessionId,
+    flows::{FlowCursor, SelectManagementRequest},
+};
 use atman_runtime::flow_store::{
     FlowRef,
     access::{AccessTarget, FlowAction, FlowGrant},
@@ -16,7 +20,12 @@ use uuid::Uuid;
 
 use super::{ManagementPage, action_label, target};
 use crate::{
-    flow_hub::{Action, HubRequest, page::RowKey},
+    control::{RemoteHost, ViewAddress},
+    flow_hub::{
+        Action, HubRequest, RemoteManagementChange, RemoteManagementPage,
+        management_remote::{decode_grant, encode_grant},
+        page::RowKey,
+    },
     keys::KeyAction,
     project_hub::SessionTarget,
     settings_form::{self, Field, FieldHit, FormLayout},
@@ -43,10 +52,68 @@ enum Pick {
     Session,
 }
 
+enum Profile {
+    Local(ReplaceManagement),
+    Remote {
+        host: RemoteHost,
+        expected: FlowCursor,
+        session: SessionId,
+        grants: Vec<FlowGrant>,
+    },
+}
+
+impl Profile {
+    fn session_id(&self) -> Uuid {
+        match self {
+            Self::Local(base) => base.binding.session.id,
+            Self::Remote { session, .. } => session.0,
+        }
+    }
+
+    fn grants(&self) -> &[FlowGrant] {
+        match self {
+            Self::Local(base) => &base.binding.grants,
+            Self::Remote { grants, .. } => grants,
+        }
+    }
+
+    fn update(&self, grant: FlowGrant) -> Action {
+        let mut grants = self.grants().to_vec();
+        if let Some(existing) = grants.iter_mut().find(|existing| existing.id == grant.id) {
+            *existing = grant;
+        } else {
+            grants.push(grant);
+        }
+        let request_id = Uuid::now_v7();
+        match self {
+            Self::Local(base) => {
+                let mut request = base.clone();
+                request.request_id = request_id;
+                request.binding.grants = grants;
+                Action::UpdateManagement(Box::new(request))
+            }
+            Self::Remote {
+                host,
+                expected,
+                session,
+                ..
+            } => Action::UpdateRemoteManagement(Box::new(RemoteManagementChange {
+                host: host.clone(),
+                request: SelectManagementRequest {
+                    request_id,
+                    expected: expected.clone(),
+                    session_id: session.clone(),
+                    grants: grants.iter().map(encode_grant).collect(),
+                },
+            })),
+        }
+    }
+}
+
 pub(crate) struct Draft {
     origin: HubRequest,
     original: Option<FlowGrant>,
-    base: ReplaceManagement,
+    base: Profile,
     id: Uuid,
     source: Option<FlowRef>,
     target: Option<AccessTarget>,
@@ -54,7 +121,7 @@ pub(crate) struct Draft {
     actions: BTreeSet<FlowAction>,
     pick: Option<Pick>,
     selected: usize,
-    request: Option<ReplaceManagement>,
+    request: Option<Action>,
     error: Option<String>,
     hits: Vec<(usize, FieldHit)>,
     buttons: Vec<Rect>,
@@ -72,11 +139,40 @@ impl Draft {
             .management
             .clone()
             .ok_or("Initialize management first")?;
-        let original = page
-            .grant
+        Self::from_profile(
+            HubRequest::Management { grant: page.grant },
+            Profile::Local(ReplaceManagement {
+                request_id: Uuid::now_v7(),
+                expected: page.view.profile.cursor.clone(),
+                binding,
+            }),
+            page.grant,
+        )
+    }
+
+    pub fn new_remote(page: &RemoteManagementPage) -> Result<Self, String> {
+        if let Some(error) = &page.view.unavailable {
+            return Err(error.clone());
+        }
+        let binding = page
+            .view
+            .profile
+            .management
+            .as_ref()
+            .ok_or("Initialize management first")?;
+        let base = Profile::Remote {
+            host: page.host.clone(),
+            expected: page.view.profile.cursor.clone(),
+            session: binding.session.id.clone(),
+            grants: binding.grants.iter().map(decode_grant).collect(),
+        };
+        Self::from_profile(page.first(), base, page.grant)
+    }
+
+    fn from_profile(origin: HubRequest, base: Profile, id: Option<Uuid>) -> Result<Self, String> {
+        let original = id
             .map(|id| {
-                binding
-                    .grants
+                base.grants()
                     .iter()
                     .find(|grant| grant.id == id)
                     .cloned()
@@ -84,7 +180,7 @@ impl Draft {
             })
             .transpose()?;
         Ok(Self {
-            origin: HubRequest::Management { grant: page.grant },
+            origin,
             id: original
                 .as_ref()
                 .map_or_else(Uuid::now_v7, |grant| grant.id),
@@ -100,11 +196,7 @@ impl Draft {
                 .map(|grant| grant.actions.clone())
                 .unwrap_or_default(),
             original,
-            base: ReplaceManagement {
-                request_id: Uuid::now_v7(),
-                expected: page.view.profile.cursor.clone(),
-                binding,
-            },
+            base,
             pick: None,
             selected: 0,
             request: None,
@@ -120,14 +212,29 @@ impl Draft {
     }
 
     pub fn picker_request(&self) -> Option<HubRequest> {
-        self.pick.map(|pick| match pick {
-            Pick::Source => HubRequest::Flows {
-                session: self.base.binding.session.id,
+        self.pick.map(|pick| match (&self.base, pick) {
+            (Profile::Local(base), Pick::Source) => HubRequest::Flows {
+                session: base.binding.session.id,
                 before: None,
             },
-            Pick::Flow => HubRequest::Overview { after: None },
-            Pick::Session => HubRequest::Sessions { before: None },
+            (Profile::Local(_), Pick::Flow) => HubRequest::Overview { after: None },
+            (Profile::Local(_), Pick::Session) => HubRequest::Sessions { before: None },
+            (Profile::Remote { host, session, .. }, Pick::Source) => HubRequest::RemoteFlows {
+                host: host.clone(),
+                session: session.0,
+                before: None,
+            },
+            (Profile::Remote { host, .. }, Pick::Flow | Pick::Session) => {
+                HubRequest::RemoteSessions {
+                    host: host.clone(),
+                    before: None,
+                }
+            }
         })
+    }
+
+    pub fn allows_overview(&self) -> bool {
+        matches!(self.base, Profile::Local(_))
     }
 
     pub fn picker_label(&self) -> &'static str {
@@ -150,9 +257,17 @@ impl Draft {
         let previous = (self.source.clone(), self.target.clone());
         match (pick, key) {
             (Pick::Source | Pick::Flow, RowKey::Flow(address)) => {
-                let flow = address.instance().ok_or("Select a persistent Flow")?;
+                let flow = match (&self.base, address) {
+                    (Profile::Local(_), ViewAddress::Instance(flow)) => flow,
+                    (Profile::Remote { host, .. }, ViewAddress::Remote { host: actual, flow })
+                        if host == actual =>
+                    {
+                        flow
+                    }
+                    _ => return Err("Select a persistent Flow on this Profile's Host".into()),
+                };
                 if matches!(pick, Pick::Source) {
-                    if flow.session_id.0 != self.base.binding.session.id {
+                    if flow.session_id.0 != self.base.session_id() {
                         return Err(
                             "The source Flow must belong to the bound management Session".into(),
                         );
@@ -162,8 +277,14 @@ impl Draft {
                     self.target = Some(AccessTarget::Flow(flow.clone()));
                 }
             }
-            (Pick::Session, RowKey::Session(SessionTarget::Persistent(id))) => {
+            (Pick::Session, RowKey::Session(SessionTarget::Persistent(id)))
+                if matches!(self.base, Profile::Local(_)) =>
+            {
                 self.target = Some(AccessTarget::Session(*id))
+            }
+            (Pick::Session, RowKey::Session(SessionTarget::Remote { host, session })) if matches!(&self.base, Profile::Remote { host: expected, .. } if expected == host) =>
+            {
+                self.target = Some(AccessTarget::Session(*session));
             }
             (Pick::Session, RowKey::Session(_)) => return Err("Select a persistent Session".into()),
             _ => return Ok(false),
@@ -177,7 +298,7 @@ impl Draft {
 
     fn submit(&mut self) -> Result<Action, String> {
         if let Some(request) = &self.request {
-            return Ok(Action::UpdateManagement(Box::new(request.clone())));
+            return Ok(request.clone());
         }
         let grant = FlowGrant {
             id: self.id,
@@ -191,20 +312,9 @@ impl Draft {
         if self.original.as_ref() == Some(&grant) {
             return Err("No changes to save".into());
         }
-        let mut request = self.base.clone();
-        request.request_id = Uuid::now_v7();
-        if let Some(old) = request
-            .binding
-            .grants
-            .iter_mut()
-            .find(|old| old.id == grant.id)
-        {
-            *old = grant;
-        } else {
-            request.binding.grants.push(grant);
-        }
+        let request = self.base.update(grant);
         self.request = Some(request.clone());
-        Ok(Action::UpdateManagement(Box::new(request)))
+        Ok(request)
     }
 
     pub fn key(&mut self, key: KeyAction, pending: bool) -> Action {
@@ -556,10 +666,14 @@ mod tests {
         draft.selected = 0;
         draft.key(KeyAction::Submit, false);
         draft.choose(&RowKey::Flow(source.clone().into())).unwrap();
-        assert_eq!(draft.request.as_ref(), Some(first.as_ref()));
+        assert!(
+            matches!(&draft.request, Some(Action::UpdateManagement(request)) if request == &first)
+        );
         draft.selected = 3;
         draft.key(KeyAction::Submit, true);
-        assert_eq!(draft.request.as_ref(), Some(first.as_ref()));
+        assert!(
+            matches!(&draft.request, Some(Action::UpdateManagement(request)) if request == &first)
+        );
         draft.key(KeyAction::Submit, false);
         let Action::UpdateManagement(changed) = draft.submit().unwrap() else {
             panic!("missing changed save")

@@ -1055,6 +1055,17 @@ async fn control(
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });
                 });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteSessions {
+                host,
+                before,
+            }) => {
+                tokio::spawn(async move {
+                    let result = sessions::read(host, before)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedManagement {
                 hidden,
             }) => {

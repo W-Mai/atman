@@ -23,6 +23,14 @@ impl Draft {
         Self::Binding(Box::new(binding::Draft::new(page)))
     }
 
+    pub fn new_remote(page: &super::RemoteManagementPage) -> Result<Self, String> {
+        edit::Draft::new_remote(page).map(|draft| Self::Grant(Box::new(draft)))
+    }
+
+    pub fn bind_remote(page: &super::RemoteManagementPage) -> Self {
+        Self::Binding(Box::new(binding::Draft::new_remote(page)))
+    }
+
     pub fn picking(&self) -> bool {
         match self {
             Self::Grant(draft) => draft.picking(),
@@ -45,16 +53,13 @@ impl Draft {
     }
 
     pub fn allows_overview(&self) -> bool {
-        matches!(self, Self::Grant(_))
+        matches!(self, Self::Grant(draft) if draft.allows_overview())
     }
 
     pub fn allows_row(&self, key: &RowKey) -> bool {
         match self {
             Self::Grant(_) => true,
-            Self::Binding(_) => matches!(
-                key,
-                RowKey::Session(crate::project_hub::SessionTarget::Persistent(_))
-            ),
+            Self::Binding(draft) => draft.allows_row(key),
         }
     }
 

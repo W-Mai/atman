@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use atman_proto::{SessionStatus, SessionSummary, responses::ReadHostSessions};
+use atman_client::HttpClient;
+use atman_proto::{SessionId, SessionStatus, SessionSummary, responses::ReadHostSessions};
 use atman_runtime::flow_runtime::catalog::SessionCatalog;
 use atman_tui::{
     control::RemoteHost,
@@ -14,6 +15,39 @@ use atman_tui::{
 use futures::StreamExt;
 
 use super::{HostCatalog, connect};
+
+pub(crate) async fn read(host: RemoteHost, before: Option<SessionId>) -> Result<Box<FlowHubPage>> {
+    let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let directory = remote_directory(&client, &host, before).await?;
+    let title = format!("Sessions / {}", host.alias);
+    Ok(Box::new(FlowHubPage::RemoteSessions {
+        host,
+        title,
+        directory,
+    }))
+}
+
+async fn remote_directory(
+    client: &HttpClient,
+    host: &RemoteHost,
+    before: Option<SessionId>,
+) -> Result<SessionDirectory> {
+    let page = client
+        .host_sessions(ReadHostSessions { before, limit: 20 })
+        .await?;
+    Ok(SessionDirectory {
+        sessions: page
+            .sessions
+            .into_iter()
+            .map(|row| remote_row(host, row))
+            .collect(),
+        next: page.next.map(|session| SessionTarget::Remote {
+            host: host.clone(),
+            session: session.0,
+        }),
+        total: page.total,
+    })
+}
 
 pub(crate) async fn read_selected(
     request: SelectedSessionsRequest,
@@ -57,21 +91,7 @@ pub(crate) async fn read_selected(
             async move {
                 let result: Result<_> = async {
                     let (client, host, _) = connect(catalog, &alias, profile).await?;
-                    let page = client
-                        .host_sessions(ReadHostSessions { before, limit: 20 })
-                        .await?;
-                    let directory = SessionDirectory {
-                        sessions: page
-                            .sessions
-                            .into_iter()
-                            .map(|row| remote_row(&host, row))
-                            .collect(),
-                        next: page.next.map(|session| SessionTarget::Remote {
-                            host: host.clone(),
-                            session: session.0,
-                        }),
-                        total: page.total,
-                    };
+                    let directory = remote_directory(&client, &host, before).await?;
                     Ok((CatalogHost::Remote(host), directory))
                 }
                 .await;

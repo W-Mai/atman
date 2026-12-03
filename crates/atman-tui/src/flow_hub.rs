@@ -296,19 +296,35 @@ impl History {
             let draft = hub.create_watch.take();
             let management = hub.edit_management.take();
             let controls = hub.controls.take();
-            let returning_to_management = matches!(&**page, FlowHubPage::Management(page) if page.grant.is_none())
+            let returning_to_management = (matches!(&**page, FlowHubPage::Management(page) if page.grant.is_none())
+                || matches!(&**page, FlowHubPage::RemoteManagement(page) if page.grant.is_none()))
                 && (management.is_some()
-                    || matches!(&hub.page, Some(FlowHubPage::Management(page)) if page.grant.is_some()));
+                    || matches!(&hub.page, Some(FlowHubPage::Management(page)) if page.grant.is_some())
+                    || matches!(&hub.page, Some(FlowHubPage::RemoteManagement(page)) if page.grant.is_some()));
             if returning_to_management {
                 // A grant form returns to the directory, not to an older detail snapshot.
-                self.pages.retain(|saved| !matches!(&saved.page, Some(FlowHubPage::Management(page)) if page.grant.is_some()));
+                let returned = page.first();
+                self.pages.retain(|saved| match (&returned, &saved.page) {
+                    (HubRequest::Management { .. }, Some(FlowHubPage::Management(page))) => {
+                        page.grant.is_none()
+                    }
+                    (
+                        HubRequest::RemoteManagement { host, .. },
+                        Some(FlowHubPage::RemoteManagement(page)),
+                    ) => page.grant.is_none() || page.host != *host,
+                    _ => true,
+                });
             }
             let leaving_picker = (draft.is_some()
                 && !matches!(hub.page, Some(FlowHubPage::Watchers(_))))
                 || matches!((&hub.page, &**page),
                     (Some(FlowHubPage::SessionProject(editor)), FlowHubPage::Flows { session, .. })
                     if editor.session() == *session)
-                || (management.is_some() && !matches!(hub.page, Some(FlowHubPage::Management(_))))
+                || (management.is_some()
+                    && !matches!(
+                        hub.page,
+                        Some(FlowHubPage::Management(_) | FlowHubPage::RemoteManagement(_))
+                    ))
                 || returning_to_management
                 || controls.as_ref().is_some_and(|draft| {
                     hub.page
@@ -316,7 +332,11 @@ impl History {
                         .is_none_or(|page| page.first() != draft.origin)
                 });
             let entering_picker = (draft.is_some() && !matches!(**page, FlowHubPage::Watchers(_)))
-                || (management.is_some() && !matches!(**page, FlowHubPage::Management(_)))
+                || (management.is_some()
+                    && !matches!(
+                        **page,
+                        FlowHubPage::Management(_) | FlowHubPage::RemoteManagement(_)
+                    ))
                 || (controls.is_some() && !matches!(**page, FlowHubPage::ControlBatch(_)));
             let next = if entering_picker {
                 FlowHub::default()
@@ -412,7 +432,11 @@ impl FlowHub {
 
     pub fn restores_directory(&self, request: &HubRequest) -> bool {
         (self.create_watch.is_none() || matches!(request, HubRequest::Watchers { .. }))
-            && (self.edit_management.is_none() || matches!(request, HubRequest::Management { .. }))
+            && (self.edit_management.is_none()
+                || matches!(
+                    request,
+                    HubRequest::Management { .. } | HubRequest::RemoteManagement { .. }
+                ))
             && (self.controls.is_none() || matches!(request, HubRequest::ControlBatch { .. }))
     }
 
@@ -437,7 +461,10 @@ impl FlowHub {
                 if matches!(*page, FlowHubPage::ControlBatch(_)) {
                     self.controls = None;
                 }
-                if matches!(*page, FlowHubPage::Management(_)) {
+                if matches!(
+                    *page,
+                    FlowHubPage::Management(_) | FlowHubPage::RemoteManagement(_)
+                ) {
                     self.edit_management = None;
                 }
                 if let Some(owner) = self.watch_refresh.take() {
@@ -716,7 +743,10 @@ impl FlowHub {
                 Ok(false) => {
                     return match &row.action {
                         Action::Load(request)
-                            if !matches!(request, HubRequest::Management { .. }) =>
+                            if !matches!(
+                                request,
+                                HubRequest::Management { .. } | HubRequest::RemoteManagement { .. }
+                            ) =>
                         {
                             Action::Load(request.clone())
                         }
@@ -725,19 +755,23 @@ impl FlowHub {
                 }
             }
         }
-        if matches!(
-            selected.map(|row| &row.action),
-            Some(Action::EditManagement | Action::EditManagementBinding)
-        ) && let Some(FlowHubPage::Management(page)) = &self.page
-        {
-            match if matches!(
-                selected.map(|row| &row.action),
-                Some(Action::EditManagementBinding)
-            ) {
-                Ok(management::Draft::binding(page))
-            } else {
-                management::Draft::new(page)
-            } {
+        let edit = match (&self.page, selected.map(|row| &row.action)) {
+            (Some(FlowHubPage::Management(page)), Some(Action::EditManagementBinding)) => {
+                Some(Ok(management::Draft::binding(page)))
+            }
+            (Some(FlowHubPage::Management(page)), Some(Action::EditManagement)) => {
+                Some(management::Draft::new(page))
+            }
+            (Some(FlowHubPage::RemoteManagement(page)), Some(Action::EditManagementBinding)) => {
+                Some(Ok(management::Draft::bind_remote(page)))
+            }
+            (Some(FlowHubPage::RemoteManagement(page)), Some(Action::EditManagement)) => {
+                Some(management::Draft::new_remote(page))
+            }
+            _ => None,
+        };
+        if let Some(edit) = edit {
+            match edit {
                 Ok(draft) => {
                     self.edit_management = Some(draft);
                     self.error = None;

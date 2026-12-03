@@ -150,6 +150,10 @@ pub enum HubRequest {
     },
     SelectedWorktrees(super::SelectedWorktreeRequest),
     SelectedSessions(super::SelectedSessionsRequest),
+    RemoteSessions {
+        host: crate::control::RemoteHost,
+        before: Option<atman_proto::SessionId>,
+    },
     RemoteWorktrees(super::RemoteWorktreesRequest),
     Workspace {
         location: super::WorkspaceLocation,
@@ -257,6 +261,10 @@ impl HubRequest {
             Self::RemoteWorktrees(request) => Self::RemoteWorktrees(request.first()),
             Self::SelectedWorktrees(request) => Self::SelectedWorktrees(request.first()),
             Self::SelectedSessions(request) => Self::SelectedSessions(request.first()),
+            Self::RemoteSessions { host, .. } => Self::RemoteSessions {
+                host: host.clone(),
+                before: None,
+            },
             Self::Workspace { .. }
             | Self::WorkspaceRecord { .. }
             | Self::FlowWorkspace { .. }
@@ -430,6 +438,11 @@ pub enum FlowHubPage {
     Watchers(super::WatchDirectory),
     Sessions(SessionDirectory),
     SelectedSessions(super::SelectedSessionsPage),
+    RemoteSessions {
+        host: crate::control::RemoteHost,
+        title: String,
+        directory: SessionDirectory,
+    },
     Flows {
         session: Uuid,
         title: String,
@@ -845,6 +858,7 @@ impl FlowHubPage {
             Self::Watchers(directory) => &directory.title,
             Self::Sessions(_) => "Sessions",
             Self::SelectedSessions(_) => "Sessions / Selected Hosts",
+            Self::RemoteSessions { title, .. } => title,
             Self::Flows { title, .. }
             | Self::RemoteFlows { title, .. }
             | Self::LegacyFlows { title, .. }
@@ -870,7 +884,9 @@ impl FlowHubPage {
             Self::Inbox(_) | Self::RemoteInbox { .. } => "deliveries",
             Self::ProcessSources { .. } | Self::RemoteProcessSources { .. } => "processes",
             Self::Watchers(_) => "subscriptions",
-            Self::Sessions(_) | Self::SelectedSessions(_) => "sessions",
+            Self::Sessions(_) | Self::SelectedSessions(_) | Self::RemoteSessions { .. } => {
+                "sessions"
+            }
             Self::Flows { .. } | Self::RemoteFlows { .. } | Self::LegacyFlows { .. } => "flows",
             Self::Relations { .. } | Self::SelectedHostLinks(_) => "relations",
         }
@@ -941,6 +957,10 @@ impl FlowHubPage {
             Self::Watchers(directory) => directory.first(),
             Self::Sessions(_) => HubRequest::Sessions { before: None },
             Self::SelectedSessions(directory) => directory.first(),
+            Self::RemoteSessions { host, .. } => HubRequest::RemoteSessions {
+                host: host.clone(),
+                before: None,
+            },
             Self::Flows { session, .. } => HubRequest::Flows {
                 session: *session,
                 before: None,
@@ -980,6 +1000,18 @@ impl FlowHubPage {
             Self::RemoteWorktrees(page) => page.next(),
             Self::SelectedWorktrees(directory) => directory.next(),
             Self::SelectedSessions(directory) => directory.next(),
+            Self::RemoteSessions {
+                host, directory, ..
+            } => match directory.next.as_ref()? {
+                SessionTarget::Remote {
+                    host: expected,
+                    session,
+                } if expected == host => Some(HubRequest::RemoteSessions {
+                    host: host.clone(),
+                    before: Some(atman_proto::SessionId(*session)),
+                }),
+                _ => None,
+            },
             Self::Workspace(_) | Self::WorkspaceRecord(_) => None,
             Self::Inbox(page) => page.next.clone().map(|before| HubRequest::Inbox {
                 owner: page.owner.clone(),
@@ -1063,6 +1095,7 @@ impl FlowHubPage {
             Self::Watchers(directory) => directory.total(),
             Self::Sessions(page) => page.total,
             Self::SelectedSessions(directory) => directory.total(),
+            Self::RemoteSessions { directory, .. } => directory.total,
             Self::Flows { page, .. } => page.total,
             Self::RemoteFlows { page, .. } => page.total,
             Self::LegacyFlows { total, .. } => *total,
@@ -1204,6 +1237,9 @@ impl FlowHubPage {
                 }))
                 .collect(),
             Self::SelectedSessions(directory) => directory.rows(),
+            Self::RemoteSessions { directory, .. } => {
+                directory.sessions.iter().map(session_row).collect()
+            }
             Self::Flows {
                 default_flow, page, ..
             } => page

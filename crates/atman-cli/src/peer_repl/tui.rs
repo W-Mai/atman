@@ -2222,6 +2222,9 @@ impl scopes::Scopes {
             HubRequest::SelectedManagement { hidden } => {
                 return crate::remote_tui::management::read_selected(hidden, true).await;
             }
+            HubRequest::RemoteSessions { host, before } => {
+                return crate::remote_tui::sessions::read(host, before).await;
+            }
             HubRequest::RemoteManagement { host, grant } => {
                 return crate::remote_tui::management::read(host, grant).await;
             }

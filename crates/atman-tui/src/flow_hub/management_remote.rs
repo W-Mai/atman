@@ -3,7 +3,12 @@
 use std::collections::BTreeSet;
 
 use atman_proto::flows::{
-    ManagementGrant, ManagementProfileView, ManagementTarget, SelectManagementRequest,
+    FlowAddress, ManagementAction, ManagementGrant, ManagementGrantView, ManagementProfileView,
+    ManagementTarget, SelectManagementRequest,
+};
+use atman_runtime::flow_store::{
+    FlowRef,
+    access::{AccessTarget, FlowAction, FlowGrant},
 };
 use uuid::Uuid;
 
@@ -92,6 +97,15 @@ impl RemoteManagementPage {
     ) -> Result<Self, String> {
         if view.profile.profile_id != host.profile {
             return Err("Management observation belongs to another Profile".into());
+        }
+        if view.profile.management.as_ref().is_some_and(|binding| {
+            binding.session.id.0.is_nil()
+                || binding.grants.iter().any(|grant| {
+                    grant.grantee.session_id != binding.session.id
+                        || grant.grantee.instance_id.is_nil()
+                })
+        }) {
+            return Err("Management grants have an invalid source Session".into());
         }
         let revoke = grant
             .map(|id| {
@@ -195,6 +209,12 @@ impl RemoteManagementPage {
                         self.revoke.as_ref().unwrap().clone(),
                     )),
                 });
+                rows.push(Row {
+                    key: RowKey::ManagementField("Edit"),
+                    title: "Edit grant".into(),
+                    detail: "Change source, target or permissions".into(),
+                    action: Action::EditManagement,
+                });
             }
             return rows;
         }
@@ -208,6 +228,19 @@ impl RemoteManagementPage {
                 Action::None
             },
         });
+        if available {
+            rows.push(Row {
+                key: RowKey::ManagementField("Binding"),
+                title: if self.view.profile.management.is_some() {
+                    "Change session"
+                } else {
+                    "Select existing session"
+                }
+                .into(),
+                detail: "Review the Profile binding and explicit permissions".into(),
+                action: Action::EditManagementBinding,
+            });
+        }
         if let Some(binding) = &self.view.profile.management {
             rows.push(Row {
                 key: RowKey::ManagementField("Session"),
@@ -219,11 +252,18 @@ impl RemoteManagementPage {
                     before: None,
                 }),
             });
-            rows.extend(binding.grants.iter().map(|grant| {
-                Row {
-                    key: RowKey::ManagementGrant(grant.id),
-                    title: format!("Flow {}", grant.grantee.instance_id),
-                    detail: format!(
+            if available {
+                rows.push(Row {
+                    key: RowKey::ManagementField("New"),
+                    title: "New grant".into(),
+                    detail: "Choose a source Flow, target and permissions".into(),
+                    action: Action::EditManagement,
+                });
+            }
+            rows.extend(binding.grants.iter().map(|grant| Row {
+                key: RowKey::ManagementGrant(grant.id),
+                title: format!("Flow {}", grant.grantee.instance_id),
+                detail: format!(
                         "{} · {}",
                         target(&grant.target),
                         grant
@@ -233,11 +273,10 @@ impl RemoteManagementPage {
                             .collect::<Vec<_>>()
                             .join(" · ")
                     ),
-                    action: Action::Load(HubRequest::RemoteManagement {
-                        host: self.host.clone(),
-                        grant: Some(grant.id),
-                    }),
-                }
+                action: Action::Load(HubRequest::RemoteManagement {
+                    host: self.host.clone(),
+                    grant: Some(grant.id),
+                }),
             }));
         }
         rows
@@ -276,5 +315,62 @@ fn action_label(action: &atman_proto::flows::ManagementAction) -> &'static str {
         ManageGoal => "Manage goal",
         Delegate => "Delegate",
         ApprovePermission => "Approve permission",
+    }
+}
+
+const ACTIONS: [(ManagementAction, FlowAction); 10] = [
+    (ManagementAction::Discover, FlowAction::Discover),
+    (ManagementAction::ReadOutput, FlowAction::ReadOutput),
+    (ManagementAction::ReadContext, FlowAction::ReadContext),
+    (ManagementAction::Send, FlowAction::Send),
+    (ManagementAction::Watch, FlowAction::Watch),
+    (ManagementAction::Control, FlowAction::Control),
+    (ManagementAction::Rename, FlowAction::Rename),
+    (ManagementAction::ManageGoal, FlowAction::ManageGoal),
+    (ManagementAction::Delegate, FlowAction::Delegate),
+    (
+        ManagementAction::ApprovePermission,
+        FlowAction::ApprovePermission,
+    ),
+];
+
+pub(super) fn decode_grant(grant: &ManagementGrantView) -> FlowGrant {
+    let flow = |value: &FlowAddress| FlowRef {
+        session_id: value.session_id.0.into(),
+        instance_id: atman_rt::FlowInstanceId(value.instance_id.into()),
+    };
+    FlowGrant {
+        id: grant.id,
+        grantee: flow(&grant.grantee),
+        target: match &grant.target {
+            ManagementTarget::Flow(value) => AccessTarget::Flow(flow(value)),
+            ManagementTarget::Session(value) => AccessTarget::Session(value.0),
+            ManagementTarget::AllSessions => AccessTarget::AllSessions,
+        },
+        actions: ACTIONS
+            .into_iter()
+            .filter_map(|(wire, action)| grant.actions.contains(&wire).then_some(action))
+            .collect(),
+    }
+}
+
+pub(super) fn encode_grant(grant: &FlowGrant) -> ManagementGrant {
+    ManagementGrant {
+        id: grant.id,
+        instance_id: grant.grantee.instance_id.0.0,
+        target: match &grant.target {
+            AccessTarget::Flow(flow) => ManagementTarget::Flow(FlowAddress {
+                session_id: atman_proto::SessionId(flow.session_id.0),
+                instance_id: flow.instance_id.0.0,
+            }),
+            AccessTarget::Session(session) => {
+                ManagementTarget::Session(atman_proto::SessionId(*session))
+            }
+            AccessTarget::AllSessions => ManagementTarget::AllSessions,
+        },
+        actions: ACTIONS
+            .into_iter()
+            .filter_map(|(wire, action)| grant.actions.contains(&action).then_some(wire))
+            .collect(),
     }
 }
