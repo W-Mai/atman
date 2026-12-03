@@ -80,7 +80,7 @@ pub(crate) fn query_scoped(
 }
 
 fn available(method: Method) -> bool {
-    cfg!(any(target_os = "linux", target_os = "macos"))
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
         || !matches!(
             method,
             Method::ProjectWorkspaceRoots

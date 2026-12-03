@@ -37,7 +37,6 @@ pub(super) struct Root {
     pub(super) path: PathBuf,
     pub(super) label: String,
     #[serde(default)]
-    #[cfg_attr(windows, allow(dead_code))]
     pub(super) allow_open: bool,
 }
 

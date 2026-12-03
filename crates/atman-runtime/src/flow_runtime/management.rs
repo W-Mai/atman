@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::{RuntimeHost, SessionHandle, WeakRuntimeHost};
 use crate::event_log::journal::CommitReceipt;
 use crate::flow_runtime::peer_profile::{ProfileControlPort, ProfileOperation, ProfileReply};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use crate::flow_store::profile::workspace_open::{WorkspaceOpenAction, WorkspaceOpenOutcome};
 use crate::flow_store::{
     FlowRef, SessionConfiguration,
@@ -89,7 +89,7 @@ enum Command {
         reply: oneshot::Sender<io::Result<crate::project_catalog::ObservedProjectReceipt>>,
         operation: crate::flow_runtime::host::HostOperationToken,
     },
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     OpenWorkspace {
         action: WorkspaceOpenAction,
         reply: oneshot::Sender<io::Result<WorkspaceOpenOutcome>>,
@@ -765,7 +765,7 @@ impl ProfileHandle {
     }
 
     /// The original Profile owner serializes durable workspace-open stages.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub async fn workspace_open(
         &self,
         action: WorkspaceOpenAction,
@@ -1055,7 +1055,7 @@ async fn serve(
                     return;
                 }
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Command::OpenWorkspace {
                 action,
                 reply,

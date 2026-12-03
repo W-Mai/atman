@@ -1,28 +1,37 @@
 //! Profile-configured, handle-relative discovery of host workspaces.
 
+#[cfg(unix)]
 use std::{
     collections::BTreeMap,
     fs::{Metadata, OpenOptions},
-    io::{self, Read},
+    io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::{Component, Path, PathBuf},
+    path::Component,
+};
+use std::{
+    io,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::VerifiedWorkspace;
 use crate::flow_store::profile::ProfileStore;
 
+#[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+use super::workspace_windows as windows;
 
-use super::workspace_policy::{
-    self, Config, DIRECTORY_READER, MAX_SCANNED, POLICY_BYTES, Root, valid_name,
-};
+#[cfg(unix)]
+use super::workspace_policy::{self, MAX_SCANNED, POLICY_BYTES, Root, valid_name};
 pub use super::workspace_policy::{BrowseError, root_id, valid_path};
+use super::workspace_policy::{Config, DIRECTORY_READER};
 
 type Result<T> = std::result::Result<T, BrowseError>;
-type DirectoryTrail = Vec<(u64, u64)>;
+pub(super) type DirectoryTrail = Vec<(u64, u64)>;
 
 pub struct ObservedFolders {
     pub boundary: DirectoryBoundary,
@@ -106,6 +115,16 @@ impl WorkspaceReader {
         prefix: String,
         include_files: bool,
     ) -> Result<Vec<(String, bool)>> {
+        #[cfg(windows)]
+        return windows::path_completions(
+            self.config_dir,
+            self.data_dir,
+            base,
+            prefix,
+            include_files,
+        )
+        .await;
+        #[cfg(unix)]
         self.read(false, move |reader, cancelled| {
             let (parent, name) = prefix.split_at(prefix.rfind('/').map_or(0, |i| i + 1));
             let path = if Path::new(parent).is_absolute() {
@@ -192,6 +211,7 @@ impl WorkspaceReader {
         }
     }
 
+    #[cfg(unix)]
     fn policy(&self) -> Result<(Config, [u8; 32])> {
         let path = self.config_dir.join("workspace-roots.toml");
         let mut file = match OpenOptions::new()
@@ -238,6 +258,12 @@ impl WorkspaceReader {
         Ok((config, *revision.finalize().as_bytes()))
     }
 
+    #[cfg(windows)]
+    fn policy(&self) -> Result<(Config, [u8; 32])> {
+        let (config, revision) = windows::read_policy(&self.config_dir)?;
+        Ok((config, *revision.as_bytes()))
+    }
+
     fn observe(
         &self,
         root_id: &str,
@@ -247,26 +273,44 @@ impl WorkspaceReader {
         let profile = self.profile()?;
         let (config, policy) = self.policy()?;
         let root = config.roots.get(root_id).ok_or(BrowseError::UnknownRoot)?;
-        let (mut names, trail, before) =
-            self.observe_directory(root, parts, profile, policy, |dir| {
-                unix::names(dir, cancelled)
-            })?;
-        names.sort_unstable();
-        let mut revision = blake3::Hasher::new();
-        stamp(&mut revision, &before);
-        for name in &names {
-            revision.update(name.as_bytes()).update(b"\0");
+        #[cfg(unix)]
+        let (names, trail, revision) = {
+            let (mut names, trail, before) =
+                self.observe_directory(root, parts, profile, policy, |dir| {
+                    unix::names(dir, cancelled)
+                })?;
+            names.sort_unstable();
+            let mut revision = blake3::Hasher::new();
+            stamp(&mut revision, &before);
+            for name in &names {
+                revision.update(name.as_bytes()).update(b"\0");
+            }
+            (names, trail, revision.finalize())
+        };
+        #[cfg(windows)]
+        let (names, trail, revision) = windows::observe_folders(
+            &self.config_dir,
+            &self.data_dir,
+            root,
+            parts,
+            policy,
+            cancelled,
+        )?;
+        #[cfg(windows)]
+        if self.profile()? != profile {
+            return Err(BrowseError::Changed);
         }
         Ok(ObservedFolders {
             boundary: DirectoryBoundary {
                 grant: DirectoryGrant { policy, trail },
                 profile,
-                revision: revision.finalize(),
+                revision,
             },
             names,
         })
     }
 
+    #[cfg(unix)]
     fn observe_directory<T>(
         &self,
         root: &Root,
@@ -313,7 +357,11 @@ impl WorkspaceReader {
         })
     }
 
-    pub(crate) fn verify_grant(&self, grant: &WorkspaceGrant, profile: Uuid) -> Result<PathBuf> {
+    pub(crate) fn verify_grant(
+        &self,
+        grant: &WorkspaceGrant,
+        profile: Uuid,
+    ) -> Result<VerifiedWorkspace> {
         if !root_id(&grant.root_id) || !valid_path(&grant.components) || self.profile()? != profile
         {
             return Err(BrowseError::Changed);
@@ -329,29 +377,50 @@ impl WorkspaceReader {
         if policy != grant.directory.policy {
             return Err(BrowseError::Changed);
         }
-        let (directory, trail) =
-            unix::walk_trusted(&root.path, &grant.components).map_err(directory_error)?;
-        self.check_private_identity(&trail, grant.components.len())?;
-        if trail != grant.directory.trail {
-            return Err(BrowseError::Changed);
-        }
-        unix::check_project_config(&directory).map_err(directory_error)?;
+        #[cfg(unix)]
+        let verified = {
+            let (directory, trail) =
+                unix::walk_trusted(&root.path, &grant.components).map_err(directory_error)?;
+            self.check_private_identity(&trail, grant.components.len())?;
+            if trail != grant.directory.trail {
+                return Err(BrowseError::Changed);
+            }
+            unix::check_project_config(&directory).map_err(directory_error)?;
+            let mut path: PathBuf = root.path.components().collect();
+            path.extend(&grant.components);
+            VerifiedWorkspace { path }
+        };
+        #[cfg(windows)]
+        let verified = {
+            let (path, directory, configuration) = windows::verify_project(
+                &self.config_dir,
+                &self.data_dir,
+                root,
+                &grant.components,
+                &grant.directory.trail,
+            )?;
+            VerifiedWorkspace {
+                path,
+                _directory: directory,
+                _configuration: configuration,
+            }
+        };
         if self.policy()?.1 != policy || self.profile()? != profile {
             return Err(BrowseError::Changed);
         }
-        let mut path: PathBuf = root.path.components().collect();
-        path.extend(&grant.components);
-        Ok(path)
+        Ok(verified)
     }
 
     pub(crate) fn config_dir(&self) -> &Path {
         &self.config_dir
     }
 
+    #[cfg(unix)]
     fn private_paths(&self) -> [PathBuf; 2] {
         [&self.config_dir, &self.data_dir].map(|path| crate::fs_access::canonicalize_stable(path))
     }
 
+    #[cfg(unix)]
     fn check_private_identity(&self, trail: &[(u64, u64)], depth: usize) -> Result<()> {
         let root = trail[trail.len() - depth - 1];
         for private in self.private_paths() {
@@ -371,6 +440,7 @@ impl WorkspaceReader {
     }
 }
 
+#[cfg(unix)]
 fn stamp(hasher: &mut blake3::Hasher, metadata: &Metadata) {
     for value in [
         metadata.dev(),
@@ -384,10 +454,12 @@ fn stamp(hasher: &mut blake3::Hasher, metadata: &Metadata) {
     }
 }
 
+#[cfg(unix)]
 fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
+#[cfg(unix)]
 fn changed(before: &Metadata, after: &Metadata) -> bool {
     (
         before.dev(),
@@ -406,10 +478,60 @@ fn changed(before: &Metadata, after: &Metadata) -> bool {
     )
 }
 
+#[cfg(unix)]
 fn directory_error(error: io::Error) -> BrowseError {
     if error.raw_os_error() == Some(libc::ENOSYS) {
         BrowseError::Unsupported
     } else {
         BrowseError::Unavailable
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_workspace_grant_retains_directory_and_configuration_handles() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config = temporary.path().join("config");
+    let data = temporary.path().join("data");
+    let root = temporary.path().join("root");
+    let selected = root.join("project");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::create_dir_all(selected.join(".atman")).unwrap();
+    let project_config = selected.join(".atman/config.toml");
+    std::fs::write(&project_config, "").unwrap();
+    std::fs::write(
+        config.join("workspace-roots.toml"),
+        format!(
+            "[roots.test]\nlabel = 'Test'\npath = {}\nallow_open = true\n",
+            serde_json::to_string(&root).unwrap(),
+        ),
+    )
+    .unwrap();
+    let reader = WorkspaceReader::new(config, data);
+    let components = vec!["project".into()];
+    let observed = reader
+        .observe("test", &components, &CancellationToken::new())
+        .unwrap();
+    let grant = reader
+        .grant(
+            WorkspaceSelection {
+                root_id: "test".into(),
+                components,
+                boundary: observed.boundary,
+            },
+            Uuid::nil(),
+            false,
+        )
+        .unwrap();
+    let verified = reader.verify_grant(&grant, Uuid::nil()).unwrap();
+    let moved = root.join("moved");
+    assert!(std::fs::rename(&selected, &moved).is_err());
+    assert!(std::fs::write(&project_config, "changed").is_err());
+    drop(verified);
+    std::fs::rename(&selected, &moved).unwrap();
+    std::fs::create_dir(&selected).unwrap();
+    assert!(matches!(
+        reader.verify_grant(&grant, Uuid::nil()),
+        Err(BrowseError::Changed)
+    ));
 }

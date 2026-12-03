@@ -35,7 +35,7 @@ pub(super) enum BootstrapScope {
     Session,
     Additional(uuid::Uuid),
     History(Box<atman_runtime::projection::flow::HistorySeed>),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Workspace {
         proof: Box<atman_runtime::flow_store::profile::workspace_open::WorkspaceBootstrap>,
         reader: atman_runtime::project_catalog::workspace::WorkspaceReader,
@@ -43,15 +43,18 @@ pub(super) enum BootstrapScope {
 }
 
 impl BootstrapScope {
-    async fn verify(&self, catalog: &atman_runtime::flow_store::SessionProjection) -> Result<()> {
+    async fn verify(
+        &self,
+        catalog: &atman_runtime::flow_store::SessionProjection,
+    ) -> Result<Option<atman_runtime::project_catalog::VerifiedWorkspace>> {
         match self {
-            Self::Session => Ok(()),
+            Self::Session => Ok(None),
             Self::Additional(_) => {
                 ensure!(
                     catalog.default_flow.is_some(),
                     "Open the Session's first Flow before adding another"
                 );
-                Ok(())
+                Ok(None)
             }
             Self::History(seed) => {
                 ensure!(
@@ -61,12 +64,12 @@ impl BootstrapScope {
                     )? == catalog.descriptor.id,
                     "Continuation identity changed"
                 );
-                Ok(())
+                Ok(None)
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Self::Workspace { proof, reader } => {
                 ensure!(proof.matches(catalog), "Workspace Session binding changed");
-                Ok(proof.verify(reader.clone()).await?)
+                Ok(Some(proof.verify(reader.clone()).await?))
             }
         }
     }
@@ -258,7 +261,7 @@ impl SessionService {
             instance_id: atman_rt::FlowInstanceId(identity.into()),
         };
         let snapshot = session.snapshot().await?;
-        scope.verify(&snapshot.catalog).await?;
+        let _workspace = scope.verify(&snapshot.catalog).await?;
         let registered = snapshot
             .catalog
             .flows
@@ -357,7 +360,7 @@ impl SessionService {
             .map(FlowDescriptor::entry)
             .transpose()?
             .cloned();
-        scope.verify(&snapshot.catalog).await?;
+        let _workspace = scope.verify(&snapshot.catalog).await?;
         let PreparedConversationEntry {
             entry,
             start,

@@ -13,7 +13,7 @@ use crate::flow_store::{ProjectDeletion, RuntimeStore};
 use crate::session_meta::{SessionMeta, fingerprint_from_root};
 
 pub mod sessions;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod workspace;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod workspace_policy;
@@ -29,6 +29,21 @@ static CATALOG_READER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_ne
 pub struct ProjectCatalogObservation {
     pub catalog: ProjectCatalog,
     pub revision: String,
+}
+
+/// A workspace verified for a durable operation. Windows keeps the path and configuration handles open.
+pub struct VerifiedWorkspace {
+    path: PathBuf,
+    #[cfg(windows)]
+    _directory: workspace_windows::LockedDirectory,
+    #[cfg(windows)]
+    _configuration: Vec<std::fs::File>,
+}
+
+impl VerifiedWorkspace {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 pub enum ObservedProjectEdit {

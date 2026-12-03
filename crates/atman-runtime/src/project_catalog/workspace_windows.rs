@@ -1,4 +1,4 @@
-//! Read-only workspace completions on Windows local drive paths.
+//! Workspace directories and completions on Windows local drive paths.
 
 use std::{
     ffi::OsString,
@@ -23,10 +23,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
 };
 
+use super::workspace::DirectoryTrail;
 pub use super::workspace_policy::BrowseError;
 use super::workspace_policy::{
-    self, DIRECTORY_READER, MAX_SCANNED, POLICY_BYTES, image_name, valid_name, valid_path,
+    self, DIRECTORY_READER, MAX_SCANNED, POLICY_BYTES, Root, image_name, valid_name, valid_path,
 };
+
+mod trusted;
 
 type Result<T> = std::result::Result<T, BrowseError>;
 
@@ -83,10 +86,33 @@ fn complete(
         .max_by_key(|root| root.parts.len())
         .ok_or(BrowseError::UnknownRoot)?;
     let parts = &target.parts[root.parts.len()..];
+    let directory = open_configured(config, data, &root, parts)?;
+    let before = directory.identity()?;
+    let mut rows = read_directory(directory.handle(), prefix, include_files, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(BrowseError::Unavailable);
+    }
+    let reopened = open_locked(&directory.path, true).map_err(|_| BrowseError::Changed)?;
+    if before != identity(&reopened).map_err(|_| BrowseError::Changed)?
+        || read_policy(config)?.1 != stamp
+    {
+        return Err(BrowseError::Changed);
+    }
+    rows.sort_unstable();
+    rows.truncate(32);
+    Ok(rows)
+}
+
+fn open_configured(
+    config: &Path,
+    data: &Path,
+    root: &DrivePath,
+    parts: &[String],
+) -> Result<LockedDirectory> {
     if !valid_path(parts) {
         return Err(BrowseError::Unavailable);
     }
-    let mut directory = LockedDirectory::open(&root)?;
+    let mut directory = LockedDirectory::open(root)?;
     let root_identity = directory.identity()?;
     let canonical_root =
         DrivePath::parse(&final_path(directory.handle()).map_err(|_| BrowseError::Unavailable)?)
@@ -110,19 +136,57 @@ fn complete(
             return Err(BrowseError::Changed);
         }
     }
-    let mut rows = read_directory(directory.handle(), prefix, include_files, cancel)?;
-    if cancel.is_cancelled() {
-        return Err(BrowseError::Unavailable);
-    }
-    let reopened = open_locked(&directory.path, true).map_err(|_| BrowseError::Changed)?;
-    if before != identity(&reopened).map_err(|_| BrowseError::Changed)?
-        || read_policy(config)?.1 != stamp
-    {
+    Ok(directory)
+}
+
+pub(super) fn observe_folders(
+    config: &Path,
+    data: &Path,
+    root: &Root,
+    parts: &[String],
+    policy: [u8; 32],
+    cancel: &CancellationToken,
+) -> Result<(Vec<String>, DirectoryTrail, blake3::Hash)> {
+    let root = DrivePath::parse(&root.path).ok_or(BrowseError::InvalidPolicy)?;
+    let directory = open_configured(config, data, &root, parts)?;
+    let timestamp = |file: &File| {
+        file.metadata()
+            .map(|metadata| metadata.last_write_time())
+            .map_err(|_| BrowseError::Changed)
+    };
+    let before = timestamp(directory.handle())?;
+    let trail = directory.trail()?;
+    let mut names = read_directory(directory.handle(), "", false, cancel)?
+        .into_iter()
+        .filter_map(|(name, directory)| directory.then_some(name))
+        .collect::<Vec<_>>();
+    if before != timestamp(directory.handle())? || read_policy(config)?.1.as_bytes() != &policy {
         return Err(BrowseError::Changed);
     }
-    rows.sort_unstable();
-    rows.truncate(32);
-    Ok(rows)
+    names.sort_unstable();
+    let mut hash = blake3::Hasher::new();
+    hash.update(&before.to_le_bytes());
+    for name in &names {
+        hash.update(name.as_bytes()).update(b"\0");
+    }
+    Ok((names, trail, hash.finalize()))
+}
+
+pub(super) fn verify_project(
+    config: &Path,
+    data: &Path,
+    root: &Root,
+    parts: &[String],
+    expected: &DirectoryTrail,
+) -> Result<(PathBuf, LockedDirectory, Vec<File>)> {
+    let root = DrivePath::parse(&root.path).ok_or(BrowseError::InvalidPolicy)?;
+    let directory = open_configured(config, data, &root, parts)?;
+    if &directory.trail()? != expected {
+        return Err(BrowseError::Changed);
+    }
+    let configuration = trusted::project_configuration(directory.handle(), &directory.path)?;
+    let path = crate::fs_access::canonicalize_stable(&directory.path);
+    Ok((path, directory, configuration))
 }
 
 #[repr(align(8))]
@@ -243,11 +307,22 @@ fn final_path(file: &File) -> io::Result<PathBuf> {
     }
 }
 
-fn read_policy(directory: &Path) -> Result<(workspace_policy::Config, blake3::Hash)> {
+pub(super) fn read_policy(directory: &Path) -> Result<(workspace_policy::Config, blake3::Hash)> {
     let path = directory.join("workspace-roots.toml");
     let mut bytes = String::new();
+    let mut stamp = blake3::Hasher::new();
     match open_locked(&path, false) {
         Ok(file) => {
+            for value in identity(&file).map_err(|_| BrowseError::InvalidPolicy)? {
+                stamp.update(&value.to_le_bytes());
+            }
+            stamp.update(
+                &file
+                    .metadata()
+                    .map_err(|_| BrowseError::InvalidPolicy)?
+                    .last_write_time()
+                    .to_le_bytes(),
+            );
             file.take(POLICY_BYTES + 1)
                 .read_to_string(&mut bytes)
                 .map_err(|_| BrowseError::InvalidPolicy)?;
@@ -266,7 +341,7 @@ fn read_policy(directory: &Path) -> Result<(workspace_policy::Config, blake3::Ha
     {
         return Err(BrowseError::InvalidPolicy);
     }
-    Ok((config, blake3::hash(bytes.as_bytes())))
+    Ok((config, stamp.update(bytes.as_bytes()).finalize()))
 }
 
 struct DrivePath {
@@ -317,7 +392,7 @@ impl DrivePath {
     }
 }
 
-struct LockedDirectory {
+pub(super) struct LockedDirectory {
     path: PathBuf,
     chain: Vec<File>,
 }
@@ -345,6 +420,16 @@ impl LockedDirectory {
 
     fn identity(&self) -> Result<[u32; 3]> {
         identity(self.handle()).map_err(|_| BrowseError::Unavailable)
+    }
+
+    fn trail(&self) -> Result<DirectoryTrail> {
+        self.chain
+            .iter()
+            .map(|file| {
+                let [volume, high, low] = identity(file).map_err(|_| BrowseError::Changed)?;
+                Ok((u64::from(volume), (u64::from(high) << 32) | u64::from(low)))
+            })
+            .collect()
     }
 
     fn handle(&self) -> &File {
@@ -376,19 +461,25 @@ fn open_locked(path: &Path, directory: bool) -> io::Result<File> {
 }
 
 fn identity(file: &File) -> io::Result<[u32; 3]> {
-    let mut info = MaybeUninit::uninit();
-    // SAFETY: the handle is borrowed while open; the output is initialized on success.
-    let info = unsafe {
-        if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        info.assume_init()
-    };
+    let info = file_information(file)?;
     Ok([
         info.dwVolumeSerialNumber,
         info.nFileIndexHigh,
         info.nFileIndexLow,
     ])
+}
+
+fn file_information(
+    file: &File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
+    let mut info = MaybeUninit::uninit();
+    // SAFETY: the handle is borrowed while open; the output is initialized on success.
+    unsafe {
+        if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.assume_init())
+    }
 }
 
 #[cfg(test)]

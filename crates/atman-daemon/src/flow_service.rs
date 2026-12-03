@@ -1703,7 +1703,7 @@ fn service(state: &DaemonState) -> &SessionService {
     service_with_config(state, config_dir.as_deref())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) async fn bootstrap_workspace(
     state: &Arc<DaemonState>,
     catalog: atman_runtime::event_log::journal::CommitReceipt,
@@ -1712,13 +1712,14 @@ pub(crate) async fn bootstrap_workspace(
 ) -> Result<atman_proto::responses::LaunchFlowResponse> {
     let service = service(state);
     let id = catalog.journal_id;
-    proof.verify(reader.clone()).await?;
+    let _workspace = proof.verify(reader.clone()).await?;
     let session = service.host.open_session(state.data_dir(), id).await?;
     let snapshot = session.snapshot().await?;
     anyhow::ensure!(
         proof.matches(&snapshot.catalog),
         "Workspace Session binding changed"
     );
+    drop(_workspace);
     let result = service
         .bootstrap_scoped(
             state,

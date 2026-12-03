@@ -17,7 +17,7 @@ use crate::{
     event_log::journal::{CommitReceipt, sync_parent},
     flow_store::{NAMESPACE, ensure_dir, read_registered_flow},
     project_catalog::{
-        ProjectCatalogStore,
+        ProjectCatalogStore, VerifiedWorkspace,
         workspace::{BrowseError, WorkspaceGrant, WorkspaceReader, WorkspaceSelection},
     },
     storage::ProjectContext,
@@ -109,21 +109,21 @@ impl WorkspaceBootstrap {
         catalog.descriptor == self.descriptor && catalog.project == self.descriptor.project
     }
 
-    pub async fn verify(&self, reader: WorkspaceReader) -> io::Result<()> {
+    pub async fn verify(&self, reader: WorkspaceReader) -> io::Result<VerifiedWorkspace> {
         let proof = self.clone();
         crate::read_work::capture(move || {
-            let path = reader
+            let workspace = reader
                 .verify_grant(&proof.grant, proof.profile)
                 .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
             if proof
                 .descriptor
                 .project
                 .as_ref()
-                .is_none_or(|project| project.root() != path)
+                .is_none_or(|project| project.root() != workspace.path())
             {
                 return Err(io::Error::from(io::ErrorKind::PermissionDenied));
             }
-            Ok(())
+            Ok(workspace)
         })
         .await
         .map_err(io::Error::other)?
@@ -184,19 +184,19 @@ impl Record {
         Ok(())
     }
 
-    fn verify(&self, reader: &WorkspaceReader) -> Result<(), WorkspaceOpenFailure> {
-        let path = reader
+    fn verify(&self, reader: &WorkspaceReader) -> Result<VerifiedWorkspace, WorkspaceOpenFailure> {
+        let workspace = reader
             .verify_grant(&self.grant, self.profile)
             .map_err(open_failure)?;
         if self
             .descriptor
             .project
             .as_ref()
-            .is_none_or(|project| project.root() != path)
+            .is_none_or(|project| project.root() != workspace.path())
         {
             return Err(WorkspaceOpenFailure::DirectoryChanged);
         }
-        Ok(())
+        Ok(workspace)
     }
 }
 
@@ -251,13 +251,14 @@ impl ProfileStore {
                     Ok(grant) => grant,
                     Err(error) => return Ok(unseen(Some(open_failure(error)))),
                 };
-                let path = match reader.verify_grant(&grant, profile) {
+                let workspace = match reader.verify_grant(&grant, profile) {
                     Ok(path) => path,
                     Err(error) => return Ok(unseen(Some(open_failure(error)))),
                 };
                 let hub = ConfigHub::from_config_dir(reader.config_dir());
-                let project = match ProjectContext::resolve(&hub, &path, self.data_dir()) {
-                    Ok(project) if project.root() == path => project,
+                let project = match ProjectContext::resolve(&hub, workspace.path(), self.data_dir())
+                {
+                    Ok(project) if project.root() == workspace.path() => project,
                     Ok(_) => return Ok(unseen(Some(WorkspaceOpenFailure::DirectoryChanged))),
                     Err(_) => return Ok(unseen(Some(WorkspaceOpenFailure::InvalidConfiguration))),
                 };
@@ -286,9 +287,10 @@ impl ProfileStore {
         if matches!(record.stage, Stage::ConversationReady { .. }) {
             return Ok(record.report(None));
         }
-        if let Err(failure) = record.verify(&reader) {
-            return Ok(record.report(Some(failure)));
-        }
+        let _workspace = match record.verify(&reader) {
+            Ok(workspace) => workspace,
+            Err(failure) => return Ok(record.report(Some(failure))),
+        };
         if matches!(record.stage, Stage::Prepared) {
             let project = record
                 .descriptor
@@ -305,9 +307,10 @@ impl ProfileStore {
             save(self.data_dir(), &record)?;
         }
         if let Stage::ProjectPinned { fingerprint } = &record.stage {
-            if let Err(failure) = record.verify(&reader) {
-                return Ok(record.report(Some(failure)));
-            }
+            let _workspace = match record.verify(&reader) {
+                Ok(workspace) => workspace,
+                Err(failure) => return Ok(record.report(Some(failure))),
+            };
             let catalog = match self.create_workspace_session(&record.descriptor) {
                 Ok(catalog) => catalog,
                 Err(_) => return Ok(record.report(Some(WorkspaceOpenFailure::SessionUnavailable))),
