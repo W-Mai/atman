@@ -1287,6 +1287,13 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::ReadRemoteDirectory(request) => {
+                                spawn_navigation(&mut navigation, async move {
+                                    let command = crate::remote_tui::read_project_directory(request).await;
+                                    (replies, Ok(Navigation::Reply(Box::new(command))))
+                                });
+                                continue;
+                            }
                             TuiControl::OpenRemoteSession { host, session, placement } => {
                                 spawn_navigation(&mut navigation, async move {
                                     let result = crate::remote_tui::open_session(host, session, placement)

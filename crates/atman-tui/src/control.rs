@@ -25,6 +25,7 @@ fn durable(command: &TuiControl) -> bool {
         | TuiControl::BrowseProjectFolders { .. }
         | TuiControl::CancelProjectFolderRead { .. }
         | TuiControl::RefreshInputPreferences
+        | TuiControl::ReadRemoteDirectory(_)
         | TuiControl::ListSessionChoices
         | TuiControl::LoadSessionDetails { .. }
         | TuiControl::LoadIndexedSessions { .. }

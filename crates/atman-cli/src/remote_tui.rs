@@ -15,8 +15,8 @@ use atman_proto::{
     hosts::HostDescription,
     interactions::FlowInteractionReply,
     projects::{
-        ProjectDirectoryRows, ProjectDirectoryTarget, ProjectSessionKind,
-        ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
+        ProjectDirectoryPage, ProjectDirectoryRows, ProjectDirectoryTarget, ProjectListCursor,
+        ProjectSessionKind, ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
     },
 };
 use atman_rt::{InstanceActivity, InstanceState, TurnPhase};
@@ -98,8 +98,8 @@ pub(crate) async fn retry_project(alias: String) -> TuiCommand {
 async fn project_result(catalog: &HostCatalog, alias: String) -> TuiCommand {
     let result = async {
         let (rpc, host, _) = connect(catalog, &alias, None).await?;
-        let groups = first_projects(&rpc).await?;
-        Ok::<_, anyhow::Error>(atman_tui::project_hub::RemoteProjects { host, groups })
+        let (groups, next) = first_projects(&rpc).await?;
+        Ok::<_, anyhow::Error>(atman_tui::project_hub::RemoteProjects { host, groups, next })
     }
     .await
     .map_err(|error| format!("{error:#}"));
@@ -207,6 +207,7 @@ pub(crate) fn attach<'a>(
 async fn recent_session(client: &HttpClient) -> Result<Option<SessionId>> {
     Ok(first_projects(client)
         .await?
+        .0
         .into_iter()
         .flat_map(|group| group.preview)
         .filter(|session| session.available && session.kind == ProjectSessionKind::Native)
@@ -216,24 +217,65 @@ async fn recent_session(client: &HttpClient) -> Result<Option<SessionId>> {
 
 async fn first_projects(
     client: &HttpClient,
-) -> Result<Vec<atman_proto::projects::ProjectDirectoryGroup>> {
-    let directory = client
-        .project_directory(ReadProjectDirectoryRequest {
-            target: ProjectDirectoryTarget::Projects,
-            sort: Default::default(),
-            search: None,
-            limit: Some(50),
-            after: None,
-            refresh: false,
-        })
-        .await?;
-    let ReadProjectDirectoryResponse::Ready { page } = directory else {
-        anyhow::bail!("Host project directory changed during the read. Refresh the Host.");
-    };
+) -> Result<(
+    Vec<atman_proto::projects::ProjectDirectoryGroup>,
+    Option<ProjectListCursor>,
+)> {
+    let (page, _) = project_page(client, ProjectDirectoryTarget::Projects, None).await?;
     let ProjectDirectoryRows::Projects { projects } = page.rows else {
         anyhow::bail!("Host returned a different project directory");
     };
-    Ok(projects)
+    Ok((projects, page.after))
+}
+
+async fn project_page(
+    client: &HttpClient,
+    target: ProjectDirectoryTarget,
+    after: Option<ProjectListCursor>,
+) -> Result<(ProjectDirectoryPage, bool)> {
+    let mut request = ReadProjectDirectoryRequest {
+        target,
+        sort: Default::default(),
+        search: None,
+        limit: Some(50),
+        after,
+        refresh: false,
+    };
+    let mut result = client.project_directory(request.clone()).await?;
+    let restarted = request.after.is_some() && result == ReadProjectDirectoryResponse::Changed;
+    if restarted {
+        request.after = None;
+        request.refresh = true;
+        result = client.project_directory(request).await?;
+    }
+    match result {
+        ReadProjectDirectoryResponse::Ready { page } => Ok((page, restarted)),
+        ReadProjectDirectoryResponse::Changed => {
+            anyhow::bail!("Host directory changed. Retry loading it.")
+        }
+        ReadProjectDirectoryResponse::UnknownProject => {
+            anyhow::bail!("The project is no longer available. Refresh the Host.")
+        }
+    }
+}
+
+pub(crate) async fn read_project_directory(
+    request: atman_tui::project_hub::RemoteDirectoryRequest,
+) -> TuiCommand {
+    let result = async {
+        let (client, _, _) = connect(
+            &HostCatalog::load()?,
+            &request.host.alias,
+            Some(request.host.profile),
+        )
+        .await?;
+        let (page, restarted) =
+            project_page(&client, request.target.clone(), request.after.clone()).await?;
+        Ok::<_, anyhow::Error>(atman_tui::project_hub::RemoteDirectoryPage { page, restarted })
+    }
+    .await
+    .map_err(|error| format!("{error:#}"));
+    TuiCommand::RemoteDirectoryPage { request, result }
 }
 
 async fn capture(
@@ -498,6 +540,11 @@ async fn control(
             TuiControl::RetryHostDirectory(alias) => {
                 tokio::spawn(async move {
                     let _ = request.replies.send(retry_project(alias).await);
+                });
+            }
+            TuiControl::ReadRemoteDirectory(read) => {
+                tokio::spawn(async move {
+                    let _ = request.replies.send(read_project_directory(read).await);
                 });
             }
             TuiControl::OpenRemoteSession {

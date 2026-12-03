@@ -3070,6 +3070,14 @@ fn apply_view_command(
                 .host_result(alias, result);
             app.app.mark_visual_dirty();
         }
+        TuiCommand::RemoteDirectoryPage { request, result } => {
+            app.app
+                .project_sidebar
+                .lock()
+                .unwrap()
+                .remote_directory_result(request, result);
+            app.app.mark_visual_dirty();
+        }
         TuiCommand::ProjectCatalogUpdated {
             request_id,
             success_message,

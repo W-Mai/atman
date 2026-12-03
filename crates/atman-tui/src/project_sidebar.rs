@@ -3,6 +3,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use atman_proto::projects::{
+    ProjectDirectoryRows, ProjectDirectoryTarget, ProjectListCursor, ProjectSessionEntry,
+    ProjectSessionKind,
+};
 use atman_rt::{Interruption, TurnOutcome};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
@@ -16,8 +20,11 @@ use uuid::Uuid;
 
 use crate::{
     ProjectMutation, TuiControl,
-    control::{ControlSender, ViewAddress},
-    project_hub::{ProjectDirectory, ProjectRequest, SessionTarget},
+    control::{ControlSender, RemoteHost, ViewAddress},
+    project_hub::{
+        ProjectDirectory, ProjectRequest, RemoteDirectoryPage, RemoteDirectoryRequest,
+        SessionTarget,
+    },
 };
 
 const PROJECTS_TOP: u16 = 9;
@@ -80,6 +87,11 @@ enum Action {
     HostFilter(String),
     RetryHost(String),
     RemoteProject(crate::control::RemoteHost, Option<String>),
+    RemotePage(
+        RemoteHost,
+        ProjectDirectoryTarget,
+        Option<ProjectListCursor>,
+    ),
     Session(String, SessionTarget),
     Panel(String, SessionTarget),
     Close(String, SessionTarget),
@@ -115,6 +127,7 @@ impl Action {
             Self::HostFilter(_) => "Show or hide this Host in Projects",
             Self::RetryHost(_) => "Retry loading this Host",
             Self::RemoteProject(..) => "Expand or collapse project",
+            Self::RemotePage(..) => "Read the next page from this Host",
             Self::Session(..) => "Open conversation · Enter",
             Self::Panel(..) => "Open as panel · O",
             Self::Close(..) => "Close session · Del · execution continues",
@@ -137,6 +150,12 @@ struct Row {
     label: String,
     detail: Option<String>,
     disabled: bool,
+}
+
+#[derive(Default)]
+struct RemoteSessions {
+    entries: Vec<ProjectSessionEntry>,
+    next: Option<ProjectListCursor>,
 }
 
 pub(crate) struct ProjectSidebar {
@@ -175,6 +194,9 @@ pub(crate) struct ProjectSidebar {
     >,
     hidden_hosts: HashSet<String>,
     expanded_remote: Vec<(crate::control::RemoteHost, Option<String>)>,
+    remote_sessions: HashMap<(RemoteHost, Option<String>), RemoteSessions>,
+    remote_requests: Vec<RemoteDirectoryRequest>,
+    remote_errors: Vec<(RemoteDirectoryRequest, String)>,
 }
 
 impl Default for ProjectSidebar {
@@ -212,6 +234,9 @@ impl Default for ProjectSidebar {
             hosts: Default::default(),
             hidden_hosts: Default::default(),
             expanded_remote: Vec::new(),
+            remote_sessions: HashMap::new(),
+            remote_requests: Vec::new(),
+            remote_errors: Vec::new(),
         }
     }
 }
@@ -679,6 +704,18 @@ impl ProjectSidebar {
 
     pub(crate) fn configured_hosts(&mut self, aliases: Vec<String>) {
         self.hosts.retain(|alias, _| aliases.contains(alias));
+        self.remote_sessions
+            .retain(|(host, _), _| aliases.iter().any(|alias| alias == host.alias.as_ref()));
+        self.remote_requests.retain(|request| {
+            aliases
+                .iter()
+                .any(|alias| alias == request.host.alias.as_ref())
+        });
+        self.remote_errors.retain(|(request, _)| {
+            aliases
+                .iter()
+                .any(|alias| alias == request.host.alias.as_ref())
+        });
         for alias in aliases {
             self.hosts.entry(alias).or_default();
         }
@@ -691,6 +728,143 @@ impl ProjectSidebar {
     ) {
         if let Some(state) = self.hosts.get_mut(&alias) {
             *state = Some(result);
+        }
+        self.remote_sessions
+            .retain(|(host, _), _| host.alias.as_ref() != alias);
+        self.remote_requests
+            .retain(|request| request.host.alias.as_ref() != alias);
+        self.remote_errors
+            .retain(|(request, _)| request.host.alias.as_ref() != alias);
+    }
+
+    fn read_remote_directory(
+        &mut self,
+        tx: Option<&ControlSender>,
+        host: RemoteHost,
+        target: ProjectDirectoryTarget,
+        after: Option<ProjectListCursor>,
+    ) {
+        if self
+            .remote_requests
+            .iter()
+            .any(|request| request.host == host && request.target == target)
+        {
+            return;
+        }
+        let request = RemoteDirectoryRequest {
+            id: Uuid::now_v7(),
+            host,
+            target,
+            after,
+        };
+        if let Some(tx) = tx
+            && tx
+                .send(TuiControl::ReadRemoteDirectory(request.clone()))
+                .is_ok()
+        {
+            self.remote_errors
+                .retain(|(old, _)| old.host != request.host || old.target != request.target);
+            self.remote_requests.push(request);
+        }
+    }
+
+    pub(crate) fn remote_directory_result(
+        &mut self,
+        request: RemoteDirectoryRequest,
+        result: Result<RemoteDirectoryPage, String>,
+    ) {
+        let Some(index) = self
+            .remote_requests
+            .iter()
+            .position(|pending| pending == &request)
+        else {
+            return;
+        };
+        self.remote_requests.swap_remove(index);
+        let Some(Some(Ok(host))) = self.hosts.get_mut(request.host.alias.as_ref()) else {
+            return;
+        };
+        if host.host != request.host {
+            return;
+        }
+        let RemoteDirectoryPage { page, restarted } = match result {
+            Ok(page) => page,
+            Err(error) => {
+                self.remote_errors.push((request, error));
+                return;
+            }
+        };
+        match (request.target, page.rows) {
+            (ProjectDirectoryTarget::Projects, ProjectDirectoryRows::Projects { projects })
+                if host.next == request.after =>
+            {
+                if restarted {
+                    host.groups.clear();
+                    self.remote_sessions
+                        .retain(|(host, _), _| host != &request.host);
+                    self.remote_errors
+                        .retain(|(failed, _)| failed.host != request.host);
+                    self.remote_requests
+                        .retain(|pending| pending.host != request.host);
+                }
+                host.groups.extend(projects);
+                host.next = page.after;
+            }
+            (
+                ProjectDirectoryTarget::Sessions { project_root },
+                ProjectDirectoryRows::Sessions {
+                    sessions,
+                    project_root: observed,
+                },
+            ) if observed == project_root => {
+                let directory = self
+                    .remote_sessions
+                    .entry((request.host, project_root))
+                    .or_default();
+                if directory.next == request.after {
+                    if request.after.is_none() || restarted {
+                        directory.entries.clear();
+                    }
+                    directory.entries.extend(sessions);
+                    directory.next = page.after;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remote_page_row(
+        &self,
+        host: &RemoteHost,
+        target: ProjectDirectoryTarget,
+        after: Option<ProjectListCursor>,
+        label: &str,
+    ) -> Row {
+        if let Some((request, error)) = self
+            .remote_errors
+            .iter()
+            .find(|(request, _)| request.host == *host && request.target == target)
+        {
+            return Row {
+                action: Action::RemotePage(host.clone(), target, request.after.clone()),
+                label: "Retry".into(),
+                detail: Some(error.clone()),
+                disabled: false,
+            };
+        }
+        let pending = self
+            .remote_requests
+            .iter()
+            .any(|request| request.host == *host && request.target == target);
+        Row {
+            action: Action::RemotePage(host.clone(), target, after),
+            label: if pending {
+                "Loading…".into()
+            } else {
+                label.into()
+            },
+            detail: None,
+            disabled: pending,
         }
     }
 
@@ -772,7 +946,10 @@ impl ProjectSidebar {
                         disabled: false,
                     });
                     if expanded {
-                        for session in &group.preview {
+                        let listed = self.remote_sessions.get(&selected);
+                        let entries =
+                            listed.map_or(group.preview.as_slice(), |page| page.entries.as_slice());
+                        for session in entries {
                             let target = SessionTarget::Remote {
                                 host: groups.host.clone(),
                                 session: session.id.0,
@@ -782,11 +959,31 @@ impl ProjectSidebar {
                                 label: session.title.clone(),
                                 detail: None,
                                 disabled: !session.available
-                                    || session.kind
-                                        != atman_proto::projects::ProjectSessionKind::Native,
+                                    || session.kind != ProjectSessionKind::Native,
                             });
                         }
+                        let next = listed.and_then(|page| page.next.clone());
+                        if next.is_some()
+                            || (listed.is_none() && group.session_count as usize > entries.len())
+                        {
+                            rows.push(self.remote_page_row(
+                                &groups.host,
+                                ProjectDirectoryTarget::Sessions {
+                                    project_root: group.project_root.clone(),
+                                },
+                                next,
+                                "More sessions",
+                            ));
+                        }
                     }
+                }
+                if let Some(next) = &groups.next {
+                    rows.push(self.remote_page_row(
+                        &groups.host,
+                        ProjectDirectoryTarget::Projects,
+                        Some(next.clone()),
+                        "More projects",
+                    ));
                 }
             }
         }
@@ -1469,8 +1666,33 @@ pub(crate) fn handle_event(
             if let Some(index) = sidebar.expanded_remote.iter().position(|item| item == &key) {
                 sidebar.expanded_remote.remove(index);
             } else {
+                let (host, root) = &key;
+                let preview_incomplete = sidebar
+                    .hosts
+                    .get(host.alias.as_ref())
+                    .and_then(|state| state.as_ref()?.as_ref().ok())
+                    .and_then(|projects| {
+                        projects
+                            .groups
+                            .iter()
+                            .find(|group| &group.project_root == root)
+                    })
+                    .is_some_and(|group| group.session_count as usize > group.preview.len());
+                if preview_incomplete && !sidebar.remote_sessions.contains_key(&key) {
+                    sidebar.read_remote_directory(
+                        tx,
+                        host.clone(),
+                        ProjectDirectoryTarget::Sessions {
+                            project_root: root.clone(),
+                        },
+                        None,
+                    );
+                }
                 sidebar.expanded_remote.push(key);
             }
+        }
+        Action::RemotePage(host, target, after) => {
+            sidebar.read_remote_directory(tx, host, target, after)
         }
         Action::Refresh => sidebar.request(tx, None),
         Action::Expand(id) => {

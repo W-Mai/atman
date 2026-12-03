@@ -43,6 +43,20 @@ pub struct ProjectSession {
 pub struct RemoteProjects {
     pub host: crate::control::RemoteHost,
     pub groups: Vec<atman_proto::projects::ProjectDirectoryGroup>,
+    pub next: Option<atman_proto::projects::ProjectListCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDirectoryRequest {
+    pub id: Uuid,
+    pub host: crate::control::RemoteHost,
+    pub target: atman_proto::projects::ProjectDirectoryTarget,
+    pub after: Option<atman_proto::projects::ProjectListCursor>,
+}
+
+pub struct RemoteDirectoryPage {
+    pub page: atman_proto::projects::ProjectDirectoryPage,
+    pub restarted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -188,6 +188,7 @@ pub enum TuiControl {
         placement: control::FlowPlacement,
     },
     RetryHostDirectory(String),
+    ReadRemoteDirectory(project_hub::RemoteDirectoryRequest),
     Submit(TuiSubmission),
     UpdateTrust(atman_runtime::trust::TrustConfig),
     SetInputPreference(atman_runtime::user_input::preferences::PreferenceEdit),
@@ -558,6 +559,10 @@ pub enum TuiCommand {
     HostDirectory {
         alias: String,
         result: Result<project_hub::RemoteProjects, String>,
+    },
+    RemoteDirectoryPage {
+        request: project_hub::RemoteDirectoryRequest,
+        result: Result<project_hub::RemoteDirectoryPage, String>,
     },
     QueueMutationRejected(String),
     GoalSaved {
