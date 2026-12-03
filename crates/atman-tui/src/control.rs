@@ -48,6 +48,7 @@ fn durable(command: &TuiControl) -> bool {
         | TuiControl::McpListResources { .. }
         | TuiControl::McpListPrompts { .. }
         | TuiControl::ListKnowledge { .. }
+        | TuiControl::ReadRemoteKnowledge(_)
         | TuiControl::ReloadRules { .. }
         | TuiControl::GetConfessionHistory { .. }
         | TuiControl::SuggestOrganization { .. }

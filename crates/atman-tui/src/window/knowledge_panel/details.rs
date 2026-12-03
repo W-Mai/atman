@@ -10,6 +10,7 @@ use crate::{
     window::output_panel::preparation::{Key, Preparation, Rendered, Source},
     wm::component::RenderCtx,
 };
+use atman_proto::knowledge::FlowKnowledgePage;
 
 #[derive(Clone)]
 pub(super) struct Request {
@@ -26,6 +27,7 @@ pub(super) struct Request {
     loading: bool,
     message: Arc<str>,
     archive: Option<ArchiveConfirm>,
+    remote: Option<Arc<FlowKnowledgePage>>,
 }
 
 impl Request {
@@ -62,7 +64,20 @@ impl Request {
                 Arc::default()
             },
             archive: archive.cloned(),
+            remote: None,
         }
+    }
+
+    pub fn remote(
+        mut self,
+        page: Option<Arc<FlowKnowledgePage>>,
+        pending: bool,
+        error: Option<&str>,
+    ) -> Self {
+        self.remote = page;
+        self.read_pending = pending;
+        self.read_error = error.map(Arc::from);
+        self
     }
 
     fn same_identity(&self, other: &Self) -> bool {
@@ -76,6 +91,13 @@ impl Request {
             || self.show_history != other.show_history
         {
             return false;
+        }
+        match (&self.remote, &other.remote) {
+            (Some(a), Some(b)) => {
+                return a.flow == b.flow && a.section == b.section && a.selected == b.selected;
+            }
+            (Some(_), None) | (None, Some(_)) => return false,
+            (None, None) => {}
         }
         match (self.selected, other.selected, self.tab) {
             (None, None, _) => true,
@@ -119,11 +141,26 @@ impl Request {
             && self.read_error == other.read_error
             && self.loading == other.loading
             && self.message == other.message
+            && match (&self.remote, &other.remote) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     fn small(&self) -> bool {
         let bytes = if let Some(archive) = &self.archive {
             archive.trigger.len().saturating_add(256)
+        } else if let Some(remote) = &self.remote {
+            return remote.history.is_none()
+                && remote
+                    .content
+                    .as_ref()
+                    .is_none_or(|content| content.len() <= 512)
+                && remote
+                    .confession
+                    .as_ref()
+                    .is_none_or(|confession| confession.related.is_none());
         } else if let Some(index) = self.selected {
             match self.tab {
                 0 if self.show_history
@@ -168,6 +205,11 @@ impl Request {
     }
 
     fn text(&self) -> String {
+        if self.archive.is_none()
+            && let Some(page) = &self.remote
+        {
+            return super::remote::detail_text(page, self.show_history);
+        }
         let mut detail = match self.selected {
             Some(index)
                 if self.tab == 0

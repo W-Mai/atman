@@ -1,8 +1,10 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
+use atman_proto::knowledge::FlowKnowledgePage;
 mod details;
 mod projection;
+mod remote;
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::{MouseButton, MouseEventKind};
@@ -39,6 +41,7 @@ pub struct KnowledgeState {
     pub read_request: Option<uuid::Uuid>,
     pub history_request: Option<(uuid::Uuid, MemoryId)>,
     pub read_error: Option<String>,
+    remote: Option<remote::State>,
 }
 
 impl KnowledgeState {
@@ -68,6 +71,70 @@ impl KnowledgeState {
             || self.loading
             || self.applying
             || self.archiving
+            || self
+                .remote
+                .as_ref()
+                .is_some_and(|remote| remote.saving.is_some())
+    }
+
+    pub(crate) fn bind_remote(&mut self, tx: Option<&crate::ControlSender>) -> bool {
+        let remote = tx.and_then(remote::State::new);
+        if self.remote.as_ref().map(|remote| &remote.binding)
+            != remote.as_ref().map(|remote| &remote.binding)
+        {
+            self.remote = remote;
+        }
+        self.remote.is_some()
+    }
+
+    pub(crate) fn remote_page(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        result: Result<FlowKnowledgePage, String>,
+    ) {
+        if let Some(remote) = &mut self.remote {
+            remote.install(ticket, result);
+        }
+    }
+
+    pub(crate) fn remote_edit(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        result: Result<(), String>,
+    ) {
+        let Some(remote) = &mut self.remote else {
+            return;
+        };
+        if !remote
+            .saving
+            .as_ref()
+            .is_some_and(|(expected, _)| Some(expected) == ticket)
+        {
+            return;
+        }
+        let Some((_, operation)) = remote.saving.take() else {
+            return;
+        };
+        if result.is_ok() {
+            remote.refresh();
+        }
+        self.message = match (operation, result) {
+            (remote::Edit::Revise(id), Ok(())) => {
+                self.saved_id = Some(MemoryId(id));
+                "Confession saved".into()
+            }
+            (remote::Edit::Revise(id), Err(error)) => {
+                self.failed_save_id = Some(MemoryId(id));
+                error
+            }
+            (remote::Edit::Archive, result) => {
+                self.archiving = false;
+                result.map_or_else(|error| error, |()| "Confession archived".into())
+            }
+            (remote::Edit::Reload, result) => {
+                result.map_or_else(|error| error, |()| "Rules reloaded".into())
+            }
+        };
     }
 
     pub(crate) fn request_read(&mut self, tx: Option<&crate::ControlSender>, reload: bool) {
@@ -144,32 +211,42 @@ struct EditState {
     saving: bool,
     scroll: [u16; 5],
     follow_cursor: bool,
+    scope: Option<remote::Scope>,
 }
 
 impl EditState {
     fn new(view: &ConfessionView) -> Self {
         let c = &view.confession;
-        let text = [
-            &c.trigger,
-            &c.rule_violated,
-            &c.what_i_did,
-            &c.why,
-            &c.mitigation,
-        ];
+        Self::fields(
+            c.id.clone(),
+            view.revision,
+            [
+                &c.trigger,
+                &c.rule_violated,
+                &c.what_i_did,
+                &c.why,
+                &c.mitigation,
+            ],
+            None,
+        )
+    }
+
+    fn fields(id: MemoryId, revision: u64, text: [&str; 5], scope: Option<remote::Scope>) -> Self {
         let fields = std::array::from_fn(|index| {
             let mut editor = InputEditor::default();
             editor.insert_str(text[index]);
             editor
         });
         Self {
-            id: c.id.clone(),
-            revision: view.revision,
+            id,
+            revision,
             original: text.map(ToOwned::to_owned),
             fields,
             focused: 0,
             saving: false,
             scroll: [0; 5],
             follow_cursor: true,
+            scope,
         }
     }
 
@@ -199,6 +276,7 @@ struct ArchiveConfirm {
     id: MemoryId,
     base_revision: u64,
     trigger: Arc<str>,
+    scope: Option<remote::Scope>,
 }
 
 pub struct KnowledgePanelContent {
@@ -234,6 +312,9 @@ pub struct KnowledgePanelContent {
     edit_text_rects: [Rect; 5],
     hovered: Option<HoverTarget>,
     cursor_on_screen: bool,
+    remote_offset: usize,
+    remote_detail_offset: usize,
+    displayed_catalog: Option<Arc<FlowKnowledgePage>>,
 }
 
 impl KnowledgePanelContent {
@@ -274,10 +355,22 @@ impl KnowledgePanelContent {
             edit_text_rects: [Rect::default(); 5],
             hovered: None,
             cursor_on_screen: false,
+            remote_offset: 0,
+            remote_detail_offset: 0,
+            displayed_catalog: None,
         }
     }
 
     fn filtered_indices(&self, state: &KnowledgeState) -> projection::Indices {
+        if let Some(remote) = &state.remote {
+            let count = self
+                .displayed_catalog
+                .as_ref()
+                .zip(remote.catalog.as_ref())
+                .filter(|(shown, current)| Arc::ptr_eq(shown, current))
+                .map_or(0, |(page, _)| page.rows.len());
+            return projection::Indices::All(count);
+        }
         self.filter
             .borrow()
             .indices(state, self.tab, self.search.buf())
@@ -300,6 +393,10 @@ impl KnowledgePanelContent {
             "Organize" => "[O]rganize",
             "Refresh" => "[R]efresh",
             "Reload" => "[⇧R]eload",
+            "Previous" => "[[] Prev",
+            "Next" => "[]] Next",
+            "Earlier detail" => "[{] Detail",
+            "More detail" => "[}] Detail",
             "Stop" => "[C]ancel",
             "Select All" => "[S]elect all",
             "Select" => "[Space] Select",
@@ -363,6 +460,10 @@ impl KnowledgePanelContent {
         }
         self.search_focused = false;
         self.clear_geometry();
+        if self.state.lock().unwrap().remote.is_some() {
+            self.remote_action(name);
+            return;
+        }
         if let Some(confirm) = self.archive_confirm.take() {
             match name {
                 "Confirm Archive" => {
@@ -413,6 +514,7 @@ impl KnowledgePanelContent {
                         id: view.confession.id.clone(),
                         base_revision: view.revision,
                         trigger: view.confession.trigger.as_str().into(),
+                        scope: None,
                     });
                     self.detail_open = self.compact;
                     self.detail_scroll = 0;
@@ -769,6 +871,7 @@ impl KnowledgePanelContent {
 
 impl WindowComponent for KnowledgePanelContent {
     fn bind_controls(&mut self, controls: Option<crate::ControlSender>) {
+        self.state.lock().unwrap().bind_remote(controls.as_ref());
         self.control_tx = controls;
     }
 
@@ -795,6 +898,10 @@ impl WindowComponent for KnowledgePanelContent {
             || state.loading
             || state.applying
             || state.archiving
+            || state
+                .remote
+                .as_ref()
+                .is_some_and(|remote| remote.pending.is_some() || remote.saving.is_some())
             || (self.tab == 0 && self.show_history && state.history_request.is_some())
     }
 
@@ -820,7 +927,9 @@ impl WindowComponent for KnowledgePanelContent {
             self.render_editor(area, frame, ctx.animation_frame);
             return Vec::new();
         }
-        let state = self.state.lock().unwrap();
+        let state = self.state.clone();
+        let mut state = state.lock().unwrap();
+        let is_remote = state.remote.is_some();
         let t = crate::theme::theme();
         let surface = crate::wm::shell::surface_bg(&t);
         frame.render_widget(Block::default().style(Style::default().bg(surface)), area);
@@ -836,13 +945,15 @@ impl WindowComponent for KnowledgePanelContent {
         if self.compact && self.detail_open {
             tab_names[self.tab] = "‹ List";
         }
-        let tab_width = area.width.saturating_sub(2) / 3;
-        for (index, name) in tab_names.into_iter().enumerate() {
+        let tab_count = if is_remote { 2 } else { 3 };
+        self.tab = self.tab.min(tab_count - 1);
+        let tab_width = area.width.saturating_sub((tab_count - 1) as u16) / tab_count as u16;
+        for (index, name) in tab_names.into_iter().take(tab_count).enumerate() {
             let x = area.x + index as u16 * (tab_width + 1);
             let rect = Rect::new(
                 x,
                 area.y,
-                if index == 2 {
+                if index + 1 == tab_count {
                     area.right() - x
                 } else {
                     tab_width
@@ -923,8 +1034,41 @@ impl WindowComponent for KnowledgePanelContent {
             Paragraph::new(hint).style(Style::default().fg(t.subtle_fg.into()).bg(surface)),
             Rect::new(area.x, area.y + 3 + search_rows, area.width, hint_rows),
         );
+        let (indices, remote_detail) = if let Some(remote) = &mut state.remote {
+            self.prepare_remote(remote)
+        } else {
+            (
+                self.filter
+                    .borrow_mut()
+                    .update(&state, self.tab, self.search.buf()),
+                None,
+            )
+        };
         let actions: &[&str] = if self.archive_confirm.is_some() {
             &["Confirm Archive", "Cancel Archive"]
+        } else if is_remote {
+            match (self.tab, self.compact && self.detail_open) {
+                (0, true) => &[
+                    "Edit",
+                    "Archive",
+                    "History",
+                    "Earlier detail",
+                    "More detail",
+                    "Refresh",
+                ],
+                (0, false) => &[
+                    "Edit",
+                    "Archive",
+                    "History",
+                    "Refresh",
+                    "Previous",
+                    "Next",
+                    "Earlier detail",
+                    "More detail",
+                ],
+                (_, true) => &["Reload", "Refresh"],
+                _ => &["Reload", "Refresh", "Previous", "Next"],
+            }
         } else if self.compact && self.detail_open {
             match self.tab {
                 0 if state.archiving => &["Archiving…", "History"],
@@ -1012,10 +1156,6 @@ impl WindowComponent for KnowledgePanelContent {
         self.body_height = detail_area.height;
         let row_height = if stacked { 3 } else { 4 };
         self.visible_rows = (list_area.height / row_height).max(1) as usize;
-        let indices = self
-            .filter
-            .borrow_mut()
-            .update(&state, self.tab, self.search.buf());
         self.selected = self.selected.min(indices.len().saturating_sub(1));
         self.scroll = self
             .scroll
@@ -1031,45 +1171,60 @@ impl WindowComponent for KnowledgePanelContent {
             .skip(self.scroll as usize)
             .take((list_area.height / row_height) as usize)
         {
-            let (label, metadata) = match self.tab {
-                0 => {
-                    let view = &state.confessions[index];
-                    (
-                        view.confession.trigger.clone(),
-                        format!(
-                            "{} · {}",
-                            view.category.as_deref().unwrap_or("Uncategorized"),
-                            view.confession.created_at.format("%Y-%m-%d")
-                        ),
-                    )
-                }
-                1 => {
-                    let rule = &state.rules[index];
-                    (
-                        rule.name.clone(),
-                        format!("{} · {}", rule.scope, rule.description),
-                    )
-                }
-                _ => {
-                    let proposal = &state.proposals[index];
-                    let trigger = state
-                        .confessions
-                        .iter()
-                        .find(|view| view.confession.id == proposal.id)
-                        .map(|view| view.confession.trigger.as_str())
-                        .unwrap_or("Unknown confession");
-                    (
-                        format!(
-                            "{} {}",
-                            if self.selected_proposals.contains(&proposal.id) {
-                                "[x]"
-                            } else {
-                                "[ ]"
-                            },
-                            trigger
-                        ),
-                        proposal.category.clone(),
-                    )
+            let (label, metadata) = if let Some(catalog) = &self.displayed_catalog {
+                let row = &catalog.rows[index];
+                let label = if self.tab == 1 {
+                    row.id.clone()
+                } else {
+                    row.title.clone()
+                };
+                let metadata = if self.tab == 1 {
+                    format!("{} · {}", row.scope, row.title)
+                } else {
+                    row.scope.clone()
+                };
+                (label, metadata)
+            } else {
+                match self.tab {
+                    0 => {
+                        let view = &state.confessions[index];
+                        (
+                            view.confession.trigger.clone(),
+                            format!(
+                                "{} · {}",
+                                view.category.as_deref().unwrap_or("Uncategorized"),
+                                view.confession.created_at.format("%Y-%m-%d")
+                            ),
+                        )
+                    }
+                    1 => {
+                        let rule = &state.rules[index];
+                        (
+                            rule.name.clone(),
+                            format!("{} · {}", rule.scope, rule.description),
+                        )
+                    }
+                    _ => {
+                        let proposal = &state.proposals[index];
+                        let trigger = state
+                            .confessions
+                            .iter()
+                            .find(|view| view.confession.id == proposal.id)
+                            .map(|view| view.confession.trigger.as_str())
+                            .unwrap_or("Unknown confession");
+                        (
+                            format!(
+                                "{} {}",
+                                if self.selected_proposals.contains(&proposal.id) {
+                                    "[x]"
+                                } else {
+                                    "[ ]"
+                                },
+                                trigger
+                            ),
+                            proposal.category.clone(),
+                        )
+                    }
                 }
             };
             let rect = Rect::new(
@@ -1130,18 +1285,48 @@ impl WindowComponent for KnowledgePanelContent {
             }
             self.row_rects.push((row, rect));
         }
+        let remote_state = state.remote.as_ref();
+        let pending =
+            remote_state.is_some_and(|remote| remote.pending.is_some() || remote.saving.is_some());
+        let detail_ready = remote_detail
+            .as_ref()
+            .and_then(|detail| detail.confession.as_ref());
+        let editable = detail_ready.is_some_and(|confession| confession.fields.is_some());
+        let (detail_offset, detail_count, detail_total) = remote_detail
+            .as_ref()
+            .and_then(|page| {
+                if self.show_history {
+                    page.history
+                        .as_ref()
+                        .map(|h| (h.offset, h.entries.len(), h.total))
+                } else {
+                    page.confession
+                        .as_ref()
+                        .and_then(|c| c.related.as_ref())
+                        .map(|r| (r.offset, r.rows.len(), r.total))
+                }
+            })
+            .unwrap_or_default();
+        let request = details::Request::capture(
+            &state,
+            self.tab,
+            (!is_remote).then(|| indices.get(self.selected)).flatten(),
+            self.show_history,
+            self.archive_confirm.as_ref(),
+            self.filter.borrow().is_pending(),
+        );
+        let remote_error =
+            remote_state.and_then(|remote| remote.error.as_ref().map(|(_, error)| error.as_str()));
+        let request = if is_remote {
+            request.remote(remote_detail.clone(), pending, remote_error)
+        } else {
+            request
+        };
         if let Some(retry) = self.details.render(
             frame,
             detail_area,
             ctx,
-            details::Request::capture(
-                &state,
-                self.tab,
-                indices.get(self.selected),
-                self.show_history,
-                self.archive_confirm.as_ref(),
-                self.filter.borrow().is_pending(),
-            ),
+            request,
             &mut self.detail_scroll,
             self.hovered == Some(HoverTarget::Action("Retry detail")),
         ) {
@@ -1154,7 +1339,25 @@ impl WindowComponent for KnowledgePanelContent {
             1,
         );
         let filter_error = self.filter.borrow().error().map(str::to_owned);
-        let status_text = if state.read_request.is_some()
+        let status_text = if is_remote {
+            if pending {
+                format!(
+                    "{} Loading from Host…",
+                    crate::loading::glyph(ctx.animation_frame)
+                )
+            } else if let Some(error) = remote_error {
+                format!("{error} · Refresh to retry")
+            } else if let Some(page) = &self.displayed_catalog {
+                let current = if page.rows.is_empty() {
+                    0
+                } else {
+                    page.offset + self.selected + 1
+                };
+                format!("{current} / {} · {}", page.total, state.message)
+            } else {
+                state.message.clone()
+            }
+        } else if state.read_request.is_some()
             || self.filter.borrow().is_pending()
             || (self.detail_rect.height > 0 && self.details.is_pending())
         {
@@ -1203,9 +1406,32 @@ impl WindowComponent for KnowledgePanelContent {
         );
         for (name, label, mut rect) in buttons {
             rect.y += status.bottom();
-            let disabled = matches!(name, "Applying…" | "Archiving…")
-                || (state.read_request.is_some() && matches!(name, "Refresh" | "Reload"))
-                || (indices.is_empty() && matches!(name, "Edit" | "Archive" | "History"));
+            let disabled = if is_remote {
+                pending
+                    || match name {
+                        "Edit" => !editable,
+                        "Archive" => detail_ready.is_none(),
+                        "History" => indices.is_empty(),
+                        "Reload" => self
+                            .displayed_catalog
+                            .as_ref()
+                            .is_none_or(|page| page.store.is_none()),
+                        "Previous" => self
+                            .displayed_catalog
+                            .as_ref()
+                            .is_none_or(|page| page.offset == 0),
+                        "Next" => self.displayed_catalog.as_ref().is_none_or(|page| {
+                            page.rows.is_empty() || page.offset + page.rows.len() >= page.total
+                        }),
+                        "Earlier detail" => detail_offset == 0,
+                        "More detail" => detail_offset + detail_count >= detail_total,
+                        _ => false,
+                    }
+            } else {
+                matches!(name, "Applying…" | "Archiving…")
+                    || (state.read_request.is_some() && matches!(name, "Refresh" | "Reload"))
+                    || (indices.is_empty() && matches!(name, "Edit" | "Archive" | "History"))
+            };
             render_action(
                 frame,
                 rect,
@@ -1225,6 +1451,7 @@ impl WindowComponent for KnowledgePanelContent {
     }
 
     fn handle_event(&mut self, event: &WmEvent, _ctx: &mut EventCtx) -> WmEventResult {
+        let is_remote = self.state.lock().unwrap().remote.is_some();
         if self.edit.is_none()
             && !self.search_focused
             && self.detail_rect.height > 0
@@ -1247,6 +1474,8 @@ impl WindowComponent for KnowledgePanelContent {
                 self.selected = 0;
                 self.scroll = 0;
                 self.detail_scroll = 0;
+                self.remote_offset = 0;
+                self.remote_detail_offset = 0;
                 self.clear_geometry();
                 return WmEventResult::Consumed(Vec::new());
             }
@@ -1363,6 +1592,8 @@ impl WindowComponent for KnowledgePanelContent {
                     .position(|rect| rect.contains((mouse.column, mouse.row).into()))
                 {
                     self.tab = index;
+                    self.remote_offset = 0;
+                    self.remote_detail_offset = 0;
                     self.detail_open = false;
                     self.selected = 0;
                     self.scroll = 0;
@@ -1389,10 +1620,19 @@ impl WindowComponent for KnowledgePanelContent {
                     .iter()
                     .find(|(_, rect)| rect.contains((mouse.column, mouse.row).into()))
                 {
+                    if is_remote
+                        && self
+                            .filtered_indices(&self.state.lock().unwrap())
+                            .get(*row)
+                            .is_none()
+                    {
+                        return WmEventResult::Consumed(Vec::new());
+                    }
                     self.selected = *row;
                     self.detail_open = true;
                     self.detail_scroll = 0;
                     self.show_history = false;
+                    self.remote_detail_offset = 0;
                     self.search_focused = false;
                     self.clear_geometry();
                     return WmEventResult::Consumed(Vec::new());
@@ -1402,11 +1642,20 @@ impl WindowComponent for KnowledgePanelContent {
                     .iter()
                     .find(|(_, rect)| rect.contains((mouse.column, mouse.row).into()))
                 {
+                    if is_remote
+                        && self
+                            .filtered_indices(&self.state.lock().unwrap())
+                            .get(*row)
+                            .is_none()
+                    {
+                        return WmEventResult::Consumed(Vec::new());
+                    }
                     if self.selected != *row || self.show_history {
                         self.detail_scroll = 0;
                     }
                     self.selected = *row;
                     self.show_history = false;
+                    self.remote_detail_offset = 0;
                     self.search_focused = false;
                     if self.tab == 2 {
                         let state = self.state.lock().unwrap();
@@ -1485,6 +1734,8 @@ impl WindowComponent for KnowledgePanelContent {
                         self.selected = 0;
                         self.scroll = 0;
                         self.detail_scroll = 0;
+                        self.remote_offset = 0;
+                        self.remote_detail_offset = 0;
                         self.row_rects.clear();
                         self.detail_toggle_rects.clear();
                     }
@@ -1572,7 +1823,11 @@ impl WindowComponent for KnowledgePanelContent {
             KeyAction::Char('e') if self.tab == 0 => self.action("Edit"),
             KeyAction::Char('x') if self.tab == 0 => self.action("Archive"),
             KeyAction::Char('h') if self.tab == 0 => self.action("History"),
-            KeyAction::Char('o') => self.action("Organize"),
+            KeyAction::Char('o') if !is_remote => self.action("Organize"),
+            KeyAction::Char('[') if is_remote => self.action("Previous"),
+            KeyAction::Char(']') if is_remote => self.action("Next"),
+            KeyAction::Char('{') if is_remote => self.action("Earlier detail"),
+            KeyAction::Char('}') if is_remote => self.action("More detail"),
             KeyAction::Char('c') if self.tab == 2 => self.action("Stop"),
             KeyAction::Char('r') => self.action("Refresh"),
             KeyAction::Char('R') if self.tab == 1 => self.action("Reload"),
@@ -1581,6 +1836,8 @@ impl WindowComponent for KnowledgePanelContent {
             KeyAction::Char(' ') if self.tab == 2 => self.action("Select"),
             KeyAction::CursorLeft | KeyAction::BackTab => {
                 self.tab = self.tab.saturating_sub(1);
+                self.remote_offset = 0;
+                self.remote_detail_offset = 0;
                 self.selected = 0;
                 self.detail_open = false;
                 self.scroll = 0;
@@ -1589,7 +1846,9 @@ impl WindowComponent for KnowledgePanelContent {
                 self.clear_geometry();
             }
             KeyAction::CursorRight | KeyAction::Tab => {
-                self.tab = (self.tab + 1).min(2);
+                self.tab = (self.tab + 1).min(if is_remote { 1 } else { 2 });
+                self.remote_offset = 0;
+                self.remote_detail_offset = 0;
                 self.selected = 0;
                 self.detail_open = false;
                 self.scroll = 0;
@@ -1607,6 +1866,7 @@ impl WindowComponent for KnowledgePanelContent {
         }
         if self.selected != old_selected {
             self.detail_scroll = 0;
+            self.remote_detail_offset = 0;
             self.row_rects.clear();
             self.detail_toggle_rects.clear();
         }

@@ -637,6 +637,32 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::ReadRemoteKnowledge(read) if read.flow == flow => {
+                let client = clients.borrow().clone();
+                tokio::spawn(async move {
+                    let result = client
+                        .knowledge(&read)
+                        .await
+                        .map_err(|error| error.to_string());
+                    let _ = request
+                        .replies
+                        .send(TuiCommand::RemoteKnowledgePage(result));
+                });
+            }
+            TuiControl::EditRemoteKnowledge(edit) if edit.flow == flow => {
+                let client = clients.borrow().clone();
+                tokio::spawn(async move {
+                    let Some(replies) = request.replies.begin_publication() else {
+                        return;
+                    };
+                    let result = client
+                        .edit_knowledge(&edit)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.to_string());
+                    let _ = replies.send(TuiCommand::RemoteKnowledgeEdited(result));
+                });
+            }
             TuiControl::RemoteMcp(command) => {
                 let replies = request.replies;
                 let (client, flow, refresh) =

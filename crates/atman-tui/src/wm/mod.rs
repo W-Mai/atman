@@ -1388,12 +1388,24 @@ impl WindowManager {
             }
             PaletteEntryId::ManageKnowledge => {
                 let canvas = app.last_transcript_rect.unwrap_or_default();
+                let host = control_tx
+                    .and_then(crate::ControlSender::binding)
+                    .and_then(|binding| match &binding.flow {
+                        crate::control::ViewAddress::Remote { host, .. } => {
+                            Some(host.alias.as_ref())
+                        }
+                        _ => None,
+                    });
+                let title = host.map_or_else(
+                    || "Memory & Rules".to_owned(),
+                    |host| format!("Memory & Rules · {host}"),
+                );
                 self.open_with_size(
                     "memory-rules",
                     crate::wm::ContentKey::Knowledge,
                     OpenPolicy::ReuseExisting,
                     crate::wm::WindowContent::Knowledge,
-                    "Memory & Rules",
+                    &title,
                     canvas,
                     100,
                     36,
@@ -1412,10 +1424,10 @@ impl WindowManager {
                         ),
                     ));
                 }
-                app.knowledge_state
-                    .lock()
-                    .unwrap()
-                    .request_read(control_tx, false);
+                let mut knowledge = app.knowledge_state.lock().unwrap();
+                if !knowledge.bind_remote(control_tx) {
+                    knowledge.request_read(control_tx, false);
+                }
             }
             PaletteEntryId::ShowHelp => {
                 let canvas = app.last_transcript_rect.unwrap_or_default();

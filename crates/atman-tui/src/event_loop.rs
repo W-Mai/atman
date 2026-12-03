@@ -3041,6 +3041,20 @@ fn apply_view_command(
                 }
             }
         }
+        TuiCommand::RemoteKnowledgePage(result) => {
+            app.app
+                .knowledge_state
+                .lock()
+                .unwrap()
+                .remote_page(ticket, result);
+        }
+        TuiCommand::RemoteKnowledgeEdited(result) => {
+            app.app
+                .knowledge_state
+                .lock()
+                .unwrap()
+                .remote_edit(ticket, result);
+        }
         TuiCommand::ConfessionHistoryResult {
             request_id,
             id,

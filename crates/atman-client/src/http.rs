@@ -51,6 +51,10 @@ use atman_proto::{
         FlowInteractionOperation, FlowInteractionReplyResponse, ReadFlowInteractionsRequest,
         ReadFlowInteractionsResponse, ReplyFlowInteractionRequest,
     },
+    knowledge::{
+        EditKnowledgeRequest, FlowKnowledgePage, FlowKnowledgeRequest, KnowledgeChange,
+        KnowledgeReceipt,
+    },
     live::{ReadFlowDraftsRequest, ReadFlowDraftsResponse},
     mcp_browser::{
         BrowseMcpRequest, EditHostMcpRequest, HostMcpReceipt, McpBrowsePage, McpBrowseRows,
@@ -583,6 +587,43 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(())
+    }
+
+    pub async fn knowledge(&self, request: &FlowKnowledgeRequest) -> Result<FlowKnowledgePage> {
+        flow_identity(&request.flow)?;
+        let page: FlowKnowledgePage = self.typed(Method::FlowKnowledge, request).await?;
+        if page.flow != request.flow
+            || page.section != request.section
+            || page.query != request.query
+            || page.offset != request.offset
+            || page.selected != request.selected
+            || page.rows.len() != page.total.saturating_sub(page.offset).min(48)
+            || page.history.as_ref().is_some_and(|history| {
+                Some(history.offset) != request.history_offset || history.entries.len() > 8
+            })
+            || page.confession.as_ref().is_some_and(|confession| {
+                request.selected.as_deref() != Some(&confession.id.to_string())
+            })
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(page)
+    }
+
+    pub async fn edit_knowledge(&self, request: &EditKnowledgeRequest) -> Result<KnowledgeReceipt> {
+        flow_identity(&request.flow)?;
+        let response: KnowledgeReceipt = self.typed(Method::FlowKnowledgeEdit, request).await?;
+        let committed = match &request.change {
+            KnowledgeChange::ReloadRules => response.id.is_none() && response.revision.is_none(),
+            KnowledgeChange::Archive { id, revision }
+            | KnowledgeChange::Revise { id, revision, .. } => {
+                response.id == Some(*id) && response.revision == revision.checked_add(1)
+            }
+        };
+        if response.flow != request.flow || response.store != request.store || !committed {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
     }
 
     pub async fn composer(&self, request: FlowComposerRequest) -> Result<FlowComposerResponse> {
