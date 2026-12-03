@@ -1043,6 +1043,21 @@ impl WindowManager {
         if !crate::panel_registry::command_enabled(id.command()) {
             return Vec::new();
         }
+        let id = if matches!(
+            id,
+            PaletteEntryId::ManageProviders
+                | PaletteEntryId::ManageModels
+                | PaletteEntryId::ManageAliases,
+        ) && (app.project_sidebar.lock().unwrap().has_configured_hosts()
+            || control_tx
+                .and_then(crate::ControlSender::binding)
+                .is_some_and(|binding| {
+                    matches!(&binding.flow, crate::control::ViewAddress::Remote { .. })
+                })) {
+            PaletteEntryId::OpenSettings
+        } else {
+            id
+        };
         if app.question.is_some() && id == PaletteEntryId::SetTrustMode {
             app.push_note(
                 "Quick Ask has a read-only capability ceiling",

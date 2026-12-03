@@ -19,43 +19,16 @@ pub(super) async fn switch(
     expected_model: &str,
     expected_revision: String,
 ) -> Result<String> {
-    let result = client
-        .set_composer_preference(SetComposerPreferenceRequest {
+    edit(
+        client,
+        SetComposerPreferenceRequest {
             flow: flow.clone(),
             request_id,
             expected_revision,
             edit: ComposerPreferenceEdit::Model { key: key.into() },
-        })
-        .await;
-    let outcome = match result {
-        Ok(response) if response.outcome != ComposerPreferenceOutcome::Pending => response.outcome,
-        _ => tokio::time::timeout(Duration::from_secs(8), async {
-            loop {
-                let response = client
-                    .composer_preference_status(ComposerPreferenceStatusRequest {
-                        flow: flow.clone(),
-                        request_id,
-                    })
-                    .await?;
-                if response.outcome != ComposerPreferenceOutcome::Pending {
-                    break Ok::<_, atman_client::ClientError>(response.outcome);
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        })
-        .await
-        .context("Host did not confirm the model switch")??,
-    };
-    match outcome {
-        ComposerPreferenceOutcome::Applied => {}
-        ComposerPreferenceOutcome::Conflict => {
-            bail!("Host model settings changed. Reopen the picker.")
-        }
-        ComposerPreferenceOutcome::Rejected { reason } => {
-            bail!("Host rejected the model switch ({reason:?})")
-        }
-        _ => bail!("Host did not confirm the model switch"),
-    }
+        },
+    )
+    .await?;
     let current = client
         .composer(FlowComposerRequest {
             flow: flow.clone(),
@@ -73,4 +46,39 @@ pub(super) async fn switch(
         "Host model changed after this switch"
     );
     Ok(model)
+}
+
+pub(super) async fn edit(client: &HttpClient, request: SetComposerPreferenceRequest) -> Result<()> {
+    let flow = request.flow.clone();
+    let request_id = request.request_id;
+    let result = client.set_composer_preference(request).await;
+    let outcome = match result {
+        Ok(response) if response.outcome != ComposerPreferenceOutcome::Pending => response.outcome,
+        _ => tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let response = client
+                    .composer_preference_status(ComposerPreferenceStatusRequest {
+                        flow: flow.clone(),
+                        request_id,
+                    })
+                    .await?;
+                if response.outcome != ComposerPreferenceOutcome::Pending {
+                    break Ok::<_, atman_client::ClientError>(response.outcome);
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+        .await
+        .context("Host did not confirm the preference edit")??,
+    };
+    match outcome {
+        ComposerPreferenceOutcome::Applied => Ok(()),
+        ComposerPreferenceOutcome::Conflict => {
+            bail!("Host preference changed. Review the refreshed value.")
+        }
+        ComposerPreferenceOutcome::Rejected { reason } => {
+            bail!("Host rejected the preference edit ({reason:?})")
+        }
+        _ => bail!("Host did not confirm the preference edit"),
+    }
 }

@@ -559,6 +559,11 @@ impl AppState {
             }
             if let Some(context) = &remote.context {
                 self.replace_context_snapshot(context.context.clone());
+                if remote.disconnected.is_none()
+                    && let Some(composer) = &context.composer
+                {
+                    self.install_remote_trust(&composer.trust);
+                }
             }
             self.status_notes.insert(
                 "flow".into(),

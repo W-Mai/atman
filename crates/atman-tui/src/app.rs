@@ -1281,6 +1281,58 @@ impl AppState {
         legacy: atman_runtime::trust::TrustConfig,
         tx: Option<&crate::ControlSender>,
     ) -> Result<Option<crate::control::ControlTicket>, String> {
+        use atman_proto::composer::{
+            ComposerEscalationPolicy, ComposerPreferenceEdit, ComposerTrustMode,
+            SetComposerPreferenceRequest,
+        };
+        use atman_runtime::trust::{EscalationPolicy, TrustMode};
+        if let Some(tx) = tx
+            && tx.binding().is_some_and(|binding| {
+                matches!(&binding.flow, crate::control::ViewAddress::Remote { .. })
+            })
+        {
+            let unavailable = "Permission settings are unavailable; retry when connected";
+            if self.input_preferences_waiting() {
+                return Err("Input settings are still updating".into());
+            }
+            let composer = self.items.remote.composer.as_ref().ok_or(unavailable)?;
+            let revisions = composer.edit_revisions.as_ref().ok_or(unavailable)?;
+            let (expected_revision, edit) = match edit {
+                PreferenceEdit::TrustMode(mode) => (
+                    revisions.trust_mode.clone(),
+                    ComposerPreferenceEdit::TrustMode {
+                        value: match mode {
+                            TrustMode::Calm => ComposerTrustMode::Calm,
+                            TrustMode::Steady => ComposerTrustMode::Steady,
+                            TrustMode::Eager => ComposerTrustMode::Eager,
+                            TrustMode::Reckless => ComposerTrustMode::Reckless,
+                        },
+                    },
+                ),
+                PreferenceEdit::Escalation(policy) => (
+                    revisions.escalation.clone(),
+                    ComposerPreferenceEdit::Escalation {
+                        value: match policy {
+                            EscalationPolicy::Deny => ComposerEscalationPolicy::Deny,
+                            EscalationPolicy::Ask => ComposerEscalationPolicy::Ask,
+                            EscalationPolicy::Allow => ComposerEscalationPolicy::Allow,
+                        },
+                    },
+                ),
+                _ => return Err(unavailable.into()),
+            };
+            let request = SetComposerPreferenceRequest {
+                flow: composer.flow.clone(),
+                request_id: uuid::Uuid::now_v7(),
+                expected_revision,
+                edit,
+            };
+            let ticket =
+                input_preference_ticket(crate::TuiControl::EditRemoteComposer(request), Some(tx))?;
+            self.input_preference_pending = Some(ticket.clone());
+            self.mark_visual_dirty();
+            return Ok(Some(ticket));
+        }
         if self.input_preferences.is_some() {
             self.send_input_preference(edit, tx).map(Some)
         } else {
@@ -1288,6 +1340,33 @@ impl AppState {
             tx.ok_or(unavailable)?
                 .send_tracked(crate::TuiControl::UpdateTrust(legacy))
                 .map_err(|_| unavailable.into())
+        }
+    }
+
+    pub(crate) fn install_remote_trust(&mut self, trust: &atman_proto::composer::ComposerTrust) {
+        use atman_proto::composer::{
+            ComposerEscalationPolicy, ComposerTrustMode, ComposerTrustTheme,
+        };
+        use atman_runtime::trust::{EscalationPolicy, Theme, TrustMode};
+        self.trust.mode = match trust.mode {
+            ComposerTrustMode::Calm => TrustMode::Calm,
+            ComposerTrustMode::Steady => TrustMode::Steady,
+            ComposerTrustMode::Eager => TrustMode::Eager,
+            ComposerTrustMode::Reckless => TrustMode::Reckless,
+        };
+        self.trust.theme = match trust.theme {
+            ComposerTrustTheme::Default => Theme::Default,
+            ComposerTrustTheme::Wuxia => Theme::Wuxia,
+            ComposerTrustTheme::Animal => Theme::Animal,
+            ComposerTrustTheme::Weather => Theme::Weather,
+            ComposerTrustTheme::Drink => Theme::Drink,
+        };
+        if let Some(escalation) = &trust.escalation {
+            self.trust.escalation = match escalation.policy {
+                ComposerEscalationPolicy::Deny => EscalationPolicy::Deny,
+                ComposerEscalationPolicy::Ask => EscalationPolicy::Ask,
+                ComposerEscalationPolicy::Allow => EscalationPolicy::Allow,
+            };
         }
     }
 

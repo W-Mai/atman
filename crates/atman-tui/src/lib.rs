@@ -212,6 +212,7 @@ pub enum TuiControl {
     ReadRemoteToolOutput(window::output_panel::remote::Read),
     Submit(TuiSubmission),
     UpdateTrust(atman_runtime::trust::TrustConfig),
+    EditRemoteComposer(atman_proto::composer::SetComposerPreferenceRequest),
     SetInputPreference(atman_runtime::user_input::preferences::PreferenceEdit),
     RefreshInputPreferences,
     CancelFlow,
@@ -504,6 +505,7 @@ pub enum TuiCommand {
     /// The original view's persisted permission configuration or save failure.
     TrustUpdateResult(Result<atman_runtime::trust::TrustConfig, String>),
     InputPreferenceResult(Result<(), String>),
+    RemoteComposerSnapshot(std::sync::Arc<atman_proto::composer::FlowComposerResponse>),
     OpenThemePicker,
     OpenModelPicker,
     ModelSwitchResult {

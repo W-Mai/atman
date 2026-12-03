@@ -1278,6 +1278,7 @@ impl ModalManager {
             self.trust_draft.as_ref().unwrap_or(&app.trust)
         };
         let modes = atman_runtime::trust::TrustMode::all();
+        let remote = app.items.remote.address.is_some();
         let items: Vec<Line> = modes
             .iter()
             .map(|&m| {
@@ -1296,7 +1297,9 @@ impl ModalManager {
                 } else {
                     ""
                 };
-                let matrix = if m == atman_runtime::trust::TrustMode::Reckless {
+                let matrix = if remote {
+                    marker.to_owned()
+                } else if m == atman_runtime::trust::TrustMode::Reckless {
                     "T0–T4: unrestricted".to_owned()
                 } else {
                     let config = atman_runtime::trust::TrustConfig {
@@ -1357,7 +1360,11 @@ impl ModalManager {
                         format!("{:<14}", d.name),
                         Style::default().fg(color).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(format!("  {} · {}  {}", d.description, matrix, marker)),
+                    Span::raw(if remote {
+                        format!("  {}  {matrix}", d.description)
+                    } else {
+                        format!("  {} · {}  {marker}", d.description, matrix)
+                    }),
                 ])
             })
             .collect();
@@ -1517,9 +1524,10 @@ impl ModalManager {
             return;
         }
         let modes = atman_runtime::trust::TrustMode::all();
+        let remote = app.items.remote.address.is_some();
         let max = modes.len();
         let draft = self.trust_draft.get_or_insert_with(|| app.trust.clone());
-        if app.input_preferences.is_some() {
+        if app.input_preferences.is_some() || remote {
             draft.clone_from(&app.trust);
         }
         let update =
@@ -1542,8 +1550,9 @@ impl ModalManager {
                 app.picker_selected = (app.picker_selected + 1) % max;
             }
             crate::keys::KeyAction::Char(c @ '0'..='4')
-                if modes[app.picker_selected.min(max - 1)]
-                    == atman_runtime::trust::TrustMode::Eager =>
+                if !remote
+                    && modes[app.picker_selected.min(max - 1)]
+                        == atman_runtime::trust::TrustMode::Eager =>
             {
                 let tier = match c {
                     '0' => atman_runtime::tool::Tier::Zero,
@@ -1565,8 +1574,9 @@ impl ModalManager {
                 update(app, PreferenceEdit::EagerTier { tier, action }, draft);
             }
             crate::keys::KeyAction::Char(c @ ('n' | 'w' | 'i' | 'x' | 'p' | 'r'))
-                if modes[app.picker_selected.min(max - 1)]
-                    == atman_runtime::trust::TrustMode::Eager =>
+                if !remote
+                    && modes[app.picker_selected.min(max - 1)]
+                        == atman_runtime::trust::TrustMode::Eager =>
             {
                 let risk = match c {
                     'n' => atman_runtime::trust::RiskKind::Network,

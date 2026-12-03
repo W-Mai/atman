@@ -657,6 +657,33 @@ async fn control(
             continue;
         }
         match request.command {
+            TuiControl::EditRemoteComposer(edit) if edit.flow == flow => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let (client, refresh) = (clients.borrow().clone(), refresh.clone());
+                let target = flow.clone();
+                tokio::spawn(async move {
+                    let result = model::edit(&client, edit).await;
+                    if result.is_ok()
+                        && let Ok(snapshot) = client
+                            .composer(atman_proto::composer::FlowComposerRequest {
+                                flow: target,
+                                model: None,
+                                reasoning: None,
+                                catalog_query: Some(String::new()),
+                            })
+                            .await
+                    {
+                        let _ =
+                            replies.send(TuiCommand::RemoteComposerSnapshot(Arc::new(snapshot)));
+                    }
+                    let _ = refresh.try_send(());
+                    let _ = replies.send(TuiCommand::InputPreferenceResult(
+                        result.map_err(|error| error.to_string()),
+                    ));
+                });
+            }
             TuiControl::ReadRemoteToolOutput(read) if read.target.source.flow() == &flow => {
                 let client = clients.borrow().clone();
                 tokio::spawn(artifact::read(client, read));
