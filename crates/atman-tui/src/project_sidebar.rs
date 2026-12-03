@@ -1,6 +1,6 @@
 //! Global project navigation. All disk operations belong to the bound host.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use atman_proto::projects::{
@@ -192,7 +192,7 @@ pub(crate) struct ProjectSidebar {
         String,
         Option<Result<crate::project_hub::RemoteProjects, String>>,
     >,
-    hidden_hosts: HashSet<String>,
+    hidden_hosts: BTreeSet<String>,
     expanded_remote: Vec<(crate::control::RemoteHost, Option<String>)>,
     remote_sessions: HashMap<(RemoteHost, Option<String>), RemoteSessions>,
     remote_requests: Vec<RemoteDirectoryRequest>,
@@ -242,6 +242,14 @@ impl Default for ProjectSidebar {
 }
 
 impl ProjectSidebar {
+    pub(crate) fn hidden_hosts(&self) -> BTreeSet<String> {
+        self.hidden_hosts.clone()
+    }
+
+    pub(crate) fn restore_hidden_hosts(&mut self, hidden: BTreeSet<String>) {
+        self.hidden_hosts = hidden;
+    }
+
     pub(crate) fn project_changed(&mut self, session: Uuid, project: Option<&std::path::Path>) {
         self.memberships.insert(
             session,
@@ -1651,6 +1659,8 @@ pub(crate) fn handle_event(
             if !sidebar.hidden_hosts.remove(&alias) {
                 sidebar.hidden_hosts.insert(alias);
             }
+            drop(sidebar);
+            ui.app.save_ui_state();
         }
         Action::RetryHost(alias) => {
             if let Some(tx) = tx

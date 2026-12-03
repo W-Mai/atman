@@ -28,6 +28,7 @@ struct Patch {
     values: PersistedUiState,
     mask: u64,
     panels: HashMap<String, Option<(u16, u16)>>,
+    hosts: HashMap<String, bool>,
     revision: u64,
 }
 
@@ -39,6 +40,7 @@ impl Patch {
         fields!(merge_fields);
         self.mask |= patch.mask;
         self.panels.extend(patch.panels);
+        self.hosts.extend(patch.hosts);
     }
     fn record(&mut self, before: &mut PersistedUiState, app: &crate::app::AppState) -> bool {
         let after = PersistedUiState::snapshot_fields(app);
@@ -52,6 +54,15 @@ impl Patch {
             }
         )* }; }
         fields!(record_fields);
+        for host in before
+            .hidden_project_hosts
+            .symmetric_difference(&after.hidden_project_hosts)
+        {
+            self.hosts
+                .insert(host.clone(), after.hidden_project_hosts.contains(host));
+            changed = true;
+        }
+        before.hidden_project_hosts = after.hidden_project_hosts;
         let keys = before
             .panel_sizes
             .keys()
@@ -80,6 +91,13 @@ impl Patch {
             if self.mask & (1 << $bit) != 0 { state.$name = self.values.$name; }
         )* }; }
         fields!(apply_fields);
+        for (host, hidden) in self.hosts {
+            if hidden {
+                state.hidden_project_hosts.insert(host);
+            } else {
+                state.hidden_project_hosts.remove(&host);
+            }
+        }
         for (key, value) in self.panels {
             match value {
                 Some(value) => {
@@ -387,6 +405,7 @@ mod tests {
         let saved = PersistedUiState {
             theme: atman_runtime::trust::Theme::Weather,
             goal_collapsed: true,
+            hidden_project_hosts: ["stored-host".into()].into(),
             panel_sizes: [("saved".into(), (80, 24))].into(),
             ..Default::default()
         };
@@ -405,9 +424,17 @@ mod tests {
         a.goal_collapsed = true;
         a.save_ui_state();
         a.goal_collapsed = false;
+        a.project_sidebar
+            .lock()
+            .unwrap()
+            .restore_hidden_hosts(["host-a".into()].into());
         a.panel_sizes.insert("a".into(), (90, 25));
         a.save_ui_state();
         b.plan_collapsed = true;
+        b.project_sidebar
+            .lock()
+            .unwrap()
+            .restore_hidden_hosts(["host-b".into()].into());
         b.panel_sizes.insert("b".into(), (95, 26));
         b.save_ui_state();
         assert!(store.is_waiting());
@@ -433,6 +460,10 @@ mod tests {
         assert_eq!(disk.panel_sizes["saved"], (80, 24));
         assert_eq!(disk.panel_sizes["a"], (90, 25));
         assert_eq!(disk.panel_sizes["b"], (95, 26));
+        assert_eq!(
+            disk.hidden_project_hosts,
+            ["host-a".into(), "host-b".into(), "stored-host".into(),].into()
+        );
     }
 
     #[tokio::test]

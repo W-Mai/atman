@@ -39,6 +39,8 @@ pub struct PersistedUiState {
     pub sidebar_upper_collapsed: bool,
     #[serde(default)]
     pub sidebar_lower_collapsed: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub hidden_project_hosts: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub panel_sizes: std::collections::HashMap<String, (u16, u16)>,
     #[serde(default)]
@@ -64,6 +66,7 @@ impl Default for PersistedUiState {
             meta_collapsed: false,
             sidebar_upper_collapsed: false,
             sidebar_lower_collapsed: false,
+            hidden_project_hosts: Default::default(),
             panel_sizes: std::collections::HashMap::new(),
             task_panel_collapsed: false,
             onboarding_skipped: false,
@@ -167,6 +170,7 @@ impl PersistedUiState {
             meta_collapsed: app.meta_collapsed,
             sidebar_upper_collapsed: app.sidebar_upper_collapsed,
             sidebar_lower_collapsed: app.sidebar_lower_collapsed,
+            hidden_project_hosts: app.project_sidebar.lock().unwrap().hidden_hosts(),
             panel_sizes: Default::default(),
             task_panel_collapsed: app.task_panel_collapsed,
             onboarding_skipped: app.onboarding_skipped,
@@ -188,6 +192,10 @@ impl PersistedUiState {
         app.meta_collapsed = self.meta_collapsed;
         app.sidebar_upper_collapsed = self.sidebar_upper_collapsed;
         app.sidebar_lower_collapsed = self.sidebar_lower_collapsed;
+        app.project_sidebar
+            .lock()
+            .unwrap()
+            .restore_hidden_hosts(self.hidden_project_hosts.clone());
         app.panel_sizes = self.panel_sizes.clone();
         app.task_panel_collapsed = self.task_panel_collapsed;
         app.onboarding_skipped = self.onboarding_skipped;
