@@ -437,6 +437,17 @@ impl HttpClient {
         request: &StartQuestionRequest,
     ) -> Result<StartQuestionResponse> {
         flow_identity(&request.identity.source)?;
+        let mut compatible;
+        let request = if self
+            .omit_image_offsets(Method::QuestionStart, &request.user)
+            .await?
+        {
+            compatible = request.clone();
+            compatible.user.image_offsets.clear();
+            &compatible
+        } else {
+            request
+        };
         let response: StartQuestionResponse = self.typed(Method::QuestionStart, request).await?;
         let receipt = &response.receipt;
         if response.identity != request.identity
@@ -484,6 +495,17 @@ impl HttpClient {
         request: &QuestionFollowupRequest,
     ) -> Result<QuestionFollowupResponse> {
         flow_identity(&request.question.identity.source)?;
+        let mut compatible;
+        let request = if self
+            .omit_image_offsets(Method::QuestionFollowup, &request.user)
+            .await?
+        {
+            compatible = request.clone();
+            compatible.user.image_offsets.clear();
+            &compatible
+        } else {
+            request
+        };
         let response: QuestionFollowupResponse =
             self.typed(Method::QuestionFollowup, request).await?;
         if response.question != request.question
@@ -807,7 +829,7 @@ impl HttpClient {
 
     pub async fn submit_with_delivery(
         &self,
-        request: SubmitFlowRequest,
+        mut request: SubmitFlowRequest,
         delivery: DeliveryMode,
     ) -> Result<SubmitFlowResponse> {
         flow_identity(&request.flow)?;
@@ -822,6 +844,9 @@ impl HttpClient {
             DeliveryMode::CourseCorrect => Method::FlowCourseCorrect,
             DeliveryMode::Redirect => Method::FlowRedirect,
         };
+        if self.omit_image_offsets(method, &request.user).await? {
+            request.user.image_offsets.clear();
+        }
         let response: SubmitFlowResponse = self.typed(method, &request).await?;
         if response.flow != request.flow
             || response.request_id != request.request_id
@@ -1704,9 +1729,8 @@ impl HttpClient {
         self.call(method, params).await
     }
 
-    async fn require(&self, method: Method) -> Result<()> {
-        let capabilities = self
-            .capabilities
+    async fn negotiated_capabilities(&self) -> Result<&CapabilitiesResponse> {
+        self.capabilities
             .get_or_try_init(|| async {
                 self.call::<_, CapabilitiesResponse>(
                     Method::Capabilities,
@@ -1714,7 +1738,31 @@ impl HttpClient {
                 )
                 .await
             })
-            .await?;
+            .await
+    }
+
+    async fn omit_image_offsets(
+        &self,
+        method: Method,
+        input: &atman_proto::flows::SubmittedUserContent,
+    ) -> Result<bool> {
+        if input.image_offsets.is_empty() {
+            return Ok(false);
+        }
+        let capabilities = self.negotiated_capabilities().await?;
+        Ok(!capabilities
+            .methods
+            .get(method.name())
+            .is_some_and(|capability| {
+                capability
+                    .features
+                    .iter()
+                    .any(|feature| feature == atman_proto::capabilities::AUTHORED_IMAGE_OFFSETS)
+            }))
+    }
+
+    async fn require(&self, method: Method) -> Result<()> {
+        let capabilities = self.negotiated_capabilities().await?;
         let request = CapabilitiesRequest {
             protocol_revision: Some(atman_proto::capabilities::PROTOCOL_REVISION),
             schema_revision: Some(atman_proto::capabilities::SCHEMA_REVISION),

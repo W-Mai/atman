@@ -44,6 +44,15 @@ macro_rules! methods {
                 };
                 MethodCapability {
                     revision: self.revision(),
+                    features: if matches!(
+                        self,
+                        Self::FlowSubmit | Self::FlowNudge | Self::FlowCourseCorrect |
+                        Self::FlowRedirect | Self::QuestionStart | Self::QuestionFollowup,
+                    ) {
+                        vec![crate::capabilities::AUTHORED_IMAGE_OFFSETS.into()]
+                    } else {
+                        Vec::new()
+                    },
                     request_schema: request.map(str::to_owned),
                     response_schema: response.map(str::to_owned),
                 }

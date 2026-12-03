@@ -425,6 +425,7 @@ pub(super) fn project_item(
     approval_flow: Option<&atman_proto::flows::FlowAddress>,
 ) -> ConversationItem {
     let mut source_parts = None;
+    let mut image_offsets = Vec::new();
     let mut summary = None;
     let body = match item.body {
         ConversationItemBody::Deferred {
@@ -452,6 +453,9 @@ pub(super) fn project_item(
                     .map(|intent| intent.as_str().to_owned());
             }
             let authored = message.input_presentation().cloned();
+            if let Some(value) = &authored {
+                image_offsets.clone_from(&value.image_offsets);
+            }
             let mut parts = Vec::new();
             source_parts = include_source_parts.then(Vec::new);
             let mut append = |part, ordinal| {
@@ -544,6 +548,7 @@ pub(super) fn project_item(
         id: item_id(item.id),
         body,
         source_parts,
+        image_offsets,
         user_turn: item.user_turn.as_ref().map(super::history_wire::cutoff),
         completed_turn: item
             .completed_turn

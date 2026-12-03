@@ -249,6 +249,9 @@ pub struct SubmittedUserContent {
     pub quote: Option<String>,
     #[serde(default)]
     pub images: Vec<crate::InlineImage>,
+    /// UTF-8 byte boundaries in authored text, in attachment order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_offsets: Vec<Option<usize>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]

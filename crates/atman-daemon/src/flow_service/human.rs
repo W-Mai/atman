@@ -62,16 +62,26 @@ impl BootstrapScope {
 }
 
 pub(super) fn authored_content(input: SubmittedUserContent) -> Result<UserContent> {
+    ensure!(
+        input.image_offsets.is_empty()
+            || (input.image_offsets.len() == input.images.len()
+                && input
+                    .image_offsets
+                    .iter()
+                    .flatten()
+                    .all(|offset| input.text.is_char_boundary(*offset))),
+        "Image offsets must match the attachments and lie on UTF-8 text boundaries"
+    );
     let user = FlowUserContent {
         text: input.text,
         images: input.images,
     };
     let mut content = execution::user_content(Some(&user))?.expect("provided user content");
-    if let Some(quote) = input.quote {
+    if input.quote.is_some() || !input.image_offsets.is_empty() {
         let presentation = UserInputPresentation {
-            image_offsets: Vec::new(),
+            image_offsets: input.image_offsets,
             prompt: content.text,
-            quote: Some(QuoteSnapshot { text: quote }),
+            quote: input.quote.map(|text| QuoteSnapshot { text }),
         };
         content.text = presentation.model_text();
         content.presentation = Some(presentation);

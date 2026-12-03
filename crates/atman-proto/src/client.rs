@@ -422,6 +422,7 @@ mod tests {
             "flow.events".into(),
             MethodCapability {
                 revision: 1,
+                features: Vec::new(),
                 request_schema: None,
                 response_schema: Some("FlowEventPage".into()),
             },

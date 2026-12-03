@@ -8,6 +8,7 @@ use utoipa::ToSchema;
 pub const PROTOCOL_REVISION: u32 = 1;
 pub const SCHEMA_REVISION: u32 = 1;
 pub const CAPABILITY_MISMATCH: i32 = -32001;
+pub const AUTHORED_IMAGE_OFFSETS: &str = "authored_image_offsets";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +25,8 @@ pub struct CapabilitiesRequest {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 pub struct MethodCapability {
     pub revision: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
     /// OpenAPI component name. Omission means no fixed request DTO is advertised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_schema: Option<String>,

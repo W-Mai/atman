@@ -1954,12 +1954,25 @@ fn submission_content(
     submission: TuiSubmission,
     body: Option<String>,
 ) -> Result<SubmittedUserContent> {
-    let (text, quote) = match submission.presentation {
+    let (text, quote, mut image_offsets) = match submission.presentation {
         Some(presentation) => (
             presentation.prompt,
             presentation.quote.map(|quote| quote.text),
+            presentation.image_offsets,
         ),
-        None => (submission.text, None),
+        None => (submission.text, None, Vec::new()),
+    };
+    let text = if let Some(body) = body {
+        if let Some(prefix) = text.strip_suffix(&body) {
+            for offset in &mut image_offsets {
+                *offset = offset.and_then(|offset| offset.checked_sub(prefix.len()));
+            }
+        } else {
+            image_offsets.clear();
+        }
+        body
+    } else {
+        text
     };
     let images = submission
         .images
@@ -1975,9 +1988,10 @@ fn submission_content(
         })
         .collect::<Result<_>>()?;
     Ok(SubmittedUserContent {
-        text: body.unwrap_or(text),
+        text,
         quote,
         images,
+        image_offsets,
     })
 }
 

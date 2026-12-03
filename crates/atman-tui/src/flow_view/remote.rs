@@ -1001,7 +1001,7 @@ fn items(item: &ConversationItem) -> Vec<(Vec<usize>, OutputItem)> {
         let images = parts
             .iter()
             .filter(|part| matches!(part, ConversationPart::Image))
-            .map(|_| "Remote image".into())
+            .map(|_| "image".into())
             .collect();
         return vec![(
             Vec::new(),
@@ -1009,7 +1009,7 @@ fn items(item: &ConversationItem) -> Vec<(Vec<usize>, OutputItem)> {
                 presentation: Some(UserInputPresentation {
                     prompt: text.clone(),
                     quote,
-                    image_offsets: Vec::new(),
+                    image_offsets: item.image_offsets.clone(),
                 }),
                 text,
                 images,
@@ -1261,6 +1261,7 @@ mod tests {
                 ],
             },
             source_parts: Some(vec![Some(0), Some(1), Some(2)]),
+            image_offsets: Vec::new(),
             user_turn: None,
             completed_turn: None,
             imported_from: None,
