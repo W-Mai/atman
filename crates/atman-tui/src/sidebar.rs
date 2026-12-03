@@ -93,6 +93,7 @@ impl SidebarMode {
 }
 
 pub struct SidebarRenderResult {
+    pub shadow_panels: [Rect; 3],
     pub neighbor_rect: Option<Rect>,
     pub workspace_rect: Option<Rect>,
     pub goal_rect: Option<Rect>,
@@ -116,6 +117,7 @@ pub struct SidebarRenderResult {
 impl SidebarRenderResult {
     pub(crate) fn empty() -> Self {
         Self {
+            shadow_panels: Default::default(),
             neighbor_rect: None,
             workspace_rect: None,
             goal_rect: None,
@@ -446,8 +448,7 @@ pub fn render(
         }
     }
 
-    let panels = [upper_area, neighbor_area, lower_area].map(Option::unwrap_or_default);
-    crate::wm::shadow::render_adjacent_shadows(f, &panels, &t);
+    result.shadow_panels = [upper_area, neighbor_area, lower_area].map(Option::unwrap_or_default);
 
     // ── Meta (only when both panels expanded) ──
     if !upper_collapsed && !lower_collapsed {

@@ -134,9 +134,7 @@ pub(crate) fn render<'a>(
 ) -> TaskPanelHitMap {
     let items = items.into();
     if collapsed {
-        let hitmap = render_strip(f, area, snapshots, hover);
-        crate::wm::render_shadow(f, area, &crate::theme::theme());
-        return hitmap;
+        return render_strip(f, area, snapshots, hover);
     }
 
     let t = crate::theme::theme();
@@ -863,7 +861,6 @@ pub(crate) fn render<'a>(
     }
     hitmap.hamburger_rect = Some(hamburger_rect);
 
-    crate::wm::render_shadow(f, area, &t);
     hitmap
 }
 

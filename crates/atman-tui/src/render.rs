@@ -727,11 +727,11 @@ pub(crate) fn render_flow(
             }
         }
     }
-    if let Some(rail) = focus.rail {
+    let tabs = focus.rail.map_or(Default::default(), |rail| {
         let activity_frame = app.activity_running().then_some(app.animation_frame);
-        app.focus_rail.render(f, rail, activity_frame);
-    }
-    render_auxiliary(f, app, rail_content);
+        app.focus_rail.render(f, rail, activity_frame)
+    });
+    render_auxiliary(f, app, rail_content, tabs);
     render_auxiliary_popup(f, app);
     if intro_active && let Some(intro) = app.startup_intro.as_ref() {
         output::render_startup_intro_fade(
@@ -777,6 +777,7 @@ fn render_auxiliary(
     f: &mut ratatui::Frame,
     app: &mut crate::app::AppState,
     rail_content: Option<ratatui::layout::Rect>,
+    tabs: [ratatui::layout::Rect; 2],
 ) {
     app.flow_links.clear_hits();
     let sidebar_rect = rail_content.filter(|_| !app.focus_rail.activity);
@@ -883,6 +884,7 @@ fn render_auxiliary(
         }
         sidebar_result = sr;
     }
+    let [upper, neighbors, lower] = sidebar_result.shadow_panels;
     {
         let sr = sidebar_result;
         app.last_sidebar_rect = sidebar_rect;
@@ -946,6 +948,13 @@ fn render_auxiliary(
         app.last_task_panel_rect = None;
         app.last_task_panel_hitmap = crate::task_panel::TaskPanelHitMap::default();
     }
+    let [overview, activity] = tabs;
+    let task_panel = app.last_task_panel_rect.unwrap_or_default();
+    crate::wm::shadow::render_adjacent_shadows(
+        f,
+        &[overview, activity, upper, neighbors, lower, task_panel],
+        &crate::theme::theme(),
+    );
 }
 
 fn render_auxiliary_popup(f: &mut ratatui::Frame, app: &mut crate::app::AppState) {
@@ -970,7 +979,7 @@ fn render_auxiliary_page(
     ))
     .expect("in-memory auxiliary viewport");
     let mut canvas = surface.get_frame();
-    render_auxiliary(&mut canvas, app, Some(viewport.canvas));
+    render_auxiliary(&mut canvas, app, Some(viewport.canvas), Default::default());
     viewport = app.reveal_activity_viewport(viewport);
     for y in 0..viewport.target.height {
         for x in viewport.target.x..viewport.target.right() {
@@ -1659,7 +1668,14 @@ mod quote_tests {
             app.sync_flow_view(view).unwrap();
             let mut surface = Terminal::new(TestBackend::new(x + 40, 60)).unwrap();
             surface
-                .draw(|f| render_auxiliary(f, &mut app, Some(Rect::new(x, 0, 40, 60))))
+                .draw(|f| {
+                    render_auxiliary(
+                        f,
+                        &mut app,
+                        Some(Rect::new(x, 0, 40, 60)),
+                        Default::default(),
+                    )
+                })
                 .unwrap();
             let rect = app.workspace_rect.unwrap();
             assert_eq!(rect.height, 5);
@@ -1716,6 +1732,49 @@ mod quote_tests {
     }
 
     #[test]
+    fn docked_tabs_share_one_shadow_with_the_selected_panel() {
+        use crate::focus_rail::FocusRail;
+        use ratatui::{Terminal, backend::TestBackend, layout::Rect, widgets::Block};
+
+        let rail = Rect::new(9, 3, 40, 34);
+        let base = Color::Rgb(124, 136, 148);
+        for activity in [false, true] {
+            let mut app = crate::app::AppState::new("tab-shadow".into(), None);
+            app.focus_rail.activity = activity;
+            app.sidebar_collapsed = false;
+            let mut terminal = Terminal::new(TestBackend::new(52, 40)).unwrap();
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(
+                        Block::default().style(Style::default().bg(base)),
+                        frame.area(),
+                    );
+                    let tabs = app.focus_rail.render(frame, rail, Some(1));
+                    let point = |rect: Rect| (rect.x + 1, rect.y + 1);
+                    let faces = tabs.map(|rect| frame.buffer_mut()[point(rect)].clone());
+                    render_auxiliary(frame, &mut app, Some(FocusRail::content_area(rail)), tabs);
+
+                    let [overview, activity] = tabs;
+                    let theme = crate::theme::theme();
+                    let factor = crate::wm::shadow::lerp_color(
+                        Color::Rgb(255, 255, 255),
+                        theme.shadow.into(),
+                        0.6,
+                    );
+                    let shaded = crate::wm::shadow::multiply_color(base, factor);
+                    let buffer = frame.buffer_mut();
+                    assert_eq!(buffer[point(overview)], faces[0]);
+                    assert_eq!(buffer[point(activity)], faces[1]);
+                    assert_eq!(buffer[(overview.x, overview.y - 1)].bg, shaded);
+                    assert_eq!(buffer[(activity.right(), activity.y + 1)].bg, shaded);
+                    assert_eq!(buffer[(overview.right(), overview.y + 1)].bg, shaded);
+                    assert_eq!(buffer[(overview.x + 1, overview.bottom())].bg, shaded);
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn auxiliary_viewport_pixels_controls_and_selection_share_one_projection() {
         use ratatui::{Terminal, backend::TestBackend, layout::Rect};
         for activity in [false, true] {
@@ -1738,7 +1797,14 @@ mod quote_tests {
                         let mut baseline =
                             Terminal::new(TestBackend::new(target.right(), 60)).unwrap();
                         baseline
-                            .draw(|f| render_auxiliary(f, &mut baseline_app, Some(viewport.canvas)))
+                            .draw(|f| {
+                                render_auxiliary(
+                                    f,
+                                    &mut baseline_app,
+                                    Some(viewport.canvas),
+                                    Default::default(),
+                                )
+                            })
                             .unwrap();
                         let mut app = make_app();
                         let mut terminal =

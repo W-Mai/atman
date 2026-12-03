@@ -122,9 +122,15 @@ impl FocusRail {
         )
     }
 
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, activity_frame: Option<u32>) {
+    pub fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        activity_frame: Option<u32>,
+    ) -> [Rect; 2] {
         self.clear_hits();
         let t = crate::theme::theme();
+        let mut panels = [Rect::default(); 2];
         for (index, activity) in [false, true].into_iter().enumerate() {
             let wide = area.width >= 24;
             let width = if wide {
@@ -175,7 +181,9 @@ impl FocusRail {
                 render_activity_sweep(frame, rect, bg, activity_frame);
             }
             self.hits.push((rect, Action::Select(activity)));
+            panels[index] = rect;
         }
+        panels
     }
 
     pub fn render_tabs(&mut self, frame: &mut Frame, area: Rect, activity_frame: Option<u32>) {
