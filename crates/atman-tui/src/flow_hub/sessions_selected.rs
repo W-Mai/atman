@@ -122,6 +122,14 @@ impl SelectedSessionsPage {
                 detail: error.clone(),
                 action: Action::Load(self.first()),
             }))
+            .chain(std::iter::once(Row {
+                key: RowKey::ManagementField("Directory"),
+                title: "Management".into(),
+                detail: "Selected Hosts and their Profile permissions".into(),
+                action: Action::Load(HubRequest::SelectedManagement {
+                    hidden: self.request.hidden.clone(),
+                }),
+            }))
             .collect()
     }
 }

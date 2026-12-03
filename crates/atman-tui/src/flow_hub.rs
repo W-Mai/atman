@@ -32,6 +32,8 @@ mod links;
 pub use links::{CatalogHost, LinkBatch, SelectedLinksPage, SelectedLinksRequest};
 pub use watch_selected::{SelectedWatchPage, SelectedWatchRequest, WatchBatch, WatchOrigin};
 mod management;
+mod management_remote;
+pub use management_remote::{RemoteManagementChange, RemoteManagementPage, SelectedManagementPage};
 mod navigation;
 mod watch_selected;
 pub use management::{ManagementPage, ManagementSelection};
@@ -130,6 +132,8 @@ pub(crate) enum Action {
     },
     NewSession,
     OpenManagement,
+    OpenRemoteManagement(crate::control::RemoteHost),
+    UpdateRemoteManagement(Box<RemoteManagementChange>),
     OpenLegacySession {
         session: uuid::Uuid,
         placement: crate::control::FlowPlacement,
@@ -928,6 +932,8 @@ impl FlowHub {
                     | FlowHubPage::WorkspaceRecord(_)
                     | FlowHubPage::FlowWorkspace(_)
                     | FlowHubPage::Management(_)
+                    | FlowHubPage::RemoteManagement(_)
+                    | FlowHubPage::SelectedManagement(_)
                     | FlowHubPage::ControlBatch(_)
             )
         ) {
@@ -1120,6 +1126,8 @@ impl FlowHub {
                         | FlowHubPage::SessionRemoval(_)
                         | FlowHubPage::IndexedHistory(_)
                         | FlowHubPage::Management(_)
+                        | FlowHubPage::RemoteManagement(_)
+                        | FlowHubPage::SelectedManagement(_)
                         | FlowHubPage::Workspace(_)
                         | FlowHubPage::FlowWorkspace(_)
                         | FlowHubPage::ControlBatch(_)
@@ -2379,7 +2387,9 @@ impl FlowHub {
                     Action::UpdateManagement(_) => Some("\nRevoke Enter"),
                     Action::EditManagement | Action::EditManagementBinding => Some("\nEdit Enter"),
                     Action::EditHostDefinition(_) => Some("\nEdit Enter"),
-                    Action::OpenManagement => Some("\nOpen Enter"),
+                    Action::OpenManagement | Action::OpenRemoteManagement(_) => {
+                        Some("\nOpen Enter")
+                    }
                     Action::Load(HubRequest::Workspaces { .. }) => Some("\nBrowse Enter"),
                     Action::SetWorkspaceRetention(_) => Some("\nApply Enter"),
                     Action::ReviewWorkspaceRelease(_) | Action::ReviewRemoteWorktreeRemoval(_) => {

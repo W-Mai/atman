@@ -40,7 +40,7 @@ pub struct ManagementGrant {
     pub actions: std::collections::BTreeSet<ManagementAction>,
 }
 
-#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 pub struct SelectManagementRequest {
     pub request_id: Uuid,
     pub expected: FlowCursor,

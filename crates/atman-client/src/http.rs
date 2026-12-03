@@ -32,7 +32,8 @@ use atman_proto::{
     flows::{
         BootstrapSessionRequest, ControlFlowRequest, CreateSessionRequest, FlowRequest,
         InputStatusRequest, InvokeFlowRequest, ListFlowsRequest, ManagementProfileView,
-        ManagementRequest, ReadFlowEventsRequest, SessionRequest, SubmitFlowRequest,
+        ManagementRequest, OpenManagementResponse, ReadFlowEventsRequest, SelectManagementRequest,
+        SelectManagementResponse, SessionRequest, SubmitFlowRequest,
     },
     history::{
         CreateForkRequest, ForkOperationResponse, ForkProgress, ForkSourceReviewRequest,
@@ -238,6 +239,42 @@ impl HttpClient {
             .await?;
         if response.profile.profile_id.is_nil()
             || response.profile.cursor.journal_id != response.profile.profile_id
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn open_management(&self) -> Result<OpenManagementResponse> {
+        let response: OpenManagementResponse = self
+            .typed(Method::ManagementOpen, &ManagementRequest::default())
+            .await?;
+        if response.profile.profile_id.is_nil()
+            || response.profile.cursor.journal_id != response.profile.profile_id
+            || response.session.session_id.0.is_nil()
+            || response.session.catalog.journal_id != response.session.session_id.0
+            || response
+                .profile
+                .management
+                .as_ref()
+                .is_none_or(|binding| binding.session.id != response.session.session_id)
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn select_management(
+        &self,
+        request: SelectManagementRequest,
+    ) -> Result<SelectManagementResponse> {
+        let response: SelectManagementResponse =
+            self.typed(Method::ManagementSelect, &request).await?;
+        let profile = &response.current.profile;
+        if response.receipt.journal_id != request.expected.journal_id
+            || profile.profile_id != request.expected.journal_id
+            || profile.cursor.journal_id != profile.profile_id
+            || profile.cursor.sequence < response.receipt.sequence
         {
             return Err(ClientError::ResponseSource);
         }

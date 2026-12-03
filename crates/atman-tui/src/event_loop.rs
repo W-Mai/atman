@@ -4716,6 +4716,12 @@ fn dispatch_hub_action(
         }
         crate::flow_hub::Action::NewSession => TuiControl::NewSession,
         crate::flow_hub::Action::OpenManagement => TuiControl::OpenManagement,
+        crate::flow_hub::Action::OpenRemoteManagement(host) => {
+            TuiControl::OpenRemoteManagement(host)
+        }
+        crate::flow_hub::Action::UpdateRemoteManagement(change) => {
+            TuiControl::UpdateRemoteManagement(change)
+        }
         crate::flow_hub::Action::OpenLegacySession { session, placement } => {
             hub.resolve_to(placement);
             TuiControl::OpenLegacySession(session)

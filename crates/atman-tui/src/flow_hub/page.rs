@@ -119,6 +119,13 @@ pub enum HubRequest {
     Management {
         grant: Option<Uuid>,
     },
+    SelectedManagement {
+        hidden: std::collections::BTreeSet<String>,
+    },
+    RemoteManagement {
+        host: crate::control::RemoteHost,
+        grant: Option<Uuid>,
+    },
     Overview {
         after: Option<atman_runtime::flow_runtime::catalog::FlowCatalogCursor>,
     },
@@ -233,7 +240,9 @@ impl HubRequest {
             | Self::ContinuationRemoval { .. } => self.clone(),
             Self::ControlBatch { .. } => self.clone(),
             Self::ControlHistory { .. } => Self::ControlHistory { before: None },
-            Self::Management { .. } => self.clone(),
+            Self::Management { .. }
+            | Self::SelectedManagement { .. }
+            | Self::RemoteManagement { .. } => self.clone(),
             Self::Overview { .. } => Self::Overview { after: None },
             Self::SessionOverview { session, .. } => Self::SessionOverview {
                 session: *session,
@@ -396,6 +405,8 @@ pub enum FlowHubPage {
     ControlHistory(atman_runtime::flow_store::profile::ControlBatchPage),
     ControlBatch(Box<super::ControlBatchPage>),
     Management(Box<super::ManagementPage>),
+    SelectedManagement(super::SelectedManagementPage),
+    RemoteManagement(Box<super::RemoteManagementPage>),
     Overview(super::OverviewDirectory),
     FlowWorkspace(super::FlowWorkspacePage),
     Workspaces(super::WorkspaceDirectory),
@@ -587,6 +598,7 @@ pub(super) enum RowKey {
     ControlField(String),
     ManagementField(&'static str),
     ManagementGrant(Uuid),
+    RemoteManagementHost(crate::control::RemoteHost),
     Overview,
     OverviewFailure(Uuid),
     WorkspaceLocation(super::WorkspaceLocation),
@@ -801,6 +813,8 @@ impl FlowHubPage {
             Self::SessionRemoval(_) => "Sessions / Delete",
             Self::ControlBatch(_) => "Control results",
             Self::ControlHistory(_) => "Control history",
+            Self::SelectedManagement(_) => "Management / Selected Hosts",
+            Self::RemoteManagement(page) => &page.title,
             Self::Management(page) => {
                 if page.grant.is_some() {
                     "Management grant"
@@ -845,7 +859,8 @@ impl FlowHubPage {
             Self::FlowDetails(_) | Self::SessionRemoval(_) => "items",
             Self::ControlBatch(_) => "results",
             Self::ControlHistory(_) => "batches",
-            Self::Management(_) => "details",
+            Self::Management(_) | Self::RemoteManagement(_) => "details",
+            Self::SelectedManagement(_) => "Hosts",
             Self::Overview(_) => "flows",
             Self::FlowWorkspace(_) => "details",
             Self::Workspaces(_) | Self::SelectedWorktrees(_) => "sources",
@@ -892,6 +907,8 @@ impl FlowHubPage {
             },
             Self::ControlHistory(_) => HubRequest::ControlHistory { before: None },
             Self::Management(page) => HubRequest::Management { grant: page.grant },
+            Self::SelectedManagement(page) => page.first(),
+            Self::RemoteManagement(page) => page.first(),
             Self::Overview(directory) => directory.request(None),
             Self::FlowWorkspace(page) => page.request(),
             Self::Workspaces(_) => HubRequest::Workspaces { after: None },
@@ -953,7 +970,7 @@ impl FlowHubPage {
             Self::ControlHistory(page) => page.next.map(|before| HubRequest::ControlHistory {
                 before: Some(before),
             }),
-            Self::Management(_) => None,
+            Self::Management(_) | Self::SelectedManagement(_) | Self::RemoteManagement(_) => None,
             Self::Overview(directory) => directory.next(),
             Self::FlowWorkspace(_) => None,
             Self::Workspaces(directory) => directory
@@ -1030,6 +1047,8 @@ impl FlowHubPage {
             Self::ControlBatch(page) => page.rows().len(),
             Self::ControlHistory(page) => page.total,
             Self::Management(page) => page.total(),
+            Self::SelectedManagement(page) => page.total(),
+            Self::RemoteManagement(page) => page.rows().len(),
             Self::Overview(directory) => directory.page.entries.len(),
             Self::FlowWorkspace(page) => page.rows().len(),
             Self::Workspaces(directory) => directory.rows().len(),
@@ -1065,6 +1084,8 @@ impl FlowHubPage {
             Self::ControlBatch(page) => page.rows(),
             Self::ControlHistory(page) => super::controls::history_rows(page),
             Self::Management(page) => page.rows(),
+            Self::SelectedManagement(page) => page.rows(),
+            Self::RemoteManagement(page) => page.rows(),
             Self::Overview(directory) => directory.rows(),
             Self::FlowWorkspace(page) => page.rows(),
             Self::Workspaces(directory) => directory.rows(),

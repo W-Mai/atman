@@ -1177,6 +1177,24 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::OpenRemoteManagement(host) => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::open_management(host).await
+                                        .map(|command| Navigation::Reply(Box::new(command)));
+                                    (replies, result)
+                                });
+                                continue;
+                            }
+                            TuiControl::UpdateRemoteManagement(change) => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::management::update(*change).await
+                                        .map(Navigation::Catalog);
+                                    (replies, result)
+                                });
+                                continue;
+                            }
                             TuiControl::BrowseFlows(request) => {
                                 let scopes = scopes.clone();
                                 spawn_navigation(&mut navigation, async move { let result = scopes.browse(request).await.map(Navigation::Catalog); (replies, result) });
@@ -2200,6 +2218,12 @@ impl scopes::Scopes {
                     Some((&self.catalog, self.root.clone())),
                 )
                 .await;
+            }
+            HubRequest::SelectedManagement { hidden } => {
+                return crate::remote_tui::management::read_selected(hidden, true).await;
+            }
+            HubRequest::RemoteManagement { host, grant } => {
+                return crate::remote_tui::management::read(host, grant).await;
             }
             HubRequest::Workspace { location } => {
                 FlowHubPage::Workspace(workspaces::inspect(location).await?)

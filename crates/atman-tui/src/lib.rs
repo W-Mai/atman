@@ -288,6 +288,8 @@ pub enum TuiControl {
         selection: Option<new_session::Selection>,
     },
     OpenManagement,
+    OpenRemoteManagement(control::RemoteHost),
+    UpdateRemoteManagement(Box<flow_hub::RemoteManagementChange>),
     MoveSession,
     DeleteSession(String),
     Projects(project_hub::ProjectRequest),

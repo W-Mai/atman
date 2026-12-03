@@ -18,7 +18,7 @@ use atman_proto::{
         ProjectDirectoryPage, ProjectDirectoryRows, ProjectDirectoryTarget, ProjectListCursor,
         ProjectSessionKind, ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
     },
-    responses::ListSessionsRequest,
+    responses::{ListSessionsRequest, SessionView},
 };
 use atman_rt::{InstanceActivity, InstanceState, TurnPhase};
 use atman_runtime::{flow_store::inbox::DeliveryMode, message::ImageData};
@@ -39,6 +39,7 @@ mod fork;
 mod history;
 mod interactions;
 pub(crate) mod links;
+pub(crate) mod management;
 mod model;
 mod overview;
 pub(crate) mod sessions;
@@ -902,6 +903,39 @@ async fn control(
                     let _ = replies.send(command);
                 });
             }
+            TuiControl::OpenManagement | TuiControl::OpenRemoteManagement(_) => {
+                let host = match request.command {
+                    TuiControl::OpenRemoteManagement(host) => host,
+                    _ => match &binding.flow {
+                        ViewAddress::Remote { host, .. } => host.clone(),
+                        _ => continue,
+                    },
+                };
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let command =
+                        open_management(host)
+                            .await
+                            .unwrap_or_else(|error| TuiCommand::Toast {
+                                message: format!("{error:#}"),
+                                level: NoteLevel::Error,
+                            });
+                    let _ = replies.send(command);
+                });
+            }
+            TuiControl::UpdateRemoteManagement(change) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let result = management::update(*change)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             TuiControl::NewSession => {
                 let ViewAddress::Remote { host, .. } = &binding.flow else {
                     continue;
@@ -1016,6 +1050,27 @@ async fn control(
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedSessions(read)) => {
                 tokio::spawn(async move {
                     let result = sessions::read_selected(read, None)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedManagement {
+                hidden,
+            }) => {
+                tokio::spawn(async move {
+                    let result = management::read_selected(hidden, false)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteManagement {
+                host,
+                grant,
+            }) => {
+                tokio::spawn(async move {
+                    let result = management::read(host, grant)
                         .await
                         .map_err(|error| format!("{error:#}"));
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });
@@ -1540,20 +1595,9 @@ pub(crate) async fn create_session(
         })
         .await
         .with_context(|| format!("Create Session {session} on {}", host.alias))?;
-    let instance = match created.default_flow {
-        Some(instance) => instance,
-        None => {
-            client
-                .bootstrap_session(BootstrapSessionRequest {
-                    session_id: created.session_id,
-                    expected_catalog: created.catalog,
-                })
-                .await
-                .with_context(|| format!("Prepare Session {session} on {}", host.alias))?
-                .flow
-                .instance_id
-        }
-    };
+    let instance = prepare_session(&client, created)
+        .await
+        .with_context(|| format!("Prepare Session {session} on {}", host.alias))?;
     let attachment = attach(
         &host.alias,
         Some(session),
@@ -1573,6 +1617,41 @@ pub(crate) async fn create_session(
         flow,
         attachment: Box::new(attachment),
     })
+}
+
+async fn prepare_session(client: &HttpClient, session: SessionView) -> Result<Uuid> {
+    match session.default_flow {
+        Some(instance) => Ok(instance),
+        None => Ok(client
+            .bootstrap_session(BootstrapSessionRequest {
+                session_id: session.session_id,
+                expected_catalog: session.catalog,
+            })
+            .await?
+            .flow
+            .instance_id),
+    }
+}
+
+pub(crate) async fn open_management(host: RemoteHost) -> Result<TuiCommand> {
+    let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let opened = client.open_management().await?;
+    ensure!(
+        opened.profile.profile_id == host.profile,
+        "Management returned another Profile"
+    );
+    if let Some(error) = opened.unavailable {
+        anyhow::bail!("{}: {error}", host.alias);
+    }
+    let session = opened.session.session_id.0;
+    let instance = prepare_session(&client, opened.session).await?;
+    open_flow(
+        host,
+        session,
+        Some(instance),
+        atman_tui::control::FlowPlacement::Main,
+    )
+    .await
 }
 
 pub(crate) async fn open_flow(
