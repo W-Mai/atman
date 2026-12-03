@@ -44,6 +44,8 @@ pub use overview::OverviewDirectory;
 mod page;
 mod project;
 pub use project::{SessionProjectChange, SessionProjectPage};
+mod project_remote;
+pub use project_remote::{RemoteProjectOpen, RemoteProjectPage, RemoteProjectRequest};
 mod release;
 mod removal;
 pub use removal::{SessionRemovalPage, SessionRemovalRequest};
@@ -90,6 +92,7 @@ pub(crate) enum Action {
     EditHostLogin(Box<HostLoginSource>),
     StartHostLogin(Box<StartHostLogin>),
     ChangeSessionProject(Box<SessionProjectChange>),
+    OpenRemoteProject(Box<RemoteProjectOpen>),
     ArchiveFlow(Box<FlowArchiveChange>),
     SelectDefault(Box<FlowCatalogSelection>),
     CreateRemoteFlow {
@@ -759,6 +762,7 @@ impl FlowHub {
                 | Action::SelectDefault(_)
                 | Action::CreateRemoteFlow { .. }
                 | Action::ArchiveFlow(_)
+                | Action::OpenRemoteProject(_)
         ) && self
             .filtered()
             .get(self.selected)

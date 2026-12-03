@@ -99,6 +99,7 @@ enum Action {
     RemoteProject(crate::control::RemoteHost, Option<String>),
     PinRemote(Box<crate::project_hub::RemoteProjectPin>),
     NewRemote(RemoteHost, Option<String>),
+    BrowseRemoteProjects(RemoteHost),
     RemotePage(
         RemoteHost,
         ProjectDirectoryTarget,
@@ -1151,6 +1152,10 @@ impl ProjectSidebar {
                         &format!("+ New session on {alias}"),
                     )
                 });
+                rows.push(row(
+                    Action::BrowseRemoteProjects(groups.host.clone()),
+                    "Browse project folders",
+                ));
                 for group in &groups.groups {
                     let selected = (groups.host.clone(), group.project_root.clone());
                     let expanded = self.expanded_remote.contains(&selected);
@@ -2091,6 +2096,17 @@ pub(crate) fn handle_event(
                 }
                 _ => sidebar.error = Some("Session creation is unavailable".into()),
             }
+        }
+        Action::BrowseRemoteProjects(host) => {
+            sidebar.focused = false;
+            if sidebar.drawer {
+                sidebar.hide();
+            }
+            ui.app.open_flow_hub = Some(crate::flow_hub::Action::Load(
+                crate::flow_hub::HubRequest::RemoteProject(
+                    crate::flow_hub::RemoteProjectRequest::Roots(host),
+                ),
+            ));
         }
         Action::Refresh => sidebar.request(tx, None),
         Action::Expand(id) => {

@@ -50,6 +50,7 @@ pub(crate) mod management;
 mod mcp;
 mod model;
 mod overview;
+pub(crate) mod projects;
 mod question;
 pub(crate) mod sessions;
 pub(crate) mod settings;
@@ -1604,6 +1605,29 @@ async fn control(
                     .map_err(|error| format!("{error:#}"));
                 let _ = request.replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteProject(read)) => {
+                tokio::spawn(async move {
+                    let result = projects::read(read)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
+            TuiControl::OpenRemoteProject(open) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let native = native.clone();
+                tokio::spawn(async move {
+                    let command = projects::open(*open, native).await.unwrap_or_else(|error| {
+                        TuiCommand::Toast {
+                            message: format!("{error:#}"),
+                            level: NoteLevel::Error,
+                        }
+                    });
+                    let _ = replies.send(command);
+                });
+            }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteSessionProject {
                 host,
                 session,
@@ -2177,6 +2201,15 @@ pub(crate) async fn create_session(
     let instance = prepare_session(&client, created)
         .await
         .with_context(|| format!("Prepare Session {session} on {}", host.alias))?;
+    attach_created_session(host, session, instance, native).await
+}
+
+async fn attach_created_session(
+    host: RemoteHost,
+    session: Uuid,
+    instance: Uuid,
+    native: NativeControls,
+) -> Result<TuiCommand> {
     let attachment = attach(
         &host.alias,
         Some(session),

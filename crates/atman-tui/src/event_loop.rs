@@ -4879,6 +4879,7 @@ fn dispatch_hub_action(
         crate::flow_hub::Action::ChangeSessionProject(change) => {
             TuiControl::ChangeSessionProject(change)
         }
+        crate::flow_hub::Action::OpenRemoteProject(open) => TuiControl::OpenRemoteProject(open),
         crate::flow_hub::Action::SelectDefault(change) => TuiControl::SelectDefaultFlow(change),
         crate::flow_hub::Action::CreateRemoteFlow {
             host,

@@ -225,6 +225,7 @@ pub enum TuiControl {
     SaveHostRegistration(Box<host_registration::HostRegistrationChange>),
     ReadRemoteDirectory(project_hub::RemoteDirectoryRequest),
     SetRemoteProjectPinned(Box<project_hub::RemoteProjectPin>),
+    OpenRemoteProject(Box<flow_hub::RemoteProjectOpen>),
     ReadEarlierConversation(atman_proto::conversation::ConversationBefore),
     ReadRemoteToolOutput(window::output_panel::remote::Read),
     Submit(TuiSubmission),

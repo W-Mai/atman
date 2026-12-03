@@ -1586,6 +1586,15 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::OpenRemoteProject(open) => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                let native = controls.clone();
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::projects::open(*open, native).await.map(|command| Navigation::Reply(Box::new(command)));
+                                    (replies, result)
+                                });
+                                continue;
+                            }
                             TuiControl::SetRemoteProjectPinned(change) => {
                                 let Some(replies) = replies.begin_publication() else { continue; };
                                 spawn_navigation(&mut navigation, async move {
@@ -2351,6 +2360,9 @@ impl scopes::Scopes {
             }
             HubRequest::RemoteFlowDetails { source, owner } => {
                 return crate::remote_tui::read_flow_details(source, owner).await;
+            }
+            HubRequest::RemoteProject(request) => {
+                return crate::remote_tui::projects::read(request).await;
             }
             HubRequest::ControlHistory { before } => FlowHubPage::ControlHistory(
                 self.profile()

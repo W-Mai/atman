@@ -121,6 +121,7 @@ pub enum HubRequest {
         request_id: Uuid,
     },
     SelectedControlResults(Box<super::OperatorControls>),
+    RemoteProject(super::RemoteProjectRequest),
     Management {
         grant: Option<Uuid>,
     },
@@ -261,6 +262,7 @@ impl HubRequest {
             | Self::SessionRemoval { .. }
             | Self::ContinuationRemoval { .. } => self.clone(),
             Self::ControlBatch { .. } | Self::SelectedControlResults(_) => self.clone(),
+            Self::RemoteProject(request) => Self::RemoteProject(request.first()),
             Self::ControlHistory { .. } => Self::ControlHistory { before: None },
             Self::Management { .. }
             | Self::SelectedManagement { .. }
@@ -432,6 +434,7 @@ pub enum FlowHubPage {
     ControlHistory(atman_runtime::flow_store::profile::ControlBatchPage),
     ControlBatch(Box<super::ControlBatchPage>),
     SelectedControlResults(Box<super::SelectedControlResults>),
+    RemoteProject(super::RemoteProjectPage),
     Management(Box<super::ManagementPage>),
     SelectedManagement(super::SelectedManagementPage),
     RemoteManagement(Box<super::RemoteManagementPage>),
@@ -691,6 +694,7 @@ pub(super) enum RowKey {
         id: String,
     },
     WorkspaceField(&'static str),
+    RemoteFolder(String),
     WorkspaceError(String),
     Delivery {
         owner: atman_runtime::flow_store::FlowRef,
@@ -893,6 +897,7 @@ impl FlowHubPage {
             Self::FlowDetails(_) => "Flow details",
             Self::SessionRemoval(_) => "Sessions / Delete",
             Self::ControlBatch(_) | Self::SelectedControlResults(_) => "Control results",
+            Self::RemoteProject(page) => page.title(),
             Self::ControlHistory(_) => "Control history",
             Self::SelectedManagement(_) => "Management / Selected Hosts",
             Self::RemoteManagement(page) => &page.title,
@@ -941,6 +946,7 @@ impl FlowHubPage {
             Self::SessionProject(_) => "project",
             Self::FlowDetails(_) | Self::SessionRemoval(_) => "items",
             Self::ControlBatch(_) | Self::SelectedControlResults(_) => "results",
+            Self::RemoteProject(_) => "folders",
             Self::ControlHistory(_) => "batches",
             Self::Management(_) | Self::RemoteManagement(_) => "details",
             Self::SelectedManagement(_) => "Hosts",
@@ -1000,6 +1006,7 @@ impl FlowHubPage {
                 HubRequest::SelectedControlResults(Box::new(page.request.clone()))
             }
             Self::ControlHistory(_) => HubRequest::ControlHistory { before: None },
+            Self::RemoteProject(page) => page.first(),
             Self::Management(page) => HubRequest::Management { grant: page.grant },
             Self::SelectedManagement(page) => page.first(),
             Self::RemoteManagement(page) => page.first(),
@@ -1066,6 +1073,7 @@ impl FlowHubPage {
             Self::SessionProject(_) => None,
             Self::FlowDetails(_) | Self::SessionRemoval(_) => None,
             Self::ControlBatch(_) | Self::SelectedControlResults(_) => None,
+            Self::RemoteProject(page) => page.next(),
             Self::ControlHistory(page) => page.next.map(|before| HubRequest::ControlHistory {
                 before: Some(before),
             }),
@@ -1158,6 +1166,7 @@ impl FlowHubPage {
             Self::SessionRemoval(page) => page.rows().len(),
             Self::ControlBatch(page) => page.rows().len(),
             Self::SelectedControlResults(page) => page.rows().len(),
+            Self::RemoteProject(page) => page.total(),
             Self::ControlHistory(page) => page.total,
             Self::Management(page) => page.total(),
             Self::SelectedManagement(page) => page.total(),
@@ -1198,6 +1207,7 @@ impl FlowHubPage {
             Self::SessionRemoval(page) => page.rows(),
             Self::ControlBatch(page) => page.rows(),
             Self::SelectedControlResults(page) => page.rows(),
+            Self::RemoteProject(page) => page.rows(),
             Self::ControlHistory(page) => super::controls::history_rows(page),
             Self::Management(page) => page.rows(),
             Self::SelectedManagement(page) => page.rows(),

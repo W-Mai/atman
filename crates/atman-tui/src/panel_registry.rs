@@ -24,6 +24,7 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
             | HubRequest::LegacyFlows { .. }
             | HubRequest::SessionProject { .. }
             | HubRequest::RemoteSessionProject { .. }
+            | HubRequest::RemoteProject(_)
             | HubRequest::SelectedActivity(_)
             | HubRequest::ContinuationRemoval { .. }
             | HubRequest::SessionRemoval { .. },
@@ -41,6 +42,7 @@ pub(crate) fn navigation(action: crate::flow_hub::Action) -> crate::flow_hub::Ac
         | Action::Focus(_)
         | Action::Float(_)
         | Action::NewSession
+        | Action::OpenRemoteProject(_)
         | Action::OpenLegacySession { .. }
         | Action::OpenSession { .. }
         | Action::OpenRemoteSession { .. }

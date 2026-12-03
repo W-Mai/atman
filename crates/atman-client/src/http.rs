@@ -69,9 +69,12 @@ use atman_proto::{
         FlowOverviewResponse, FlowWorkspaceDetails,
     },
     projects::{
-        EditSessionRequest, EditSessionResponse, NameSessionRequest, ProjectDirectoryRows,
+        EditSessionRequest, EditSessionResponse, ListWorkspaceFoldersRequest,
+        ListWorkspaceRootsRequest, NameSessionRequest, OpenWorkspaceRequest, ProjectDirectoryRows,
         ProjectDirectoryTarget, ReadProjectDirectoryRequest, ReadProjectDirectoryResponse,
-        SetProjectPinnedRequest, SetProjectPinnedResponse,
+        SetProjectPinnedRequest, SetProjectPinnedResponse, WorkspaceFolderResponse,
+        WorkspaceOpenProgress, WorkspaceOpenResponse, WorkspaceOpenStatusRequest,
+        WorkspaceRootsResponse,
     },
     providers::{EditHostProviderRequest, HostProviderReceipt},
     questions::{
@@ -386,6 +389,52 @@ impl HttpClient {
             }
         }
         Ok(result)
+    }
+
+    pub async fn workspace_roots(&self) -> Result<WorkspaceRootsResponse> {
+        self.typed(
+            Method::ProjectWorkspaceRoots,
+            &ListWorkspaceRootsRequest::default(),
+        )
+        .await
+    }
+
+    pub async fn workspace_folders(
+        &self,
+        request: &ListWorkspaceFoldersRequest,
+    ) -> Result<WorkspaceFolderResponse> {
+        let page_limit = limit(request.limit.unwrap_or(50) as usize, 50)?;
+        let response = self.typed(Method::ProjectWorkspaceFolders, request).await?;
+        if let WorkspaceFolderResponse::Ready { page } = &response
+            && (page.root_id != request.root_id
+                || page.components != request.components
+                || page.selection.is_nil()
+                || page.folders.len() > page_limit.get())
+        {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn open_workspace(
+        &self,
+        request: &OpenWorkspaceRequest,
+    ) -> Result<WorkspaceOpenResponse> {
+        let response = self.typed(Method::ProjectOpenWorkspace, request).await?;
+        verify_workspace_open(request.operation_id, response)
+    }
+
+    pub async fn workspace_open_status(
+        &self,
+        operation_id: uuid::Uuid,
+    ) -> Result<WorkspaceOpenResponse> {
+        let response = self
+            .typed(
+                Method::ProjectWorkspaceOpenStatus,
+                &WorkspaceOpenStatusRequest { operation_id },
+            )
+            .await?;
+        verify_workspace_open(operation_id, response)
     }
 
     pub async fn set_project_pinned(
@@ -1951,6 +2000,21 @@ impl HttpClient {
         }
         Ok(())
     }
+}
+
+fn verify_workspace_open(
+    operation: uuid::Uuid,
+    response: WorkspaceOpenResponse,
+) -> Result<WorkspaceOpenResponse> {
+    if response.operation_id != operation
+        || matches!(&response.progress,
+        WorkspaceOpenProgress::ConversationReady { flow, catalog, receipt, .. }
+            if flow.session_id.0.is_nil() || flow.session_id.0 != flow.instance_id
+                || catalog.journal_id != flow.session_id.0 || receipt.journal_id != flow.instance_id)
+    {
+        return Err(ClientError::ResponseSource);
+    }
+    Ok(response)
 }
 
 fn verify_control_batch(
