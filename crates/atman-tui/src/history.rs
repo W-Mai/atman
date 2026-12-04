@@ -13,6 +13,7 @@ use crate::app::{
 };
 
 mod materialization;
+mod summary;
 pub use materialization::MaterializedTools;
 pub(crate) use materialization::{PreparedMessages, ToolMaterializer};
 
@@ -1233,10 +1234,7 @@ fn tool_error_card(tool_name: &str, message: &str) -> OutputItem {
         view: FsDetail::Raw {
             tool: tool_name.to_owned(),
             path: None,
-            content: message
-                .chars()
-                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-                .collect(),
+            content: summary::clean_text(message),
             is_error: true,
         },
         expanded: false,
@@ -1494,6 +1492,20 @@ pub(crate) fn restore_tool_item_with_sources(
         }
         return retained_detail();
     };
+    if tool_name.starts_with("mcp.") {
+        if crate::app::tool_result_failed(tool_name, content) {
+            let message = summary::mcp_text(&parsed);
+            let message = if message.is_empty() {
+                "The MCP tool reported an error".to_owned()
+            } else {
+                message
+            };
+            return Some(tool_error_card(tool_name, &message));
+        }
+        if let Some(card) = summary::mcp_card(tool_name, &parsed) {
+            return Some(card);
+        }
+    }
     if matches!(tool_name, "bash.spawn" | "bash.status") {
         let handle = parsed
             .get("handle")
@@ -2213,10 +2225,75 @@ mod tests {
         assert_eq!(path, None);
         assert_eq!(
             content,
-            "tool `fs.edit` denied: outside the workspace[31m\nroot (policy 7)"
+            "tool `fs.edit` denied: outside the workspace\nroot (policy 7)"
         );
         // A successful plain-text result still gets no card.
         assert!(restore_tool_item(Some(&meta), message, false).is_none());
+    }
+
+    #[test]
+    fn mcp_results_restore_as_a_card_of_one_line_labels() {
+        use crate::app::SummarySegment;
+        let meta = ToolDisplayMeta::from_tool_use("mcp.docs.search", &serde_json::json!({}), None);
+        let text_of =
+            |row: &Vec<SummarySegment>| row.iter().map(|s| s.text.as_str()).collect::<String>();
+        let wrapped = serde_json::json!({
+            "text": "Found 3 pages",
+            "is_error": false,
+            "raw": {
+                "content": [
+                    {"type": "text", "text": "Found 3 pages\u{1b}[0m"},
+                    {"type": "image", "mimeType": "image/png", "data": "A".repeat(4096)},
+                    {"type": "resource", "resource": {"uri": "file:///a.md"}},
+                    {"type": "widget"}
+                ],
+                "structuredContent": {"total": 1, "rows": [{"id": 1}], "q": "docs"},
+                "isError": false
+            }
+        })
+        .to_string();
+        let Some(OutputItem::FsDetail {
+            view: FsDetail::Summary { right, rows, .. },
+            ..
+        }) = restore_tool_item(Some(&meta), &wrapped, false)
+        else {
+            panic!("expected a result card");
+        };
+        assert_eq!(text_of(&right), "mcp.docs.search");
+        let rows = rows.iter().map(text_of).collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                "Found 3 pages",
+                "▣  image/png · 3 KB",
+                "▤  resource · file:///a.md",
+                "?  widget",
+                "▤  structured · 3 fields",
+                "   total  1",
+                "   rows   [1 item]",
+                "   q      docs",
+            ]
+        );
+        // A result that has only structuredContent (no content array) still gets a card.
+        let bare = r#"{"structuredContent":{"ok":true}}"#;
+        assert!(matches!(
+            restore_tool_item(Some(&meta), bare, false),
+            Some(OutputItem::FsDetail {
+                view: FsDetail::Summary { .. },
+                ..
+            })
+        ));
+        // mcp.status returns a list: no card.
+        let status = ToolDisplayMeta::from_tool_use("mcp.status", &serde_json::json!({}), None);
+        assert!(restore_tool_item(Some(&status), r#"[{"name":"docs"}]"#, false).is_none());
+        // isError becomes the red error card with the server's text.
+        let failed =
+            r#"{"text":"rate limit exceeded","is_error":true,"raw":{"content":[],"isError":true}}"#;
+        assert!(matches!(
+            restore_tool_item(Some(&meta), failed, false),
+            Some(OutputItem::FsDetail { view: FsDetail::Raw { is_error: true, content, .. }, .. })
+                if content == "rate limit exceeded"
+        ));
     }
 
     #[test]

@@ -5432,6 +5432,36 @@ fn render_fs_grep_rows(
     out
 }
 
+fn summary_style(tone: crate::app::SummaryTone, bold: bool, background: Color) -> Style {
+    use crate::app::SummaryTone;
+    let t = crate::theme::theme();
+    let color = match tone {
+        SummaryTone::Value => t.tinted_fg,
+        SummaryTone::Meta => t.meta_fg,
+        SummaryTone::Accent => t.accent,
+        SummaryTone::Success => t.success,
+        SummaryTone::Error => t.error,
+    };
+    let style = Style::default().fg(color.into()).bg(background);
+    if bold {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
+    }
+}
+
+fn summary_spans(segments: &[crate::app::SummarySegment], background: Color) -> Vec<Span<'static>> {
+    segments
+        .iter()
+        .map(|segment| {
+            Span::styled(
+                segment.text.clone(),
+                summary_style(segment.tone, segment.bold, background),
+            )
+        })
+        .collect()
+}
+
 fn render_fs_detail_body(
     view: &FsDetail,
     target: usize,
@@ -5481,6 +5511,34 @@ fn render_fs_detail_body(
             meta_style,
         )],
         FsDetail::Grep { hits, .. } => render_fs_grep_rows(hits, target, background, row_budget),
+        FsDetail::Summary { rows, .. } if rows.is_empty() => vec![line_with_right_pad(
+            DOCUMENT_PAD,
+            "(empty result)",
+            target,
+            meta_style,
+            meta_style,
+        )],
+        FsDetail::Summary { rows, .. } => {
+            let body_width = target
+                .saturating_sub(crate::width::width(DOCUMENT_PAD))
+                .saturating_sub(RIGHT_PAD)
+                .max(1);
+            let mut out = Vec::new();
+            for row in rows {
+                for wrapped in wrap_fs_spans(summary_spans(row, background), body_width, background)
+                {
+                    if row_budget.is_some_and(|budget| out.len() >= budget) {
+                        return out;
+                    }
+                    let mut spans =
+                        vec![Span::styled(DOCUMENT_PAD, Style::default().bg(background))];
+                    spans.extend(wrapped);
+                    pad_spans_to_width(&mut spans, target, Style::default().bg(background));
+                    out.push(Line::from(spans));
+                }
+            }
+            out
+        }
         FsDetail::Raw {
             path,
             content,
@@ -5589,6 +5647,8 @@ fn render_fs_detail(view: &FsDetail, expanded: bool, panel_width: u16) -> Vec<Li
             path.as_deref().unwrap_or(tool),
             tool.clone(),
         ),
+        // Drawn by `summary_header` below.
+        FsDetail::Summary { .. } => ("", "", String::new()),
     };
     let failed = matches!(view, FsDetail::Raw { is_error: true, .. });
     // A failed call names the tool once: on the right, unless the title already is the tool.
@@ -5613,18 +5673,41 @@ fn render_fs_detail(view: &FsDetail, expanded: bool, panel_width: u16) -> Vec<Li
         ("◇", label_style)
     };
     let mut lines = vec![blank.clone()];
-    lines.push(aligned_document_row(
-        vec![
-            Span::styled(
-                format!("{glyph}{DOCUMENT_PAD}{kind}{DOCUMENT_PAD}"),
-                label_style,
-            ),
-            Span::styled(title.to_owned(), value_style),
-        ],
-        vec![Span::styled(metadata, meta_style)],
-        target,
-        background,
-    ));
+    if let FsDetail::Summary {
+        glyph,
+        heading,
+        subject,
+        tone,
+        right,
+        ..
+    } = view
+    {
+        lines.push(aligned_document_row(
+            vec![
+                Span::styled(
+                    format!("{glyph}{DOCUMENT_PAD}{heading}{DOCUMENT_PAD}"),
+                    summary_style(*tone, true, background),
+                ),
+                Span::styled(subject.clone(), value_style),
+            ],
+            summary_spans(right, background),
+            target,
+            background,
+        ));
+    } else {
+        lines.push(aligned_document_row(
+            vec![
+                Span::styled(
+                    format!("{glyph}{DOCUMENT_PAD}{kind}{DOCUMENT_PAD}"),
+                    label_style,
+                ),
+                Span::styled(title.to_owned(), value_style),
+            ],
+            vec![Span::styled(metadata, meta_style)],
+            target,
+            background,
+        ));
+    }
     lines.push(blank.clone());
 
     let needs_full = fs_detail_needs_full(view, panel_width);
@@ -9537,6 +9620,46 @@ line2
         // Without a path the tool is the title and is not repeated on the right.
         let bare = rendered_text(&card(None)[1..2]);
         assert_eq!(bare.matches("fs.edit").count(), 1, "{bare}");
+    }
+
+    #[test]
+    fn summary_card_has_a_fixed_height_header_tokens_and_a_fold_hint() {
+        use crate::app::{SummarySegment, SummaryTone};
+        let accent: Color = crate::theme::theme().accent.into();
+        let row = |n: usize| {
+            vec![
+                SummarySegment::new("   key  ", SummaryTone::Meta),
+                SummarySegment::new(format!("value {n} {}", "x".repeat(30)), SummaryTone::Value),
+            ]
+        };
+        let view = FsDetail::Summary {
+            glyph: "◇",
+            heading: "result".into(),
+            subject: String::new(),
+            tone: SummaryTone::Accent,
+            right: vec![SummarySegment::new("mcp.docs.search", SummaryTone::Meta)],
+            rows: (0..12).map(row).collect(),
+        };
+        let collapsed = render_fs_detail(&view, false, 50);
+        let header = rendered_text(&collapsed[1..2]);
+        assert!(
+            header.contains("◇  result") && header.contains("mcp.docs.search"),
+            "{header}"
+        );
+        assert_eq!(
+            collapsed[1].spans.iter().find_map(|s| s.style.fg),
+            Some(accent)
+        );
+        // blank + header + blank + 10 preview rows (some wrap) + hint + blank; width is stable.
+        assert!(rendered_text(&collapsed).contains("more output — click to expand"));
+        assert!(
+            collapsed
+                .iter()
+                .all(|line| crate::width::spans_width(line.spans.iter()) == 50)
+        );
+        let expanded = render_fs_detail(&view, true, 50);
+        assert!(rendered_text(&expanded).contains("click to collapse"));
+        assert!(expanded.len() > collapsed.len());
     }
 
     #[test]

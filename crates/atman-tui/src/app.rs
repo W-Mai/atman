@@ -449,6 +449,47 @@ pub enum FsDetail {
         content: String,
         is_error: bool,
     },
+    /// A short card of labelled rows, built from a tool result before it is drawn.
+    Summary {
+        glyph: &'static str,
+        heading: String,
+        subject: String,
+        tone: SummaryTone,
+        right: Vec<SummarySegment>,
+        rows: Vec<Vec<SummarySegment>>,
+    },
+}
+
+/// Theme colour of a summary segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummaryTone {
+    Value,
+    Meta,
+    Accent,
+    Success,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct SummarySegment {
+    pub text: String,
+    pub tone: SummaryTone,
+    pub bold: bool,
+}
+
+impl SummarySegment {
+    pub fn new(text: impl Into<String>, tone: SummaryTone) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+            bold: false,
+        }
+    }
+
+    pub fn bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
 }
 
 impl FsDetail {
@@ -457,6 +498,15 @@ impl FsDetail {
             Self::Read { path, .. } | Self::List { path, .. } => path.clone(),
             Self::Grep { pattern, .. } => format!("Search: {pattern}"),
             Self::Raw { tool, path, .. } => path.clone().unwrap_or_else(|| tool.clone()),
+            Self::Summary {
+                heading, subject, ..
+            } => {
+                if subject.is_empty() {
+                    heading.clone()
+                } else {
+                    subject.clone()
+                }
+            }
         }
     }
 }
