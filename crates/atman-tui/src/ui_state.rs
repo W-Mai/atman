@@ -100,6 +100,17 @@ impl UiState {
                 .has_active_animation()
     }
 
+    /// The header spinner shares the loading clock; it needs frames only while its row can be seen.
+    pub(crate) fn header_animates(&self) -> bool {
+        self.app
+            .header_state()
+            .is_some_and(crate::status::HeaderState::spins)
+            && !self.app.last_full_rect.is_some_and(|area| {
+                self.wm
+                    .covers_region(ratatui::layout::Rect::new(area.x, area.y, area.width, 1))
+            })
+    }
+
     fn conversation_has_active_animation(&self) -> bool {
         (self
             .app
@@ -155,6 +166,7 @@ impl UiState {
                     self.wm
                         .covers_region(ratatui::layout::Rect::new(area.x, area.y, area.width, 1))
                 }))
+            || self.header_animates()
             || ((self.app.host_controls.is_waiting() || self.app.flow_refreshing)
                 && !self.app.last_full_rect.is_some_and(|area| {
                     self.wm

@@ -62,6 +62,8 @@ pub(crate) struct RemoteDocument {
     pub(crate) inbox: Option<Arc<atman_proto::inbox::ReadFlowInboxResponse>>,
     pub(crate) approvals: Option<Arc<RemoteApprovals>>,
     pub(crate) turn_active: bool,
+    /// Typed header state observed from the host; `None` before the first conversation capture.
+    pub(crate) header_state: Option<crate::status::HeaderState>,
     drafts: Option<Arc<FlowDraftSnapshot>>,
     question_drafts: Option<Arc<atman_proto::questions::QuestionDraftSnapshot>>,
     previews: Vec<PreviewKey>,
@@ -214,6 +216,11 @@ impl FlowViewModel {
         self.updated_workflows.clear();
         let head = remote.head();
         self.remote.turn_active = remote.turn_active && remote.disconnected.is_none();
+        self.remote.header_state = Some(if remote.disconnected.is_some() {
+            crate::status::HeaderState::Disconnected
+        } else {
+            crate::status::HeaderState::from_instance(&remote.state, remote.pauses)
+        });
         self.remote.goal = Some(remote.goal.clone());
         if self.remote.head.as_ref() != Some(&head) || remote.overview.is_some() {
             self.remote.overview = remote.overview.clone();
@@ -1256,7 +1263,8 @@ mod tests {
                 work_logs: None,
                 inherited_logs: None,
             },
-            activity: "Running".into(),
+            state: atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Idle),
+            pauses: 0,
             turn_active: true,
             waiting_for_reply: false,
             completion: None,

@@ -1088,6 +1088,7 @@ impl Workspace {
             return Ok(());
         }
         if self.active.is_none() {
+            ui.app.header_embedded = false;
             render_frame(frame, ui, editor);
             return Ok(());
         }
@@ -1226,6 +1227,7 @@ impl Workspace {
             if area.is_empty() {
                 continue;
             }
+            let embedded = self.windows.iter().any(|window| window.key == key);
             let surface = match self.surfaces.entry(key.clone()) {
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
                     if entry.get().area != area {
@@ -1238,8 +1240,10 @@ impl Workspace {
                 }
             };
             if focused {
+                ui.app.header_embedded = embedded;
                 surface.draw(frame, ui, editor, Some(&composer))?;
             } else if let Some(view) = self.views.get_mut(&key) {
+                view.ui.app.header_embedded = embedded;
                 surface.draw(frame, &mut view.ui, &view.editor, None)?;
             }
         }

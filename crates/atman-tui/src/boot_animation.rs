@@ -244,15 +244,16 @@ fn render(
     let l = crate::layout::compute_ex(area, 1);
     f.render_widget(
         crate::status::render_bar(crate::status::StatusInputs {
-            flow_id: None,
-            session_id: "········",
-            session_name: None,
+            width: l.status.width,
+            embedded: false,
+            state: None,
+            frame,
+            title: None,
             goal: None,
-            streaming: false,
-            waiting_for_llm: false,
+            approvals: 0,
+            queued: 0,
             status_notes: &std::collections::HashMap::new(),
             activity: None,
-            pending_permissions: 0,
         }),
         l.status,
     );

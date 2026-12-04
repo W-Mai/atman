@@ -107,7 +107,7 @@ fn open_terminal(root: &Path, arguments: &[String], title: &str) -> uuid::Uuid {
                     "startup did not acknowledge terminal input\n{screen}"
                 ));
             }
-            if screen.contains("os error 33") || screen.contains("View disconnected") {
+            if screen.contains("os error 33") || screen.contains("⚠ Disconnected") {
                 return Err(screen);
             }
             if screen.contains("Welcome to atman") {

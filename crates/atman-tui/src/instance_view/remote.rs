@@ -33,7 +33,9 @@ use crate::control::ViewAddress;
 pub struct RemoteConversation {
     pub page: ConversationPage,
     pub generation: String,
-    pub activity: String,
+    /// Observed execution state and the number of execution pauses, for the header chip.
+    pub state: atman_rt::InstanceState<atman_runtime::event::AtmanUuid>,
+    pub pauses: usize,
     pub turn_active: bool,
     pub waiting_for_reply: bool,
     pub completion: Option<(atman_proto::flows::FlowCursor, atman_rt::TurnOutcome)>,

@@ -356,36 +356,32 @@ pub(crate) fn render_flow(
     } else {
         layout::compute_ex(area, status_height)
     };
-    let flow_id = app
+    // Archives store the literal title "History"; the session name is the useful one.
+    let title = if app.items.is_archive() {
+        app.session_name.as_deref()
+    } else {
+        None
+    }
+    .or(app
         .items
         .snapshot()
-        .map(|snapshot| snapshot.status.execution.address().instance_id.to_string());
-    if app.flow_view_error.is_some() {
-        f.render_widget(
-            Paragraph::new(" View disconnected · Switch session to reconnect")
-                .style(Style::default().fg(crate::theme::theme().warn.into())),
-            l.status,
-        );
-    } else {
-        f.render_widget(
-            status::render_bar(status::StatusInputs {
-                flow_id,
-                session_id: &app.session_id,
-                session_name: app
-                    .items
-                    .snapshot()
-                    .map(|snapshot| snapshot.display_title.as_str())
-                    .or(app.session_name.as_deref()),
-                goal: app.goal.as_deref(),
-                streaming: app.streaming,
-                waiting_for_llm: app.waiting_for_llm,
-                status_notes: &app.status_notes,
-                activity: Some(&app.session_activity),
-                pending_permissions: pending_count,
-            }),
-            l.status,
-        );
-    }
+        .map(|snapshot| snapshot.display_title.as_str())
+        .or(app.session_name.as_deref()));
+    f.render_widget(
+        status::render_bar(status::StatusInputs {
+            width: l.status.width,
+            embedded: app.header_embedded,
+            state: app.header_state(),
+            frame: app.animation_frame,
+            title,
+            goal: app.goal.as_deref(),
+            approvals: pending_count,
+            queued: app.header_queued(),
+            status_notes: &app.status_notes,
+            activity: Some(&app.session_activity),
+        }),
+        l.status,
+    );
     let expanded = app.focus_sidebar_expanded();
     let focus = layout::FocusLayout::new(l.transcript, show_sidebar, expanded);
     l.transcript = focus.conversation;
@@ -1413,6 +1409,56 @@ mod quote_tests {
                 )))
             );
             assert!(!ui.app.focus_rail.page_open());
+        }
+    }
+
+    #[test]
+    fn header_spinner_requests_frames_only_while_the_state_spins() {
+        use crate::status::HeaderState;
+        let top_row = |ui: &mut UiState, width: u16| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 20)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_flow(
+                        frame,
+                        ui,
+                        &InputEditor::default(),
+                        InputLayer::Detached(None),
+                    )
+                })
+                .unwrap();
+            (0..width)
+                .map(|x| terminal.backend().buffer()[(x, 0)].symbol().to_owned())
+                .collect::<String>()
+        };
+        for width in [120, 80, 50] {
+            let mut ui = UiState::new(crate::app::AppState::new("header".into(), None));
+            let idle = top_row(&mut ui, width);
+            assert!(idle.contains("○ Idle") && idle.contains('∴'), "{idle}");
+            assert!(!ui.header_animates(), "idle header must not request frames");
+            for (state, glyph, label) in [
+                (HeaderState::Running, true, "Running"),
+                (HeaderState::Waiting, true, "Waiting"),
+                (HeaderState::Failed, false, "Failed"),
+                (HeaderState::ReadOnly, false, "Read-only"),
+            ] {
+                ui.app.items.remote.header_state = Some(state);
+                ui.app.animation_frame = 3;
+                let row = top_row(&mut ui, width);
+                assert!(row.contains(label), "{row}");
+                assert_eq!(row.contains(crate::loading::glyph(3)), glyph, "{row}");
+                assert_eq!(ui.header_animates(), glyph, "{state:?}");
+            }
+            ui.app.items.remote.header_state = Some(HeaderState::Running);
+            ui.app.streaming = true;
+            ui.app.waiting_for_llm = true;
+            assert_eq!(ui.app.header_state(), Some(HeaderState::Thinking));
+            ui.app.waiting_for_llm = false;
+            assert_eq!(ui.app.header_state(), Some(HeaderState::Streaming));
+            ui.app.question = Some(crate::quick_ask::tests::question());
+            assert_eq!(ui.app.header_state(), None);
+            assert!(!ui.header_animates());
         }
     }
 

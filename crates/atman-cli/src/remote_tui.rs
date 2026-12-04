@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use atman_client::{EventSubscription, FlowObservation, HttpClient};
+use atman_client::{EventSubscription, HttpClient};
 use atman_proto::{
     InlineImage, SessionId,
     conversation::{
@@ -720,7 +720,6 @@ async fn capture(
     let (status, page) = captured?;
     // The execution read can lead the conversation read. Only the latter acknowledges rendered history.
     let cursor = page.source.cursor.clone();
-    let activity = execution_label(&status).to_owned();
     let active = match &status.execution.state {
         InstanceState::Open(InstanceActivity::Active(turn)) => Some(turn),
         InstanceState::Closing { active } => active.as_ref(),
@@ -761,7 +760,8 @@ async fn capture(
                 .host_generation()
                 .context("Host generation is unavailable")?
                 .into(),
-            activity,
+            state: status.execution.state.clone(),
+            pauses: status.execution.pause_count,
             turn_active,
             waiting_for_reply,
             completion,
@@ -811,22 +811,6 @@ async fn conversation_page(
                 );
             }
         }
-    }
-}
-
-fn execution_label(status: &FlowObservation) -> &'static str {
-    match &status.execution.state {
-        InstanceState::Open(InstanceActivity::Active(turn)) => match turn.phase {
-            TurnPhase::Waiting(_) => "Waiting",
-            TurnPhase::Finishing => "Finishing",
-            TurnPhase::Cancelling => "Cancelling",
-            TurnPhase::Running => "Running",
-        },
-        InstanceState::Open(InstanceActivity::Idle) => "Idle",
-        InstanceState::Open(InstanceActivity::Interrupted { .. }) => "Interrupted",
-        InstanceState::Prepared => "Prepared",
-        InstanceState::Closing { .. } => "Closing",
-        InstanceState::Closed => "Closed",
     }
 }
 

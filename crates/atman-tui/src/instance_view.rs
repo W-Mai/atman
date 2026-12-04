@@ -643,13 +643,6 @@ impl AppState {
                     self.install_remote_trust(composer);
                 }
             }
-            self.status_notes.insert(
-                "flow".into(),
-                remote
-                    .disconnected
-                    .clone()
-                    .unwrap_or_else(|| remote.activity.clone()),
-            );
             let observed = live
                 .approvals
                 .as_ref()
@@ -672,16 +665,6 @@ impl AppState {
             if let Some(question) = &self.question {
                 question.observe_remote(view.position.clone());
             }
-            self.status_notes.insert(
-                "flow".into(),
-                view.disconnected.clone().unwrap_or_else(|| {
-                    if view.running {
-                        "Running".into()
-                    } else {
-                        "Idle".into()
-                    }
-                }),
-            );
         }
         let output = self.session.as_ref().map(|session| session.output_store());
         let before = self.items.revision_clock();
@@ -764,16 +747,6 @@ impl AppState {
                 .map(|goal| goal.objective.clone());
             self.todos = snapshot.planning.todos.clone();
             self.plans = snapshot.planning.plans.clone();
-            let state = &snapshot.status.execution;
-            let activity = crate::flow_hub::execution_label(state.state());
-            self.status_notes.insert(
-                "flow".into(),
-                format!(
-                    "{activity} · {} execution pauses · {} pending",
-                    state.pauses().len(),
-                    snapshot.pending_order.len()
-                ),
-            );
         }
         self.mark_visual_dirty();
         Ok(())

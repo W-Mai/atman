@@ -428,9 +428,6 @@ fn refresh_live_output(ui: &mut UiState, handle: &mut TuiHandle) -> std::io::Res
 fn disconnect_view(ui: &mut UiState, error: &std::io::Error) {
     ui.app.flow_loading = None;
     ui.app.flow_view_error = Some(error.to_string());
-    ui.app
-        .status_notes
-        .insert("flow".into(), "Disconnected · showing last commit".into());
     ui.app.push_toast(
         format!(
             "View disconnected: {error}. Open Switch session and select this session to reconnect."
@@ -6486,6 +6483,10 @@ mod tests {
         );
         assert!(handle.flow_view.is_some());
         assert!(ui.app.flow_view_error.is_some());
+        assert_eq!(
+            ui.app.header_state(),
+            Some(crate::status::HeaderState::Disconnected)
+        );
         assert_eq!(editor.buf(), "draft A");
         assert!(!ui.app.should_quit);
         let mut retry = Workspace::new(&handle);
@@ -6500,7 +6501,10 @@ mod tests {
         assert!(ui.app.flow_view_error.is_none());
         assert_eq!(editor.buf(), "draft A");
         assert_eq!(ui.app.scroll_offset, 42);
-        assert!(!ui.app.status_notes["flow"].contains("Disconnected"));
+        assert_ne!(
+            ui.app.header_state(),
+            Some(crate::status::HeaderState::Disconnected)
+        );
         let snapshot = ui.app.items.snapshot().unwrap().clone();
         key_handler::handle_key(
             KeyAction::Submit,

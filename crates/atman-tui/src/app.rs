@@ -1027,6 +1027,8 @@ pub struct AppState {
     pub status_notes: std::collections::HashMap<String, String>,
     /// A failed durable subscription retains its last committed view until explicit refresh.
     pub(crate) flow_view_error: Option<String>,
+    /// Set by the compositor while this view is drawn inside a floating window that owns the title row.
+    pub(crate) header_embedded: bool,
     /// Inline notification slots keyed by replacement id.
     pub inline_note_indices: std::collections::HashMap<String, usize>,
     /// Active modal notification (dismiss with Esc).
@@ -2604,6 +2606,47 @@ impl AppState {
 
     pub fn has_active_animation(&self) -> bool {
         self.items.has_active_animation() || self.activity_running()
+    }
+
+    /// Header chip state from typed execution and view values. Quick Ask has no header.
+    pub(crate) fn header_state(&self) -> Option<crate::status::HeaderState> {
+        use crate::status::HeaderState;
+        if self.question.is_some() {
+            return None;
+        }
+        if self.flow_view_error.is_some() {
+            return Some(HeaderState::Disconnected);
+        }
+        let base = if self.items.is_archive() {
+            HeaderState::ReadOnly
+        } else if let Some(snapshot) = self.items.snapshot() {
+            let execution = &snapshot.status.execution;
+            HeaderState::from_instance(execution.state(), execution.pauses().len())
+        } else if let Some(state) = self.items.remote.header_state {
+            state
+        } else {
+            HeaderState::Idle
+        };
+        Some(match base {
+            HeaderState::Running if !self.pending_permissions.is_empty() => HeaderState::Waiting,
+            HeaderState::Running if self.streaming && self.waiting_for_llm => HeaderState::Thinking,
+            HeaderState::Running if self.streaming => HeaderState::Streaming,
+            base => base,
+        })
+    }
+
+    /// Queued inputs of this view: the committed queue for local flows, the inbox total for remote ones.
+    pub(crate) fn header_queued(&self) -> usize {
+        self.items.snapshot().map_or_else(
+            || {
+                self.items
+                    .remote
+                    .inbox
+                    .as_ref()
+                    .map_or(0, |inbox| inbox.total)
+            },
+            |snapshot| snapshot.pending_order.len(),
+        )
     }
 
     pub fn hit_test(&self, col: u16, row: u16) -> Option<usize> {
