@@ -1554,17 +1554,27 @@ pub(crate) fn restore_tool_item_with_sources(
     } else if tool_name.starts_with("fs.edit")
         || tool_name.starts_with("fs.write")
         || tool_name.starts_with("hunk.")
+        || matches!(tool_name, "git.diff" | "git.show")
     {
         let diff = parsed.get("diff").and_then(|v| v.as_str())?;
         if diff.is_empty() {
             return None;
         }
-        Some(OutputItem::DiffPreview {
-            title: parsed
+        // Same titles as the live DiffPreview emitted by tool dispatch.
+        let title = match tool_name {
+            "git.diff" => "git diff".to_owned(),
+            "git.show" => format!(
+                "git show {}",
+                parsed.get("sha").and_then(|v| v.as_str()).unwrap_or("")
+            ),
+            _ => parsed
                 .get("path")
                 .and_then(|v| v.as_str())
                 .unwrap_or(tool_name)
                 .to_string(),
+        };
+        Some(OutputItem::DiffPreview {
+            title,
             old_content: None,
             new_content: None,
             unified_diff: Some(diff.to_string()),
@@ -2221,6 +2231,40 @@ mod tests {
                 && hits[0].line == 42
                 && hits[0].matched == "fn render_item() {}"
         ));
+    }
+
+    #[test]
+    fn restored_git_results_keep_the_live_diff_card_titles() {
+        let diff = "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        for (tool, result, title) in [
+            (
+                "git.diff",
+                serde_json::json!({"diff": diff, "files": ["a.rs"]}),
+                "git diff",
+            ),
+            (
+                "git.show",
+                serde_json::json!({"sha": "abc123", "diff": diff, "files": ["a.rs"]}),
+                "git show abc123",
+            ),
+        ] {
+            // Live (`apply_diff_to_dispatch`) builds exactly this shape from the DiffPreview event.
+            let meta = ToolDisplayMeta::from_tool_use(tool, &serde_json::json!({}), None);
+            assert!(matches!(
+                restore_tool_item(Some(&meta), &result.to_string(), false),
+                Some(OutputItem::DiffPreview {
+                    title: got,
+                    old_content: None,
+                    new_content: None,
+                    unified_diff: Some(d),
+                    expanded: false,
+                }) if got == title && d == diff
+            ));
+        }
+        // git.log stays out: its diff is only the HEAD commit and would hide the commit list.
+        let log = ToolDisplayMeta::from_tool_use("git.log", &serde_json::json!({}), None);
+        let result = serde_json::json!({"commits": [], "diff": diff}).to_string();
+        assert!(restore_tool_item(Some(&log), &result, false).is_none());
     }
 
     #[test]
