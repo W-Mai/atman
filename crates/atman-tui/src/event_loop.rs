@@ -2636,6 +2636,18 @@ fn apply_view_command(
             }
             app.app.mark_visual_dirty();
         }
+        TuiCommand::TimerCancelResult { result, .. } => {
+            // Success is not proof of a cancel: the next activity snapshot carries the final timer state.
+            if let Err(message) = result {
+                app.app.push_toast(
+                    format!("Timer not cancelled: {message}"),
+                    app::NoteLevel::Error,
+                    Duration::from_secs(4),
+                    crate::app::ToastPosition::TopRight,
+                );
+                app.app.mark_visual_dirty();
+            }
+        }
         TuiCommand::TrustUpdateResult(result) => {
             let previous = app.wm.modals.input_console.finish(ticket, &result);
             match result {

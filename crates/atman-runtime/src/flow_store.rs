@@ -288,7 +288,7 @@ enum FlowFact {
     ProcessObserved(Box<process_watch::ProcessObservation>),
     ProcessWatchesExpired(Box<process_watch::ProcessWatchExpiry>),
     TimerScheduled(Box<timer::TimerRecord>),
-    TimerCancelled(Uuid),
+    TimerCancelled(timer::TimerCancellation),
     TimersFired(Box<timer::TimerDelivery>),
     TaskScopeCreated(Box<task_scope::TaskScopeCreated>),
     TaskScopeCancelled(Uuid),

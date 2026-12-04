@@ -497,7 +497,9 @@ impl FlowReplay {
                     }
                     self.timers.register(*record, inbox)?;
                 }
-                (Some(_), FlowFact::TimerCancelled(id)) => self.timers.cancel(id)?,
+                (Some(_), FlowFact::TimerCancelled(cancellation)) => {
+                    self.timers.cancel(cancellation)?
+                }
                 (Some((_, state, inbox)), FlowFact::TimersFired(delivery)) => {
                     if !state.accepts_input() {
                         return Err(invalid("timer recipient is unavailable"));

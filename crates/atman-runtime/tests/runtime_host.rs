@@ -2425,6 +2425,56 @@ async fn durable_timer_tools_wake_equal_peers_without_promoting_notification_con
 }
 
 #[tokio::test]
+async fn activity_snapshot_reads_timers_and_follows_cancellation() {
+    use atman_runtime::flow_store::timer::{Timer, TimerStatus};
+    use chrono::{Duration as ClockDuration, Utc};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = RuntimeStore::open(dir.path()).unwrap();
+    let host = RuntimeHost::default();
+    let info = session_descriptor();
+    let session = host
+        .attach_session(root.create_session(info.clone()).unwrap())
+        .unwrap();
+    let flow = session.create_flow(flow_descriptor(info.id)).await.unwrap();
+    change(&flow, FlowTransition::Activated).await;
+    let mut activity = flow.subscribe_activity().await.unwrap();
+    let timer = Timer {
+        id: Uuid::new_v4(),
+        due_at: Utc::now() + ClockDuration::days(1),
+        content: serde_json::json!("later"),
+    };
+    flow.schedule_timer(timer.clone(), |_| Ok(()))
+        .await
+        .unwrap();
+    // The first read may precede the schedule; the commit signal must deliver the later state.
+    async fn wait(
+        activity: &mut atman_runtime::flow_runtime::activity::ActivityReader,
+        status: TimerStatus,
+    ) -> atman_runtime::flow_store::timer::TimerRecord {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snapshot = activity.snapshot();
+                if let Some(record) = snapshot.timers.as_ref().and_then(|rows| rows.first())
+                    && record.status == status
+                {
+                    return record.clone();
+                }
+                activity.changed().await;
+            }
+        })
+        .await
+        .expect("activity snapshot did not reach the expected timer state")
+    }
+    let scheduled = wait(&mut activity, TimerStatus::Scheduled).await;
+    assert_eq!(scheduled.ended_at, None);
+    flow.cancel_timer(timer.id, |_| Ok(())).await.unwrap();
+    let cancelled = wait(&mut activity, TimerStatus::Cancelled).await;
+    assert!(cancelled.ended_at.is_some());
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn durable_timer_observer_retains_deadlines_across_turns_pause_and_restart() {
     use atman_runtime::flow_store::timer::{Timer, TimerStatus};
     use chrono::{Duration as ClockDuration, Utc};

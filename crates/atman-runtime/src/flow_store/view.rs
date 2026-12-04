@@ -533,7 +533,7 @@ pub enum FlowUpdate {
     ProcessObserved(Box<process_watch::ProcessObservation>),
     ProcessWatchesExpired(Box<process_watch::ProcessWatchExpiry>),
     TimerScheduled(Box<super::timer::TimerRecord>),
-    TimerCancelled(Uuid),
+    TimerCancelled(super::timer::TimerCancellation),
     TimersFired(Box<super::timer::TimerDelivery>),
     TaskScopeCreated(Box<super::task_scope::TaskScopeCreated>),
     TaskScopeCancelled(Uuid),

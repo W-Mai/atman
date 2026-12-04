@@ -7,7 +7,17 @@ use tokio::sync::{broadcast, watch};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{FlowWorker, host::SessionHandle};
-use crate::{TaskSnapshot, event::AtmanUuid, flow_store::FlowRef, task_registry::TaskFilter};
+use crate::{
+    TaskSnapshot,
+    event::AtmanUuid,
+    flow_store::{
+        FlowRef,
+        subscription::SubscriptionPurpose,
+        timer::TimerRecord,
+        watch_view::{WatchProgress, WatchRecord, WatchRegistration},
+    },
+    task_registry::TaskFilter,
+};
 
 #[derive(Clone, Debug)]
 pub struct ActivityFlow {
@@ -23,7 +33,75 @@ pub struct ActivityFlow {
 pub struct ActivitySnapshot {
     pub flows: Vec<ActivityFlow>,
     pub tasks: Vec<TaskSnapshot>,
+    /// `None` until the viewing flow's durable timers were read, so loading is distinct from empty.
+    pub timers: Option<Vec<TimerRecord>>,
+    pub timers_error: Option<String>,
+    /// Registrations only: progress counters need the full replay and stay at their defaults here.
+    pub watchers: Option<Vec<WatchRecord>>,
+    pub watchers_error: Option<String>,
     pub error: Option<String>,
+}
+
+type Schedule = (Vec<TimerRecord>, Vec<WatchRecord>);
+
+impl ActivitySnapshot {
+    fn install_schedule(&mut self, read: io::Result<Schedule>) -> bool {
+        let before = (
+            self.timers.clone(),
+            self.watchers_key(),
+            self.timers_error.clone(),
+        );
+        match read {
+            Ok((timers, watchers)) => {
+                self.timers = Some(timers);
+                self.watchers = Some(watchers);
+                self.timers_error = None;
+                self.watchers_error = None;
+            }
+            // A failed refresh keeps the last rows and reports the reason beside them.
+            Err(error) => {
+                self.timers_error = Some(error.to_string());
+                self.watchers_error = self.timers_error.clone();
+            }
+        }
+        before
+            != (
+                self.timers.clone(),
+                self.watchers_key(),
+                self.timers_error.clone(),
+            )
+    }
+
+    fn watchers_key(&self) -> Option<Vec<WatchRegistration>> {
+        self.watchers
+            .as_ref()
+            .map(|rows| rows.iter().map(|row| row.registration.clone()).collect())
+    }
+}
+
+async fn read_schedule(worker: &FlowWorker) -> io::Result<Schedule> {
+    worker
+        .request(|store| {
+            let timers = store.timers().cloned().collect();
+            let watchers = store
+                .flow_subscriptions()
+                .filter(|record| record.subscription.purpose == SubscriptionPurpose::Watcher)
+                .cloned()
+                .map(WatchRegistration::Flow)
+                .chain(
+                    store
+                        .process_watches()
+                        .cloned()
+                        .map(WatchRegistration::Process),
+                )
+                .map(|registration| WatchRecord {
+                    registration,
+                    progress: WatchProgress::default(),
+                })
+                .collect();
+            Ok((timers, watchers))
+        })
+        .await
 }
 
 /// Dropping a view releases its observer without stopping any execution owner.
@@ -163,8 +241,16 @@ impl FlowWorker {
         let mut snapshot = ActivitySnapshot {
             flows: Vec::new(),
             tasks: tasks.list(&TaskFilter::default()),
+            timers: None,
+            timers_error: None,
+            watchers: None,
+            watchers_error: None,
             error: None,
         };
+        // Subscribe before the first read so a commit during capture stays observable.
+        let worker = self.clone();
+        let mut commits = self.subscribe_commits();
+        commits.borrow_and_update();
         let (sender, snapshots) = watch::channel(snapshot.clone());
         let task = tokio::spawn(async move {
             let mut states = Vec::new();
@@ -177,9 +263,10 @@ impl FlowWorker {
                     }
                     Err(error) => snapshot.error = Some(error.to_string()),
                 }
-                if sender.send(snapshot.clone()).is_err() {
-                    return;
-                }
+            }
+            snapshot.install_schedule(read_schedule(&worker).await);
+            if sender.send(snapshot.clone()).is_err() {
+                return;
             }
             loop {
                 tokio::select! {
@@ -200,6 +287,11 @@ impl FlowWorker {
                         }
                     }
                     _ = state_changed(&mut states) => {}
+                    result = commits.changed() => {
+                        if result.is_err() { break; }
+                        // Most commits are transcript writes; publish only when a timer or watcher row changed.
+                        if !snapshot.install_schedule(read_schedule(&worker).await) { continue; }
+                    }
                     result = events.recv() => {
                         if matches!(result, Err(broadcast::error::RecvError::Closed)) { break; }
                         // A complete snapshot also repairs a lagged broadcast receiver.

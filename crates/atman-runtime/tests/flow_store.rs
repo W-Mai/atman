@@ -1786,6 +1786,10 @@ fn durable_timers_commit_once_across_pause_recovery_and_cancellation() {
     let mut flow = session.open_flow(&id).unwrap();
     assert_eq!(common::pending_bodies(&mut flow), pending);
     assert_eq!(flow.next_timer_deadline(), None);
+    // Replay restores the end times: fired at the delivery time, cancelled at the cancel commit.
+    let ended: Vec<_> = flow.timers().map(|record| record.ended_at).collect();
+    assert_eq!(ended.len(), 3);
+    assert!(ended.iter().all(Option::is_some));
     assert_eq!(
         flow.fire_due_timers(at + Duration::days(2)).unwrap(),
         delivery

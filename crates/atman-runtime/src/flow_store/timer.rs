@@ -34,6 +34,33 @@ pub struct TimerRecord {
     pub history_head: Option<super::branches::HistoryHead>,
     pub scheduled_at: DateTime<Utc>,
     pub status: TimerStatus,
+    /// When the timer fired or was cancelled. Absent while scheduled, in records written before this field
+    /// existed, and for timers cancelled by closing the flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// Journal payload of a cancellation. Facts written before cancellation time was recorded hold a bare id.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum TimerCancellation {
+    At { id: Uuid, at: DateTime<Utc> },
+    Legacy(Uuid),
+}
+
+impl TimerCancellation {
+    pub fn id(&self) -> Uuid {
+        match self {
+            Self::At { id, .. } | Self::Legacy(id) => *id,
+        }
+    }
+
+    pub fn at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::At { at, .. } => Some(*at),
+            Self::Legacy(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -56,6 +83,7 @@ impl Timers {
         inbox.head().validate_write(record.history_head.as_ref())?;
         if record.timer.id.is_nil()
             || record.status != TimerStatus::Scheduled
+            || record.ended_at.is_some()
             || self.records.contains_key(&record.timer.id)
         {
             return Err(invalid("invalid timer registration"));
@@ -64,15 +92,16 @@ impl Timers {
         Ok(())
     }
 
-    pub fn cancel(&mut self, id: Uuid) -> io::Result<()> {
+    pub fn cancel(&mut self, cancellation: TimerCancellation) -> io::Result<()> {
         let record = self
             .records
-            .get_mut(&id)
+            .get_mut(&cancellation.id())
             .ok_or_else(|| invalid("unknown timer"))?;
         if record.status != TimerStatus::Scheduled {
             return Err(invalid("timer is no longer scheduled"));
         }
         record.status = TimerStatus::Cancelled;
+        record.ended_at = cancellation.at();
         Ok(())
     }
 
@@ -127,11 +156,14 @@ impl Timers {
         receipt: &FlowPosition,
         prepared: Vec<super::inbox::PreparedInput>,
     ) {
+        let delivery_at = delivery.at;
         for (envelope, prepared) in delivery.envelopes.into_iter().zip(prepared) {
             let InboxPayload::Timer { timer, .. } = &envelope.request.payload else {
                 unreachable!("validated timer payload")
             };
-            self.records.get_mut(timer).expect("validated timer").status = TimerStatus::Fired;
+            let record = self.records.get_mut(timer).expect("validated timer");
+            record.status = TimerStatus::Fired;
+            record.ended_at = Some(delivery_at);
             inbox.apply(prepared, receipt.clone());
         }
     }
@@ -193,6 +225,7 @@ impl FlowStore {
             timer,
             scheduled_at: Utc::now(),
             status: TimerStatus::Scheduled,
+            ended_at: None,
         };
         let receipt = self
             .journal
@@ -212,8 +245,11 @@ impl FlowStore {
         if record.status != TimerStatus::Scheduled {
             return Ok(self.cursor.clone());
         }
-        let receipt = self.journal.commit(&[FlowFact::TimerCancelled(id)])?;
-        self.timers.cancel(id)?;
+        let cancellation = TimerCancellation::At { id, at: Utc::now() };
+        let receipt = self
+            .journal
+            .commit(&[FlowFact::TimerCancelled(cancellation)])?;
+        self.timers.cancel(cancellation)?;
         self.cursor = receipt.clone();
         Ok(receipt)
     }
@@ -249,5 +285,32 @@ impl FlowStore {
             .apply_delivery(delivery, &mut self.inbox, &receipt, prepared);
         self.cursor = receipt.clone();
         Ok(receipt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_reads_a_bare_id_written_before_end_times_existed() {
+        let id = Uuid::new_v4();
+        let legacy: TimerCancellation = serde_json::from_value(serde_json::json!(id)).unwrap();
+        assert_eq!((legacy.id(), legacy.at()), (id, None));
+        let at = Utc::now();
+        let written = serde_json::to_value(TimerCancellation::At { id, at }).unwrap();
+        let read: TimerCancellation = serde_json::from_value(written).unwrap();
+        assert_eq!((read.id(), read.at()), (id, Some(at)));
+    }
+
+    #[test]
+    fn record_without_end_time_still_reads() {
+        let record = serde_json::json!({
+            "timer": {"id": Uuid::new_v4(), "due_at": Utc::now(), "content": "x"},
+            "scheduled_at": Utc::now(),
+            "status": "scheduled",
+        });
+        let record: TimerRecord = serde_json::from_value(record).unwrap();
+        assert_eq!(record.ended_at, None);
     }
 }

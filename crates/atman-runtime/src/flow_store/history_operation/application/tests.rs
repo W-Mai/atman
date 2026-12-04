@@ -613,6 +613,7 @@ fn timer_delivery_retains_registered_history_even_when_due_after_a_selection() {
                 history_head: None,
                 scheduled_at: Utc::now(),
                 status: TimerStatus::Scheduled,
+                ended_at: None,
             };
             assert!(
                 serde_json::to_value(&record)
