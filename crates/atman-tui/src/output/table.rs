@@ -16,6 +16,8 @@ const GAP: usize = 2;
 const DETAIL_INDENT: usize = 2;
 const DETAIL_LABEL: usize = 6;
 const FACT_LABEL: usize = 8;
+/// Rows a fact may take while the card is collapsed.
+const FACT_ROWS: usize = 3;
 
 /// Theme colour of a segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,11 +336,13 @@ fn table_line(
     card_line(spans, target, bg)
 }
 
-/// Label and value lines. The value is hard-wrapped at the display width and never truncated.
+/// Label and value lines. The value is hard-wrapped at the display width. It is cut only when it
+/// needs more than `max_rows` rows: the last kept row then ends with an ellipsis.
 fn field_lines(
     fields: &[Field],
     indent: usize,
     label_width: usize,
+    max_rows: usize,
     target: usize,
     bg: Color,
 ) -> Vec<Line<'static>> {
@@ -356,6 +360,12 @@ fn field_lines(
             }
             parts.last_mut().expect("one part").push_str(grapheme);
             used += width;
+        }
+        if parts.len() > max_rows {
+            parts.truncate(max_rows);
+            if let Some(last) = parts.last_mut() {
+                *last = crate::width::truncate(&format!("{last}…"), room);
+            }
         }
         for (position, part) in parts.into_iter().enumerate() {
             let label = if position == 0 { field.label } else { "" };
@@ -459,12 +469,23 @@ impl TableData {
                     &row.details,
                     DETAIL_INDENT,
                     DETAIL_LABEL,
+                    usize::MAX,
                     target,
                     bg,
                 ));
             }
         }
-        lines.extend(field_lines(&self.facts, 0, FACT_LABEL, target, bg));
+        // shortcut: every table with facts also has per-row details, so `needs_full` is true and
+        // the full text is one click away; a table with facts and no details would need a hint.
+        let fact_rows = if expanded { usize::MAX } else { FACT_ROWS };
+        lines.extend(field_lines(
+            &self.facts,
+            0,
+            FACT_LABEL,
+            fact_rows,
+            target,
+            bg,
+        ));
         let hidden = self.rows.len() - shown;
         if expanded {
             if let Some(cursor) = &self.cursor {
@@ -472,6 +493,7 @@ impl TableData {
                     &[Field::new("next", cursor.clone())],
                     0,
                     DETAIL_LABEL,
+                    usize::MAX,
                     target,
                     bg,
                 ));
@@ -593,6 +615,38 @@ mod tests {
             .len()
                 == 1
         );
+    }
+
+    #[test]
+    fn a_long_multibyte_fact_is_capped_collapsed_and_whole_when_expanded() {
+        let bg = Color::Reset;
+        // The sample's own cells use other CJK characters, so 失 only appears in the fact.
+        let data = TableData {
+            facts: vec![Field::new("error", "失败原因：".repeat(200)).tone(Tone::Error)],
+            ..sample(1)
+        };
+        for target in [20, 40, 100] {
+            let fact_rows = |expanded| {
+                data.body(target, bg, expanded)
+                    .iter()
+                    .inspect(|line| {
+                        assert_eq!(crate::width::spans_width(line.spans.iter()), target);
+                    })
+                    .map(text)
+                    .filter(|row| row.contains('失') || row.contains('原'))
+                    .collect::<Vec<_>>()
+            };
+            let collapsed = fact_rows(false);
+            assert_eq!(collapsed.len(), FACT_ROWS, "{target}");
+            assert!(
+                collapsed.last().unwrap().trim_end().ends_with('…'),
+                "{target}"
+            );
+            let expanded = fact_rows(true);
+            assert!(expanded.len() > FACT_ROWS, "{target}");
+            let chars: usize = expanded.iter().map(|row| row.matches('失').count()).sum();
+            assert_eq!(chars, 200, "{target}: nothing is cut when expanded");
+        }
     }
 
     #[test]
