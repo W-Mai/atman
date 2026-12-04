@@ -811,4 +811,145 @@ mod tests {
         let default_limit = parse("git.log", None, &log).unwrap();
         assert_eq!(default_limit.headers[0].1, "2 commits");
     }
+    /// The five real tables, each with every column filled.
+    fn real_tables() -> Vec<(&'static str, TableData)> {
+        // (tool, table) in the order of `expected_columns`.
+        let id = "01a24c00-1111-7222-8333-444455556666";
+        let mut observed = persistent("running", Some("Review parse.rs"), true);
+        observed["control"] = json!({"pending_input_count": 2});
+        // The widest status word and a five digit revision, so the columns need their full caps.
+        let mut wide = persistent("interrupted", Some("Review parse.rs"), true);
+        wide["revision"] = json!(12345);
+        let page = json!({
+            "session_id": "01a23f91-9593-74b3-a805-7fce6020de67",
+            "instances": [wide], "next_cursor": null, "total": 1, "catalog_revision": null});
+        let in_process = json!({"instances": [{"handle": "tests-1", "goal": "Run the tests",
+            "model": "vendor/reasoning-model-large", "status": "interrupted",
+            "started_at": "2026-12-04T14:58:41Z"}], "truncated": 0});
+        let sessions = json!({"sessions": [
+            {"session_id": id, "title": "整理发布说明", "project_root": "/Users/a/Projects/atman/crates/x",
+             "status": "running", "flow_count": 5, "default_flow": null, "loaded_flows": 2,
+             "catalog": null, "trailing_bytes": 0, "unavailable": null}],
+            "next_cursor": null, "total": 1});
+        let files = json!([{"file": "subagent.at", "description": "Roles for sub agents", "scope": "user",
+            "source_path": "/h/subagent.at", "flows": [
+              {"name": "research", "ref": "subagent.at@research", "params": []}]}]);
+        let log = json!({"commits": [
+            {"sha": "ffcbb356aaaa", "author": "benignx <dev@example.com>", "date": "1796395980",
+             "message": "♻(runtime): share the spawn permit", "stats": {"files": 3, "insertions": 1234, "deletions": 567}}],
+            "diff": "", "files": []});
+        [
+            ("flow.instances", json!({}), page),
+            ("flow.instances", json!({}), in_process),
+            ("flow.status", json!({}), observed),
+            ("flow.sessions", json!({}), sessions),
+            ("flow.list", json!({}), files),
+            ("git.log", json!({"limit": 1}), log),
+        ]
+        .into_iter()
+        .map(|(tool, input, result)| (tool, parse(tool, Some(&input), &result).expect(tool)))
+        .collect()
+    }
+
+    /// Column labels in the header row of the collapsed card at `target` columns.
+    fn kept_columns(data: &TableData, target: usize) -> Vec<String> {
+        let line = data
+            .body(target, ratatui::style::Color::Reset, false)
+            .remove(0);
+        let text: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        text.split("  ")
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn real_tables_keep_every_row_at_the_target_width_and_drop_columns_in_priority_order() {
+        for (tool, data) in real_tables() {
+            for target in [40, 60, 100] {
+                for expanded in [false, true] {
+                    for line in data.body(target, ratatui::style::Color::Reset, expanded) {
+                        assert_eq!(
+                            crate::width::spans_width(line.spans.iter()),
+                            target,
+                            "{tool} at {target}"
+                        );
+                    }
+                }
+                // Whatever is dropped has a higher drop number than anything kept with a number.
+                let kept = kept_columns(&data, target);
+                let drop_of = |label: &str| {
+                    data.columns
+                        .iter()
+                        .find(|c| c.label == label)
+                        .map(|c| c.drop)
+                };
+                let kept_drop = kept
+                    .iter()
+                    .filter_map(|l| drop_of(l))
+                    .filter(|d| *d > 0)
+                    .max();
+                let dropped_drop = data
+                    .columns
+                    .iter()
+                    .filter(|c| !kept.iter().any(|l| l == c.label) && c.drop > 0)
+                    .map(|c| c.drop)
+                    .min();
+                if let (Some(kept), Some(dropped)) = (kept_drop, dropped_drop) {
+                    assert!(dropped > kept, "{tool} at {target}: {kept:?}");
+                }
+            }
+        }
+        // Worked from the caps and drop numbers: the body is 96 wide at 100 columns, 52 at 60 and
+        // 36 at 40. flow.instances needs 59 at 60, so only `loaded` goes (51 fits); the flow
+        // review that expected `rev` to go too counted 53.
+        let expected = [
+            (
+                "name|status|rev|loaded|activity",
+                "name|status|rev|activity",
+                "name|status",
+            ),
+            (
+                "goal|model|status|started",
+                "goal|status|started",
+                "goal|status",
+            ),
+            (
+                "name|status|rev|last event",
+                "name|status|rev|last event",
+                "name|status",
+            ),
+            (
+                "title|status|flows|loaded|created|project",
+                "title|status|flows|project",
+                "title|status|flows",
+            ),
+            (
+                "file|scope|flows|description",
+                "file|scope|flows|description",
+                "file|scope|flows",
+            ),
+            (
+                "sha|message|author|date|change",
+                "sha|message|date|change",
+                "sha|message",
+            ),
+        ];
+        let tables = real_tables();
+        assert_eq!(tables.len(), expected.len());
+        for ((tool, data), (wide, medium, narrow)) in tables.iter().zip(expected) {
+            for (target, want) in [(100, wide), (60, medium), (40, narrow)] {
+                assert_eq!(
+                    kept_columns(data, target).join("|"),
+                    want,
+                    "{tool} at {target}"
+                );
+            }
+        }
+    }
 }
