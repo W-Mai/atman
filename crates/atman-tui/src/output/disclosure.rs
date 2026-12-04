@@ -302,13 +302,37 @@ mod tests {
             OutputItem::ToolDispatch { calls } => calls[0].disclosure,
             _ => unreachable!(),
         };
-        // Summary, preview, full (the row has ids to show), then closed again.
-        for expected in [
-            Disclosure::Preview,
-            Disclosure::Full,
-            Disclosure::Summary,
-            Disclosure::Preview,
-        ] {
+        let drawn = |app: &AppState| {
+            let ctx = crate::output::RenderCtx {
+                expanded_tools: &app.expanded_tools,
+                panel_width: 80,
+                ..crate::output::RenderCtx::empty()
+            };
+            crate::output::render_item(&app.items[0], &ctx)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(
+            !drawn(&app).contains("1 instance"),
+            "the group starts closed"
+        );
+        settle(&mut app.layout_cache, &app.items);
+        assert!(app.toggle_last_card_disclosure());
+        assert!(
+            drawn(&app).contains("1 instance"),
+            "the first press shows the table header:\n{}",
+            drawn(&app)
+        );
+        assert_eq!(disclosure(&app), Disclosure::Preview);
+        // Full (the row has ids to show), then closed again, then the preview.
+        for expected in [Disclosure::Full, Disclosure::Summary, Disclosure::Preview] {
             settle(&mut app.layout_cache, &app.items);
             assert!(app.toggle_last_card_disclosure());
             assert_eq!(disclosure(&app), expected);

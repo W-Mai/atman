@@ -2834,7 +2834,22 @@ impl AppState {
             .and_then(table_call)
             .map(str::to_owned);
         match call {
-            Some(id) => self.cycle_tool_call_disclosure(index, &id),
+            Some(id) => {
+                // Cycle first: opening the group invalidates the prepared hints it reads.
+                self.cycle_tool_call_disclosure(index, &id);
+                // A tool call draws only its working header until its group is open.
+                let group = self.items.get(index).and_then(|item| match item {
+                    OutputItem::ToolDispatch { calls } => calls.first().map(|call| {
+                        format!("{}{}", crate::output::WORKING_GROUP_REGION_PREFIX, call.id)
+                    }),
+                    _ => None,
+                });
+                if let Some(group) = group
+                    && self.expanded_tools.insert(group)
+                {
+                    self.touch_item(index, OutputMutation::Interaction);
+                }
+            }
             None => self.cycle_card_disclosure(index),
         }
         true
