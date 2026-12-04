@@ -12,7 +12,7 @@ use uuid::Uuid;
 const CONTENT_LIMIT: usize = 400;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TimerRow {
+pub struct TimerRow {
     pub id: Uuid,
     pub label: String,
     pub scheduled_at: DateTime<Utc>,
@@ -22,7 +22,7 @@ pub(crate) struct TimerRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct WatcherRow {
+pub struct WatcherRow {
     pub id: Uuid,
     pub kind: &'static str,
     pub status: String,
@@ -32,7 +32,7 @@ pub(crate) struct WatcherRow {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct TimersView {
+pub struct TimersView {
     /// False until the first durable read; distinguishes loading from empty.
     pub loaded: bool,
     pub error: Option<String>,

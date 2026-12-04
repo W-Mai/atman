@@ -52,6 +52,10 @@ pub enum WmCommand {
         window_content: WindowContent,
     },
     PushToast(String),
+    CancelTimer(uuid::Uuid),
+    CancelWatcher(uuid::Uuid),
+    /// Read timers and watchers again, for the Timers window's Retry control.
+    RetryActivity,
     ReviewPermission(atman_runtime::permission::PermissionRequestId),
     SwitchSession {
         sid: String,
@@ -294,6 +298,17 @@ pub trait WindowComponent: Send {
     }
 
     fn set_remote_goal(&mut self, _goal: std::sync::Arc<crate::RemoteGoal>) {}
+
+    fn set_timers(&mut self, _view: std::sync::Arc<crate::timers::TimersView>) {}
+
+    fn select_timer(&mut self, _id: uuid::Uuid) {}
+
+    fn timer_cancel_result(&mut self, _id: uuid::Uuid, _result: Result<(), String>) {}
+
+    /// Whether visible text depends on the wall clock and needs a one-second tick.
+    fn needs_clock(&self) -> bool {
+        false
+    }
 
     fn project_browse_details(
         &mut self,

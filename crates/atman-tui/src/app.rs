@@ -1059,6 +1059,8 @@ pub struct AppState {
     pub hovered_insert_handle: Option<String>,
     pub hovered_activity: Option<(String, String)>,
     pub hovered_history_btn: bool,
+    /// Set by the Timers window's Retry and by cancel receipts; the event loop re-reads the durable lists once.
+    pub activity_refresh_requested: bool,
     pub hovered_hamburger: bool,
     pub kill_armed_id: Option<atman_runtime::TaskId>,
     pub kill_armed_at: Option<Instant>,

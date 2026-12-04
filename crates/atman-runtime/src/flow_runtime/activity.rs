@@ -107,12 +107,18 @@ async fn read_schedule(worker: &FlowWorker) -> io::Result<Schedule> {
 /// Dropping a view releases its observer without stopping any execution owner.
 pub struct ActivityReader {
     snapshots: watch::Receiver<ActivitySnapshot>,
+    refresh: std::sync::Arc<tokio::sync::Notify>,
     _task: AbortOnDropHandle<()>,
 }
 
 impl ActivityReader {
     pub fn snapshot(&mut self) -> ActivitySnapshot {
         self.snapshots.borrow_and_update().clone()
+    }
+
+    /// Re-read timers and watchers and publish the result even when nothing changed.
+    pub fn refresh(&self) {
+        self.refresh.notify_one();
     }
 
     pub async fn changed(&mut self) {
@@ -252,6 +258,8 @@ impl FlowWorker {
         let mut commits = self.subscribe_commits();
         commits.borrow_and_update();
         let (sender, snapshots) = watch::channel(snapshot.clone());
+        let refresh = std::sync::Arc::new(tokio::sync::Notify::new());
+        let refresh_requests = refresh.clone();
         let task = tokio::spawn(async move {
             let mut states = Vec::new();
             // Catalog inspection can read inactive journals; keep it off the view attachment path.
@@ -287,6 +295,9 @@ impl FlowWorker {
                         }
                     }
                     _ = state_changed(&mut states) => {}
+                    _ = refresh_requests.notified() => {
+                        snapshot.install_schedule(read_schedule(&worker).await);
+                    }
                     result = commits.changed() => {
                         if result.is_err() { break; }
                         // Most commits are transcript writes; publish only when a timer or watcher row changed.
@@ -310,6 +321,7 @@ impl FlowWorker {
         });
         Ok(ActivityReader {
             snapshots,
+            refresh,
             _task: AbortOnDropHandle::new(task),
         })
     }

@@ -161,22 +161,23 @@ mod tests {
 
     fn activity(timers: usize) -> FlowActivity {
         let now = Utc::now();
-        let mut activity = FlowActivity::default();
-        activity.timers = Arc::new(TimersView {
-            loaded: true,
-            scheduled: (0..timers)
-                .map(|index| TimerRow {
-                    id: uuid::Uuid::from_u128(index as u128 + 1),
-                    label: format!("timer {index} 日本語"),
-                    scheduled_at: now,
-                    due_at: now + Duration::seconds(60 * (index as i64 + 1)),
-                    ended_at: None,
-                    status: TimerStatus::Scheduled,
-                })
-                .collect(),
-            ..TimersView::default()
-        });
-        activity
+        FlowActivity {
+            timers: Arc::new(TimersView {
+                loaded: true,
+                scheduled: (0..timers)
+                    .map(|index| TimerRow {
+                        id: uuid::Uuid::from_u128(index as u128 + 1),
+                        label: format!("timer {index} 日本語"),
+                        scheduled_at: now,
+                        due_at: now + Duration::seconds(60 * (index as i64 + 1)),
+                        ended_at: None,
+                        status: TimerStatus::Scheduled,
+                    })
+                    .collect(),
+                ..TimersView::default()
+            }),
+            ..FlowActivity::default()
+        }
     }
 
     #[test]

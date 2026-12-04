@@ -1679,6 +1679,35 @@ impl WindowManager {
         }
     }
 
+    /// Push the latest timers to open windows and keep the title count current.
+    pub(crate) fn set_timers(&mut self, view: &std::sync::Arc<crate::timers::TimersView>) {
+        for panel in &mut self.panels {
+            if let Some(content) = panel.content.as_mut() {
+                content.set_timers(view.clone());
+            }
+            if panel.content_key == ContentKey::Timers {
+                panel.title = format!("Timers ({})", view.title_count());
+            }
+        }
+    }
+
+    pub(crate) fn timer_cancel_result(&mut self, id: uuid::Uuid, result: &Result<(), String>) {
+        for panel in &mut self.panels {
+            if let Some(content) = panel.content.as_mut() {
+                content.timer_cancel_result(id, result.clone());
+            }
+        }
+    }
+
+    pub(crate) fn needs_clock(&self) -> bool {
+        self.panels.iter().any(|panel| {
+            panel
+                .content
+                .as_ref()
+                .is_some_and(|content| content.needs_clock())
+        })
+    }
+
     pub(crate) fn remote_goal(&mut self, goal: std::sync::Arc<crate::RemoteGoal>) {
         for panel in &mut self.panels {
             if let Some(content) = panel.content.as_mut() {
@@ -1734,6 +1763,24 @@ impl WindowManager {
                         self.goal_saved(request_id, Err("Goal controls are unavailable".into()));
                     }
                 }
+                WmCommand::CancelTimer(id) => {
+                    if !control_tx
+                        .is_some_and(|tx| tx.send(crate::TuiControl::CancelTimer { id }).is_ok())
+                    {
+                        self.timer_cancel_result(id, &Err("Timer controls are unavailable".into()));
+                    }
+                }
+                WmCommand::CancelWatcher(id) => {
+                    if !control_tx.is_some_and(|tx| {
+                        tx.send(crate::TuiControl::CancelOwnWatcher { id }).is_ok()
+                    }) {
+                        self.timer_cancel_result(
+                            id,
+                            &Err("Watcher controls are unavailable".into()),
+                        );
+                    }
+                }
+                WmCommand::RetryActivity => app.activity_refresh_requested = true,
                 WmCommand::EditRemoteGoal { request_id, edit } => {
                     if !control_tx.is_some_and(|tx| {
                         tx.send(crate::TuiControl::EditRemoteGoal {

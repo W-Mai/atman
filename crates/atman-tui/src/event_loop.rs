@@ -348,6 +348,7 @@ fn refresh_session_name(ui: &mut UiState, handle: &mut TuiHandle) {
 fn refresh_activity(ui: &mut UiState, handle: &mut TuiHandle) {
     if let Some(reader) = &mut handle.activity {
         ui.app.sync_activity(reader.snapshot());
+        ui.wm.set_timers(&ui.app.flow_activity.timers);
     }
 }
 
@@ -706,6 +707,14 @@ pub(crate) async fn run_frames(
             app.app.last_task_panel_hitmap = Default::default();
             app.app.mark_visual_dirty();
         }
+        if let Some(selected) = app.app.flow_activity.take_timers_request() {
+            app.open_timers_window(selected);
+        }
+        if std::mem::take(&mut app.app.activity_refresh_requested)
+            && let Some(reader) = &handle.activity
+        {
+            reader.refresh();
+        }
         if app.app.flow_activity.take_sort_request() {
             if let Err(error) = app
                 .wm
@@ -884,7 +893,7 @@ pub(crate) async fn run_frames(
                 app.app.animation_frame = app.app.animation_frame.wrapping_add(1);
             }
             _ = toast_tick.tick(), if !app.app.toasts.is_empty() => {}
-            _ = clock_tick.tick(), if app.app.timers_clock_visible() => {
+            _ = clock_tick.tick(), if app.app.timers_clock_visible() || app.wm.needs_clock() => {
                 app.app.mark_visual_dirty();
             }
             _ = selection_tick.tick(), if transcript_selection_needs_tick(&app.app) => {
@@ -1451,7 +1460,14 @@ pub(crate) async fn run_frames(
                                     if let Some(handle) = history_hit {
                                         let canvas =
                                             app.app.last_transcript_rect.unwrap_or_default();
-                                        app.open_task_panel(&handle, canvas);
+                                        if let Some(timer) = handle
+                                            .strip_prefix(crate::window::history_panel::TIMER_ROW_PREFIX)
+                                            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                                        {
+                                            app.open_timers_window(Some(timer));
+                                        } else {
+                                            app.open_task_panel(&handle, canvas);
+                                        }
                                     } else if let Some(action) = mcp_action_hit {
                                         let key = match action {
                                             crate::wm::component::McpPanelAction::Add => KeyAction::Char('a'),
@@ -1609,6 +1625,7 @@ pub(crate) async fn run_frames(
                                         && rect_contains(*hr, me.column, me.row)
                                     {
                                         let canvas = app.app.last_transcript_rect.unwrap_or_default();
+                                        let timers = app.app.flow_activity.timers.clone();
                                         let (pw, ph) = app
                                             .panel_sizes
                                             .get("__history__")
@@ -1628,9 +1645,9 @@ pub(crate) async fn run_frames(
                                         if let Some(p) =
                                             app.wm.panels.iter_mut().find(|p| p.content_key == crate::wm::ContentKey::History)
                                         {
-                                            p.content = Some(Box::new(
-                                                crate::window::history_panel::HistoryPanelContent::default(),
-                                            ));
+                                            let mut history = crate::window::history_panel::HistoryPanelContent::default();
+                                            crate::wm::WindowComponent::set_timers(&mut history, timers);
+                                            p.content = Some(Box::new(history));
                                         }
                                     } else if let Some((run_id, node_id, _)) = hm
                                         .activity_rects
@@ -2642,8 +2659,12 @@ fn apply_view_command(
             }
             app.app.mark_visual_dirty();
         }
-        TuiCommand::TimerCancelResult { result, .. } => {
-            // Success is not proof of a cancel: the next activity snapshot carries the final timer state.
+        TuiCommand::TimerCancelResult { id, result } => {
+            // Success is not proof of a cancel: the next activity snapshot carries the final state.
+            app.wm.timer_cancel_result(id, &result);
+            if result.is_ok() {
+                app.app.activity_refresh_requested = true;
+            }
             if let Err(message) = result {
                 app.app.push_toast(
                     format!("Timer not cancelled: {message}"),

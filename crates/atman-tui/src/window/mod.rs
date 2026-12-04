@@ -11,3 +11,4 @@ pub mod mermaid_panel;
 pub mod output_panel;
 pub mod project_panel;
 pub mod terminal_panel;
+pub mod timers_panel;

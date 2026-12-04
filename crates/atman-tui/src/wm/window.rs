@@ -19,6 +19,7 @@ impl std::fmt::Display for WindowId {
 pub enum ContentKey {
     Task(String),
     History,
+    Timers,
     Activity(String),
     Mermaid(String),
     Output(String),
@@ -55,6 +56,7 @@ pub enum WindowContent {
         kind: atman_runtime::TaskKind,
     },
     History,
+    Timers,
     Activity {
         run_id: String,
     },
@@ -76,6 +78,7 @@ impl WindowContent {
         match self {
             WindowContent::Task { handle, .. } => ContentKey::Task(handle.clone()),
             WindowContent::History => ContentKey::History,
+            WindowContent::Timers => ContentKey::Timers,
             WindowContent::Activity { run_id } => ContentKey::Activity(run_id.clone()),
             WindowContent::Mermaid { item_id } => ContentKey::Mermaid(item_id.clone()),
             WindowContent::Output { item_id } => ContentKey::Output(item_id.clone()),
@@ -95,6 +98,7 @@ impl WindowContent {
                 atman_runtime::TaskKind::Flow => "⬡",
             },
             WindowContent::History => "⊞",
+            WindowContent::Timers => "◔",
             WindowContent::Activity { .. } => "▸",
             WindowContent::Mermaid { .. } => "◇",
             WindowContent::Output { .. } => "≡",

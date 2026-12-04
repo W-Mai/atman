@@ -256,6 +256,43 @@ impl UiState {
         }
     }
 
+    /// Open the Timers window, or focus it, optionally selecting one timer.
+    pub(crate) fn open_timers_window(&mut self, select: Option<uuid::Uuid>) {
+        let canvas = self.app.last_transcript_rect.unwrap_or_default();
+        let (width, height) = self
+            .app
+            .panel_sizes
+            .get("__timers__")
+            .copied()
+            .unwrap_or((0, 0));
+        let view = self.app.flow_activity.timers.clone();
+        self.wm.open_with_size(
+            "__timers__",
+            crate::wm::ContentKey::Timers,
+            crate::wm::OpenPolicy::ReuseExisting,
+            crate::wm::WindowContent::Timers,
+            &format!("Timers ({})", view.title_count()),
+            canvas,
+            width,
+            height,
+            false,
+        );
+        if let Some(panel) = self
+            .wm
+            .panels
+            .iter_mut()
+            .find(|panel| panel.content_key == crate::wm::ContentKey::Timers)
+        {
+            let content = panel.content.get_or_insert_with(|| {
+                Box::new(crate::window::timers_panel::TimersPanelContent::new(view))
+            });
+            if let Some(id) = select {
+                content.select_timer(id);
+            }
+        }
+        self.app.mark_visual_dirty();
+    }
+
     pub fn open_task_panel(&mut self, handle: &str, canvas: ratatui::layout::Rect) {
         self.open_task_panel_impl(handle, canvas, false, false);
     }

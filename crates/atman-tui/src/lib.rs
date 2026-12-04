@@ -202,6 +202,10 @@ pub enum TuiControl {
     CancelTimer {
         id: uuid::Uuid,
     },
+    /// Cancel one watcher of the requesting flow; like `CancelTimer`, the final state comes from the next snapshot.
+    CancelOwnWatcher {
+        id: uuid::Uuid,
+    },
     SaveRemoteWatcher {
         owner: flow_hub::RemoteWatchOwner,
         request: Box<atman_proto::directories::SaveWatcherRequest>,
@@ -542,7 +546,7 @@ pub enum TuiCommand {
     /// The original view's persisted permission configuration or save failure.
     TrustUpdateResult(Result<atman_runtime::trust::TrustConfig, String>),
     InputPreferenceResult(Result<(), String>),
-    /// Cancelling a timer that already fired or ended succeeds without a write, so only an error is final here.
+    /// Cancelling a timer or watcher that already ended succeeds without a write, so only an error is final here.
     TimerCancelResult {
         id: uuid::Uuid,
         result: Result<(), String>,

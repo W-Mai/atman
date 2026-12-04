@@ -1182,6 +1182,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn timers_group_sits_above_history_and_keeps_its_button() {
         use ratatui::backend::TestBackend;
         let now = chrono::Utc::now();

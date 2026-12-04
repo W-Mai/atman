@@ -12,6 +12,15 @@ use crate::wm::component::{
 
 const OVERSCAN_ROWS: usize = 8;
 
+/// Hit handle prefix for finished timers; the id follows. The click opens the Timers window on that timer.
+pub(crate) const TIMER_ROW_PREFIX: &str = "timer:";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryRow {
+    Task(usize),
+    Timer(usize),
+}
+
 fn history_render_range(total: usize, scroll: u32, height: usize) -> (usize, usize, usize) {
     let scroll = (scroll as usize).min(total.saturating_sub(height));
     let start = scroll.saturating_sub(OVERSCAN_ROWS);
@@ -27,6 +36,9 @@ pub struct HistoryPanelContent {
     pub scroll: u32,
     ordered_revision: Option<u64>,
     completed: Vec<usize>,
+    timers: std::sync::Arc<crate::timers::TimersView>,
+    rows: Vec<HistoryRow>,
+    rows_stale: bool,
 }
 
 impl HistoryPanelContent {
@@ -44,10 +56,46 @@ impl HistoryPanelContent {
         self.completed
             .sort_by_key(|&index| std::cmp::Reverse(snapshots[index].ended_at));
         self.ordered_revision = Some(revision);
+        self.rows_stale = true;
+    }
+
+    /// Tasks carry monotonic instants and timers carry UTC times, so both are placed on the wall clock
+    /// when the order is built. Rebuilt only when tasks or timers changed.
+    fn update_rows(&mut self, snapshots: &[atman_runtime::TaskSnapshot]) {
+        if !std::mem::take(&mut self.rows_stale) {
+            return;
+        }
+        let (now, wall) = (std::time::Instant::now(), chrono::Utc::now());
+        let mut rows: Vec<(chrono::DateTime<chrono::Utc>, HistoryRow)> = self
+            .completed
+            .iter()
+            .map(|&index| {
+                let ended = snapshots[index].ended_at.unwrap_or(now);
+                let ago = now.saturating_duration_since(ended);
+                let ago = chrono::Duration::from_std(ago).unwrap_or_default();
+                (wall - ago, HistoryRow::Task(index))
+            })
+            .chain(
+                self.timers
+                    .finished
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| (row.history_time(), HistoryRow::Timer(index))),
+            )
+            .collect();
+        rows.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
+        self.rows = rows.into_iter().map(|(_, row)| row).collect();
     }
 }
 
 impl WindowComponent for HistoryPanelContent {
+    fn set_timers(&mut self, view: std::sync::Arc<crate::timers::TimersView>) {
+        if !std::sync::Arc::ptr_eq(&self.timers, &view) {
+            self.timers = view;
+            self.rows_stale = true;
+        }
+    }
+
     fn render_content(&mut self, area: Rect, frame: &mut Frame, ctx: &RenderCtx) -> Vec<HitRegion> {
         let area = Rect::new(
             area.x + 1,
@@ -56,12 +104,14 @@ impl WindowComponent for HistoryPanelContent {
             area.height,
         );
         self.update_order(ctx.snapshots, ctx.task_snapshots_revision);
+        self.update_rows(ctx.snapshots);
         let mut hitmap = WmHitmap::default();
         render_history_content(
             frame,
             area,
             ctx.snapshots,
-            &self.completed,
+            &self.rows,
+            &self.timers,
             ctx.items,
             ctx.handle_index,
             &mut hitmap,
@@ -105,7 +155,8 @@ fn render_history_content(
     f: &mut Frame,
     area: Rect,
     snapshots: &[atman_runtime::TaskSnapshot],
-    completed: &[usize],
+    completed: &[HistoryRow],
+    timers: &crate::timers::TimersView,
     items: crate::flow_view::OutputItems<'_>,
     handle_index: &std::collections::HashMap<String, usize>,
     hitmap: &mut WmHitmap,
@@ -122,20 +173,71 @@ fn render_history_content(
         history_render_range(completed.len(), scroll, visible_height);
 
     let mut lines: Vec<Line> = Vec::new();
-    for &snapshot_index in &completed[render_start..render_end] {
-        let snap = &snapshots[snapshot_index];
+    for &entry in &completed[render_start..render_end] {
         let i = lines.len() + render_start;
-        let icon = super::common::status_icon(snap.status);
-        let elapsed = super::common::format_elapsed(snap.elapsed_ms());
-        let st_color = super::common::status_color(snap.status);
+        let (handle, kind_icon, icon, st_color, label_text, started, elapsed) = match entry {
+            HistoryRow::Task(index) => {
+                let snap = &snapshots[index];
+                let summary = task_summary_line(
+                    snap,
+                    handle_index
+                        .get(&snap.source_handle)
+                        .and_then(|&index| items.get(index)),
+                );
+                (
+                    snap.source_handle.clone(),
+                    crate::wm::WindowContent::Task {
+                        handle: snap.source_handle.clone(),
+                        kind: snap.kind,
+                    }
+                    .icon(),
+                    super::common::status_icon(snap.status),
+                    super::common::status_color(snap.status),
+                    if summary.is_empty() {
+                        snap.label.clone()
+                    } else {
+                        format!("{} · {}", snap.label, summary)
+                    },
+                    format_started_at(snap),
+                    super::common::format_elapsed(snap.elapsed_ms()),
+                )
+            }
+            HistoryRow::Timer(index) => {
+                // Started is the set time (timer ids are model-chosen, so they carry no time);
+                // elapsed is the planned wait, and a dash when the timer was cancelled.
+                let row = &timers.finished[index];
+                let fired = row.status == atman_runtime::flow_store::timer::TimerStatus::Fired;
+                let status = if fired {
+                    atman_runtime::TaskStatus::Ok
+                } else {
+                    atman_runtime::TaskStatus::Killed
+                };
+                (
+                    format!("{TIMER_ROW_PREFIX}{}", row.id),
+                    "◔",
+                    super::common::status_icon(status),
+                    super::common::status_color(status),
+                    row.label.clone(),
+                    crate::timers::clock(row.scheduled_at),
+                    format!(
+                        "{:>5}",
+                        if fired {
+                            crate::timers::wait_text(row.scheduled_at, row.due_at)
+                        } else {
+                            "—".to_owned()
+                        }
+                    ),
+                )
+            }
+        };
         let visible_i = i
             .checked_sub(scroll)
             .filter(|offset| *offset < visible_height);
-        let is_hovered = hovered_row.as_deref() == Some(&snap.source_handle);
+        let is_hovered = hovered_row.as_deref() == Some(handle.as_str());
         if let Some(visible_i) = visible_i {
             hitmap.history_row_rects.push((
                 window_id,
-                snap.source_handle.clone(),
+                handle.clone(),
                 Rect {
                     x: area.x,
                     y: area.y + visible_i as u16,
@@ -152,18 +254,6 @@ fn render_history_content(
             t.subtle_fg.into()
         };
         let time_fg: Color = t.meta_fg.into();
-        let kind_icon = crate::wm::WindowContent::Task {
-            handle: snap.source_handle.clone(),
-            kind: snap.kind,
-        }
-        .icon();
-        let started = format_started_at(snap);
-        let summary = task_summary_line(
-            snap,
-            handle_index
-                .get(&snap.source_handle)
-                .and_then(|&index| items.get(index)),
-        );
         let bar_str = format!("{bar} ");
         let kind_str = format!("{kind_icon} ");
         let icon_str = format!("{icon} ");
@@ -175,11 +265,6 @@ fn render_history_content(
             + crate::width::width(elapsed.as_str()) as u16
             + 1;
         let content_max = area.width.saturating_sub(prefix_w + suffix_w + 1) as usize;
-        let label_text = if summary.is_empty() {
-            snap.label.clone()
-        } else {
-            format!("{} · {}", snap.label, summary)
-        };
         let label = crate::width::truncate(&label_text, content_max);
         let label_w = crate::width::width(label.as_str()) as u16;
         let pad = area
@@ -309,6 +394,81 @@ mod tests {
 
         panel.update_order(&snapshots, 2);
         assert_eq!(panel.completed, vec![0, 1]);
+    }
+
+    #[test]
+    fn finished_timers_join_tasks_on_the_wall_clock_and_click_target_the_timer() {
+        use crate::timers::{TimerRow, TimersView};
+        use crate::wm::component::WindowComponent;
+        use atman_runtime::flow_store::timer::TimerStatus;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let now = Instant::now();
+        let wall = chrono::Utc::now();
+        let mut snapshots = vec![completed("task-old", now - Duration::from_secs(600))];
+        snapshots.push(completed("task-new", now - Duration::from_secs(1)));
+        let timer = |id: u128, ended_ago: i64, status| TimerRow {
+            id: uuid::Uuid::from_u128(id),
+            label: format!("timer {id}"),
+            scheduled_at: wall - chrono::Duration::seconds(ended_ago + 60),
+            due_at: wall - chrono::Duration::seconds(ended_ago),
+            ended_at: Some(wall - chrono::Duration::seconds(ended_ago)),
+            status,
+        };
+        let mut panel = HistoryPanelContent::default();
+        panel.set_timers(std::sync::Arc::new(TimersView {
+            loaded: true,
+            finished: vec![
+                timer(1, 300, TimerStatus::Fired),
+                timer(2, 3000, TimerStatus::Cancelled),
+            ],
+            ..TimersView::default()
+        }));
+        panel.update_order(&snapshots, 1);
+        panel.update_rows(&snapshots);
+        use super::HistoryRow::{Task, Timer};
+
+        assert_eq!(panel.rows, [Task(1), Timer(0), Task(0), Timer(1)]);
+
+        let mut hitmap = crate::wm::WmHitmap::default();
+        let mut terminal = Terminal::new(TestBackend::new(70, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                super::render_history_content(
+                    frame,
+                    frame.area(),
+                    &snapshots,
+                    &panel.rows,
+                    &panel.timers,
+                    crate::flow_view::OutputItems::from(&[][..]),
+                    &std::collections::HashMap::new(),
+                    &mut hitmap,
+                    &None,
+                    0,
+                    crate::wm::WindowId(1),
+                );
+            })
+            .unwrap();
+        let text: Vec<String> = (0..4)
+            .map(|y| {
+                (0..70)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_owned())
+                    .collect()
+            })
+            .collect();
+        assert!(text[1].contains("◔ ✓ timer 1"), "{}", text[1]);
+        assert!(
+            text[3].contains("◔ ⊘ timer 2") && text[3].contains('—'),
+            "{}",
+            text[3]
+        );
+        let handles: Vec<_> = hitmap
+            .history_row_rects
+            .iter()
+            .map(|(_, handle, _)| handle.as_str())
+            .collect();
+        assert_eq!(handles[1], format!("timer:{}", uuid::Uuid::from_u128(1)));
+        assert_eq!(handles.len(), 4);
     }
 
     #[test]

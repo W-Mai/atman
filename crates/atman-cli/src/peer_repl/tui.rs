@@ -458,6 +458,14 @@ impl Attachment {
                     result,
                 });
             }
+            TuiControl::CancelOwnWatcher { id } => {
+                let result = worker
+                    .unwatch(id, |_| Ok(()))
+                    .await
+                    .map(drop)
+                    .map_err(|error| error.to_string());
+                let _ = replies.send(TuiCommand::TimerCancelResult { id, result });
+            }
             TuiControl::CancelTimer { id } => {
                 // Timers belong to the viewing flow; the operator needs no turn lease to cancel one.
                 let result = worker
@@ -1844,10 +1852,12 @@ fn reject_archive_control(command: TuiControl, replies: &ControlReplies) {
         TuiControl::SetInputPreference(_) | TuiControl::RefreshInputPreferences => {
             TuiCommand::InputPreferenceResult(Err(error))
         }
-        TuiControl::CancelTimer { id } => TuiCommand::TimerCancelResult {
-            id,
-            result: Err(error),
-        },
+        TuiControl::CancelTimer { id } | TuiControl::CancelOwnWatcher { id } => {
+            TuiCommand::TimerCancelResult {
+                id,
+                result: Err(error),
+            }
+        }
         _ => TuiCommand::Toast {
             message: error,
             level: atman_tui::app::NoteLevel::Warn,
