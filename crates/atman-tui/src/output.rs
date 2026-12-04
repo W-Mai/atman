@@ -4062,8 +4062,9 @@ fn decode_partial_json_string(raw: &str, key: &str) -> Option<String> {
 }
 
 fn tool_input_summary(call: &ToolCallView) -> Option<String> {
-    if let Some(object) = call.input.as_object() {
-        for field in preferred_tool_input_fields(&call.tool) {
+    let (tool, input) = crate::history::presented_tool_use(&call.tool, &call.input);
+    if let Some(object) = input.as_object() {
+        for field in preferred_tool_input_fields(tool) {
             if let Some(value) = object.get(*field).and_then(scalar_preview) {
                 return Some(value);
             }
@@ -4077,7 +4078,7 @@ fn tool_input_summary(call: &ToolCallView) -> Option<String> {
             return Some(value);
         }
     }
-    for field in preferred_tool_input_fields(&call.tool) {
+    for field in preferred_tool_input_fields(tool) {
         if let Some(value) = decode_partial_json_string(call.draft_preview.arguments(), field) {
             return Some(value);
         }
@@ -4109,7 +4110,8 @@ fn compact_tool_call_intent(call: &ToolCallView) -> String {
             .and_then(atman_runtime::message::ToolCallIntent::new)
             .map(|intent| intent.as_str().to_owned())
         });
-    let intent = authored.unwrap_or_else(|| atman_runtime::message::tool_action_label(&call.tool));
+    let (tool, _) = crate::history::presented_tool_use(&call.tool, &call.input);
+    let intent = authored.unwrap_or_else(|| atman_runtime::message::tool_action_label(tool));
     intent.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -4160,7 +4162,8 @@ fn fallback_tool_call_intent(call: &ToolCallView) -> Option<String> {
             .and_then(std::ffi::OsStr::to_str)
             .map(str::to_owned)
     });
-    let label = match call.tool.as_str() {
+    let (tool, _) = crate::history::presented_tool_use(&call.tool, &call.input);
+    let label = match tool {
         "fs.read" => format!("read {}", file_name.unwrap_or_else(|| "file".into())),
         "fs.write" => format!("write {}", file_name.unwrap_or_else(|| "file".into())),
         "fs.edit" => format!("edit {}", file_name.unwrap_or_else(|| "file".into())),
@@ -4858,9 +4861,10 @@ fn render_tool_dispatch(
             .add_modifier(Modifier::BOLD);
         let meta_style = Style::default().fg(t.work_meta_fg.into()).bg(row_bg);
         let stream_style = Style::default().fg(t.work_title_fg.into()).bg(row_bg);
+        let (tool, _) = crate::history::presented_tool_use(&call.tool, &call.input);
         let mut fixed = vec![
             Span::styled(format!("{glyph}{DOCUMENT_PAD}"), glyph_style),
-            Span::styled(call.tool.clone(), meta_style),
+            Span::styled(tool.to_owned(), meta_style),
         ];
         if let Some(intent) = tool_call_display_intent(call) {
             fixed.push(Span::styled(" · ", meta_style));
@@ -14645,6 +14649,36 @@ mod tests {
         let rendered =
             flatten_lines(&render_expanded_tool_dispatch(&[call], &RenderCtx::empty(), 0).0);
         assert!(rendered.contains("/repo/README.md"));
+    }
+
+    #[test]
+    fn deferred_dispatch_title_shows_the_target_tool() {
+        let search = ToolCallView {
+            id: "search".into(),
+            tool: "capability.search".into(),
+            intent: "capability.search".into(),
+            input: serde_json::json!({"query": "spawn"}),
+            status: ToolCallStatus::Ok,
+            disclosure: Disclosure::Summary,
+            detail: None,
+            draft_index: None,
+            draft_preview: Default::default(),
+            applied_edit: None,
+            started_at: Instant::now(),
+            ended_at: Some(Instant::now()),
+        };
+        let call = ToolCallView {
+            id: "instances".into(),
+            tool: "capability.call".into(),
+            intent: "Find available subagents".into(),
+            input: serde_json::json!({"ref": {"name": "flow.instances"}, "input": {}}),
+            ..search.clone()
+        };
+        let (lines, _) = render_expanded_tool_dispatch(&[search, call], &RenderCtx::empty(), 0);
+        let rendered = flatten_lines(&lines);
+        assert!(rendered.contains("flow.instances · Find available subagents"));
+        assert!(rendered.contains("capability.search"));
+        assert!(!rendered.contains("capability.call"));
     }
 
     #[test]

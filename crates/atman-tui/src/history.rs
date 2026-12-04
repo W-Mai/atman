@@ -24,22 +24,29 @@ pub(crate) struct ToolDisplayMeta {
     pub(crate) input: Option<serde_json::Value>,
 }
 
+pub(crate) fn presented_tool_use<'a>(
+    name: &'a str,
+    input: &'a serde_json::Value,
+) -> (&'a str, &'a serde_json::Value) {
+    if name == "capability.call"
+        && let Some(target) = input
+            .pointer("/ref/name")
+            .and_then(serde_json::Value::as_str)
+        && let Some(arguments) = input.get("input").filter(|value| value.is_object())
+    {
+        (target, arguments)
+    } else {
+        (name, input)
+    }
+}
+
 impl ToolDisplayMeta {
     pub(crate) fn from_tool_use(
         name: &str,
         input: &serde_json::Value,
         intent: Option<&atman_runtime::message::ToolCallIntent>,
     ) -> Self {
-        let (name, input) = if name == "capability.call"
-            && let Some(target) = input
-                .pointer("/ref/name")
-                .and_then(serde_json::Value::as_str)
-            && let Some(arguments) = input.get("input").filter(|value| value.is_object())
-        {
-            (target, arguments)
-        } else {
-            (name, input)
-        };
+        let (name, input) = presented_tool_use(name, input);
         let command = match name {
             "bash.spawn" | "term.spawn" => input
                 .get("cmd")
