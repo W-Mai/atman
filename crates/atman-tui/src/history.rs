@@ -2560,6 +2560,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_flow_call_keeps_the_red_card_and_unknown_shapes_keep_the_plain_one() {
+        let meta = ToolDisplayMeta::from_tool_use("flow.instances", &serde_json::json!({}), None);
+        let error = "flow.instances: invalid Session ID";
+        assert!(matches!(
+            restore_tool_item(Some(&meta), error, true),
+            Some(OutputItem::FsDetail { view: FsDetail::Raw { is_error: true, content, .. }, .. })
+                if content == error
+        ));
+        // Even a JSON body is not a table when the call itself failed.
+        let page = r#"{"instances":[],"total":0,"catalog_revision":null}"#;
+        assert!(matches!(
+            restore_tool_item(Some(&meta), page, true),
+            Some(OutputItem::SystemNote { .. })
+        ));
+        assert!(matches!(
+            restore_tool_item(Some(&meta), page, false),
+            Some(OutputItem::FsDetail {
+                view: FsDetail::Table { .. },
+                ..
+            })
+        ));
+        // Another shape is left to the other branches: no table, no card.
+        assert!(restore_tool_item(Some(&meta), r#"{"instances":"x"}"#, false).is_none());
+    }
+
+    #[test]
     fn process_control_results_restore_without_an_empty_block() {
         for (tool, result) in [
             ("term.input", r#"{"ok":true,"bytes_written":12}"#),

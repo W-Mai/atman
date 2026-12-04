@@ -7629,6 +7629,162 @@ mod tests {
         assert_eq!(live, format!("{:?}", restored[0]));
     }
 
+    fn tool_call_messages(
+        id: &str,
+        tool: &str,
+        input: serde_json::Value,
+        result: &str,
+    ) -> (Message, Message) {
+        use atman_runtime::message::{MessageOrigin, MessagePart, MessageRole, ToolCallIntent};
+        let turn_id = atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now();
+        let call = Message {
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::ToolUse {
+                id: id.into(),
+                name: tool.into(),
+                input,
+                intent: ToolCallIntent::new("look"),
+            }],
+            turn_id: turn_id.clone(),
+            origin: MessageOrigin::User,
+        };
+        let answer = Message {
+            role: MessageRole::Tool,
+            parts: vec![MessagePart::ToolResult {
+                tool_use_id: id.into(),
+                content: result.into(),
+                is_error: false,
+            }],
+            turn_id: turn_id.clone(),
+            origin: MessageOrigin::User,
+        };
+        (call, answer)
+    }
+
+    fn first_call_detail<'a>(mut items: impl Iterator<Item = &'a OutputItem>) -> OutputItem {
+        let call = items
+            .find_map(|item| match item {
+                OutputItem::ToolDispatch { calls } => calls.first(),
+                _ => None,
+            })
+            .expect("tool dispatch");
+        call.detail.as_deref().expect("detail").clone()
+    }
+
+    #[test]
+    fn table_results_draw_the_same_card_live_and_restored() {
+        let id = "01a24c00-1111-7222-8333-444455556666";
+        let cases = [
+            (
+                "flow.instances",
+                serde_json::json!({}),
+                serde_json::json!({"session_id": "01a23f91-9593-74b3-a805-7fce6020de67",
+                    "instances": [{"handle": id, "address": {}, "status": "running", "revision": 3,
+                        "paused": false, "entry": "agent.at", "name": "Review", "loaded": true,
+                        "archived": false, "trailing_bytes": 0, "activity": null, "observation": null}],
+                    "spawn_token": "t", "next_cursor": null, "total": 1, "catalog_revision": null}),
+            ),
+            (
+                "flow.status",
+                serde_json::json!({"handle": "tests-1"}),
+                serde_json::json!({"handle": "tests-1", "status": "err", "goal": "Run tests", "error": "boom"}),
+            ),
+            (
+                "flow.sessions",
+                serde_json::json!({}),
+                serde_json::json!({"sessions": [{"session_id": id, "title": null, "project_root": null,
+                    "status": "idle", "flow_count": 1, "loaded_flows": 0}], "next_cursor": null, "total": 1}),
+            ),
+            (
+                "flow.list",
+                serde_json::json!({}),
+                serde_json::json!([{"file": "agent.at", "description": "Main", "scope": "user",
+                    "source_path": "/h/agent.at", "flows": []}]),
+            ),
+            (
+                "git.log",
+                serde_json::json!({"limit": 5}),
+                serde_json::json!({"commits": [{"sha": "ffcbb356aa", "author": "A <a@x>", "date": "1796395980",
+                    "message": "fix", "stats": {"files": 1, "insertions": 2, "deletions": 0}}], "diff": "", "files": []}),
+            ),
+        ];
+        for (tool, input, result) in cases {
+            // Every result here is far below the 10 KiB budget that used to decide whether a card exists.
+            let result = result.to_string();
+            assert!(result.len() < 10 * 1024);
+            let (call, answer) = tool_call_messages("call-1", tool, input, &result);
+            let mut app = AppState::new("s".into(), None);
+            app.apply_stream_frame(StreamFrame::AssistantMsg {
+                flow_run_id: None,
+                message: call.clone(),
+            });
+            app.apply_stream_frame(StreamFrame::ToolResultMsg {
+                flow_run_id: None,
+                message: answer.clone(),
+            });
+            let live = first_call_detail(app.items.iter());
+            let restored =
+                first_call_detail(crate::history::flatten_messages(&[call, answer]).iter());
+            assert!(
+                matches!(
+                    &live,
+                    OutputItem::FsDetail {
+                        view: FsDetail::Table { diff: None, .. },
+                        expanded: false
+                    }
+                ),
+                "{tool}: {live:?}"
+            );
+            assert_eq!(format!("{live:?}"), format!("{restored:?}"), "{tool}");
+        }
+    }
+
+    #[test]
+    fn git_log_table_keeps_the_live_head_diff_in_either_order() {
+        let result = serde_json::json!({"commits": [{"sha": "ffcbb356aa", "author": "A", "date": "1796395980",
+            "message": "fix", "stats": {"files": 1, "insertions": 2, "deletions": 0}}], "diff": "d"})
+        .to_string();
+        let diff_frame = || StreamFrame::DiffPreview {
+            title: "git log HEAD".into(),
+            old_content: None,
+            new_content: None,
+            unified_diff: Some("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n".into()),
+            tool_use_id: Some("call-1".into()),
+            run_id: None,
+        };
+        for diff_first in [true, false] {
+            let (call, answer) =
+                tool_call_messages("call-1", "git.log", serde_json::json!({}), &result);
+            let mut app = AppState::new("s".into(), None);
+            app.apply_stream_frame(StreamFrame::AssistantMsg {
+                flow_run_id: None,
+                message: call,
+            });
+            if diff_first {
+                app.apply_stream_frame(diff_frame());
+            }
+            app.apply_stream_frame(StreamFrame::ToolResultMsg {
+                flow_run_id: None,
+                message: answer,
+            });
+            if !diff_first {
+                app.apply_stream_frame(diff_frame());
+            }
+            let OutputItem::FsDetail {
+                view: FsDetail::Table { table, diff },
+                ..
+            } = first_call_detail(app.items.iter())
+            else {
+                panic!("diff_first={diff_first}: expected the commit table");
+            };
+            assert_eq!(table.rows.len(), 1);
+            assert!(
+                matches!(diff.as_deref(), Some(OutputItem::DiffPreview { title, .. }) if title == "git log HEAD"),
+                "diff_first={diff_first}"
+            );
+        }
+    }
+
     #[test]
     fn late_spawn_results_do_not_revive_exited_tool_calls() {
         use atman_runtime::message::{MessageOrigin, MessagePart, MessageRole, ToolCallIntent};

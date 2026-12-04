@@ -9717,6 +9717,94 @@ line2
     }
 
     #[test]
+    fn table_card_has_stable_width_a_header_and_carries_the_diff_card() {
+        use crate::output::{Align, Column, Field, Row, Seg, Sizing, TableData, Tone};
+        let table = Arc::new(TableData {
+            heading: "commits",
+            headers: vec![(None, "2 commits".into())],
+            columns: vec![
+                Column {
+                    label: "sha",
+                    sizing: Sizing::Fixed(7),
+                    align: Align::Left,
+                    drop: 0,
+                },
+                Column {
+                    label: "message",
+                    sizing: Sizing::Flex { weight: 1, min: 8 },
+                    align: Align::Left,
+                    drop: 0,
+                },
+            ],
+            rows: (0..2)
+                .map(|n| Row {
+                    cells: vec![
+                        vec![Seg::new(format!("abc123{n}"), Tone::Accent)],
+                        vec![Seg::new("🐛(tui): 修复 the thing", Tone::Value)],
+                    ],
+                    details: vec![Field::new("sha", "abc123".repeat(10))],
+                })
+                .collect(),
+            facts: Vec::new(),
+            cursor: None,
+            empty: "(no commits)",
+        });
+        let diff = Arc::new(OutputItem::DiffPreview {
+            title: "git log HEAD".into(),
+            old_content: None,
+            new_content: None,
+            unified_diff: Some("--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n".into()),
+            expanded: false,
+        });
+        let plain = FsDetail::Table {
+            table: table.clone(),
+            diff: None,
+        };
+        let with_diff = FsDetail::Table {
+            table,
+            diff: Some(diff),
+        };
+        for width in [40u16, 60, 100] {
+            for expanded in [false, true] {
+                for view in [&plain, &with_diff] {
+                    // The side-by-side diff layout (wide terminals) is the existing card's own
+                    // geometry and is not asserted here.
+                    if width >= 72 && std::ptr::eq(view, &with_diff) {
+                        continue;
+                    }
+                    let lines = render_fs_detail(view, expanded, width);
+                    for line in &lines {
+                        assert_eq!(
+                            crate::width::spans_width(line.spans.iter()),
+                            width as usize,
+                            "{width} {expanded} {:?}",
+                            rendered_text(std::slice::from_ref(line))
+                        );
+                    }
+                }
+            }
+        }
+        let collapsed = rendered_text(&render_fs_detail(&plain, false, 60));
+        assert!(collapsed.contains("◇  commits") && collapsed.contains("2 commits"));
+        assert!(collapsed.contains("ids and receipts — click to expand"));
+        assert!(!collapsed.contains("more output"));
+        // Ids stay hidden until the card is expanded; then the full id is shown, wrapped.
+        let expanded = rendered_text(&render_fs_detail(&plain, true, 60));
+        assert!(!collapsed.contains("abc123abc123") && expanded.contains("abc123abc123"));
+        assert!(expanded.contains("click to collapse"));
+        // The diff card follows the table, in the same state, and the table's own height is unchanged.
+        let shown = render_fs_detail(&with_diff, false, 60);
+        let table_only = render_fs_detail(&plain, false, 60);
+        assert!(rendered_text(&shown).contains("git log HEAD"));
+        assert_eq!(
+            rendered_text(&shown[..table_only.len() - 1]),
+            rendered_text(&table_only[..table_only.len() - 1])
+        );
+        assert!(shown.len() > table_only.len());
+        assert!(fs_detail_needs_full(&plain, 60));
+    }
+
+    #[test]
     fn collapsed_bash_limits_wrapped_visual_rows() {
         let output = format!("{}{}", "A".repeat(68), "B".repeat(272));
         let lines = render_bash(

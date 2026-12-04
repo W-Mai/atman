@@ -254,6 +254,68 @@ mod tests {
     }
 
     #[test]
+    fn alt_t_cycles_a_table_result_through_preview_and_full() {
+        use crate::output::{Align, Column, Field, Row, Seg, Sizing, TableData, Tone};
+        let table = TableData {
+            heading: "instances",
+            headers: vec![(None, "1 instance".into())],
+            columns: vec![Column {
+                label: "name",
+                sizing: Sizing::Flex { weight: 1, min: 8 },
+                align: Align::Left,
+                drop: 0,
+            }],
+            rows: vec![Row {
+                cells: vec![vec![Seg::new("one", Tone::Value)]],
+                details: vec![Field::new("id", "abc")],
+            }],
+            facts: Vec::new(),
+            cursor: None,
+            empty: "",
+        };
+        let call = ToolCallView {
+            id: "call".into(),
+            tool: "flow.instances".into(),
+            intent: "list".into(),
+            input: serde_json::json!({}),
+            status: ToolCallStatus::Ok,
+            disclosure: Disclosure::Summary,
+            detail: Some(std::sync::Arc::new(OutputItem::FsDetail {
+                view: crate::app::FsDetail::Table {
+                    table: std::sync::Arc::new(table),
+                    diff: None,
+                },
+                expanded: false,
+            })),
+            draft_index: None,
+            draft_preview: Default::default(),
+            applied_edit: None,
+            started_at: Instant::now(),
+            ended_at: None,
+        };
+        let mut app = AppState::new("test".into(), None);
+        app.items
+            .replace(vec![OutputItem::ToolDispatch { calls: vec![call] }]);
+        app.layout_cache.enable_background();
+        app.last_transcript_rect = Some(ratatui::layout::Rect::new(0, 0, 80, 80));
+        let disclosure = |app: &AppState| match &app.items[0] {
+            OutputItem::ToolDispatch { calls } => calls[0].disclosure,
+            _ => unreachable!(),
+        };
+        // Summary, preview, full (the row has ids to show), then closed again.
+        for expected in [
+            Disclosure::Preview,
+            Disclosure::Full,
+            Disclosure::Summary,
+            Disclosure::Preview,
+        ] {
+            settle(&mut app.layout_cache, &app.items);
+            assert!(app.toggle_last_card_disclosure());
+            assert_eq!(disclosure(&app), expected);
+        }
+    }
+
+    #[test]
     fn tool_transitions_use_prepared_body_and_leave_missing_preparation_untouched() {
         for long in [false, true] {
             let call = ToolCallView {
