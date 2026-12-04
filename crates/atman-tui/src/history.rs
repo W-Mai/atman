@@ -30,6 +30,16 @@ impl ToolDisplayMeta {
         input: &serde_json::Value,
         intent: Option<&atman_runtime::message::ToolCallIntent>,
     ) -> Self {
+        let (name, input) = if name == "capability.call"
+            && let Some(target) = input
+                .pointer("/ref/name")
+                .and_then(serde_json::Value::as_str)
+            && let Some(arguments) = input.get("input").filter(|value| value.is_object())
+        {
+            (target, arguments)
+        } else {
+            (name, input)
+        };
         let command = match name {
             "bash.spawn" | "term.spawn" => input
                 .get("cmd")
@@ -2769,6 +2779,20 @@ mod tests {
             sub.1,
             crate::agent_presentation::AgentState::Interrupted,
             "orphan sub-agent status must be 'interrupted'"
+        );
+    }
+
+    #[test]
+    fn deferred_bash_uses_the_original_output_panel() {
+        let meta = ToolDisplayMeta::from_tool_use(
+            "capability.call",
+            &serde_json::json!({"ref": {"name": "bash.spawn"}, "input": {"cmd": "echo hello"}}),
+            None,
+        );
+        let detail = restore_tool_item(Some(&meta), r#"{"handle":"bg_1","output":"hello"}"#, false);
+        assert!(
+            matches!(detail, Some(OutputItem::Bash { command: Some(command), output, .. })
+            if command == "echo hello" && output == "hello")
         );
     }
 
