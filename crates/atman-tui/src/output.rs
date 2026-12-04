@@ -18,8 +18,11 @@ use crate::app::{
 mod disclosure;
 mod metrics;
 mod preparation;
+mod table;
 mod workflow;
+
 pub(crate) use metrics::{MetricMotion, MetricSnapshot, patch as patch_metric_lines};
+pub use table::{Align, Cell, Column, Field, Row, Seg, Sizing, TableData, Tone};
 pub(crate) use workflow::prepare as prepare_presented_workflow;
 pub(crate) use workflow::render as render_presented_workflow;
 pub(crate) use workflow::{Inspector, InspectorScroll, InspectorViewport};
