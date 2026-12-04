@@ -7,11 +7,22 @@ use atman_runtime::event::Event;
 
 use crate::history::summary::clean_text;
 
+/// Provider and watcher text is cut at this many characters so a row stays a short note.
+const FIELD_LIMIT: usize = 160;
+
 fn field(value: &str) -> String {
-    clean_text(value)
+    let text = clean_text(value)
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if text.chars().count() > FIELD_LIMIT {
+        format!(
+            "{}…",
+            text.chars().take(FIELD_LIMIT - 1).collect::<String>()
+        )
+    } else {
+        text
+    }
 }
 
 /// `61400` -> `61.4k`, `8000` -> `8k`, `412` -> `412`.
@@ -20,7 +31,10 @@ fn count(value: u64) -> String {
         return value.to_string();
     }
     let text = format!("{:.1}", value as f64 / 1000.0);
-    format!("{}k", text.strip_suffix(".0").unwrap_or(&text))
+    match text.strip_suffix(".0").unwrap_or(&text) {
+        "1000" => "1M".into(),
+        text => format!("{text}k"),
+    }
 }
 
 fn row(parts: impl IntoIterator<Item = String>) -> String {
@@ -165,6 +179,20 @@ mod tests {
             }),
             "partial call · smart · l2_course_correct · 412 tok"
         );
+        assert_eq!(count(999_950), "1M");
+        assert_eq!(count(999), "999");
+        let long = text(Event::WatchWarn {
+            turn_id: None,
+            flow_run_id: None,
+            target: "t".into(),
+            trigger: "x".into(),
+            message: "m".repeat(500),
+        });
+        assert_eq!(
+            long.chars().count(),
+            "watch · t · \"x\" · ".chars().count() + 160
+        );
+        assert!(long.ends_with('…'));
         assert!(
             execution_warning(&Event::PromptExpired {
                 prompt_id: uuid::Uuid::nil()
