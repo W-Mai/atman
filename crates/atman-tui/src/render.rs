@@ -1435,7 +1435,9 @@ mod quote_tests {
         for width in [120, 80, 50] {
             let mut ui = UiState::new(crate::app::AppState::new("header".into(), None));
             let idle = top_row(&mut ui, width);
-            assert!(idle.contains("○ Idle") && idle.contains('∴'), "{idle}");
+            // No snapshot yet: no chip, so a restoring view never reads Idle.
+            assert!(idle.contains('∴') && !idle.contains("Idle"), "{idle}");
+            assert_eq!(ui.app.header_state(), None);
             assert!(!ui.header_animates(), "idle header must not request frames");
             for (state, glyph, label) in [
                 (HeaderState::Running, true, "Running"),
@@ -1456,6 +1458,27 @@ mod quote_tests {
             assert_eq!(ui.app.header_state(), Some(HeaderState::Thinking));
             ui.app.waiting_for_llm = false;
             assert_eq!(ui.app.header_state(), Some(HeaderState::Streaming));
+            // A spinning header asks for frames, but not while closed or covered by a window.
+            ui.app.streaming = false;
+            top_row(&mut ui, width);
+            assert!(ui.header_animates() && ui.has_active_animation());
+            ui.app.conversation_closed = true;
+            assert!(ui.header_animates() && !ui.has_active_animation());
+            ui.app.conversation_closed = false;
+            let area = ratatui::layout::Rect::new(0, 0, width, 20);
+            let cover = ui.wm.open(
+                "cover",
+                crate::wm::ContentKey::Cheatsheet,
+                crate::wm::WindowContent::Cheatsheet,
+                "Covered",
+                area,
+            );
+            ui.wm.move_panel(cover, 0, 0, area);
+            ui.wm.resize_panel(cover, width, 20, area);
+            assert!(!ui.header_animates());
+            ui.wm.close(cover);
+            assert!(ui.header_animates());
+            ui.app.streaming = true;
             ui.app.question = Some(crate::quick_ask::tests::question());
             assert_eq!(ui.app.header_state(), None);
             assert!(!ui.header_animates());

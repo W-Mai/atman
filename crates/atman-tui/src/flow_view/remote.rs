@@ -1474,4 +1474,68 @@ mod tests {
             matches!(calls[1].detail.as_deref(), Some(OutputItem::SystemNote { text, .. }) if text == "from the original owner")
         );
     }
+
+    #[test]
+    fn remote_header_state_follows_typed_state_and_disconnect() {
+        use crate::status::HeaderState;
+        let flow = FlowAddress {
+            session_id: SessionId(Uuid::now_v7()),
+            instance_id: Uuid::now_v7(),
+        };
+        let head = HistoryHead {
+            branch: Uuid::now_v7(),
+            version: 1,
+        };
+        let mut conversation = RemoteConversation {
+            generation: "fixture-generation".into(),
+            page: ConversationPage {
+                flow: flow.clone(),
+                source: HistorySource {
+                    flow: flow.clone(),
+                    branch: head.branch,
+                    cursor: FlowCursor {
+                        journal_id: flow.instance_id,
+                        sequence: 1,
+                        digest: "1".into(),
+                    },
+                },
+                head: head.clone(),
+                trailing_bytes: 0,
+                items: Vec::new(),
+                before: None,
+                work_diffs: None,
+                work_logs: None,
+                inherited_logs: None,
+            },
+            state: atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Idle),
+            pauses: 0,
+            turn_active: false,
+            waiting_for_reply: false,
+            completion: None,
+            context: None,
+            goal: Arc::new(RemoteGoal {
+                flow,
+                head,
+                record: None,
+                editable: false,
+            }),
+            overview: None,
+            inbox: None,
+            inbox_offset: 0,
+            disconnected: None,
+        };
+        let mut view = FlowViewModel::default();
+        assert_eq!(view.remote.header_state, None);
+        view.sync_remote(&conversation, None).unwrap();
+        assert_eq!(view.remote.header_state, Some(HeaderState::Idle));
+        conversation.pauses = 2;
+        view.sync_remote(&conversation, None).unwrap();
+        assert_eq!(view.remote.header_state, Some(HeaderState::Paused(2)));
+        conversation.disconnected = Some("subscription read failed".into());
+        view.sync_remote(&conversation, None).unwrap();
+        assert_eq!(view.remote.header_state, Some(HeaderState::Disconnected));
+        conversation.disconnected = None;
+        view.sync_remote(&conversation, None).unwrap();
+        assert_eq!(view.remote.header_state, Some(HeaderState::Paused(2)));
+    }
 }

@@ -2624,10 +2624,9 @@ impl AppState {
         } else if let Some(snapshot) = self.items.snapshot() {
             let execution = &snapshot.status.execution;
             HeaderState::from_instance(execution.state(), execution.pauses().len())
-        } else if let Some(state) = self.items.remote.header_state {
-            state
         } else {
-            HeaderState::Idle
+            // No chip until the first snapshot arrives: a restoring or running view must not read Idle.
+            self.items.remote.header_state?
         };
         Some(match base {
             HeaderState::Running if !self.pending_permissions.is_empty() => HeaderState::Waiting,

@@ -115,7 +115,7 @@ pub struct StatusInputs<'a> {
     pub activity: Option<&'a crate::app::ActivityTotals>,
 }
 
-/// Transient loading notes, most urgent first. Only the first present one is drawn.
+/// Transient loading notes, most urgent first. Keys outside this list follow, sorted.
 const NOTE_ORDER: [&str; 8] = [
     "controls",
     "clipboard",
@@ -161,18 +161,51 @@ fn top_line(inputs: &StatusInputs<'_>) -> Line<'static> {
     if let Some(state) = inputs.state {
         left.extend(state.chip(inputs.frame));
     }
-    // The reconnect action is part of the transient slot so it is never cut before metadata.
-    let note = NOTE_ORDER
+    // Notes in NOTE_ORDER, then any other key sorted. The first is never cut; later ones join
+    // only while they fit beside the approvals count.
+    let mut keys: Vec<&str> = NOTE_ORDER
         .iter()
-        .find_map(|key| inputs.status_notes.get(*key).map(String::as_str))
-        .or((inputs.state == Some(HeaderState::Disconnected))
-            .then_some("Switch session to reconnect"));
-    if let Some(note) = note {
+        .copied()
+        .filter(|key| inputs.status_notes.contains_key(*key))
+        .collect();
+    let mut other: Vec<&str> = inputs
+        .status_notes
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !NOTE_ORDER.contains(key))
+        .collect();
+    other.sort_unstable();
+    keys.extend(other);
+    let reserve = if inputs.approvals > 0 {
+        2 + crate::width::width(&format!("⚠ {}", inputs.approvals))
+    } else {
+        0
+    };
+    let note_room = |left: &[Span<'_>]| width.saturating_sub(2 + spans_width(left) + 2 + reserve);
+    let mut shown = 0;
+    for text in keys
+        .iter()
+        .filter_map(|key| inputs.status_notes.get(*key))
+        .filter(|text| !text.is_empty())
+    {
+        if shown > 0 && crate::width::width(text) > note_room(&left) {
+            break;
+        }
         left.push(spaces(2));
         left.push(Span::styled(
-            note.to_owned(),
+            text.clone(),
             Style::default().fg(t.tinted_fg.into()),
         ));
+        shown += 1;
+    }
+    // The reconnect action is part of the transient slot so it is never cut before metadata;
+    // it shortens instead of running past the terminal edge.
+    if shown == 0 && inputs.state == Some(HeaderState::Disconnected) {
+        let hint = crate::width::truncate("Switch session to reconnect", note_room(&left));
+        if crate::width::width(&hint) >= 4 {
+            left.push(spaces(2));
+            left.push(Span::styled(hint, Style::default().fg(t.tinted_fg.into())));
+        }
     }
     if inputs.approvals > 0 {
         let room = width.saturating_sub(2 + spans_width(&left));
@@ -415,6 +448,166 @@ mod tests {
             HeaderState::from_instance(&InstanceState::<u8>::Closed, 3),
             HeaderState::Closed
         );
+    }
+
+    #[test]
+    fn active_phases_and_interruptions_map_to_typed_header_states() {
+        use atman_rt::{
+            ActiveTurn, FlowInstanceId, FlowRef, InstanceActivity, InstanceState, Interruption,
+            RunId, TurnId, TurnLease, TurnPhase, WaitReason,
+        };
+        let lease = || TurnLease {
+            flow: FlowRef {
+                session_id: 1u8,
+                instance_id: FlowInstanceId::new(2),
+            },
+            turn: TurnId(3),
+            run: RunId(4),
+            epoch: 1,
+        };
+        let active = |phase| ActiveTurn {
+            lease: lease(),
+            phase,
+        };
+        let open = |phase| InstanceState::Open(InstanceActivity::Active(active(phase)));
+        for (phase, expected) in [
+            (TurnPhase::Running, HeaderState::Running),
+            (TurnPhase::Finishing, HeaderState::Running),
+            (TurnPhase::Waiting(WaitReason::Effect), HeaderState::Waiting),
+            (TurnPhase::Waiting(WaitReason::Reply), HeaderState::Waiting),
+            (
+                TurnPhase::Waiting(WaitReason::ExecutionGate),
+                HeaderState::Waiting,
+            ),
+            (TurnPhase::Cancelling, HeaderState::Stopping),
+        ] {
+            assert_eq!(HeaderState::from_instance(&open(phase), 0), expected);
+            assert_eq!(
+                HeaderState::from_instance(&open(phase), 2),
+                HeaderState::Paused(2),
+                "{phase:?}"
+            );
+        }
+        for (reason, expected) in [
+            (Interruption::Cancelled, HeaderState::Stopped),
+            (Interruption::Failed, HeaderState::Failed),
+            (Interruption::HostLost, HeaderState::Interrupted),
+        ] {
+            let state = InstanceState::Open(InstanceActivity::Interrupted {
+                lease: lease(),
+                reason,
+            });
+            assert_eq!(HeaderState::from_instance(&state, 0), expected);
+        }
+        assert_eq!(
+            HeaderState::from_instance(&InstanceState::<u8>::Closing { active: None }, 0),
+            HeaderState::Closing
+        );
+        assert_eq!(
+            HeaderState::from_instance(&InstanceState::<u8>::Prepared, 0),
+            HeaderState::Idle
+        );
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)] // ActivityTotals has private fields
+    fn narrowing_rows_drop_goal_before_title_and_activity_before_queued() {
+        let notes = HashMap::new();
+        let mut activity = crate::app::ActivityTotals::default();
+        activity.attempted_calls = 5;
+        let seen = |width| {
+            let text = row(StatusInputs {
+                queued: 3,
+                activity: Some(&activity),
+                ..inputs(&notes, width)
+            });
+            assert_eq!(text.chars().count(), usize::from(width), "{text}");
+            assert!(text.contains("Running"), "{width}: {text}");
+            (
+                text.contains("Fix flaky"),
+                text.contains("goal "),
+                text.contains("3 queued"),
+                text.contains("5 tools"),
+            )
+        };
+        let wide = seen(160);
+        assert_eq!(wide, (true, true, true, true));
+        let mut last = wide;
+        for width in (40..160).rev() {
+            let (title, goal, queued, tools) = seen(width);
+            assert!(!goal || title, "{width}: goal kept after title dropped");
+            assert!(
+                !tools || queued,
+                "{width}: activity kept after queued dropped"
+            );
+            // Title and goal, once gone, stay gone as the row narrows.
+            // Right items may return once the goal is gone and frees its cells.
+            assert!((!title || last.0) && (!goal || last.1), "{width}");
+            last = (title, goal, queued, tools);
+        }
+        assert_eq!(last, (true, false, false, false), "40 columns: {last:?}");
+    }
+
+    #[test]
+    fn approvals_shorten_to_a_count_and_stay_visible_at_40_columns() {
+        let notes = HashMap::new();
+        let wide = row(StatusInputs {
+            approvals: 2,
+            ..inputs(&notes, 120)
+        });
+        assert!(wide.contains("⚠ 2 approvals"), "{wide}");
+        for state in [HeaderState::Waiting, HeaderState::Paused(2)] {
+            let text = row(StatusInputs {
+                state: Some(state),
+                approvals: 2,
+                ..inputs(&notes, 40)
+            });
+            assert_eq!(text.chars().count(), 40, "{text}");
+            assert!(
+                text.contains("⚠ 2") && !text.contains("approvals"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Waiting") || text.contains("Paused ×2"),
+                "{state:?}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn notes_join_while_they_fit_and_finishing_stays_first() {
+        let notes: HashMap<String, String> = [
+            ("clipboard".into(), "Finishing copy".into()),
+            ("controls".into(), "⠧ Finishing".into()),
+            ("zeta".into(), "Zeta".into()),
+            ("alpha".into(), "Alpha".into()),
+        ]
+        .into();
+        let text = row(inputs(&notes, 120));
+        let order = ["Finishing  ", "Finishing copy", "Alpha", "Zeta"].map(|part| text.find(part));
+        assert!(order.iter().all(Option::is_some), "{text}");
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+        // 40 columns: only the first note fits, and it is never cut.
+        let narrow = row(inputs(&notes, 40));
+        assert!(narrow.contains("⠧ Finishing"), "{narrow}");
+        assert!(!narrow.contains("Finishing copy"), "{narrow}");
+    }
+
+    #[test]
+    fn disconnected_hint_shortens_instead_of_running_past_the_edge() {
+        let notes = HashMap::new();
+        for width in [30, 36, 40, 45, 50] {
+            let text = row(StatusInputs {
+                state: Some(HeaderState::Disconnected),
+                ..inputs(&notes, width)
+            });
+            assert_eq!(text.chars().count(), usize::from(width), "{text}");
+            assert!(text.contains("Disconnected"), "{width}: {text}");
+            assert!(
+                text.trim_end().chars().count() <= usize::from(width) - 2,
+                "{width}: {text}"
+            );
+        }
     }
 
     #[test]
