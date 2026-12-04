@@ -8,6 +8,7 @@
 //! read.
 
 use super::summary::clean_text;
+use crate::app::{FsDetail, OutputItem};
 use crate::output::{Align, Cell, Column, Field, Row, Seg, Sizing, TableData, Tone};
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
@@ -21,6 +22,17 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
         "flow.list" => flow_files(parsed),
         "git.log" => git_log(input, parsed),
         _ => None,
+    }
+}
+
+/// The detail card for a parsed table.
+pub(super) fn item(table: TableData) -> OutputItem {
+    OutputItem::FsDetail {
+        view: FsDetail::Table {
+            table: std::sync::Arc::new(table),
+            diff: None,
+        },
+        expanded: false,
     }
 }
 

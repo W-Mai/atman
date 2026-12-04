@@ -5278,6 +5278,9 @@ fn render_mermaid_preview(
 const FS_DETAIL_PREVIEW_ROWS: usize = 10;
 
 fn fs_detail_needs_full(view: &FsDetail, panel_width: u16) -> bool {
+    if let FsDetail::Table { table, .. } = view {
+        return table.needs_full();
+    }
     let target = panel_width.max(20) as usize;
     let background: Color = crate::theme::theme().code_bg.into();
     render_fs_detail_body(view, target, background, Some(FS_DETAIL_PREVIEW_ROWS + 1)).len()
@@ -5536,6 +5539,8 @@ fn render_fs_detail_body(
             meta_style,
         )],
         FsDetail::Grep { hits, .. } => render_fs_grep_rows(hits, target, background, row_budget),
+        // The table lays out its own rows and fold hint; a row budget means collapsed.
+        FsDetail::Table { table, .. } => table.body(target, background, row_budget.is_none()),
         FsDetail::Summary { rows, .. } if rows.is_empty() => vec![line_with_right_pad(
             DOCUMENT_PAD,
             "(empty result)",
@@ -5672,8 +5677,8 @@ fn render_fs_detail(view: &FsDetail, expanded: bool, panel_width: u16) -> Vec<Li
             path.as_deref().unwrap_or(tool),
             tool.clone(),
         ),
-        // Drawn by `summary_header` below.
-        FsDetail::Summary { .. } => ("", "", String::new()),
+        // Drawn by their own header below.
+        FsDetail::Summary { .. } | FsDetail::Table { .. } => ("", "", String::new()),
     };
     let failed = matches!(view, FsDetail::Raw { is_error: true, .. });
     // A failed call names the tool once: on the right, unless the title already is the tool.
@@ -5698,7 +5703,10 @@ fn render_fs_detail(view: &FsDetail, expanded: bool, panel_width: u16) -> Vec<Li
         ("◇", label_style)
     };
     let mut lines = vec![blank.clone()];
-    if let FsDetail::Summary {
+    if let FsDetail::Table { table, .. } = view {
+        let (left, right) = table.header(target, background);
+        lines.push(aligned_document_row(left, right, target, background));
+    } else if let FsDetail::Summary {
         glyph,
         heading,
         subject,
@@ -5739,7 +5747,28 @@ fn render_fs_detail(view: &FsDetail, expanded: bool, panel_width: u16) -> Vec<Li
     let budget = (!expanded).then_some(FS_DETAIL_PREVIEW_ROWS);
     let mut body = render_fs_detail_body(view, target, background, budget);
     lines.append(&mut body);
-    if !expanded && needs_full {
+    if let FsDetail::Table { diff, .. } = view {
+        // The table has its own fold hint. A live `git.log` diff card follows it unchanged, in the
+        // same expanded state, and brings its own blank rows.
+        if let Some(OutputItem::DiffPreview {
+            title,
+            old_content,
+            new_content,
+            unified_diff,
+            ..
+        }) = diff.as_deref()
+        {
+            lines.extend(render_diff_preview(
+                title,
+                old_content.as_deref(),
+                new_content.as_deref(),
+                unified_diff.as_deref(),
+                expanded,
+                panel_width,
+            ));
+            return lines;
+        }
+    } else if !expanded && needs_full {
         lines.push(line_with_right_pad(
             DOCUMENT_PAD,
             &format!("▼{DOCUMENT_PAD}more output — click to expand"),

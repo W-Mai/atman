@@ -1487,6 +1487,16 @@ pub(crate) fn restore_tool_item_with_sources(
         }
         return retained_detail();
     };
+    // A whole-call error keeps its red card; a result of any size gets the table.
+    if !is_error
+        && let Some(table) = table::parse(
+            tool_name,
+            tool_meta.and_then(|meta| meta.input.as_ref()),
+            &parsed,
+        )
+    {
+        return Some(table::item(table));
+    }
     if tool_name.starts_with("mcp.") {
         if crate::app::tool_result_failed(tool_name, content) {
             let message = summary::mcp_text(&parsed);
@@ -2537,10 +2547,16 @@ mod tests {
                 }) if got == title && d == diff
             ));
         }
-        // git.log stays out: its diff is only the HEAD commit and would hide the commit list.
+        // git.log is a commit table, not a diff: its patch is only the HEAD commit.
         let log = ToolDisplayMeta::from_tool_use("git.log", &serde_json::json!({}), None);
         let result = serde_json::json!({"commits": [], "diff": diff}).to_string();
-        assert!(restore_tool_item(Some(&log), &result, false).is_none());
+        assert!(matches!(
+            restore_tool_item(Some(&log), &result, false),
+            Some(OutputItem::FsDetail {
+                view: FsDetail::Table { diff: None, .. },
+                ..
+            })
+        ));
     }
 
     #[test]

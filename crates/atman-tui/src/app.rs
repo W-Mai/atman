@@ -456,6 +456,12 @@ pub enum FsDetail {
         content: String,
         is_error: bool,
     },
+    /// A table of records, parsed from a tool result before it is drawn. `diff` is the live HEAD
+    /// patch card that `git.log` also emits: the call has one detail slot, so the table carries it.
+    Table {
+        table: std::sync::Arc<crate::output::TableData>,
+        diff: Option<std::sync::Arc<OutputItem>>,
+    },
     /// A short card of labelled rows, built from a tool result before it is drawn.
     Summary {
         glyph: &'static str,
@@ -505,6 +511,7 @@ impl FsDetail {
             Self::Read { path, .. } | Self::List { path, .. } => path.clone(),
             Self::Grep { pattern, .. } => format!("Search: {pattern}"),
             Self::Raw { tool, path, .. } => path.clone().unwrap_or_else(|| tool.clone()),
+            Self::Table { table, .. } => table.heading.to_owned(),
             Self::Summary {
                 heading, subject, ..
             } => {
@@ -2774,15 +2781,33 @@ impl AppState {
 
     /// The bottom-most card in the viewport, else the latest card of the document.
     pub fn toggle_last_card_disclosure(&mut self) -> bool {
-        let is_card = |index: usize| {
-            matches!(
-                self.items.get(index),
-                Some(
-                    OutputItem::Thinking { .. }
-                        | OutputItem::CompactionSummary { .. }
-                        | OutputItem::Delivery { .. }
-                )
-            )
+        // A table result is a card too: its tool call is the last one in the group with a table.
+        fn table_call(item: &OutputItem) -> Option<&str> {
+            let OutputItem::ToolDispatch { calls } = item else {
+                return None;
+            };
+            calls
+                .iter()
+                .rev()
+                .find(|call| {
+                    matches!(
+                        call.detail.as_deref(),
+                        Some(OutputItem::FsDetail {
+                            view: FsDetail::Table { .. },
+                            ..
+                        })
+                    )
+                })
+                .map(|call| call.id.as_str())
+        }
+        let is_card = |index: usize| match self.items.get(index) {
+            Some(
+                OutputItem::Thinking { .. }
+                | OutputItem::CompactionSummary { .. }
+                | OutputItem::Delivery { .. },
+            ) => true,
+            Some(item) => table_call(item).is_some(),
+            None => false,
         };
         let height = self
             .last_transcript_rect
@@ -2803,8 +2828,46 @@ impl AppState {
         else {
             return false;
         };
-        self.cycle_card_disclosure(index);
+        let call = self
+            .items
+            .get(index)
+            .and_then(table_call)
+            .map(str::to_owned);
+        match call {
+            Some(id) => self.cycle_tool_call_disclosure(index, &id),
+            None => self.cycle_card_disclosure(index),
+        }
         true
+    }
+
+    /// Summary, then the preview, then the full card when it has more to show, then Summary again.
+    fn cycle_tool_call_disclosure(&mut self, item_index: usize, tool_use_id: &str) {
+        let disclosure = match self.items.get(item_index) {
+            Some(OutputItem::ToolDispatch { calls }) => calls
+                .iter()
+                .find(|call| call.id == tool_use_id)
+                .map(|call| call.disclosure),
+            _ => None,
+        };
+        match disclosure {
+            Some(Disclosure::Summary | Disclosure::Full) => {
+                self.toggle_tool_call_content(item_index, tool_use_id);
+            }
+            Some(Disclosure::Preview) => {
+                self.toggle_tool_call_detail(item_index, tool_use_id);
+                // Nothing more to show: the preview is the whole card, so close it.
+                let unchanged = matches!(
+                    self.items.get(item_index),
+                    Some(OutputItem::ToolDispatch { calls }) if calls
+                        .iter()
+                        .any(|call| call.id == tool_use_id && call.disclosure == Disclosure::Preview)
+                );
+                if unchanged {
+                    self.toggle_tool_call_content(item_index, tool_use_id);
+                }
+            }
+            None => {}
+        }
     }
 
     pub fn hit_test_node(&self, col: u16, row: u16) -> Option<(usize, String)> {
@@ -4050,6 +4113,15 @@ impl AppState {
                 {
                     *done = call_done;
                 }
+                // The live HEAD diff of `git.log` arrived first: the table carries it.
+                if let Some(OutputItem::FsDetail {
+                    view: FsDetail::Table { diff, .. },
+                    ..
+                }) = restored.as_mut()
+                    && matches!(call.detail.as_deref(), Some(OutputItem::DiffPreview { .. }))
+                {
+                    *diff = call.detail.take();
+                }
                 if call.detail.is_none() {
                     call.detail = restored.map(std::sync::Arc::new);
                 } else if let Some(
@@ -4301,13 +4373,23 @@ impl AppState {
         unified_diff: Option<String>,
     ) -> bool {
         self.mutate_tool_call(tool_use_id, OutputMutation::Semantic, move |call| {
-            call.detail = Some(std::sync::Arc::new(OutputItem::DiffPreview {
+            let preview = std::sync::Arc::new(OutputItem::DiffPreview {
                 title,
                 old_content,
                 new_content,
                 unified_diff,
                 expanded: false,
-            }));
+            });
+            // The table of `git.log` arrived first: it carries the diff instead of losing it.
+            if let Some(OutputItem::FsDetail {
+                view: FsDetail::Table { diff, .. },
+                ..
+            }) = call.detail.as_mut().map(std::sync::Arc::make_mut)
+            {
+                *diff = Some(preview);
+            } else {
+                call.detail = Some(preview);
+            }
             true
         })
     }
