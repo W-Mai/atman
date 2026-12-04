@@ -304,6 +304,11 @@ impl Provider for OpenAiConnection {
         self.selected(self.default_api).capabilities()
     }
 
+    fn reported_media_size_limit(&self, model: &str) -> Option<usize> {
+        self.selected(self.default_api)
+            .reported_media_size_limit(model)
+    }
+
     fn context_prefix(
         &self,
         req: &crate::provider::LlmRequest,

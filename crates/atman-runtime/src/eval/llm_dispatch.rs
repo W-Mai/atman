@@ -1,6 +1,7 @@
 use crate::error::RuntimeError;
 use crate::eval::llm_args::LlmNodeArgs;
 use crate::eval::llm_context;
+use crate::message::{ImageData, Message, MessageOrigin, MessagePart, MessageRole};
 use crate::tool::ToolCtx;
 use crate::value::AtmanPayload;
 use crate::value::Value;
@@ -24,6 +25,40 @@ impl Drop for ReservedInjections {
             self.session.release_reserved_injections(&self.ids);
         }
     }
+}
+
+fn omit_oversized_tool_images(messages: &mut [Message], max_bytes: usize) -> usize {
+    let mut omitted = 0;
+    for message in messages.iter_mut().filter(|message| {
+        message.origin == MessageOrigin::Internal && message.role == MessageRole::User
+    }) {
+        for part in &mut message.parts {
+            let MessagePart::Image { source } = part else {
+                continue;
+            };
+            let bytes = match &source.data {
+                ImageData::Base64 { data } => Some(
+                    (data.len() / 4 * 3)
+                        .saturating_sub(data.len() - data.trim_end_matches('=').len()),
+                ),
+                ImageData::Path { path } | ImageData::Artifact { path, .. } => {
+                    std::fs::metadata(path)
+                        .ok()
+                        .and_then(|info| usize::try_from(info.len()).ok())
+                }
+            };
+            if bytes.is_some_and(|bytes| bytes > max_bytes) {
+                let name = crate::attachment_store::display_name(source);
+                *part = MessagePart::Text {
+                    text: format!(
+                        "[Image {name} exceeds the model endpoint's {max_bytes}-byte limit. Inspect a smaller copy for visual details.]"
+                    ),
+                };
+                omitted += 1;
+            }
+        }
+    }
+    omitted
 }
 
 /// Core LLM dispatch with all side effects.
@@ -501,6 +536,7 @@ async fn dispatch_llm_attempt(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
         }
     };
     let mut signature_retries: u32 = 0;
+    let mut media_size_retry_used = false;
     'llm_attempts: loop {
         for attempt in 0..=retry_count {
             let goal_operation = if let Some(control) = &ctx.goal_control {
@@ -593,6 +629,10 @@ async fn dispatch_llm_attempt(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
             }
             let mut sanitized_messages =
                 crate::message::normalize_tool_pairs_for_model(&final_messages);
+            let media_size_limit = provider.reported_media_size_limit(&api_model);
+            if let Some(max_bytes) = media_size_limit {
+                omit_oversized_tool_images(&mut sanitized_messages, max_bytes);
+            }
             for message in &mut sanitized_messages {
                 for part in &mut message.parts {
                     if let crate::message::MessagePart::Image { source } = part
@@ -952,6 +992,15 @@ async fn dispatch_llm_attempt(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
                         format!("LLM call failed: {e}"),
                         user_visible_call,
                     );
+                    if let RuntimeError::MediaSizeLimit { max_bytes } = &e
+                        && !media_size_retry_used
+                        && media_size_limit.is_none_or(|limit| *max_bytes < limit)
+                        && omit_oversized_tool_images(&mut final_messages, *max_bytes) > 0
+                    {
+                        media_size_retry_used = true;
+                        last_err = Some(e);
+                        continue 'llm_attempts;
+                    }
                     if is_context_overflow_error(&e)
                         && can_rebuild_from_managed_context
                         && !compact_after_overflow_used

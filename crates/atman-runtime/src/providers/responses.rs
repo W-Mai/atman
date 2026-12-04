@@ -1,3 +1,8 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -71,6 +76,7 @@ pub struct ResponsesProvider {
     max_tokens: Option<u32>,
     prompt_cache_key: bool,
     max_tools: Option<usize>,
+    media_size_limits: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 impl ResponsesProvider {
@@ -91,6 +97,7 @@ impl ResponsesProvider {
             max_tokens: None,
             prompt_cache_key: true,
             max_tools: None,
+            media_size_limits: Default::default(),
         }
     }
 
@@ -141,6 +148,10 @@ impl Provider for ResponsesProvider {
         &self.name
     }
 
+    fn reported_media_size_limit(&self, model: &str) -> Option<usize> {
+        self.media_size_limits.lock().unwrap().get(model).copied()
+    }
+
     fn capabilities(&self) -> crate::provider::ProviderCapabilities {
         crate::provider::ProviderCapabilities {
             prompt_cache_key: self.prompt_cache_key,
@@ -175,6 +186,7 @@ impl Provider for ResponsesProvider {
         let turn_id = turn_id_from_req(&req);
         let client = self.client.clone();
         let api_key = self.api_key.clone();
+        let media_size_limits = self.media_size_limits.clone();
         let (tx, events) = broadcast::channel(DEFAULT_STREAM_BUFFER);
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
@@ -197,6 +209,18 @@ impl Provider for ResponsesProvider {
                     _ = task_cancel.cancelled() => return Err(RuntimeError::Cancelled("responses cancelled while reading error".into())),
                     body = response.text() => body.unwrap_or_default(),
                 };
+                if status == reqwest::StatusCode::BAD_REQUEST
+                    && let Some((_, limit)) = body.split_once("media exceeds size limit: max ")
+                    && let Some((limit, _)) = limit.split_once(" bytes")
+                    && let Ok(max_bytes) = limit.parse::<usize>()
+                    && max_bytes > 0
+                {
+                    media_size_limits
+                        .lock()
+                        .unwrap()
+                        .insert(route.model, max_bytes);
+                    return Err(RuntimeError::MediaSizeLimit { max_bytes });
+                }
                 if let Some(reason) = super::classify_attachment_error(status.as_u16(), &body) {
                     return Err(RuntimeError::AttachmentError { reason });
                 }
@@ -1084,6 +1108,96 @@ mod tests {
         let mut reducer = ResponseReducer::default();
         reducer.push(event, &req.tools, &tx)?;
         reducer.finish(route, req.tools, TurnId::now())
+    }
+
+    #[tokio::test]
+    async fn oversized_tool_image_recovers_without_resending_it_on_the_next_call() {
+        use crate::model_registry::{ModelEntry, ModelRegistry};
+        use crate::tool::{ToolCtx, ToolRegistry};
+        use crate::value::Value;
+
+        let server = MockServer::start().await;
+        let store = crate::attachment_store::AttachmentStore::at("");
+        let small = store
+            .import_bytes(b"\x89PNG\r\n\x1a\n", Some("small.png"))
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let large = crate::attachment_store::AttachmentStore::at(directory.path())
+            .import_bytes(b"\x89PNG\r\n\x1a\ntool", Some("large.png"))
+            .unwrap();
+        let large_data = crate::attachment_store::image_base64(&large).unwrap();
+        let small_data = crate::attachment_store::image_base64(&small).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .and(move |request: &wiremock::Request| String::from_utf8_lossy(&request.body).contains(&large_data))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": {"param": "{\"error\":{\"message\":\"media exceeds size limit: max 9 bytes\"}}"}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let response = completed(json!([
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"resumed"}]}
+        ]));
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .and(move |request: &wiremock::Request| {
+                let body = String::from_utf8_lossy(&request.body);
+                body.contains("model endpoint's 9-byte limit")
+                    && body.matches(&small_data).count() == 2
+            })
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(format!("data: {response}\n\n")),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let models = Arc::new(ModelRegistry::new());
+        models.register_model_entries(vec![(
+            "vision-fixture".into(),
+            ModelEntry {
+                model: "vision-fixture".into(),
+                context_budget: Some(8192),
+                ..Default::default()
+            },
+        )]);
+        let providers = Arc::new(crate::provider::ProviderRegistry::with_models(models));
+        providers.register(Arc::new(ResponsesProvider::new(
+            "vision-fixture",
+            server.uri(),
+            "",
+        )));
+        let ctx = ToolCtx::new().with_providers(providers);
+        let mut args = crate::eval::llm_args::parse_llm_args_from_toolargs(
+            &crate::tool::ToolArgs {
+                positional: Vec::new(),
+                named: vec![("model".into(), Value::Str("vision-fixture".into()))],
+            },
+            &ToolRegistry::new(),
+        )
+        .unwrap();
+        let mut authored = Message::user_text(TurnId::now(), "Inspect these images");
+        authored.parts.push(MessagePart::Image {
+            source: small.clone(),
+        });
+        let tool_attachment = Message {
+            role: MessageRole::User,
+            origin: MessageOrigin::Internal,
+            turn_id: authored.turn_id.clone(),
+            parts: vec![
+                MessagePart::Image { source: large },
+                MessagePart::Image { source: small },
+            ],
+        };
+        args.messages_override = Some(vec![authored, tool_attachment]);
+        for _ in 0..2 {
+            let reply = crate::eval::llm_dispatch::dispatch_llm(args.clone(), &ctx).await;
+            assert!(
+                matches!(&reply, Value::Host(payload) if payload.as_message().is_some_and(|message| message.text_concat() == "resumed")),
+                "{reply:?}"
+            );
+        }
     }
 
     #[tokio::test]

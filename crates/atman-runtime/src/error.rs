@@ -40,6 +40,9 @@ pub enum RuntimeError {
     #[error("attachment error: {reason}")]
     AttachmentError { reason: String },
 
+    #[error("model request rejected: media exceeds the endpoint's {max_bytes}-byte limit")]
+    MediaSizeLimit { max_bytes: usize },
+
     #[error("thinking signature missing")]
     ThinkingSignatureMissing,
 }
@@ -112,7 +115,9 @@ impl RuntimeError {
             RuntimeError::Redirect(_) => ErrorKind::Cancelled,
             RuntimeError::L2Restart { .. } | RuntimeError::CourseCorrected => ErrorKind::UserError,
             RuntimeError::ToolFailed(msg) => classify_tool_failed(msg),
-            RuntimeError::AttachmentError { .. } => ErrorKind::InvalidRequest,
+            RuntimeError::AttachmentError { .. } | RuntimeError::MediaSizeLimit { .. } => {
+                ErrorKind::InvalidRequest
+            }
             RuntimeError::ThinkingSignatureMissing => ErrorKind::InvalidRequest,
         }
     }

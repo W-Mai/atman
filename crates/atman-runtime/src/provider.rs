@@ -598,6 +598,10 @@ pub trait Provider: Send + Sync {
     fn supports_audio_input(&self) -> bool {
         false
     }
+    /// Per-image byte limit reported by this connection for the specified model.
+    fn reported_media_size_limit(&self, _model: &str) -> Option<usize> {
+        None
+    }
     /// Select a protocol variant from the same connection and credential snapshot.
     fn for_api(&self, _api: OpenAiApi) -> Option<Arc<dyn Provider>> {
         None
