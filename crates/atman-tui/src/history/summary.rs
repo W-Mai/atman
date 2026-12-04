@@ -195,3 +195,131 @@ pub(super) fn mcp_card(tool: &str, parsed: &Value) -> Option<OutputItem> {
         expanded: false,
     })
 }
+
+fn duration_label(ms: i64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+/// Counts from the one `test result:` line libtest prints, e.g.
+/// `test result: ok. 41 passed; 3 failed; 0 ignored; ...`. A workspace run prints one line per
+/// test binary and the tail may have lost earlier ones, so more than one line gives no counts.
+fn cargo_counts(stdout: &str) -> Option<(u64, u64, Option<u64>)> {
+    let mut lines = stdout
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("test result: "));
+    let line = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let count = |label: &str| {
+        line.split(';').find_map(|part| {
+            let mut words = part.split_whitespace().rev();
+            let name = words.next()?;
+            let number = words.next()?;
+            (name == label).then(|| number.parse::<u64>().ok())?
+        })
+    };
+    Some((count("passed")?, count("failed")?, count("ignored")))
+}
+
+/// Names from `test NAME ... FAILED` lines, in order, without repeats.
+fn cargo_failed_names(stdout: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in stdout.lines() {
+        if let Some(name) = line
+            .trim()
+            .strip_prefix("test ")
+            .and_then(|rest| rest.strip_suffix(" ... FAILED"))
+        {
+            let name = clean_text(name);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// A card for `test.run`: exit code and duration always; counts and failed names only when the
+/// cargo output tail really contains them; the command last.
+pub(super) fn test_run_card(parsed: &Value) -> Option<OutputItem> {
+    const MAX_NAMES: usize = 8;
+    let exit = parsed.get("exit").and_then(Value::as_i64)?;
+    let timed_out = parsed.get("timed_out").and_then(Value::as_bool) == Some(true);
+    let failed = exit != 0 || timed_out;
+    let text = |key: &str| parsed.get(key).and_then(Value::as_str).unwrap_or("");
+    let tone = if failed {
+        SummaryTone::Error
+    } else {
+        SummaryTone::Success
+    };
+    let meta = |text: String| segment(text, SummaryTone::Meta);
+    let mut right = vec![if timed_out {
+        segment("timed out", SummaryTone::Error).bold()
+    } else if failed {
+        segment(format!("exit {exit}"), SummaryTone::Error).bold()
+    } else {
+        meta(format!("exit {exit}"))
+    }];
+    if let Some(ms) = parsed.get("duration_ms").and_then(Value::as_i64) {
+        right.push(meta(format!(" · {}", duration_label(ms))));
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    if text("framework") == "cargo" {
+        let stdout = text("stdout_tail");
+        if let Some((passed, failed_count, ignored)) = cargo_counts(stdout) {
+            let separator = || meta("  ·  ".into());
+            let mut row = vec![
+                segment(format!("{passed} passed"), SummaryTone::Success),
+                separator(),
+                if failed_count > 0 {
+                    segment(format!("{failed_count} failed"), SummaryTone::Error).bold()
+                } else {
+                    meta(format!("{failed_count} failed"))
+                },
+            ];
+            if let Some(ignored) = ignored {
+                row.push(separator());
+                row.push(meta(format!("{ignored} ignored")));
+            }
+            rows.push(row);
+        }
+        let names = cargo_failed_names(stdout);
+        for name in names.iter().take(MAX_NAMES) {
+            rows.push(vec![
+                segment("✗  ", SummaryTone::Error),
+                segment(name.clone(), SummaryTone::Error),
+            ]);
+        }
+        if names.len() > MAX_NAMES {
+            rows.push(vec![meta(format!("   … {} more", names.len() - MAX_NAMES))]);
+        }
+    }
+    let command = clean_text(text("cmd"));
+    if !command.is_empty() {
+        rows.push(vec![
+            meta("$  ".into()),
+            segment(command, SummaryTone::Value),
+        ]);
+    }
+    Some(OutputItem::FsDetail {
+        view: FsDetail::Summary {
+            glyph: if failed { "✗" } else { "✓" },
+            heading: match (failed, timed_out) {
+                (_, true) => "tests timed out",
+                (true, false) => "tests failed",
+                (false, false) => "tests passed",
+            }
+            .into(),
+            subject: clean_text(text("framework")),
+            tone,
+            right,
+            rows,
+        },
+        expanded: false,
+    })
+}

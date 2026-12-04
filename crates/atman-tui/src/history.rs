@@ -1506,6 +1506,11 @@ pub(crate) fn restore_tool_item_with_sources(
             return Some(card);
         }
     }
+    if tool_name == "test.run"
+        && let Some(card) = summary::test_run_card(&parsed)
+    {
+        return Some(card);
+    }
     if matches!(tool_name, "bash.spawn" | "bash.status") {
         let handle = parsed
             .get("handle")
@@ -2294,6 +2299,78 @@ mod tests {
             Some(OutputItem::FsDetail { view: FsDetail::Raw { is_error: true, content, .. }, .. })
                 if content == "rate limit exceeded"
         ));
+    }
+
+    #[test]
+    fn test_run_card_shows_only_what_the_output_contains() {
+        use crate::app::SummarySegment;
+        let meta = ToolDisplayMeta::from_tool_use("test.run", &serde_json::json!({}), None);
+        let text_of =
+            |row: &Vec<SummarySegment>| row.iter().map(|s| s.text.as_str()).collect::<String>();
+        let card = |result: serde_json::Value| {
+            let Some(OutputItem::FsDetail {
+                view:
+                    FsDetail::Summary {
+                        heading,
+                        right,
+                        rows,
+                        ..
+                    },
+                ..
+            }) = restore_tool_item(Some(&meta), &result.to_string(), false)
+            else {
+                panic!("expected a test card");
+            };
+            (
+                heading,
+                text_of(&right),
+                rows.iter().map(text_of).collect::<Vec<_>>(),
+            )
+        };
+        let stdout = "test vm::cancel_wins ... FAILED\ntest vm::ok ... ok\n\
+                      test vm::yield_budget ... FAILED\n\
+                      test result: FAILED. 41 passed; 2 failed; 0 ignored; 0 measured\n";
+        let (heading, right, rows) = card(serde_json::json!({
+            "exit": 101, "framework": "cargo", "stdout_tail": stdout,
+            "stderr_tail": "", "duration_ms": 2400, "timed_out": false,
+            "cmd": "cargo test -p atman-rt",
+        }));
+        assert_eq!(heading, "tests failed");
+        assert_eq!(right, "exit 101 · 2.4s");
+        assert_eq!(
+            rows,
+            [
+                "41 passed  ·  2 failed  ·  0 ignored",
+                "✗  vm::cancel_wins",
+                "✗  vm::yield_budget",
+                "$  cargo test -p atman-rt",
+            ]
+        );
+        // Two `test result:` lines (a workspace): no counts are invented.
+        let two = format!("{stdout}test result: ok. 3 passed; 0 failed; 0 ignored\n");
+        let (_, _, rows) = card(serde_json::json!({
+            "exit": 101, "framework": "cargo", "stdout_tail": two,
+            "duration_ms": 10, "timed_out": false, "cmd": "cargo test",
+        }));
+        assert!(rows.iter().all(|row| !row.contains("passed")));
+        // Another framework: exit code and command only.
+        let (heading, right, rows) = card(serde_json::json!({
+            "exit": 0, "framework": "npm", "stdout_tail": "test result: ok. 9 passed; 0 failed",
+            "duration_ms": 120, "timed_out": false, "cmd": "npm test",
+        }));
+        assert_eq!(
+            (heading.as_str(), right.as_str()),
+            ("tests passed", "exit 0 · 120ms")
+        );
+        assert_eq!(rows, ["$  npm test"]);
+        let (heading, right, _) = card(serde_json::json!({
+            "exit": -1, "framework": "cargo", "stdout_tail": "", "duration_ms": 30000,
+            "timed_out": true, "cmd": "cargo test",
+        }));
+        assert_eq!(
+            (heading.as_str(), right.as_str()),
+            ("tests timed out", "timed out · 30.0s")
+        );
     }
 
     #[test]
