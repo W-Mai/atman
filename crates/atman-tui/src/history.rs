@@ -1460,7 +1460,7 @@ pub(crate) fn restore_tool_item_with_sources(
     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(content) else {
         return retained_detail();
     };
-    if tool_name.starts_with("bash.") {
+    if matches!(tool_name, "bash.spawn" | "bash.status") {
         let handle = parsed
             .get("handle")
             .and_then(|v| v.as_str())
@@ -1495,7 +1495,7 @@ pub(crate) fn restore_tool_item_with_sources(
             done: true,
             expanded: false,
         })
-    } else if tool_name.starts_with("term.") || tool_name == "terminal" {
+    } else if matches!(tool_name, "term.spawn" | "term.capture" | "terminal") {
         use atman_runtime::tools::term::{
             DEFAULT_COLS, DEFAULT_ROWS, TerminalCell, TerminalScreen,
         };
@@ -2265,6 +2265,28 @@ mod tests {
         let log = ToolDisplayMeta::from_tool_use("git.log", &serde_json::json!({}), None);
         let result = serde_json::json!({"commits": [], "diff": diff}).to_string();
         assert!(restore_tool_item(Some(&log), &result, false).is_none());
+    }
+
+    #[test]
+    fn process_control_results_restore_without_an_empty_block() {
+        for (tool, result) in [
+            ("term.input", r#"{"ok":true,"bytes_written":12}"#),
+            ("term.resize", r#"{"ok":true,"rows":24,"cols":80}"#),
+            ("term.kill", r#"{"ok":true,"state":{"kind":"killed"}}"#),
+            ("bash.kill", r#"{"ok":true}"#),
+            ("bash.output", r#"{"chunk":"","next_cursor":0,"eof":true}"#),
+        ] {
+            let meta = ToolDisplayMeta::from_tool_use(tool, &serde_json::json!({}), None);
+            assert!(
+                restore_tool_item(Some(&meta), result, false).is_none(),
+                "{tool}"
+            );
+        }
+        let spawn = ToolDisplayMeta::from_tool_use("bash.spawn", &serde_json::json!({}), None);
+        assert!(matches!(
+            restore_tool_item(Some(&spawn), r#"{"handle":"b1","output":"hi"}"#, false),
+            Some(OutputItem::Bash { .. })
+        ));
     }
 
     #[test]
