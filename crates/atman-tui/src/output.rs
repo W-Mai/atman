@@ -5590,10 +5590,35 @@ fn render_fs_detail(view: &FsDetail, expanded: bool, panel_width: u16) -> Vec<Li
             tool.clone(),
         ),
     };
+    let failed = matches!(view, FsDetail::Raw { is_error: true, .. });
+    // A failed call names the tool once: on the right, unless the title already is the tool.
+    let (title, metadata) = match view {
+        FsDetail::Raw {
+            tool,
+            path: None,
+            is_error: true,
+            ..
+        } => (tool.as_str(), String::new()),
+        _ => (title, metadata),
+    };
+    let (glyph, label_style) = if failed {
+        (
+            "✗",
+            Style::default()
+                .fg(t.error.into())
+                .bg(background)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        ("◇", label_style)
+    };
     let mut lines = vec![blank.clone()];
     lines.push(aligned_document_row(
         vec![
-            Span::styled(format!("◇{DOCUMENT_PAD}{kind}{DOCUMENT_PAD}"), label_style),
+            Span::styled(
+                format!("{glyph}{DOCUMENT_PAD}{kind}{DOCUMENT_PAD}"),
+                label_style,
+            ),
             Span::styled(title.to_owned(), value_style),
         ],
         vec![Span::styled(metadata, meta_style)],
@@ -9481,6 +9506,37 @@ line2
         let lines = render_bash("b1", None, None, "x", &ok, true, true, 0, 40, false);
         assert!(!rendered_text(&lines).contains("exit 0"));
         assert!(rendered_text(&lines[1..2]).contains("✓"));
+    }
+
+    #[test]
+    fn error_card_header_uses_the_error_token_and_names_the_tool_once() {
+        let error: Color = crate::theme::theme().error.into();
+        let card = |path: Option<&str>| {
+            render_fs_detail(
+                &FsDetail::Raw {
+                    tool: "fs.edit".into(),
+                    path: path.map(str::to_owned),
+                    content: "denied: outside the workspace".into(),
+                    is_error: true,
+                },
+                false,
+                60,
+            )
+        };
+        let with_path = card(Some("crates/a.rs"));
+        let header = rendered_text(&with_path[1..2]);
+        assert!(header.contains("✗  error  crates/a.rs"), "{header}");
+        assert!(header.trim_end().ends_with("fs.edit"), "{header}");
+        assert_eq!(
+            with_path[1].spans.iter().find_map(|s| s.style.fg),
+            Some(error)
+        );
+        let body = &with_path[3];
+        assert!(rendered_text(std::slice::from_ref(body)).contains("denied"));
+        assert!(body.spans.iter().any(|span| span.style.fg == Some(error)));
+        // Without a path the tool is the title and is not repeated on the right.
+        let bare = rendered_text(&card(None)[1..2]);
+        assert_eq!(bare.matches("fs.edit").count(), 1, "{bare}");
     }
 
     #[test]

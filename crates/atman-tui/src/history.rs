@@ -1226,6 +1226,23 @@ fn strip_log_frames(raw: &str) -> (String, std::sync::Arc<[usize]>) {
     (text, stderr.into())
 }
 
+/// The red error card for a tool that failed with a plain-text message. The text comes from the
+/// tool or its server, so control characters are dropped before it is drawn.
+fn tool_error_card(tool_name: &str, message: &str) -> OutputItem {
+    OutputItem::FsDetail {
+        view: FsDetail::Raw {
+            tool: tool_name.to_owned(),
+            path: None,
+            content: message
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                .collect(),
+            is_error: true,
+        },
+        expanded: false,
+    }
+}
+
 fn fs_input_string(tool_meta: &ToolDisplayMeta, key: &str) -> Option<String> {
     tool_meta
         .input
@@ -1471,6 +1488,10 @@ pub(crate) fn restore_tool_item_with_sources(
         return Some(item);
     }
     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(content) else {
+        // Tool errors are plain text, so the message is only visible through this card.
+        if is_error {
+            return Some(tool_error_card(tool_name, content));
+        }
         return retained_detail();
     };
     if matches!(tool_name, "bash.spawn" | "bash.status") {
@@ -2169,6 +2190,33 @@ mod tests {
         assert_eq!(output, "a\nb\nc\nd");
         assert_eq!(outcome.exit_code, Some(2));
         assert_eq!(outcome.stderr_lines.as_deref(), Some(&[2usize, 6][..]));
+    }
+
+    #[test]
+    fn plain_text_tool_errors_restore_as_an_error_card_without_control_characters() {
+        let meta = ToolDisplayMeta::from_tool_use("fs.edit", &serde_json::json!({}), None);
+        let message = "tool `fs.edit` denied: outside the workspace\u{1b}[31m\nroot (policy 7)";
+        let Some(OutputItem::FsDetail {
+            view:
+                FsDetail::Raw {
+                    tool,
+                    path,
+                    content,
+                    is_error: true,
+                },
+            ..
+        }) = restore_tool_item(Some(&meta), message, true)
+        else {
+            panic!("expected an error card");
+        };
+        assert_eq!(tool, "fs.edit");
+        assert_eq!(path, None);
+        assert_eq!(
+            content,
+            "tool `fs.edit` denied: outside the workspace[31m\nroot (policy 7)"
+        );
+        // A successful plain-text result still gets no card.
+        assert!(restore_tool_item(Some(&meta), message, false).is_none());
     }
 
     #[test]
