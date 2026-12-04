@@ -13,7 +13,7 @@ use crate::app::{
 };
 
 mod materialization;
-mod summary;
+pub(crate) mod summary;
 pub use materialization::MaterializedTools;
 pub(crate) use materialization::{PreparedMessages, ToolMaterializer};
 

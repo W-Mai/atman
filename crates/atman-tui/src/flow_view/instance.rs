@@ -593,6 +593,16 @@ impl FlowViewModel {
                         self.instance
                             .ensure_turn(&mut self.document, lease, entry.id);
                     }
+                    if let Some(text) = super::warnings::execution_warning(&event.event) {
+                        self.instance.push(
+                            &mut self.document,
+                            entry.id,
+                            OutputItem::SystemNote {
+                                text,
+                                level: NoteLevel::Warn,
+                            },
+                        );
+                    }
                 }
                 FlowRecord::Completion(completion) => {
                     self.instance

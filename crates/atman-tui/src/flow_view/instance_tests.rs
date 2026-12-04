@@ -1826,6 +1826,135 @@ fn native_final_work_transition_survives_preview_publication_and_history_reopen(
 }
 
 #[test]
+fn diagnostic_events_draw_one_warning_note_each_in_live_and_restored_views() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = RuntimeStore::open(directory.path()).unwrap();
+    let session_id = Uuid::now_v7();
+    let mut session = root
+        .create_session(SessionDescriptor {
+            id: session_id,
+            configuration: Default::default(),
+            project: None,
+            title: "Warnings".into(),
+        })
+        .unwrap();
+    let flow = FlowRef {
+        session_id: session_id.into(),
+        instance_id: FlowInstanceId::now(),
+    };
+    let mut store = session
+        .create_flow(FlowDescriptor {
+            address: flow.clone(),
+            creation_request: Uuid::now_v7(),
+            created_by: None,
+            content: EntrySnapshot {
+                name: "main".into(),
+                path: "main.at".into(),
+                bundle: RevisionBundle {
+                    entry: "main.at".into(),
+                    sources: [("main.at".into(), "flow main() {}".into())].into(),
+                    edges: Default::default(),
+                },
+            }
+            .into(),
+        })
+        .unwrap();
+    store
+        .transition(store.state().revision(), FlowTransition::Activated)
+        .unwrap();
+    let lease = start(&mut store);
+    let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let events = vec![
+        Event::ContentFilterHit {
+            turn_id: None,
+            flow_run_id: None,
+            provider: "keyword".into(),
+            model: "smart".into(),
+            category: "self_harm".into(),
+            action: "blocked".into(),
+        },
+        Event::ContextTruncated {
+            turn_id: None,
+            flow_run_id: None,
+            original_chars: 61_400,
+            result_chars: 22_900,
+            dropped_chars: 38_500,
+            budget_tokens: 8_000,
+        },
+        Event::WatchWarn {
+            turn_id: None,
+            flow_run_id: None,
+            target: "bash b3".into(),
+            trigger: "danger".into(),
+            message: "No model output for 30s".into(),
+        },
+        Event::AttachmentDegraded {
+            turn_id: None,
+            flow_run_id: None,
+            message_seq: 1,
+            part_index: 0,
+            file_basename: "diagram.png".into(),
+            reason: "invalid_image".into(),
+        },
+        Event::LlmPartialCall {
+            turn_id: None,
+            flow_run_id: None,
+            model: "smart".into(),
+            provider: "p".into(),
+            tokens_before_abort: 412,
+            restart_reason: "l2_course_correct".into(),
+        },
+    ];
+    store
+        .append_execution_events(
+            events
+                .into_iter()
+                .enumerate()
+                .map(|(index, event)| ExecutionEvent {
+                    scope: ExecutionScope::Invocation(lease.clone()),
+                    sequence: index as u64 + 1,
+                    timestamp: at,
+                    event,
+                })
+                .collect(),
+        )
+        .unwrap();
+    let notes = |view: &FlowViewModel| {
+        view.iter()
+            .filter_map(|item| match item {
+                OutputItem::SystemNote {
+                    text,
+                    level: crate::app::NoteLevel::Warn,
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // Live: the records arrive one batch at a time.
+    let mut live_source = FlowTranscript::new(flow.clone());
+    let mut live = FlowViewModel::default();
+    let mut floating = FlowViewModel::default();
+    sync(&mut store, &mut live_source, &mut live, &mut floating);
+    let expected = [
+        "content filter · self_harm · blocked (keyword, smart)",
+        "context cut · 61.4k → 22.9k chars (8k tok budget)",
+        "watch · bash b3 · \"danger\" · No model output for 30s",
+        "image degraded · diagram.png · invalid_image",
+        "partial call · smart · l2_course_correct · 412 tok",
+    ];
+    assert_eq!(notes(&live), expected);
+    assert_eq!(notes(&floating), expected);
+    // Restore: one fresh view reads the whole journal; syncing again adds nothing.
+    let mut restored_source = FlowTranscript::new(flow);
+    let mut restored = FlowViewModel::default();
+    let mut unused = FlowViewModel::default();
+    sync(&mut store, &mut restored_source, &mut restored, &mut unused);
+    assert_eq!(notes(&restored), expected);
+    sync(&mut store, &mut restored_source, &mut restored, &mut unused);
+    assert_eq!(notes(&restored), expected);
+}
+
+#[test]
 fn empty_views_still_bind_to_their_source_identity() {
     let source = FlowTranscript::new(FlowRef {
         session_id: Uuid::now_v7().into(),

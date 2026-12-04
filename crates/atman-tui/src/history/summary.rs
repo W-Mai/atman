@@ -10,7 +10,7 @@ type Row = Vec<SummarySegment>;
 
 /// Keeps newlines and tabs, drops every other control character and terminal escape sequence
 /// (`ESC [ ... final byte`, and `ESC` plus one character).
-pub(super) fn clean_text(text: &str) -> String {
+pub(crate) fn clean_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

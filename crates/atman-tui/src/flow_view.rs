@@ -14,6 +14,7 @@ mod live;
 mod messages;
 mod presentation;
 mod remote;
+mod warnings;
 pub use instance::FlowViewModel;
 pub(crate) use items::{DocumentIdentity, OutputCapture};
 pub use items::{OutputItemIter, OutputItems, OutputSnapshot};
