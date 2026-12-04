@@ -1,9 +1,12 @@
 //! Persistent view attachment: one committed source and one immutable control address.
 
-use std::{io, num::NonZeroUsize};
+use std::{io, num::NonZeroUsize, sync::Arc};
 
-use atman_runtime::flow_runtime::{FlowView, FlowWorker};
-use atman_runtime::projection::flow::LegacyFlowView;
+use atman_runtime::{
+    flow_runtime::{FlowView, FlowWorker},
+    projection::flow::LegacyFlowView,
+    session::FormRegistry,
+};
 
 use crate::{
     ControlSender, TuiControl, TuiHandle,
@@ -462,6 +465,12 @@ impl TuiHandle {
             permission_client: None,
             boot_toasts: Vec::new(),
         }
+    }
+
+    /// Bind the modal and Projects status to the same native form registry.
+    pub fn observe_native_forms(&mut self, worker: &FlowWorker, forms: &Arc<FormRegistry>) {
+        self.form_rx = Some(forms.subscribe_for(worker.context().deferred_form_inbox()));
+        self.form_registry = Some(forms.clone());
     }
 
     pub async fn from_flow(

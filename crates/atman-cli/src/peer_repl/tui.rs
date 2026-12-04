@@ -129,8 +129,7 @@ impl Attachment {
             .project
             .as_ref()
             .map(|project| project.root().display().to_string());
-        handle.form_rx = Some(forms.subscribe_for(worker.context().deferred_form_inbox()));
-        handle.form_registry = Some(forms.clone());
+        handle.observe_native_forms(worker, forms);
         let (commands, command_rx) = mpsc::unbounded_channel();
         handle.cmd_rx = Some(command_rx);
         match continuation {

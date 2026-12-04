@@ -499,6 +499,7 @@ async fn retired_question_installs_real_keep_and_acknowledges_retention_without_
     let Navigation::Question {
         request,
         kind: Some(kind),
+        handle,
         service,
         source: Some(source),
         delivery: Some(replies),
@@ -510,6 +511,10 @@ async fn retired_question_installs_real_keep_and_acknowledges_retention_without_
     assert_eq!(kind, HandoffKind::Keep);
     assert_eq!(request, keep_ticket.request_id);
     assert_eq!(source, installed_binding);
+    assert!(Arc::ptr_eq(
+        handle.form_registry.as_ref().unwrap(),
+        &fixture.source.context().forms()
+    ));
     let binding = service.binding.clone();
     let receipt = fixture.services.state.lock().await.receipt.clone().unwrap();
     assert_eq!(receipt.request, request);

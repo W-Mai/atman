@@ -905,7 +905,7 @@ async fn attachment(
         .as_ref()
         .map(|project| project.root().display().to_string());
     handle.session_name = Some("Quick Ask".into());
-    handle.form_rx = Some(forms.subscribe_for(worker.context().deferred_form_inbox()));
+    handle.observe_native_forms(worker, &forms);
     handle.trust = worker.context().trust_config();
     let (commands, rx) = mpsc::unbounded_channel();
     handle.cmd_rx = Some(rx);
