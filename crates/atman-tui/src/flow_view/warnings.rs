@@ -25,16 +25,18 @@ fn field(value: &str) -> String {
     }
 }
 
-/// `61400` -> `61.4k`, `8000` -> `8k`, `412` -> `412`.
+/// `61400` -> `61.4k`, `8000` -> `8k`, `1500000` -> `1.5M`, `412` -> `412`.
 fn count(value: u64) -> String {
     if value < 1000 {
         return value.to_string();
     }
-    let text = format!("{:.1}", value as f64 / 1000.0);
-    match text.strip_suffix(".0").unwrap_or(&text) {
-        "1000" => "1M".into(),
-        text => format!("{text}k"),
-    }
+    let (scaled, unit) = if value >= 999_950 {
+        (value as f64 / 1_000_000.0, "M")
+    } else {
+        (value as f64 / 1000.0, "k")
+    };
+    let text = format!("{scaled:.1}");
+    format!("{}{unit}", text.strip_suffix(".0").unwrap_or(&text))
 }
 
 fn row(parts: impl IntoIterator<Item = String>) -> String {
@@ -121,6 +123,34 @@ pub(super) fn execution_warning(event: &Event) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_counts_scale_to_k_and_m() {
+        for (value, text) in [
+            (412, "412"),
+            (8_000, "8k"),
+            (61_400, "61.4k"),
+            (999_949, "999.9k"),
+            (999_950, "1M"),
+            (1_050_000, "1.1M"),
+            (1_500_000, "1.5M"),
+            (2_000_000, "2M"),
+        ] {
+            assert_eq!(count(value), text);
+        }
+    }
+
+    #[test]
+    fn field_cap_counts_characters_not_bytes() {
+        for text in ["\u{e9}".repeat(300), "\u{65e5}\u{672c}".repeat(200)] {
+            let capped = field(&text);
+            assert_eq!(capped.chars().count(), FIELD_LIMIT);
+            assert!(capped.ends_with('\u{2026}'));
+            assert!(capped.starts_with(text.chars().next().unwrap()));
+        }
+        let short = "\u{e9}".repeat(FIELD_LIMIT);
+        assert_eq!(field(&short), short);
+    }
 
     #[test]
     fn five_diagnostic_events_become_one_line_each() {

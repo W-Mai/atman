@@ -87,9 +87,19 @@ fn card(text: &str) -> Option<Card> {
     };
     Some(Card {
         label: one_line(&card.label),
-        body: clean_text(&card.body).trim().to_owned(),
+        body: trim_body(&clean_text(&card.body)),
         ..card
     })
+}
+
+/// Drop leading blank lines and trailing whitespace; the first text line keeps its indentation.
+fn trim_body(text: &str) -> String {
+    let start = text
+        .split_inclusive('\n')
+        .take_while(|line| line.trim().is_empty())
+        .map(str::len)
+        .sum();
+    text[start..].trim_end().to_owned()
 }
 
 fn one_line(text: &str) -> String {
@@ -330,6 +340,13 @@ pub(crate) mod tests {
         process_watch::ProcessSource,
     };
     use uuid::Uuid;
+
+    #[test]
+    fn body_trim_keeps_first_line_indent_and_drops_blank_edges() {
+        assert_eq!(trim_body("\n \n  a\n    b \n\n"), "  a\n    b");
+        assert_eq!(trim_body(" \n"), "");
+        assert_eq!(trim_body("x"), "x");
+    }
 
     fn flow() -> FlowRef {
         FlowRef {

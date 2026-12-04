@@ -1487,7 +1487,11 @@ pub(crate) fn handle_key(
             *interrupt_prompt = None;
         }
         KeyAction::ToggleLastCard => {
-            app.toggle_last_card_disclosure();
+            // Match the mouse path: a selection over the card would keep stale geometry.
+            if app.toggle_last_card_disclosure() {
+                app.selection = crate::selection::selection_clear();
+                app.transcript_selection_pointer = None;
+            }
             *interrupt_prompt = None;
         }
         KeyAction::HelpModal => {
