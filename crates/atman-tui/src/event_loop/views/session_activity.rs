@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use atman_rt::TurnOutcome;
 use atman_runtime::{
@@ -7,7 +7,7 @@ use atman_runtime::{
         live::{CompactPreviewReader, PreviewCompletion},
     },
     flow_store::FlowInstanceId,
-    session::FormPendingReader,
+    session::{FormPendingReader, FormRegistry},
 };
 use tokio::sync::watch;
 
@@ -24,14 +24,20 @@ struct FlowActivity {
 pub(super) struct SessionActivity {
     pub(super) owner: SessionHandle,
     directory: watch::Receiver<()>,
+    forms: Option<Arc<FormRegistry>>,
     flows: HashMap<FlowInstanceId, FlowActivity>,
 }
 
 impl SessionActivity {
-    pub(super) fn new(owner: SessionHandle, directory: watch::Receiver<()>) -> Self {
+    pub(super) fn new(
+        owner: SessionHandle,
+        directory: watch::Receiver<()>,
+        forms: Option<Arc<FormRegistry>>,
+    ) -> Self {
         let mut activity = Self {
             owner,
             directory,
+            forms,
             flows: HashMap::new(),
         };
         activity.refresh_flows();
@@ -51,9 +57,8 @@ impl SessionActivity {
                 .filter(|flow| flow.preview.same_source(&preview))
                 .unwrap_or_else(|| {
                     let context = worker.context();
-                    let forms = context
-                        .forms()
-                        .observe_pending(context.deferred_form_inbox());
+                    let registry = self.forms.clone().unwrap_or_else(|| context.forms());
+                    let forms = registry.observe_pending(context.deferred_form_inbox());
                     let (running, completion) = preview.lifecycle().unwrap_or_default();
                     FlowActivity {
                         preview,

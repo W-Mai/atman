@@ -449,6 +449,7 @@ impl TuiHandle {
             input_preferences: None,
             compact_review_rx: None,
             form_rx: None,
+            form_registry: None,
             injection_rx: None,
             queued_submission_rx: None,
             flow_names: Vec::new(),

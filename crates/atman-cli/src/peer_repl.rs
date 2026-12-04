@@ -148,7 +148,12 @@ async fn run_workspace(
     let mut notification_sink =
         tui.then(|| atman_runtime::notify::ScopedSink::replace_with(Arc::new(collector)));
     let (prompt_tx, prompt_rx) = mpsc::unbounded_channel();
-    let prompts = Arc::new(prompts::Prompts::new(prompt_tx));
+    let prompts = prompts::Prompts::new(prompt_tx);
+    let prompts = Arc::new(if tui {
+        prompts.with_tui_forms()
+    } else {
+        prompts
+    });
     let scopes = Arc::new(scopes::Scopes::empty(
         root,
         host.clone(),

@@ -35,17 +35,18 @@ pub(super) fn state(
     let original_prompts = prompts.clone();
     let observed_prompts = prompts.clone();
     let original_host = host.clone();
-    let shared_prompts = SharedPrompts::new(prompts, move |id, value, session| {
-        let prompts = original_prompts.clone();
-        let host = original_host.clone();
-        Box::pin(async move {
-            if let Some(result) = prompts.reply_in_session(id, &value, session)? {
-                return Ok(result);
-            }
-            answer_native_interaction(&host, &prompts, id, value, session).await
+    let shared_prompts =
+        SharedPrompts::new(prompts.execution_resolver(), move |id, value, session| {
+            let prompts = original_prompts.clone();
+            let host = original_host.clone();
+            Box::pin(async move {
+                if let Some(result) = prompts.reply_in_session(id, &value, session)? {
+                    return Ok(result);
+                }
+                answer_native_interaction(&host, &prompts, id, value, session).await
+            })
         })
-    })
-    .with_forms(move || observed_prompts.native_forms());
+        .with_forms(move || observed_prompts.native_forms());
     Arc::new(DaemonState::with_shared_host(
         data,
         generation.to_string(),

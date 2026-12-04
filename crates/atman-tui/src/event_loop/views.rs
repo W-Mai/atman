@@ -413,12 +413,16 @@ impl Workspace {
                 && binding.flow.instance().is_some()
                 && session == owner.id()
             {
-                let activity = self.session_activity.entry(session).or_insert_with(|| {
-                    session_activity::SessionActivity::new(owner.clone(), directory.clone())
-                });
+                let observe = || {
+                    session_activity::SessionActivity::new(
+                        owner.clone(),
+                        directory.clone(),
+                        handle.form_registry.clone(),
+                    )
+                };
+                let activity = self.session_activity.entry(session).or_insert_with(observe);
                 if !activity.owner.same_owner(owner) {
-                    *activity =
-                        session_activity::SessionActivity::new(owner.clone(), directory.clone());
+                    *activity = observe();
                 }
                 self.sidebar
                     .lock()

@@ -6,9 +6,13 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use atman_runtime::rendezvous::{PromptContext, PromptId, PromptResolver};
+use atman_runtime::{
+    form::PendingForm,
+    rendezvous::{FormPromptResolver, PromptContext, PromptId, PromptResolver},
+    session::FormRegistry,
+};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 struct Pending {
@@ -20,9 +24,15 @@ struct Pending {
 
 pub(super) struct Prompts {
     pending: Mutex<BTreeMap<Uuid, Pending>>,
-    forms: Mutex<Vec<Weak<atman_runtime::session::FormRegistry>>>,
+    forms: Mutex<Vec<Weak<FormRegistry>>>,
+    tui_forms: Option<TuiForms>,
     notices: mpsc::UnboundedSender<String>,
     disconnected: std::sync::atomic::AtomicBool,
+}
+
+struct TuiForms {
+    registry: Arc<FormRegistry>,
+    _observation: watch::Receiver<Vec<PendingForm>>,
 }
 
 impl Prompts {
@@ -30,8 +40,30 @@ impl Prompts {
         Self {
             pending: Mutex::new(BTreeMap::new()),
             forms: Default::default(),
+            tui_forms: None,
             notices,
             disconnected: Default::default(),
+        }
+    }
+
+    pub fn with_tui_forms(mut self) -> Self {
+        let registry = Arc::new(FormRegistry::new());
+        let observation = self.observe_forms(&registry);
+        self.tui_forms = Some(TuiForms {
+            registry,
+            _observation: observation,
+        });
+        self
+    }
+
+    pub fn tui_forms(&self) -> Option<Arc<FormRegistry>> {
+        self.tui_forms.as_ref().map(|forms| forms.registry.clone())
+    }
+
+    pub fn execution_resolver(self: &Arc<Self>) -> Arc<dyn PromptResolver> {
+        match self.tui_forms() {
+            Some(forms) => Arc::new(FormPromptResolver::new(forms)),
+            None => self.clone(),
         }
     }
 
@@ -44,10 +76,7 @@ impl Prompts {
             .collect()
     }
 
-    pub fn observe_forms(
-        &self,
-        forms: &Arc<atman_runtime::session::FormRegistry>,
-    ) -> tokio::sync::watch::Receiver<Vec<atman_runtime::form::PendingForm>> {
+    pub fn observe_forms(&self, forms: &Arc<FormRegistry>) -> watch::Receiver<Vec<PendingForm>> {
         let mut registries = self.forms.lock().unwrap();
         registries.retain(|registry| registry.strong_count() != 0);
         if !registries
@@ -59,7 +88,7 @@ impl Prompts {
         forms.subscribe()
     }
 
-    pub fn native_forms(&self) -> Vec<Arc<atman_runtime::session::FormRegistry>> {
+    pub fn native_forms(&self) -> Vec<Arc<FormRegistry>> {
         self.forms
             .lock()
             .unwrap()

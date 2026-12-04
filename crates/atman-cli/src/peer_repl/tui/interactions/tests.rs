@@ -1,7 +1,7 @@
 use super::*;
 use atman_runtime::{
     flow_store::{EntrySnapshot, FlowDescriptor, FlowRef},
-    rendezvous::{FormPromptResolver, PromptContext, PromptId, PromptResolver},
+    rendezvous::{PromptContext, PromptId},
     source_program::RevisionBundle,
 };
 
@@ -48,9 +48,9 @@ async fn retired_observations_preserve_shared_form_inbox_and_original_compact_de
     let host = RuntimeHost::default();
     let first = worker(&host, data.path()).await;
     let second = worker(&host, data.path()).await;
-    let (notices, _notices) = mpsc::unbounded_channel();
-    let prompts = prompts::Prompts::new(notices);
-    let forms = first.context().forms();
+    let (notices, mut text_prompts) = mpsc::unbounded_channel();
+    let prompts = Arc::new(prompts::Prompts::new(notices).with_tui_forms());
+    let forms = prompts.tui_forms().unwrap();
     let native_form = forms.subscribe();
     let context = second.context();
     let native_compact = context.compact_reviews().subscribe();
@@ -60,7 +60,7 @@ async fn retired_observations_preserve_shared_form_inbox_and_original_compact_de
     drop(native_compact);
 
     let prompt = PromptId::now();
-    let answer = FormPromptResolver::new(forms.clone()).register_in_context(
+    let answer = prompts.execution_resolver().register_in_context(
         prompt,
         "form_ask",
         serde_json::json!({"kind":"text", "prompt":"Reply to the original owner"}),
@@ -72,6 +72,9 @@ async fn retired_observations_preserve_shared_form_inbox_and_original_compact_de
         },
     );
     assert!(forms.owns_form(&prompt.to_string(), &context.deferred_form_inbox()));
+    let view = forms.subscribe_for(context.deferred_form_inbox());
+    assert_eq!(view.borrow()[0].form_id, prompt.to_string());
+    assert!(text_prompts.try_recv().is_err());
     assert!(!Arc::ptr_eq(&forms, &context.forms()));
     assert!(context.sink().snapshot().iter().any(|event| matches!(event,
         atman_runtime::event::Event::PendingPrompt { prompt_id, .. } if *prompt_id == prompt.0)));

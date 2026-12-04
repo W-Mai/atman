@@ -141,7 +141,7 @@ pub(super) async fn executor(
                     .with_connection_overrides(snapshot.overrides.clone());
             }
             if !executors.use_native_forms {
-                executor.tool_ctx.prompt_resolver = Some(prompts.clone());
+                executor.tool_ctx.prompt_resolver = Some(prompts.execution_resolver());
             }
             Ok::<_, anyhow::Error>(executor)
         })

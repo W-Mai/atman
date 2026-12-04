@@ -922,6 +922,8 @@ pub struct TuiHandle {
     pub compact_review_rx:
         Option<tokio::sync::watch::Receiver<Option<atman_runtime::PendingCompactReview>>>,
     pub form_rx: Option<tokio::sync::watch::Receiver<Vec<atman_runtime::form::PendingForm>>>,
+    /// Native workspace registry for the same forms presented by `form_rx`.
+    pub form_registry: Option<std::sync::Arc<atman_runtime::session::FormRegistry>>,
     pub injection_rx: Option<tokio::sync::broadcast::Receiver<atman_runtime::injection::Injection>>,
     pub queued_submission_rx:
         Option<tokio::sync::watch::Receiver<Vec<atman_runtime::QueuedSubmissionView>>>,
@@ -984,6 +986,7 @@ impl TuiHandle {
             input_preferences: None,
             compact_review_rx: Some(session.compact_reviews().subscribe()),
             form_rx: Some(session.forms().subscribe()),
+            form_registry: None,
             injection_rx: Some(session.subscribe_injections()),
             queued_submission_rx: Some(session.subscribe_queued_submissions()),
             flow_names: Vec::new(),

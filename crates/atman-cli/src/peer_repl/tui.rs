@@ -61,7 +61,10 @@ impl Attachment {
             )
             .await?;
         self = self.for_worker(&worker).await?;
-        let forms = worker.context().forms();
+        let forms = scopes
+            .prompts
+            .tui_forms()
+            .context("TUI forms are unavailable")?;
         self.executor.tool_ctx.prompt_resolver = Some(Arc::new(
             atman_runtime::rendezvous::FormPromptResolver::new(forms.clone()),
         ));
@@ -76,7 +79,6 @@ impl Attachment {
             scopes,
             controls,
             input,
-            forms,
             handle,
             service: Some(service),
         }
@@ -128,6 +130,7 @@ impl Attachment {
             .as_ref()
             .map(|project| project.root().display().to_string());
         handle.form_rx = Some(forms.subscribe_for(worker.context().deferred_form_inbox()));
+        handle.form_registry = Some(forms.clone());
         let (commands, command_rx) = mpsc::unbounded_channel();
         handle.cmd_rx = Some(command_rx);
         match continuation {
@@ -602,7 +605,6 @@ pub(super) async fn interact_remote(
         scopes,
         controls,
         input,
-        forms: Arc::default(),
         handle,
         service,
     }
@@ -622,7 +624,6 @@ pub(super) async fn interact_archive(
         scopes,
         controls,
         input,
-        forms: Arc::default(),
         handle,
         service: Some(service),
     }
@@ -683,7 +684,6 @@ pub(super) async fn interact_legacy(
         scopes,
         controls,
         input,
-        forms: Arc::default(),
         handle,
         service: Some(service),
     }
@@ -737,7 +737,6 @@ struct Workspace {
     scopes: Arc<scopes::Scopes>,
     controls: mpsc::UnboundedSender<BoundControl>,
     input: mpsc::UnboundedReceiver<BoundControl>,
-    forms: Arc<atman_runtime::session::FormRegistry>,
     handle: TuiHandle,
     service: Option<ViewServices>,
 }
@@ -752,10 +751,13 @@ impl Workspace {
             scopes,
             controls,
             mut input,
-            forms,
             mut handle,
             service,
         } = self;
+        let forms = scopes
+            .prompts
+            .tui_forms()
+            .context("TUI forms are unavailable")?;
         handle
             .boot_toasts
             .extend(atman_tui::boot_animation::toasts(notifications));
