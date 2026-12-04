@@ -55,26 +55,34 @@ fn tool_result_reports_running(tool: &str, content: &str) -> bool {
 }
 
 /// True when a tool that itself returned Ok reports that its work failed.
-/// Every writer of a tool row's status uses this next to the result's `is_error`.
-/// MCP is matched by result shape, not by tool name: `mcp.status` and friends
-/// return lists or bools.
+/// The local status writers (live result, history restore, native restore) and the
+/// activity counters use this next to the result's `is_error`. Remote views build their
+/// rows from the daemon's `failed` flag and do not apply it yet: a known gap.
+/// MCP results are matched by shape, but only for `mcp.` tools: `mcp.status` and friends
+/// return lists or bools, and a file read must not turn into a failure because its text
+/// looks like an MCP result.
 pub(crate) fn tool_result_failed(tool: &str, content: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
         return false;
     };
     let flag = |key: &str| value.get(key).and_then(|v| v.as_bool());
     let int = |key: &str| value.get(key).and_then(|v| v.as_i64());
-    // Wrapped MCP result (`is_error` + `raw`) or raw MCP result (`isError` + content,
-    // e.g. structuredContent only). The companion keys keep a JSON file that happens
-    // to contain `is_error` from reading as a failure.
     let has = |key: &str| value.get(key).is_some();
-    if (flag("is_error") == Some(true) && has("raw"))
-        || (flag("isError") == Some(true) && (has("content") || has("structuredContent")))
-    {
-        return true;
-    }
     match tool {
-        "bash.spawn" | "bash.status" | "bash.output" => int("exit_code").is_some_and(|c| c != 0),
+        // Wrapped MCP result (`is_error` + `raw`) or raw MCP result (`isError` + content,
+        // e.g. structuredContent only).
+        _ if tool.starts_with("mcp.") => {
+            (flag("is_error") == Some(true) && has("raw"))
+                || (flag("isError") == Some(true) && (has("content") || has("structuredContent")))
+        }
+        // Only an exited process has `exit_code`; a timeout or launch failure has a
+        // `status` instead. A user kill (`killed`) is not a failure.
+        "bash.spawn" | "bash.status" => {
+            matches!(
+                value.get("status").and_then(|v| v.as_str()),
+                Some("timed_out" | "failed")
+            ) || int("exit_code").is_some_and(|c| c != 0)
+        }
         "test.run" => int("exit").is_some_and(|c| c != 0) || flag("timed_out") == Some(true),
         "git.push" => flag("ok") == Some(false),
         _ => false,
@@ -3839,6 +3847,20 @@ impl AppState {
         true
     }
 
+    fn tool_display_meta(&self, tool_use_id: &str) -> Option<crate::history::ToolDisplayMeta> {
+        self.items.iter().rev().find_map(|item| {
+            let OutputItem::ToolDispatch { calls } = item else {
+                return None;
+            };
+            calls
+                .iter()
+                .find(|call| call.id == tool_use_id)
+                .map(|call| {
+                    crate::history::ToolDisplayMeta::from_tool_use(&call.tool, &call.input, None)
+                })
+        })
+    }
+
     fn apply_tool_result_to_dispatch(&mut self, message: &Message) {
         for part in &message.parts {
             let atman_runtime::message::MessagePart::ToolResult {
@@ -3849,21 +3871,7 @@ impl AppState {
             else {
                 continue;
             };
-            let meta = self.items.iter().rev().find_map(|item| {
-                let OutputItem::ToolDispatch { calls } = item else {
-                    return None;
-                };
-                calls
-                    .iter()
-                    .find(|call| call.id == *tool_use_id)
-                    .map(|call| {
-                        crate::history::ToolDisplayMeta::from_tool_use(
-                            &call.tool,
-                            &call.input,
-                            None,
-                        )
-                    })
-            });
+            let meta = self.tool_display_meta(tool_use_id);
             let reports_running = !*is_error
                 && meta
                     .as_ref()
@@ -4234,12 +4242,20 @@ impl AppState {
                 for part in &message.parts {
                     if let atman_runtime::message::MessagePart::ToolResult {
                         tool_use_id,
+                        content,
                         is_error,
-                        ..
                     } = part
                     {
-                        self.session_activity.observe_result(tool_use_id, *is_error);
-                        self.turn_activity.observe_result(tool_use_id, *is_error);
+                        // Same rule as the rebuild path, which counts rows with the error status.
+                        let failed = *is_error
+                            || tool_result_failed(
+                                self.tool_display_meta(tool_use_id)
+                                    .as_ref()
+                                    .map_or("", |meta| meta.name.as_str()),
+                                content,
+                            );
+                        self.session_activity.observe_result(tool_use_id, failed);
+                        self.turn_activity.observe_result(tool_use_id, failed);
                     }
                 }
             }
@@ -5729,17 +5745,61 @@ mod tests {
             ),
             ("mcp.status", r#"[{"name":"srv","is_error":true}]"#, false),
             ("mcp.await", "true", false),
-            ("fs.read", r#"{"is_error":true}"#, false),
-            // Bash
+            // MCP-shaped text read from a file is not a failed read.
+            (
+                "fs.read",
+                r#"{"text":"x","is_error":true,"raw":{"content":[]}}"#,
+                false,
+            ),
+            (
+                "bash.output",
+                r#"{"isError":true,"content":[],"status":"failed"}"#,
+                false,
+            ),
+            // Bash, with the shapes bash_bg.rs produces.
             (
                 "bash.spawn",
-                r#"{"handle":"b1","exit_code":2,"output":""}"#,
+                r#"{"handle":"b1","status":"exited","exit_code":2,"error":null,"output":""}"#,
                 true,
             ),
-            ("bash.status", r#"{"handle":"b1","exit_code":1}"#, true),
-            ("bash.output", r#"{"chunk":"","exit_code":127}"#, true),
+            (
+                "bash.spawn",
+                r#"{"handle":"b1","status":"timed_out","exit_code":null,"error":null,"output":""}"#,
+                true,
+            ),
+            (
+                "bash.spawn",
+                r#"{"handle":"b1","status":"failed","exit_code":null,"error":"spawn failed","output":""}"#,
+                true,
+            ),
+            (
+                "bash.status",
+                r#"{"handle":"b1","status":"failed","error":"boom","bytes_total":0}"#,
+                true,
+            ),
+            (
+                "bash.status",
+                r#"{"handle":"b1","status":"exited","exit_code":1}"#,
+                true,
+            ),
+            (
+                "bash.status",
+                r#"{"handle":"b1","status":"timed_out","bytes_total":0}"#,
+                true,
+            ),
+            // A user kill, a running process and a clean exit are not failures.
+            ("bash.status", r#"{"handle":"b1","status":"killed"}"#, false),
+            (
+                "bash.spawn",
+                r#"{"handle":"b1","status":"killed","exit_code":null,"output":""}"#,
+                false,
+            ),
             ("bash.spawn", r#"{"handle":"b1","status":"running"}"#, false),
-            ("bash.status", r#"{"handle":"b1","exit_code":0}"#, false),
+            (
+                "bash.status",
+                r#"{"handle":"b1","status":"exited","exit_code":0}"#,
+                false,
+            ),
             // test.run
             ("test.run", r#"{"exit":101,"timed_out":false}"#, true),
             ("test.run", r#"{"exit":-1,"timed_out":true}"#, true),
@@ -5756,6 +5816,52 @@ mod tests {
                 "{tool} {content}"
             );
         }
+    }
+
+    #[test]
+    fn failed_calls_are_counted_the_same_live_and_after_reopening() {
+        use atman_runtime::message::{MessageOrigin, MessagePart, MessageRole};
+        let turn_id = atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now();
+        let assistant = Message {
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::ToolUse {
+                id: "t1".into(),
+                name: "test.run".into(),
+                input: serde_json::json!({}),
+                intent: None,
+            }],
+            turn_id: turn_id.clone(),
+            origin: MessageOrigin::User,
+        };
+        let result = Message {
+            role: MessageRole::Tool,
+            parts: vec![MessagePart::ToolResult {
+                tool_use_id: "t1".into(),
+                content: r#"{"exit":101,"timed_out":false}"#.into(),
+                is_error: false,
+            }],
+            turn_id,
+            origin: MessageOrigin::User,
+        };
+        let mut live = AppState::new("s".into(), None);
+        for message in [assistant.clone(), result.clone()] {
+            let frame = if message.role == MessageRole::Assistant {
+                StreamFrame::AssistantMsg {
+                    flow_run_id: None,
+                    message,
+                }
+            } else {
+                StreamFrame::ToolResultMsg {
+                    flow_run_id: None,
+                    message,
+                }
+            };
+            live.apply_stream_frame(frame);
+        }
+        let reopened = AppState::new("s".into(), None)
+            .with_initial_items(crate::history::flatten_messages(&[assistant, result]));
+        assert_eq!(live.session_activity.failed_calls, 1);
+        assert_eq!(reopened.session_activity.failed_calls, 1);
     }
 
     fn completed_tool_call(id: impl Into<String>) -> ToolCallView {
