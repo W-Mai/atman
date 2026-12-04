@@ -34,6 +34,7 @@ pub enum KeyAction {
     ToggleMouseCapture,
     ToggleLastTool,
     ToggleLastWork,
+    ToggleLastCard,
     OpenCommandPalette,
     OpenProjectHub,
     OpenRelations,
@@ -78,6 +79,7 @@ pub fn map(ev: KeyEvent) -> KeyAction {
         (Char('j'), true, _, _) => KeyAction::Newline,
         (Char('o'), true, _, _) => KeyAction::ToggleLastTool,
         (Char('o'), false, _, true) => KeyAction::ToggleLastWork,
+        (Char('t'), false, _, true) => KeyAction::ToggleLastCard,
         (Char('p'), true, _, _) => KeyAction::OpenCommandPalette,
         (Char('l'), true, _, _) => KeyAction::OpenProjectHub,
         (Char('y'), true, _, _) => KeyAction::ToggleGoal,
@@ -302,6 +304,18 @@ mod tests {
         assert_eq!(
             map(ke(KeyCode::Char('o'), KeyModifiers::ALT)),
             KeyAction::ToggleLastWork
+        );
+    }
+
+    #[test]
+    fn alt_t_cycles_the_latest_visible_card() {
+        assert_eq!(
+            map(ke(KeyCode::Char('t'), KeyModifiers::ALT)),
+            KeyAction::ToggleLastCard
+        );
+        assert_eq!(
+            map(ke(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+            KeyAction::CycleReasoning
         );
     }
 

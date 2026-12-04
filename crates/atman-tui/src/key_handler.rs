@@ -1486,6 +1486,10 @@ pub(crate) fn handle_key(
             app.toggle_latest_work_fold();
             *interrupt_prompt = None;
         }
+        KeyAction::ToggleLastCard => {
+            app.toggle_last_card_disclosure();
+            *interrupt_prompt = None;
+        }
         KeyAction::HelpModal => {
             let canvas = app.last_transcript_rect.unwrap_or_default();
             app.wm.open(

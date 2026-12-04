@@ -2421,7 +2421,8 @@ impl AppState {
         }
     }
 
-    pub fn cycle_thinking_disclosure(&mut self, item_idx: usize) {
+    /// Thinking, compaction and delivery cards share one disclosure cycle (click and Alt+T).
+    pub fn cycle_card_disclosure(&mut self, item_idx: usize) {
         let Some(next) = self
             .layout_cache
             .next_markdown_disclosure(&self.items, item_idx)
@@ -2430,6 +2431,7 @@ impl AppState {
         };
         self.mutate_item(item_idx, OutputMutation::Interaction, |item| {
             let (OutputItem::Thinking { disclosure, .. }
+            | OutputItem::CompactionSummary { disclosure, .. }
             | OutputItem::Delivery { disclosure, .. }) = item
             else {
                 return false;
@@ -2769,20 +2771,39 @@ impl AppState {
         });
     }
 
-    pub fn cycle_compaction_summary_disclosure(&mut self, item_index: usize) {
-        let Some(next) = self
-            .layout_cache
-            .next_markdown_disclosure(&self.items, item_index)
-        else {
-            return;
+    /// The bottom-most card in the viewport, else the latest card of the document.
+    pub fn toggle_last_card_disclosure(&mut self) -> bool {
+        let is_card = |index: usize| {
+            matches!(
+                self.items.get(index),
+                Some(
+                    OutputItem::Thinking { .. }
+                        | OutputItem::CompactionSummary { .. }
+                        | OutputItem::Delivery { .. }
+                )
+            )
         };
-        self.mutate_item(item_index, OutputMutation::Interaction, |item| {
-            let OutputItem::CompactionSummary { disclosure, .. } = item else {
-                return false;
-            };
-            *disclosure = next;
-            true
-        });
+        let height = self
+            .last_transcript_rect
+            .map_or(0, |rect| u32::from(rect.height));
+        let (top, bottom) = (
+            self.scroll_offset,
+            self.scroll_offset.saturating_add(height),
+        );
+        let Some(index) = self
+            .last_item_ranges
+            .iter()
+            .filter(|range| {
+                range.start_row < bottom && range.end_row > top && is_card(range.item_index)
+            })
+            .map(|range| range.item_index)
+            .max()
+            .or_else(|| (0..self.items.len()).rev().find(|index| is_card(*index)))
+        else {
+            return false;
+        };
+        self.cycle_card_disclosure(index);
+        true
     }
 
     pub fn hit_test_node(&self, col: u16, row: u16) -> Option<(usize, String)> {

@@ -1819,7 +1819,7 @@ pub(crate) async fn run_frames(
                                     && let Some(crate::app::OutputItem::CompactionSummary { .. }) =
                                         app.app.items.get(idx)
                                 {
-                                    app.app.cycle_compaction_summary_disclosure(idx);
+                                    app.app.cycle_card_disclosure(idx);
                                 }
                                 }
                             } else if let MouseEventKind::Drag(MouseButton::Left) = me.kind {
@@ -4820,7 +4820,7 @@ fn handle_transcript_selection_mouse(
             {
                 app.selection = crate::selection::selection_clear();
                 app.transcript_selection_pointer = None;
-                app.cycle_thinking_disclosure(index);
+                app.cycle_card_disclosure(index);
                 return true;
             }
             if event.row < rect.y {

@@ -161,7 +161,7 @@ mod tests {
                 };
                 let expected = next_thinking_disclosure(&text, *disclosure, 80);
                 reset_perf_counters();
-                app.cycle_thinking_disclosure(0);
+                app.cycle_card_disclosure(0);
                 assert!(
                     matches!(&app.items[0], OutputItem::Thinking { disclosure, .. } if *disclosure == expected)
                 );
@@ -191,6 +191,66 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn alt_t_cycles_the_bottom_visible_card_of_any_kind() {
+        let open = |app: &AppState, index: usize| match &app.items[index] {
+            OutputItem::Thinking { disclosure, .. }
+            | OutputItem::CompactionSummary { disclosure, .. }
+            | OutputItem::Delivery { disclosure, .. } => *disclosure != Disclosure::Summary,
+            _ => unreachable!(),
+        };
+        let mut app = AppState::new("test".into(), None);
+        app.items.replace(vec![
+            OutputItem::Delivery {
+                kind: crate::app::DeliveryKind::Watcher,
+                label: "watch match".into(),
+                time: String::new(),
+                body: "matched".into(),
+                disclosure: Disclosure::Summary,
+            },
+            OutputItem::Thinking {
+                text: "thought".into(),
+                disclosure: Disclosure::Summary,
+                done: true,
+                retried: false,
+            },
+            OutputItem::CompactionSummary {
+                phase: atman_runtime::stream::CompactionPhase::Finished,
+                range_start: 0,
+                range_end: 1,
+                summary: "summary".into(),
+                before_tokens: 10,
+                after_tokens: 5,
+                compacted_count: 1,
+                disclosure: Disclosure::Summary,
+            },
+        ]);
+        app.layout_cache.enable_background();
+        settle(&mut app.layout_cache, &app.items);
+        app.last_transcript_rect = Some(ratatui::layout::Rect::new(0, 0, 80, 9));
+        app.last_item_ranges = (0..3)
+            .map(|index| ItemRange {
+                item_index: index,
+                start_row: index as u32 * 3,
+                end_row: index as u32 * 3 + 3,
+            })
+            .collect();
+        assert!(app.toggle_last_card_disclosure());
+        assert!(open(&app, 2) && !open(&app, 1) && !open(&app, 0));
+        // Only the first card is on screen: it is the one that opens.
+        app.last_transcript_rect = Some(ratatui::layout::Rect::new(0, 0, 80, 3));
+        settle(&mut app.layout_cache, &app.items);
+        assert!(app.toggle_last_card_disclosure());
+        assert!(open(&app, 0) && !open(&app, 1));
+        // No card on screen: the latest card of the document closes again.
+        app.scroll_offset = 100;
+        settle(&mut app.layout_cache, &app.items);
+        assert!(app.toggle_last_card_disclosure());
+        assert!(!open(&app, 2));
+        app.items.replace(Vec::new());
+        assert!(!app.toggle_last_card_disclosure());
     }
 
     #[test]
