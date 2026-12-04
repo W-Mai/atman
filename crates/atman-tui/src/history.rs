@@ -58,7 +58,8 @@ impl ToolDisplayMeta {
                 .map(str::to_owned),
             _ => None,
         };
-        let input = matches!(name, "fs.read" | "fs.list" | "fs.grep").then(|| input.clone());
+        let input =
+            matches!(name, "fs.read" | "fs.list" | "fs.grep" | "git.log").then(|| input.clone());
         Self {
             name: name.to_owned(),
             call_intent: intent.map(|intent| intent.as_str().to_owned()),
@@ -2557,6 +2558,32 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn restored_git_log_says_limit_only_when_the_page_is_full() {
+        let commit = serde_json::json!({"sha": "ffcbb356aa", "author": "A <a@x>", "date": "1796395980",
+            "message": "fix", "stats": {"files": 1, "insertions": 2, "deletions": 0}});
+        for (limit, count, label) in [
+            (2, 2, "2 commits · limit"),
+            (5, 2, "2 commits"),
+            (1, 20, "20 commits"),
+        ] {
+            let meta = ToolDisplayMeta::from_tool_use(
+                "git.log",
+                &serde_json::json!({ "limit": limit }),
+                None,
+            );
+            let result = serde_json::json!({"commits": vec![commit.clone(); count], "diff": "", "files": []});
+            let Some(OutputItem::FsDetail {
+                view: FsDetail::Table { table, .. },
+                ..
+            }) = restore_tool_item(Some(&meta), &result.to_string(), false)
+            else {
+                panic!("git.log restores to a table");
+            };
+            assert_eq!(table.headers[0].1, label, "limit {limit}, {count} rows");
+        }
     }
 
     #[test]
