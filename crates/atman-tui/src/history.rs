@@ -1130,7 +1130,13 @@ pub(crate) fn flatten_message_with_sources(
                     if !finish_restored_call(
                         out.as_mut_slice(),
                         tool_use_id,
-                        *is_error,
+                        *is_error
+                            || crate::app::tool_result_failed(
+                                tool_map
+                                    .get(tool_use_id)
+                                    .map_or("", |meta| meta.name.as_str()),
+                                content,
+                            ),
                         &mut detail,
                     ) && let Some(item) = detail
                     {
@@ -2125,6 +2131,42 @@ mod tests {
             !app.items
                 .iter()
                 .any(|item| matches!(item, OutputItem::UserTurn { .. }))
+        );
+    }
+
+    #[test]
+    fn restored_failed_results_get_the_error_status() {
+        let restore = |tool: &str, content: &str| {
+            let msgs = vec![
+                assistant(vec![MessagePart::ToolUse {
+                    id: "t1".into(),
+                    name: tool.into(),
+                    input: serde_json::json!({}),
+                    intent: None,
+                }]),
+                Message {
+                    role: MessageRole::Tool,
+                    parts: vec![MessagePart::ToolResult {
+                        tool_use_id: "t1".into(),
+                        content: content.into(),
+                        is_error: false,
+                    }],
+                    turn_id: TurnId::now(),
+                    origin: atman_runtime::message::MessageOrigin::User,
+                },
+            ];
+            match flatten_messages(&msgs).as_slice() {
+                [OutputItem::ToolDispatch { calls }] => calls[0].status,
+                other => panic!("unexpected items: {}", other.len()),
+            }
+        };
+        assert_eq!(
+            restore("test.run", r#"{"exit":101,"timed_out":false}"#),
+            ToolCallStatus::Error
+        );
+        assert_eq!(
+            restore("test.run", r#"{"exit":0,"timed_out":false}"#),
+            ToolCallStatus::Ok
         );
     }
 

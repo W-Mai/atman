@@ -804,6 +804,7 @@ impl InstanceDocument {
                 if document.get(*index).is_none() {
                     continue;
                 }
+                let failed = *is_error || crate::app::tool_result_failed(&meta.name, content);
                 let mut detail = if let Some(prepared) = sources.materialized {
                     prepared
                         .detail(record, tool_use_id)
@@ -828,7 +829,7 @@ impl InstanceDocument {
                     crate::history::finish_restored_call_shared(
                         std::slice::from_mut(item),
                         tool_use_id,
-                        *is_error,
+                        failed,
                         &mut detail,
                     )
                 });

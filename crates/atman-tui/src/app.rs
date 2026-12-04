@@ -54,6 +54,33 @@ fn tool_result_reports_running(tool: &str, content: &str) -> bool {
     }
 }
 
+/// True when a tool that itself returned Ok reports that its work failed.
+/// Every writer of a tool row's status uses this next to the result's `is_error`.
+/// MCP is matched by result shape, not by tool name: `mcp.status` and friends
+/// return lists or bools.
+pub(crate) fn tool_result_failed(tool: &str, content: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
+        return false;
+    };
+    let flag = |key: &str| value.get(key).and_then(|v| v.as_bool());
+    let int = |key: &str| value.get(key).and_then(|v| v.as_i64());
+    // Wrapped MCP result (`is_error` + `raw`) or raw MCP result (`isError` + content,
+    // e.g. structuredContent only). The companion keys keep a JSON file that happens
+    // to contain `is_error` from reading as a failure.
+    let has = |key: &str| value.get(key).is_some();
+    if (flag("is_error") == Some(true) && has("raw"))
+        || (flag("isError") == Some(true) && (has("content") || has("structuredContent")))
+    {
+        return true;
+    }
+    match tool {
+        "bash.spawn" | "bash.status" | "bash.output" => int("exit_code").is_some_and(|c| c != 0),
+        "test.run" => int("exit").is_some_and(|c| c != 0) || flag("timed_out") == Some(true),
+        "git.push" => flag("ok") == Some(false),
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ToolDraftPreview {
     target: Option<&'static str>,
@@ -3841,6 +3868,8 @@ impl AppState {
                 && meta
                     .as_ref()
                     .is_some_and(|meta| tool_result_reports_running(&meta.name, content));
+            let failed = *is_error
+                || tool_result_failed(meta.as_ref().map_or("", |meta| meta.name.as_str()), content);
             let output_store = (!self.session_dir.is_empty())
                 .then(|| atman_runtime::tools::tool_output::OutputStore::at(&self.session_dir));
             let mut restored = crate::history::restore_tool_item_with_output_store(
@@ -3853,7 +3882,7 @@ impl AppState {
                 if call.status == ToolCallStatus::Running {
                     call.status = if reports_running {
                         ToolCallStatus::Running
-                    } else if *is_error {
+                    } else if failed {
                         ToolCallStatus::Error
                     } else {
                         ToolCallStatus::Ok
@@ -5678,6 +5707,56 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_result_failed_reads_the_result_shape() {
+        for (tool, content, failed) in [
+            // MCP: wrapped, raw with structuredContent only, and an ok result.
+            (
+                "mcp.srv.t",
+                r#"{"text":"x","is_error":true,"raw":{"content":[]}}"#,
+                true,
+            ),
+            (
+                "mcp.srv.t",
+                r#"{"structuredContent":{"a":1},"isError":true}"#,
+                true,
+            ),
+            (
+                "mcp.srv.t",
+                r#"{"text":"x","is_error":false,"raw":{}}"#,
+                false,
+            ),
+            ("mcp.status", r#"[{"name":"srv","is_error":true}]"#, false),
+            ("mcp.await", "true", false),
+            ("fs.read", r#"{"is_error":true}"#, false),
+            // Bash
+            (
+                "bash.spawn",
+                r#"{"handle":"b1","exit_code":2,"output":""}"#,
+                true,
+            ),
+            ("bash.status", r#"{"handle":"b1","exit_code":1}"#, true),
+            ("bash.output", r#"{"chunk":"","exit_code":127}"#, true),
+            ("bash.spawn", r#"{"handle":"b1","status":"running"}"#, false),
+            ("bash.status", r#"{"handle":"b1","exit_code":0}"#, false),
+            // test.run
+            ("test.run", r#"{"exit":101,"timed_out":false}"#, true),
+            ("test.run", r#"{"exit":-1,"timed_out":true}"#, true),
+            ("test.run", r#"{"exit":0,"timed_out":false}"#, false),
+            // git.push
+            ("git.push", r#"{"ok":false,"stderr":"rejected"}"#, true),
+            ("git.push", r#"{"ok":true}"#, false),
+            ("git.status", r#"{"ok":false}"#, false),
+            ("test.run", "not json", false),
+        ] {
+            assert_eq!(
+                tool_result_failed(tool, content),
+                failed,
+                "{tool} {content}"
+            );
+        }
+    }
 
     fn completed_tool_call(id: impl Into<String>) -> ToolCallView {
         let now = Instant::now();
