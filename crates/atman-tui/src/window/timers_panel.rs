@@ -66,6 +66,8 @@ pub struct TimersPanelContent {
     armed: Option<Key>,
     pending: HashSet<Key>,
     acked: HashSet<Key>,
+    /// Keys settled as still active by a snapshot that may not have been the cancel's own refresh.
+    still_active: HashSet<Key>,
     scroll: u32,
     reveal: bool,
     body_height: u16,
@@ -204,9 +206,23 @@ impl TimersPanelContent {
             .copied()
             .filter(|key| !self.cancellable(*key) || acked.contains(key))
             .collect();
+        // A snapshot that settled a cancel too early is corrected once the row actually leaves.
+        let left: Vec<Key> = self
+            .still_active
+            .iter()
+            .copied()
+            .filter(|key| !self.cancellable(*key))
+            .collect();
+        for key in left {
+            self.still_active.remove(&key);
+            self.status = Some(self.outcome(key));
+        }
         for key in settled {
             self.pending.remove(&key);
             self.status = Some(self.outcome(key));
+            if self.cancellable(key) {
+                self.still_active.insert(key);
+            }
         }
         if self.armed.is_some_and(|key| !self.cancellable(key)) {
             self.armed = None;
@@ -324,6 +340,7 @@ impl TimersPanelContent {
             return Vec::new();
         }
         self.armed = None;
+        self.still_active.remove(&key);
         self.pending.insert(key);
         self.status = Some("Cancelling…".into());
         vec![match key {
@@ -988,6 +1005,15 @@ mod tests {
         content.set_view(view(1, 0));
         assert!(content.pending.is_empty());
         assert_eq!(content.status.as_deref(), Some("Timer is still scheduled"));
+        // The real refresh arrives later and shows the timer gone: the status follows it.
+        let mut next = (*view(1, 0)).clone();
+        let gone = next.scheduled.remove(0);
+        next.finished.push(TimerRow {
+            status: TimerStatus::Cancelled,
+            ..gone
+        });
+        content.set_view(Arc::new(next));
+        assert_eq!(content.status.as_deref(), Some("Timer cancelled"));
         let mut again = TimersPanelContent::new(view(1, 0));
         press(&mut again, &mut scroll, KeyAction::Delete);
         press(&mut again, &mut scroll, KeyAction::Delete);

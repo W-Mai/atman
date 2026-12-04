@@ -2667,7 +2667,7 @@ fn apply_view_command(
             }
             if let Err(message) = result {
                 app.app.push_toast(
-                    format!("Timer not cancelled: {message}"),
+                    format!("Not cancelled: {message}"),
                     app::NoteLevel::Error,
                     Duration::from_secs(4),
                     crate::app::ToastPosition::TopRight,

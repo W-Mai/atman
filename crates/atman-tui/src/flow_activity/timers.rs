@@ -48,12 +48,20 @@ impl FlowActivity {
         };
         let mut lines = vec![Line::default()];
 
+        let open_width = crate::width::width(OPEN_CELL);
+        // The caption gives way before the title or the open cell is clipped: counts, then scheduled only, then none.
+        let fixed = 2 + "Timers".len() + open_width;
         let mut caption = format!(" {scheduled}");
         if watching > 0 {
-            caption.push_str(&format!(" · {watching} watching"));
+            let full = format!("{caption} · {watching} watching");
+            if fixed + crate::width::width(&full) <= width {
+                caption = full;
+            }
         }
-        let open_width = crate::width::width(OPEN_CELL);
-        let used = 2 + "Timers".len() + crate::width::width(&caption) + open_width;
+        if fixed + crate::width::width(&caption) > width {
+            caption.clear();
+        }
+        let used = fixed + crate::width::width(&caption);
         let open = Rect::new(
             area.right() - open_width as u16,
             area.y + lines.len() as u16,
@@ -247,6 +255,35 @@ mod tests {
         assert_eq!(activity.footer_focus, Some(FooterFocus::TimersHeader));
         activity.key(&crate::keys::KeyAction::Char(' '));
         assert_eq!(activity.take_timers_request(), Some(None));
+    }
+
+    #[test]
+    fn the_header_caption_gives_way_before_the_title_or_open_cell_is_clipped() {
+        for (width, expect) in [(24, " 5"), (30, " 5 · 3 watching"), (12, "")] {
+            let mut activity = activity(5);
+            Arc::make_mut(&mut activity.timers).watching = (0..3)
+                .map(|index| crate::timers::WatcherRow {
+                    id: uuid::Uuid::from_u128(100 + index),
+                    kind: "process",
+                    status: "active".into(),
+                    label: "build".into(),
+                    registered_at: Utc::now(),
+                    active: true,
+                })
+                .collect();
+            let lines = activity.timers_lines(Rect::new(0, 0, width, 12), Utc::now());
+            let header: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+            assert_eq!(
+                crate::width::width(&header),
+                usize::from(width),
+                "{header:?}"
+            );
+            assert!(
+                header.starts_with(&format!("⌄ Timers{expect}")),
+                "{header:?}"
+            );
+            assert!(header.ends_with(" ↗ "), "{header:?}");
+        }
     }
 
     #[test]
