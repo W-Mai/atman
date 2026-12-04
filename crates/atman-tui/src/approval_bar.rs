@@ -389,14 +389,16 @@ impl Rows {
         let t = crate::theme::theme();
         let meta = Style::default().fg(t.work_meta_fg.into());
         let value = Style::default().fg(t.tinted_fg.into());
+        // An empty label is a plain status row: no label column, no indent.
+        let column = if label.is_empty() { 0 } else { LABEL_COLUMN };
         let label_cell = if crate::width::width(label) > LABEL_COLUMN {
             self.line(vec![Span::styled(format!(" {label}"), meta)]);
             " ".repeat(LABEL_COLUMN)
         } else {
-            crate::width::pad_right(label, LABEL_COLUMN)
+            crate::width::pad_right(label, column)
         };
         let value_width = (self.width as usize)
-            .saturating_sub(LABEL_COLUMN + 2)
+            .saturating_sub(if column == 0 { 1 } else { column + 2 })
             .max(1);
         for (index, line) in crate::width::word_wrap(text, value_width)
             .into_iter()
@@ -405,9 +407,10 @@ impl Rows {
             let cell = if index == 0 {
                 label_cell.clone()
             } else {
-                " ".repeat(LABEL_COLUMN)
+                " ".repeat(column)
             };
-            let mut spans = vec![Span::styled(format!(" {cell} "), meta)];
+            let gap = if column == 0 { "" } else { " " };
+            let mut spans = vec![Span::styled(format!(" {cell}{gap}"), meta)];
             match emphasis {
                 Some((word, color)) if index == 0 && line.starts_with(word) => {
                     spans.push(Span::styled(
@@ -757,7 +760,7 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
                     details.detail("Scope", &scope_label(request, app.approval_scope_index));
                 }
                 Reviewed::Group(group, members) => {
-                    details.detail(
+                    details.heading(
                         &group.payload.label,
                         &format!(
                             "{} requests · Current call",
@@ -986,6 +989,39 @@ mod tests {
         assert!(text[1].starts_with(&" ".repeat(12)) && !text[1].starts_with(&" ".repeat(13)));
         assert_eq!(text[text.len() - 2], " Longer-than-column");
         assert_eq!(text[text.len() - 1], format!("{}value", " ".repeat(12)));
+    }
+
+    #[test]
+    fn empty_label_status_row_is_not_indented_and_group_labels_wrap() {
+        let plain = |rows: &Rows| {
+            rows.lines
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut rows = Rows::new(40);
+        rows.detail("", "Changed / handled elsewhere · ↻");
+        assert_eq!(plain(&rows), [" Changed / handled elsewhere · ↻"]);
+
+        let mut rows = Rows::new(30);
+        rows.heading(
+            "Run the full integration suite against staging",
+            "2 requests · Current call",
+        );
+        let text = plain(&rows);
+        assert!(text.len() >= 3, "{text:?}");
+        assert!(text.iter().all(|row| crate::width::width(row) <= 30));
+        // word_wrap may split inside a word; every character must still be there.
+        let joined = text.concat().replace(' ', "");
+        assert!(
+            joined.contains("Runthefullintegrationsuiteagainststaging"),
+            "{text:?}"
+        );
     }
 
     #[test]
