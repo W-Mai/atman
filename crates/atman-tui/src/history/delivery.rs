@@ -55,11 +55,21 @@ pub(crate) fn delivery_markdown(kind: DeliveryKind, body: &str) -> std::borrow::
         if index > 0 {
             out.push('\n');
         }
-        for c in line.trim_start().chars() {
-            if c.is_ascii_punctuation() {
-                out.push('\\');
+        // Leading spaces would become a Markdown code block or be dropped, so they turn into
+        // no-break spaces, which draw as the same blank cells.
+        let mut leading = true;
+        for c in line.chars() {
+            match c {
+                ' ' if leading => out.push('\u{a0}'),
+                '\t' if leading => out.push_str("\u{a0}\u{a0}\u{a0}\u{a0}"),
+                _ => {
+                    leading = false;
+                    if c.is_ascii_punctuation() {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                }
             }
-            out.push(c);
         }
     }
     out.into()
@@ -391,6 +401,11 @@ mod tests {
         assert_eq!(label, "watch match · bash b3");
         assert_eq!(time.len(), 8, "{time}");
         assert_eq!(body, "error[E0308]: mismatched types\nrow 41 · col 0");
+        // Indentation of matched output survives (stack traces, tables).
+        assert_eq!(
+            delivery_markdown(kind, "    at main()\n\t- x"),
+            "\u{a0}\u{a0}\u{a0}\u{a0}at main\\(\\)\n\u{a0}\u{a0}\u{a0}\u{a0}\\- x"
+        );
         // Matched output is shown literally, never as Markdown.
         assert_eq!(
             delivery_markdown(kind, "error[E0308]: *x*"),

@@ -9839,6 +9839,26 @@ line2
             false,
         );
         assert!(rendered_text(&literal).contains("*bold* [link](x) # not a heading"));
+        let indented = render_delivery(
+            DeliveryKind::Watcher,
+            "watch match · bash b3",
+            "",
+            "    at main()\n        at run()",
+            Disclosure::Full,
+            60,
+            false,
+        );
+        let text = rendered_text(&indented);
+        let cells = |needle: &str| {
+            text.lines().find(|line| line.contains(needle)).map(|line| {
+                line.chars()
+                    .skip_while(|c| *c == ' ')
+                    .take_while(|c| matches!(c, ' ' | '\u{a0}'))
+                    .count()
+            })
+        };
+        assert_eq!(cells("at main"), Some(4));
+        assert_eq!(cells("at run"), Some(8));
         assert_eq!(
             next_compaction_disclosure(body, Disclosure::Summary, 60),
             Disclosure::Preview
