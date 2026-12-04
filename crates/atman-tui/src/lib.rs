@@ -53,6 +53,7 @@ pub mod remote_terminal;
 pub mod settings;
 mod settings_form;
 mod surface;
+mod timers;
 pub mod window;
 pub mod wm;
 

@@ -1,5 +1,7 @@
 //! Flow activity rows shared by the main conversation and floating views.
 
+mod timers;
+
 use atman_runtime::flow_runtime::activity::ActivitySnapshot;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -13,6 +15,9 @@ enum Hit {
     Open(atman_runtime::flow_store::FlowRef),
     Page(usize),
     Sort,
+    TimersHeader,
+    TimersMore,
+    Timer(uuid::Uuid),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,11 +76,13 @@ struct SortKey {
     name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FooterFocus {
     Previous,
     Sort,
     Next,
+    TimersHeader,
+    TimersMore,
 }
 
 fn flow_rank(flow: &atman_runtime::flow_runtime::activity::ActivityFlow) -> u8 {
@@ -116,11 +123,19 @@ pub(crate) struct FlowActivity {
     footer: Rect,
     footer_controls: Vec<(FooterFocus, Rect)>,
     pub reveal_footer: bool,
+    pub timers: std::sync::Arc<crate::timers::TimersView>,
+    /// `Some(None)` opens the Timers window; `Some(Some(id))` also selects that timer.
+    timers_request: Option<Option<uuid::Uuid>>,
+    timer_stops: Vec<(FooterFocus, Rect)>,
 }
 
 impl FlowActivity {
     pub fn take_sort_request(&mut self) -> bool {
         std::mem::take(&mut self.sort_requested)
+    }
+
+    pub fn take_timers_request(&mut self) -> Option<Option<uuid::Uuid>> {
+        self.timers_request.take()
     }
 
     pub fn set_sort(&mut self, sort: ActivitySort) {
@@ -145,6 +160,7 @@ impl FlowActivity {
         }
         self.footer_controls
             .iter()
+            .chain(&self.timer_stops)
             .find_map(|(focus, rect)| (Some(*focus) == self.footer_focus).then_some(*rect))
     }
 
@@ -250,6 +266,14 @@ impl FlowActivity {
                 self.sort_requested = true;
                 None
             }
+            Hit::TimersHeader | Hit::TimersMore => {
+                self.timers_request = Some(None);
+                None
+            }
+            Hit::Timer(id) => {
+                self.timers_request = Some(Some(id));
+                None
+            }
         }
     }
 
@@ -261,11 +285,12 @@ impl FlowActivity {
         if !self.keyboard_focus {
             return (false, None);
         }
-        let choices = if self.pages > 1 {
+        let mut choices = if self.pages > 1 {
             vec![FooterFocus::Previous, FooterFocus::Sort, FooterFocus::Next]
         } else {
             vec![FooterFocus::Sort]
         };
+        choices.extend(self.timer_stops.iter().map(|(focus, _)| *focus));
         match action {
             KeyAction::Tab
             | KeyAction::BackTab
@@ -304,6 +329,8 @@ impl FlowActivity {
                     FooterFocus::Next => {
                         Hit::Page((self.page + 1).min(self.pages.saturating_sub(1)))
                     }
+                    FooterFocus::TimersHeader => Hit::TimersHeader,
+                    FooterFocus::TimersMore => Hit::TimersMore,
                 };
                 let action = self.activate(hit);
                 (true, action)
@@ -330,10 +357,19 @@ impl FlowActivity {
 
     pub fn clear_hits(&mut self) {
         self.hits.clear();
+        self.timer_stops.clear();
     }
 
     pub fn project(&mut self, viewport: crate::focus_rail::AuxiliaryViewport) {
         self.hits.retain_mut(|(rect, _)| {
+            if let Some(visible) = viewport.project(*rect) {
+                *rect = visible;
+                true
+            } else {
+                false
+            }
+        });
+        self.timer_stops.retain_mut(|(_, rect)| {
             if let Some(visible) = viewport.project(*rect) {
                 *rect = visible;
                 true
@@ -525,6 +561,7 @@ impl FlowActivity {
                         FooterFocus::Sort => "Sort",
                         FooterFocus::Previous => "Prev",
                         FooterFocus::Next => "Next",
+                        FooterFocus::TimersHeader | FooterFocus::TimersMore => "↗",
                     };
                     let budget = usize::from(if rect.width >= 3 {
                         rect.width - 2
@@ -540,6 +577,7 @@ impl FlowActivity {
                             FooterFocus::Sort => "↕",
                             FooterFocus::Previous => "‹",
                             FooterFocus::Next => "›",
+                            FooterFocus::TimersHeader | FooterFocus::TimersMore => "↗",
                         }
                     };
                     crate::width::truncate(label, budget)
@@ -591,6 +629,9 @@ impl FlowActivity {
             if let Some(hit) = hit {
                 self.keyboard_focus = true;
                 self.footer_focus = match &hit {
+                    Hit::TimersHeader => Some(FooterFocus::TimersHeader),
+                    Hit::TimersMore => Some(FooterFocus::TimersMore),
+                    Hit::Timer(_) => None,
                     Hit::Sort => Some(FooterFocus::Sort),
                     Hit::Page(page) if *page < self.page || self.page == 0 => {
                         Some(FooterFocus::Previous)
@@ -780,6 +821,11 @@ impl crate::app::AppState {
         }
     }
 
+    /// Scheduled timers count down only on the Activity page, so only a visible page needs the clock tick.
+    pub(crate) fn timers_clock_visible(&self) -> bool {
+        self.focus_rail.activity && self.flow_activity.timers.counts_down()
+    }
+
     pub(crate) fn sync_activity(&mut self, snapshot: ActivitySnapshot) {
         self.task_snapshots = snapshot.tasks.clone();
         self.task_id_index = self
@@ -795,6 +841,10 @@ impl crate::app::AppState {
             .map(|(i, row)| (row.source_handle.clone(), i))
             .collect();
         self.task_snapshots_revision = self.task_snapshots_revision.wrapping_add(1);
+        if !crate::timers::TimersView::same_source(&self.flow_activity.snapshot, &snapshot) {
+            self.flow_activity.timers =
+                std::sync::Arc::new(crate::timers::TimersView::from_snapshot(&snapshot));
+        }
         self.flow_activity.snapshot = snapshot;
         self.mark_visual_dirty();
     }

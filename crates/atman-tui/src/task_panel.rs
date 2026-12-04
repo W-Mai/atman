@@ -305,7 +305,10 @@ pub(crate) fn render<'a>(
     let flow_height = if snapshots.iter().any(TaskSnapshot::is_running) {
         (available / 2).max(flows.minimum_height()).min(available)
     } else {
+        // Idle pages leave the rows below Flows to the Timers group, but never below the Flows minimum.
         available
+            .saturating_sub(flows.timers_reserve())
+            .max(flows.minimum_height().min(available))
     };
     let flow_area = Rect::new(inner.x, row, inner.width, flow_height);
     let flow_lines = flows.lines(flow_area);
@@ -834,6 +837,13 @@ pub(crate) fn render<'a>(
         }
     }
 
+    // Timers close the page above the History button, which keeps the last row.
+    let timers_rows = inner.bottom().saturating_sub(row.saturating_add(1));
+    if timers_rows > 0 {
+        let timer_area = Rect::new(inner.x, row, inner.width, timers_rows);
+        lines.extend(flows.timers_lines(timer_area, chrono::Utc::now()));
+    }
+
     let paragraph = Paragraph::new(lines);
     f.render_widget(paragraph, inner);
 
@@ -1169,6 +1179,64 @@ mod tests {
             ),
             vec!["terminal live"]
         );
+    }
+
+    #[test]
+    fn timers_group_sits_above_history_and_keeps_its_button() {
+        use ratatui::backend::TestBackend;
+        let now = chrono::Utc::now();
+        let mut flows = crate::flow_activity::FlowActivity::default();
+        flows.timers = std::sync::Arc::new(crate::timers::TimersView {
+            loaded: true,
+            scheduled: vec![crate::timers::TimerRow {
+                id: uuid::Uuid::from_u128(1),
+                label: "check the build".into(),
+                scheduled_at: now,
+                due_at: now + chrono::Duration::minutes(5),
+                ended_at: None,
+                status: atman_runtime::flow_store::timer::TimerStatus::Scheduled,
+            }],
+            ..Default::default()
+        });
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(40, 40)).unwrap();
+        let mut hitmap = TaskPanelHitMap::default();
+        terminal
+            .draw(|f| {
+                hitmap = render(
+                    f,
+                    Rect::new(0, 0, 40, 40),
+                    &[],
+                    &[],
+                    &[],
+                    &std::collections::HashMap::new(),
+                    &std::collections::HashMap::new(),
+                    false,
+                    &std::collections::HashSet::new(),
+                    &TaskPanelHover::default(),
+                    None,
+                    &mut flows,
+                );
+            })
+            .unwrap();
+        let text: Vec<String> = (0..40)
+            .map(|y| {
+                (0..40)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol().to_owned())
+                    .collect()
+            })
+            .collect();
+        let timers = text
+            .iter()
+            .position(|row| row.contains("Timers 1"))
+            .unwrap();
+        let card = text
+            .iter()
+            .position(|row| row.contains("check the build"))
+            .unwrap();
+        assert!(card > timers && text[card].contains("in 4:"));
+        assert!(text[timers].contains('↗'));
+        assert!(hitmap.history_btn_rect.is_some());
+        assert!(text.iter().any(|row| row.contains("⊞ History")));
     }
 
     #[test]

@@ -588,7 +588,7 @@ fn rows(owner: &FlowRef, snapshot: &WatchCatalogSnapshot, session_title: Option<
         }).collect()
 }
 
-fn summary(record: &WatchRecord) -> (&'static str, String, bool, String) {
+pub(crate) fn summary(record: &WatchRecord) -> (&'static str, String, bool, String) {
     use atman_runtime::flow_store::{
         process_watch::ProcessWatchStatus,
         subscription::{FlowEventFilter, SubscriptionStatus},

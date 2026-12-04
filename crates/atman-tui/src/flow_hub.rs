@@ -60,6 +60,7 @@ pub use settings::{
 };
 mod text;
 mod watch;
+pub(crate) use watch::summary as watch_summary;
 mod workflow_remote;
 mod workspaces;
 pub use page::{

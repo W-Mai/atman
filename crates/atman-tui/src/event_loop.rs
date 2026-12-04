@@ -597,6 +597,9 @@ pub(crate) async fn run_frames(
     let mut toast_tick = tokio::time::interval(std::time::Duration::from_millis(100));
     let mut selection_tick = tokio::time::interval(std::time::Duration::from_millis(50));
     toast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Countdown text changes once a second; this clock runs only while a countdown is visible.
+    let mut clock_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    clock_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     selection_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut pending_input_event = None;
     let mut goal_changes = handle
@@ -881,6 +884,9 @@ pub(crate) async fn run_frames(
                 app.app.animation_frame = app.app.animation_frame.wrapping_add(1);
             }
             _ = toast_tick.tick(), if !app.app.toasts.is_empty() => {}
+            _ = clock_tick.tick(), if app.app.timers_clock_visible() => {
+                app.app.mark_visual_dirty();
+            }
             _ = selection_tick.tick(), if transcript_selection_needs_tick(&app.app) => {
                 tick_transcript_selection_drag(&mut app.app);
             }
