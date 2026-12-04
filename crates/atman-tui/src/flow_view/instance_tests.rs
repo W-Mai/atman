@@ -1954,6 +1954,215 @@ fn diagnostic_events_draw_one_warning_note_each_in_live_and_restored_views() {
     assert_eq!(notes(&restored), expected);
 }
 
+macro_rules! new_flow {
+    ($store:ident, $flow:ident, $title:literal) => {
+        let directory = tempfile::tempdir().unwrap();
+        let root = RuntimeStore::open(directory.path()).unwrap();
+        let session_id = Uuid::now_v7();
+        let mut session = root
+            .create_session(SessionDescriptor {
+                id: session_id,
+                configuration: Default::default(),
+                project: None,
+                title: $title.into(),
+            })
+            .unwrap();
+        let $flow = FlowRef {
+            session_id: session_id.into(),
+            instance_id: FlowInstanceId::now(),
+        };
+        let mut $store = session
+            .create_flow(FlowDescriptor {
+                address: $flow.clone(),
+                creation_request: Uuid::now_v7(),
+                created_by: None,
+                content: EntrySnapshot {
+                    name: "main".into(),
+                    path: "main.at".into(),
+                    bundle: RevisionBundle {
+                        entry: "main.at".into(),
+                        sources: [("main.at".into(), "flow main() {}".into())].into(),
+                        edges: Default::default(),
+                    },
+                }
+                .into(),
+            })
+            .unwrap();
+        $store
+            .transition($store.state().revision(), FlowTransition::Activated)
+            .unwrap();
+    };
+}
+
+fn commit_delivery(
+    store: &mut FlowStore,
+    flow: &FlowRef,
+    lease: &TurnLease<AtmanUuid>,
+    origin: MessageOrigin,
+    text: String,
+) {
+    store
+        .accept_input(
+            DeliveryRequest {
+                expected_head: None,
+                request_id: Uuid::now_v7(),
+                sender: SenderIdentity::User(Uuid::now_v7()),
+                recipient: flow.clone(),
+                delivery: DeliveryMode::AtBoundary,
+                cause: None,
+                correlation: None,
+                scope: None,
+                payload: InboxPayload::Interjection {
+                    text: "reservation".into(),
+                },
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    let reservation = store
+        .reserve_context_input(lease, |_| true)
+        .unwrap()
+        .unwrap();
+    let mut message = Message::user_text(lease.turn.clone(), text);
+    message.origin = origin;
+    store
+        .commit_input(
+            &reservation,
+            InputContent::Context {
+                messages: vec![message],
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn native_deliveries_draw_cards_identically_when_live_and_restored() {
+    use crate::history::delivery::tests::{delivered, process};
+    new_flow!(store, flow, "Deliveries");
+    let lease = start(&mut store);
+    let source = process();
+    let (watch_origin, watch_text) = delivered(InboxPayload::ProcessEvent {
+        source: source.clone(),
+        content: serde_json::json!({
+            "source": source, "position": 4096, "observed_at": "2026-12-04T14:02:11Z",
+            "signal": "matched", "subscriptions": [[Uuid::now_v7(), "active"]],
+            "matches": [{"watcher": Uuid::now_v7(), "text": "error[E0308]", "row": 41, "col": 0}],
+        }),
+    });
+    assert_eq!(watch_origin, MessageOrigin::Watcher);
+    commit_delivery(&mut store, &flow, &lease, watch_origin, watch_text);
+    let cards = |view: &FlowViewModel| {
+        view.iter()
+            .filter(|item| matches!(item, OutputItem::Delivery { .. }))
+            .map(|item| format!("{item:?}"))
+            .collect::<Vec<_>>()
+    };
+    let mut live_source = FlowTranscript::new(flow.clone());
+    let mut live = FlowViewModel::default();
+    let mut floating = FlowViewModel::default();
+    sync(&mut store, &mut live_source, &mut live, &mut floating);
+    let expected = cards(&live);
+    assert_eq!(expected.len(), 1, "{expected:?}");
+    assert!(
+        expected[0].contains("watch match · bash b3") && expected[0].contains("error[E0308]"),
+        "{}",
+        expected[0]
+    );
+    assert!(live.iter().all(|item| !matches!(
+        item,
+        OutputItem::SystemNote { text, .. } if text == "Watcher notifications"
+    )));
+    assert_eq!(cards(&floating), expected);
+    let mut restored_source = FlowTranscript::new(flow);
+    let mut restored = FlowViewModel::default();
+    let mut unused = FlowViewModel::default();
+    sync(&mut store, &mut restored_source, &mut restored, &mut unused);
+    assert_eq!(cards(&restored), expected);
+}
+
+#[test]
+fn a_second_batch_adds_only_the_new_warning_rows_and_keeps_turn_scoped_events() {
+    new_flow!(store, flow, "Incremental warnings");
+    let lease = start(&mut store);
+    let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let mut sequence = 0;
+    let mut append = |store: &mut FlowStore, events: Vec<Event>| {
+        let events = events
+            .into_iter()
+            .map(|event| {
+                sequence += 1;
+                ExecutionEvent {
+                    scope: ExecutionScope::Invocation(lease.clone()),
+                    sequence,
+                    timestamp: at,
+                    event,
+                }
+            })
+            .collect();
+        store.append_execution_events(events).unwrap();
+    };
+    let truncated = |original_chars| Event::ContextTruncated {
+        turn_id: Some(lease.turn.clone()),
+        flow_run_id: None,
+        original_chars,
+        result_chars: 1_000,
+        dropped_chars: original_chars - 1_000,
+        budget_tokens: 8_000,
+    };
+    let notes = |view: &FlowViewModel| {
+        view.iter()
+            .filter_map(|item| match item {
+                OutputItem::SystemNote {
+                    text,
+                    level: crate::app::NoteLevel::Warn,
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut transcript = FlowTranscript::new(flow);
+    let mut main = FlowViewModel::default();
+    let mut floating = FlowViewModel::default();
+    append(&mut store, vec![truncated(61_400)]);
+    sync(&mut store, &mut transcript, &mut main, &mut floating);
+    assert_eq!(
+        notes(&main),
+        ["context cut · 61.4k → 1k chars (8k tok budget)"]
+    );
+    let first_ids = main.revisions().iter().map(|r| r.id).collect::<Vec<_>>();
+    append(
+        &mut store,
+        vec![
+            truncated(30_000),
+            Event::LlmPartialCall {
+                turn_id: Some(lease.turn.clone()),
+                flow_run_id: None,
+                model: "smart".into(),
+                provider: "p".into(),
+                tokens_before_abort: 412,
+                restart_reason: "l2_course_correct".into(),
+            },
+        ],
+    );
+    sync(&mut store, &mut transcript, &mut main, &mut floating);
+    assert_eq!(
+        notes(&main),
+        [
+            "context cut · 61.4k → 1k chars (8k tok budget)",
+            "context cut · 30k → 1k chars (8k tok budget)",
+            "partial call · smart · l2_course_correct · 412 tok",
+        ]
+    );
+    assert_eq!(notes(&floating), notes(&main));
+    // The first batch's rows keep their identity; only two rows were appended.
+    let ids = main.revisions().iter().map(|r| r.id).collect::<Vec<_>>();
+    assert_eq!(ids[..first_ids.len()], first_ids[..]);
+    assert_eq!(ids.len(), first_ids.len() + 2);
+    // Syncing again without new records changes nothing.
+    sync(&mut store, &mut transcript, &mut main, &mut floating);
+    assert_eq!(main.revisions().len(), ids.len());
+}
+
 #[test]
 fn empty_views_still_bind_to_their_source_identity() {
     let source = FlowTranscript::new(FlowRef {

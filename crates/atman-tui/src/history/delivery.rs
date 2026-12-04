@@ -319,7 +319,7 @@ fn legacy_child(text: &str) -> Option<Card> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use atman_runtime::flow_store::{
         FlowInstanceId, FlowRef,
@@ -339,7 +339,7 @@ mod tests {
     }
 
     /// The message text the runtime really hands to the transcript for this payload.
-    fn delivered(payload: InboxPayload) -> (MessageOrigin, String) {
+    pub(crate) fn delivered(payload: InboxPayload) -> (MessageOrigin, String) {
         let envelope = AcceptedEnvelope {
             id: Uuid::now_v7(),
             accepted_at: chrono::DateTime::parse_from_rfc3339("2026-12-04T14:02:11Z")
@@ -377,7 +377,7 @@ mod tests {
         (kind, label, time, body)
     }
 
-    fn process() -> ProcessSource {
+    pub(crate) fn process() -> ProcessSource {
         ProcessSource::Bash {
             incarnation: Uuid::now_v7(),
             handle: "b3".into(),

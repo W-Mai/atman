@@ -12,7 +12,7 @@ use crate::app::{
     ToolCallView,
 };
 
-mod delivery;
+pub(crate) mod delivery;
 mod materialization;
 pub(crate) mod summary;
 pub(crate) use delivery::{delivery_item, delivery_markdown};
