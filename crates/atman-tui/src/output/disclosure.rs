@@ -25,6 +25,18 @@ impl Hints {
             } => {
                 hints.markdown = Some(next_compaction_disclosure(summary, *disclosure, width));
             }
+            OutputItem::Delivery {
+                kind,
+                body,
+                disclosure,
+                ..
+            } => {
+                hints.markdown = Some(next_compaction_disclosure(
+                    &crate::history::delivery_markdown(*kind, body),
+                    *disclosure,
+                    width,
+                ));
+            }
             OutputItem::ToolDispatch { calls } => {
                 hints.tools = calls
                     .iter()

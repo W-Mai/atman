@@ -11,6 +11,7 @@ use crate::app::{Disclosure, OutputItem};
 pub(super) enum ItemPresentation {
     Thinking(Disclosure),
     Compaction(Disclosure),
+    Delivery(Disclosure),
     Tools(HashMap<String, Disclosure>),
     Workflow {
         presentation: crate::workflow::Presentation,
@@ -26,6 +27,7 @@ impl ItemPresentation {
         Some(match item {
             OutputItem::Thinking { disclosure, .. } => Self::Thinking(*disclosure),
             OutputItem::CompactionSummary { disclosure, .. } => Self::Compaction(*disclosure),
+            OutputItem::Delivery { disclosure, .. } => Self::Delivery(*disclosure),
             OutputItem::ToolDispatch { calls } => Self::Tools(
                 calls
                     .iter()
@@ -51,7 +53,8 @@ impl ItemPresentation {
     fn apply(self, item: &mut OutputItem) -> bool {
         match (self, item) {
             (Self::Thinking(saved), OutputItem::Thinking { disclosure, .. })
-            | (Self::Compaction(saved), OutputItem::CompactionSummary { disclosure, .. }) => {
+            | (Self::Compaction(saved), OutputItem::CompactionSummary { disclosure, .. })
+            | (Self::Delivery(saved), OutputItem::Delivery { disclosure, .. }) => {
                 *disclosure = saved
             }
             (Self::Tools(saved), OutputItem::ToolDispatch { calls }) => {

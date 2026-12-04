@@ -390,6 +390,7 @@ impl LayoutCache {
             OutputItem::Thinking { text, .. } | OutputItem::SystemNote { text, .. } => {
                 text.len() > 1024 || text.contains("```")
             }
+            OutputItem::Delivery { body, .. } => body.len() > 1024 || body.contains("```"),
             OutputItem::ActivitySummary { .. }
             | OutputItem::WorkFoldMarker { .. }
             | OutputItem::Divider => false,

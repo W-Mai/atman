@@ -12,8 +12,10 @@ use crate::app::{
     ToolCallView,
 };
 
+mod delivery;
 mod materialization;
 pub(crate) mod summary;
+pub(crate) use delivery::{delivery_item, delivery_markdown};
 pub use materialization::MaterializedTools;
 pub(crate) use materialization::{PreparedMessages, ToolMaterializer};
 
@@ -1025,15 +1027,7 @@ pub(crate) fn flatten_message_with_sources(
                         });
                     }
                     MessageOrigin::ChildResult | MessageOrigin::Watcher => {
-                        out.push(OutputItem::SystemNote {
-                            text: if msg.origin == MessageOrigin::ChildResult {
-                                "Child results"
-                            } else {
-                                "Watcher notifications"
-                            }
-                            .into(),
-                            level: NoteLevel::Info,
-                        });
+                        out.push(delivery_item(msg.origin, &text));
                     }
                     MessageOrigin::Internal
                     | MessageOrigin::FlowResult

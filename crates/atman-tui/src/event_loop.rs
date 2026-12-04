@@ -2036,6 +2036,7 @@ pub(crate) async fn run_frames(
                                         Some(
                                             crate::app::OutputItem::Thinking { .. }
                                                 | crate::app::OutputItem::CompactionSummary { .. }
+                                                | crate::app::OutputItem::Delivery { .. }
                                         )
                                     )
                                 {
@@ -4736,7 +4737,10 @@ fn handle_transcript_selection_mouse(
             app.thinking_click_origin = app.hit_test(event.column, event.row).and_then(|index| {
                 matches!(
                     app.items.get(index),
-                    Some(crate::app::OutputItem::Thinking { .. })
+                    Some(
+                        crate::app::OutputItem::Thinking { .. }
+                            | crate::app::OutputItem::Delivery { .. }
+                    )
                 )
                 .then_some((index, event.column, event.row))
             });

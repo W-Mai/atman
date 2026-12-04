@@ -11,8 +11,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::{
-    BashOutcome, Disclosure, FlowDocument, FsDetail, FsSearchHit, NoteLevel, OutputItem,
-    ToolCallStatus, ToolCallView,
+    BashOutcome, DeliveryKind, Disclosure, FlowDocument, FsDetail, FsSearchHit, NoteLevel,
+    OutputItem, ToolCallStatus, ToolCallView,
 };
 
 mod disclosure;
@@ -413,7 +413,9 @@ pub fn build_lines_with_ranges<'a>(
             hovered_thinking_idx: if is_hovered
                 && matches!(
                     item,
-                    OutputItem::Thinking { .. } | OutputItem::CompactionSummary { .. }
+                    OutputItem::Thinking { .. }
+                        | OutputItem::CompactionSummary { .. }
+                        | OutputItem::Delivery { .. }
                 ) {
                 Some(idx)
             } else {
@@ -1841,7 +1843,9 @@ impl LayoutCache {
             hovered_thinking_idx: (hovered
                 && matches!(
                     item,
-                    OutputItem::Thinking { .. } | OutputItem::CompactionSummary { .. }
+                    OutputItem::Thinking { .. }
+                        | OutputItem::CompactionSummary { .. }
+                        | OutputItem::Delivery { .. }
                 ))
             .then_some(idx),
             hovered_output_node: ctx
@@ -3876,6 +3880,21 @@ pub fn render_item(item: &OutputItem, ctx: &RenderCtx<'_>) -> Vec<Line<'static>>
             ctx.panel_width,
             output_fullscreen_hovered(ctx),
         ),
+        OutputItem::Delivery {
+            kind,
+            label,
+            time,
+            body,
+            disclosure,
+        } => render_delivery(
+            *kind,
+            label,
+            time,
+            body,
+            *disclosure,
+            ctx.panel_width,
+            ctx.hovered_thinking_idx.is_some(),
+        ),
         OutputItem::CompactionSummary {
             phase,
             range_start,
@@ -4281,6 +4300,9 @@ pub(crate) fn set_detail_expanded(detail: &mut OutputItem, expanded: bool) {
             expanded: value, ..
         } => *value = expanded,
         OutputItem::CompactionSummary {
+            disclosure: value, ..
+        }
+        | OutputItem::Delivery {
             disclosure: value, ..
         }
         | OutputItem::Thinking {
@@ -9774,6 +9796,56 @@ line2
     }
 
     #[test]
+    fn delivery_cards_keep_a_fixed_width_and_cycle_like_other_markdown_cards() {
+        let theme = crate::theme::theme();
+        let body = "Findings\n\n3 issues in parse.rs:\n- line 41\n- line 88\n- line 120\n\nNext\n\n- add a test\n- rerun cargo test";
+        for width in [100u16, 60] {
+            let rows = |disclosure, hovered| {
+                render_delivery(
+                    DeliveryKind::Child,
+                    "child result · review-1",
+                    "14:05:42",
+                    body,
+                    disclosure,
+                    width,
+                    hovered,
+                )
+            };
+            let collapsed = rows(Disclosure::Summary, false);
+            assert_eq!(collapsed.len(), 3, "blank, one ticker row, blank");
+            let text = rendered_text(&collapsed);
+            assert!(text.contains("child result · review-1") && text.contains("14:05:42"));
+            let preview = rows(Disclosure::Preview, false);
+            assert!(rendered_text(&preview).contains("more lines — click to expand"));
+            let full = rows(Disclosure::Full, false);
+            assert!(rendered_text(&full).contains("rerun cargo test"));
+            for line in collapsed.iter().chain(&preview).chain(&full) {
+                assert_eq!(crate::width::spans_width(&line.spans), usize::from(width));
+            }
+            let hovered = rows(Disclosure::Summary, true);
+            assert_eq!(
+                hovered[0].spans[0].style.bg,
+                Some(theme.work_hover_bg.into())
+            );
+        }
+        // Matched output is literal: Markdown characters stay visible.
+        let literal = render_delivery(
+            DeliveryKind::Watcher,
+            "watch match · bash b3",
+            "",
+            "*bold* [link](x) # not a heading",
+            Disclosure::Full,
+            60,
+            false,
+        );
+        assert!(rendered_text(&literal).contains("*bold* [link](x) # not a heading"));
+        assert_eq!(
+            next_compaction_disclosure(body, Disclosure::Summary, 60),
+            Disclosure::Preview
+        );
+    }
+
+    #[test]
     fn collapsed_compaction_summary_limits_wrapped_visual_rows() {
         let summary = "S".repeat(36 * 15);
         let render = |disclosure| {
@@ -15253,6 +15325,54 @@ mod tests {
             region.path_key == format!("{TOOL_DETAIL_FULLSCREEN_REGION_PREFIX}shell-1")
         }));
     }
+}
+
+fn render_delivery(
+    kind: DeliveryKind,
+    label: &str,
+    time: &str,
+    body: &str,
+    disclosure: Disclosure,
+    panel_width: u16,
+    hovered: bool,
+) -> Vec<Line<'static>> {
+    let t = crate::theme::theme();
+    let bg: Color = if hovered {
+        t.work_hover_bg.into()
+    } else {
+        t.work_bg.into()
+    };
+    let glyph_style = Style::default()
+        .fg(match kind {
+            DeliveryKind::Child => t.success.into(),
+            DeliveryKind::Watcher | DeliveryKind::Process => t.accent.into(),
+        })
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
+    let hint_style = Style::default()
+        .fg(t.work_meta_fg.into())
+        .bg(bg)
+        .add_modifier(Modifier::DIM);
+    render_markdown_disclosure(MarkdownDisclosureRender {
+        text: &crate::history::delivery_markdown(kind, body),
+        disclosure,
+        header_prefix: vec![
+            Span::styled(format!("⣿{DOCUMENT_PAD}"), glyph_style),
+            Span::styled(
+                label.to_owned(),
+                Style::default().fg(t.work_title_fg.into()).bg(bg),
+            ),
+        ],
+        header_right: if time.is_empty() {
+            Vec::new()
+        } else {
+            vec![Span::styled(time.to_owned(), hint_style)]
+        },
+        bg,
+        body_style: Style::default().fg(t.work_title_fg.into()).bg(bg),
+        hint_style,
+        panel_width,
+    })
 }
 
 fn render_compaction_summary(render: CompactionSummaryRender<'_>) -> Vec<Line<'static>> {

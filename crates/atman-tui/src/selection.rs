@@ -1547,6 +1547,18 @@ pub fn item_semantic_source(
             }],
             ..Default::default()
         },
+        OutputItem::Delivery { body, .. } => ItemSemanticSource {
+            owner_revision: revision,
+            source: body.clone(),
+            isolated: vec![IsolatedSource {
+                domain: SelectionDomain::RawOutput {
+                    item_id: revision.id,
+                    output: "delivery".into(),
+                },
+                fragments: vec![CopyFragment::plain_text(body.clone())],
+            }],
+            ..Default::default()
+        },
         OutputItem::SubAgentActivity { handle, output, .. } => ItemSemanticSource {
             owner_revision: revision,
             source: output.clone(),
