@@ -15,6 +15,7 @@ use crate::app::{
 pub(crate) mod delivery;
 mod materialization;
 pub(crate) mod summary;
+mod table;
 pub(crate) use delivery::{delivery_item, delivery_markdown};
 pub use materialization::MaterializedTools;
 pub(crate) use materialization::{PreparedMessages, ToolMaterializer};
