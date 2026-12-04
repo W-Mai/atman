@@ -3,8 +3,14 @@
 use std::collections::VecDeque;
 
 use atman_runtime::permission::{
-    BatchResolution, GrantScope, PermissionAction, PermissionRequestId, PermissionSelector,
+    BatchRequestOutcome, BatchResolution, ExecutionBoundary, GrantScope, PermissionAction,
+    PermissionDecision, PermissionRequestId, PermissionSelector,
 };
+use atman_runtime::permission_audit::{
+    PermissionAuditScope, PermissionAuditTarget, PermissionProjectionActor,
+};
+use atman_runtime::tool::Tier;
+use atman_runtime::workflow::WorkflowPermissionState;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,9 +263,168 @@ impl crate::app::AppState {
     }
 }
 
+/// Plain-word actor text. Every identity field stays visible.
+pub(crate) fn actor_text(actor: &PermissionProjectionActor) -> String {
+    match actor {
+        PermissionProjectionActor::Policy {
+            policy_version,
+            rule_id,
+        } => format!("Policy · {policy_version} / {rule_id}"),
+        PermissionProjectionActor::Flow { session_id, run_id } => {
+            format!("Flow · {run_id} · session {session_id}")
+        }
+        PermissionProjectionActor::User {
+            session_id,
+            principal_id: Some(principal),
+        } => format!("User · {principal} · session {session_id}"),
+        PermissionProjectionActor::User {
+            session_id,
+            principal_id: None,
+        } => format!("User · session {session_id}"),
+        PermissionProjectionActor::System { component } => format!("System · {component}"),
+        PermissionProjectionActor::UnknownLegacy { label } => format!("Legacy · {label}"),
+    }
+}
+
+/// Plain-word grant scope. Run, tool and exact path are never dropped, so an
+/// exact path scope cannot read as a broader one.
+pub(crate) fn scope_text(scope: &PermissionAuditScope) -> String {
+    match scope {
+        PermissionAuditScope::CurrentCall => "Current call".into(),
+        PermissionAuditScope::ChildRunSameTool { run_id, tool_name } => {
+            format!("Same run/tool · {run_id} / {tool_name}")
+        }
+        PermissionAuditScope::ChildRunSamePathRule {
+            run_id,
+            tool_name,
+            workspace_relative_path,
+        } => format!("Exact path · {run_id} / {tool_name} / {workspace_relative_path}"),
+    }
+}
+
+pub(crate) fn target_text(target: &PermissionAuditTarget) -> String {
+    match target {
+        PermissionAuditTarget::Flow { run_id } => format!("Flow · {run_id}"),
+        PermissionAuditTarget::User => "User".into(),
+    }
+}
+
+pub(crate) fn tier_text(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Zero => "tier 0",
+        Tier::One => "tier 1",
+        Tier::Two => "tier 2",
+        Tier::Three => "tier 3",
+        Tier::Four => "tier 4",
+    }
+}
+
+pub(crate) fn state_text(state: WorkflowPermissionState) -> &'static str {
+    match state {
+        WorkflowPermissionState::Pending => "pending",
+        WorkflowPermissionState::Approved => "approved",
+        WorkflowPermissionState::Denied => "denied",
+        WorkflowPermissionState::Cancelled => "cancelled",
+        WorkflowPermissionState::Interrupted => "interrupted",
+        WorkflowPermissionState::Unrestricted => "unrestricted",
+    }
+}
+
+/// Verdict word plus the facts behind it: scope, execution boundary, actor,
+/// time and reason of the host's decision.
+pub(crate) fn outcome_text(outcome: &BatchRequestOutcome) -> (&'static str, String) {
+    let decided = |decision: &PermissionDecision| {
+        let mut parts = Vec::new();
+        if let Some(scope) = &decision.grant_scope {
+            parts.push(scope_text(&scope.into()));
+        }
+        parts.push(
+            match decision.execution_boundary {
+                ExecutionBoundary::Sandboxed => "Sandboxed",
+                ExecutionBoundary::Direct => "Direct",
+            }
+            .to_owned(),
+        );
+        parts.push(actor_text(&(&decision.actor).into()));
+        parts.push(
+            decision
+                .decided_at
+                .format("%Y-%m-%d %H:%M:%S UTC")
+                .to_string(),
+        );
+        if let Some(reason) = &decision.reason {
+            parts.push(reason.clone());
+        }
+        parts.join(" · ")
+    };
+    match outcome {
+        BatchRequestOutcome::Approved(decision) => ("Approved", decided(decision)),
+        BatchRequestOutcome::Denied(decision) => ("Denied", decided(decision)),
+        BatchRequestOutcome::Deferred(decision) => ("Cancelled", decided(decision)),
+        BatchRequestOutcome::SkippedAlreadyResolved => ("Skipped", "already resolved".into()),
+        BatchRequestOutcome::RejectedNotAncestor => ("Rejected", "not an ancestor run".into()),
+        BatchRequestOutcome::RejectedOverAuthority => ("Rejected", "over your authority".into()),
+        BatchRequestOutcome::RejectedStale => ("Rejected", "request changed".into()),
+        BatchRequestOutcome::RejectedNotFound => ("Rejected", "request not found".into()),
+        BatchRequestOutcome::RejectedNotRunning => ("Rejected", "flow not running".into()),
+        BatchRequestOutcome::RejectedPermissionManagementRequired => {
+            ("Rejected", "permission management required".into())
+        }
+        BatchRequestOutcome::RejectedUnsupportedGrantScope => {
+            ("Rejected", "grant scope unsupported".into())
+        }
+        BatchRequestOutcome::RejectedNoEscalationTarget => {
+            ("Rejected", "no escalation target".into())
+        }
+        BatchRequestOutcome::Rejected(error) => ("Rejected", error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atman_runtime::permission::DecisionActor;
+
+    #[test]
+    fn plain_text_keeps_every_scope_and_actor_fact_without_debug_syntax() {
+        let run = atman_rt::RunId::<atman_runtime::event::AtmanUuid>::now();
+        let exact = scope_text(&PermissionAuditScope::ChildRunSamePathRule {
+            run_id: run.clone(),
+            tool_name: "fs.write".into(),
+            workspace_relative_path: "src/a.rs".into(),
+        });
+        assert_eq!(exact, format!("Exact path · {run} / fs.write / src/a.rs"));
+        assert_eq!(
+            scope_text(&PermissionAuditScope::ChildRunSameTool {
+                run_id: run.clone(),
+                tool_name: "fs.write".into()
+            }),
+            format!("Same run/tool · {run} / fs.write")
+        );
+        let user = actor_text(&PermissionProjectionActor::User {
+            session_id: "s1".into(),
+            principal_id: Some("op".into()),
+        });
+        assert_eq!(user, "User · op · session s1");
+        let denied = BatchRequestOutcome::Denied(PermissionDecision {
+            decision_id: atman_runtime::permission::PermissionDecisionId::now(),
+            request_id: PermissionRequestId::now(),
+            actor: DecisionActor::System {
+                component: "ui".into(),
+            },
+            action: PermissionAction::Deny,
+            execution_boundary: ExecutionBoundary::Direct,
+            grant_scope: None,
+            reason: Some("no".into()),
+            decided_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+        });
+        let (word, rest) = outcome_text(&denied);
+        assert_eq!(word, "Denied");
+        assert_eq!(rest, "Direct · System · ui · 2023-11-14 22:13:20 UTC · no");
+        for text in [&exact, &user, &rest] {
+            assert!(!text.contains(['{', '}', '(']), "{text}");
+        }
+    }
 
     #[test]
     fn decision_identity_owns_completion_and_duplicate_admission() {

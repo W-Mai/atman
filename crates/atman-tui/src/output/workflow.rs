@@ -1011,11 +1011,11 @@ pub(crate) fn prepare(
                     "Auxiliary"
                 },
                 &format!(
-                    "{} / {} · {:?} / {:?}\n{} calls  ↑{}  ↓{}  cache write {} / read {}  TTFT {}ms  {:.1} tok/s",
+                    "{} / {} · {} / {}\n{} calls  ↑{}  ↓{}  cache write {} / read {}  TTFT {}ms  {:.1} tok/s",
                     route.provider,
                     route.model,
-                    route.purpose,
-                    route.scope,
+                    route.purpose.as_str(),
+                    route.scope.as_str(),
                     stats.calls,
                     stats.total_in,
                     stats.total_out,

@@ -206,7 +206,7 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
                 details.detail("Scope", &scope_label(request, app.approval_scope_index));
             }
             Some(Reviewed::Group(group, members)) => {
-                details.detail(&group.payload.label, "Current call");
+                details.heading(&group.payload.label, "Current call");
                 if app.approval_review.members {
                     for member in members {
                         request_details(&mut details, member, app.approval_review.audit);
@@ -217,7 +217,7 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
             }
             None => {
                 if let Some(group) = app.pending_permission_groups.values().next() {
-                    details.detail(&group.payload.label, "Current call");
+                    details.heading(&group.payload.label, "Current call");
                 } else if let Some(request) = app.pending_permissions.values().next() {
                     request_details(&mut details, request, app.approval_review.audit);
                     details.detail("Scope", &scope_label(request, app.approval_scope_index));
@@ -245,16 +245,8 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
 
 fn scope_label(request: &PendingPermission, index: u8) -> String {
     match crate::approval::grant_scope(request, index) {
-        Some(GrantScope::CurrentCall) => "Current call".into(),
-        Some(GrantScope::ChildRunSameTool { run_id, tool_name }) => {
-            format!("Same run/tool · {run_id} / {tool_name}")
-        }
-        Some(GrantScope::ChildRunSamePathRule {
-            run_id,
-            tool_name,
-            workspace_relative_path,
-        }) => format!("Exact path · {run_id} / {tool_name} / {workspace_relative_path}"),
-        _ => "Exact path unavailable for this request".into(),
+        Some(scope) => crate::approval::scope_text(&(&scope).into()),
+        None => "Exact path unavailable for this request".into(),
     }
 }
 
@@ -348,33 +340,99 @@ impl Rows {
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    fn detail(&mut self, label: &str, text: &str) {
+    /// Heading row: bold title, then the technical name in the meta colour.
+    fn heading(&mut self, title: &str, technical: &str) {
         let t = crate::theme::theme();
-        for (index, line) in crate::width::word_wrap(
-            &format!("{label}  {text}"),
-            self.width.saturating_sub(2).max(1) as usize,
-        )
-        .into_iter()
-        .enumerate()
-        {
+        let max = self.width.saturating_sub(2).max(1) as usize;
+        let mut lines = crate::width::word_wrap(title, max);
+        let last = lines.pop().unwrap_or_default();
+        for line in lines {
             self.line(vec![Span::styled(
                 format!(" {line}"),
-                Style::default().fg(if index == 0 {
-                    t.tinted_fg
-                } else {
-                    t.work_meta_fg
-                }
-                .into()),
+                Style::default()
+                    .fg(t.tinted_fg.into())
+                    .add_modifier(Modifier::BOLD),
+            )]);
+        }
+        let mut spans = vec![Span::styled(
+            format!(" {last}"),
+            Style::default()
+                .fg(t.tinted_fg.into())
+                .add_modifier(Modifier::BOLD),
+        )];
+        if crate::width::width(&last) + 2 + crate::width::width(technical) < max {
+            spans.push(Span::styled(
+                format!("  {technical}"),
+                Style::default().fg(t.work_meta_fg.into()),
+            ));
+            self.line(spans);
+        } else {
+            self.line(spans);
+            self.line(vec![Span::styled(
+                format!(" {technical}"),
+                Style::default().fg(t.work_meta_fg.into()),
             )]);
         }
     }
+    fn detail(&mut self, label: &str, text: &str) {
+        self.detail_with(label, text, None);
+    }
+    /// Fixed label column; wrapped value rows stay aligned under the first.
+    /// A label wider than the column gets its own row so nothing is cut.
+    /// `emphasis` bolds and recolours the leading word of `text`.
+    fn detail_with(
+        &mut self,
+        label: &str,
+        text: &str,
+        emphasis: Option<(&str, crate::theme::ThemeColor)>,
+    ) {
+        let t = crate::theme::theme();
+        let meta = Style::default().fg(t.work_meta_fg.into());
+        let value = Style::default().fg(t.tinted_fg.into());
+        let label_cell = if crate::width::width(label) > LABEL_COLUMN {
+            self.line(vec![Span::styled(format!(" {label}"), meta)]);
+            " ".repeat(LABEL_COLUMN)
+        } else {
+            crate::width::pad_right(label, LABEL_COLUMN)
+        };
+        let value_width = (self.width as usize)
+            .saturating_sub(LABEL_COLUMN + 2)
+            .max(1);
+        for (index, line) in crate::width::word_wrap(text, value_width)
+            .into_iter()
+            .enumerate()
+        {
+            let cell = if index == 0 {
+                label_cell.clone()
+            } else {
+                " ".repeat(LABEL_COLUMN)
+            };
+            let mut spans = vec![Span::styled(format!(" {cell} "), meta)];
+            match emphasis {
+                Some((word, color)) if index == 0 && line.starts_with(word) => {
+                    spans.push(Span::styled(
+                        word.to_owned(),
+                        Style::default()
+                            .fg(color.into())
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    spans.push(Span::styled(line[word.len()..].to_owned(), value));
+                }
+                _ => spans.push(Span::styled(line, value)),
+            }
+            self.line(spans);
+        }
+    }
 }
+
+/// Label column of approval detail rows, in display columns.
+const LABEL_COLUMN: usize = 10;
 
 fn request_details(rows: &mut Rows, request: &PendingPermission, audit: bool) {
     let payload = &request.payload;
     let provenance = &payload.provenance;
     let (title, _) = approval_labels(&payload.tool, payload.call_intent.as_ref());
-    rows.detail(&title, &payload.tool);
+    rows.heading(&title, &payload.tool);
     if let Some(preview) = &request.preview {
         rows.detail("Preview", preview);
     }
@@ -432,10 +490,10 @@ fn request_details(rows: &mut Rows, request: &PendingPermission, audit: bool) {
             ),
         );
         if let Some(actor) = &payload.actor {
-            rows.detail("Actor", &format!("{actor:?}"));
+            rows.detail("Actor", &crate::approval::actor_text(actor));
         }
         if let Some(scope) = &payload.scope {
-            rows.detail("Scope", &format!("{scope:?}"));
+            rows.detail("Scope", &crate::approval::scope_text(scope));
         }
     }
 }
@@ -757,8 +815,19 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
                 if let Some(result) = app.approval_decisions.result_for(&members) {
                     match result {
                         Ok(outcomes) => {
-                            for outcome in outcomes {
-                                details.detail("Decision", &format!("{outcome:?}"));
+                            for resolution in outcomes {
+                                let (verdict, facts) =
+                                    crate::approval::outcome_text(&resolution.outcome);
+                                let color = match verdict {
+                                    "Approved" => t.success,
+                                    "Denied" | "Rejected" => t.error,
+                                    _ => t.warn,
+                                };
+                                details.detail_with(
+                                    "Decision",
+                                    &format!("{verdict} · {} · {facts}", resolution.request_id),
+                                    Some((verdict, color)),
+                                );
                             }
                         }
                         Err(error) => details.detail("Decision", error),
@@ -893,6 +962,30 @@ mod tests {
         let (title, technical) = approval_labels("bash.spawn", Some(&intent));
         assert_eq!(title, "检查活动进程");
         assert_eq!(technical.as_deref(), Some("bash.spawn"));
+    }
+
+    #[test]
+    fn detail_rows_use_a_fixed_label_column_with_aligned_wrapped_values() {
+        let mut rows = Rows::new(30);
+        rows.detail(
+            "Path",
+            "/very/long/workspace/path/to/some/file.rs and more words",
+        );
+        rows.detail("Longer-than-column", "value");
+        let text = rows
+            .lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        assert!(text[0].starts_with(" Path       /very"), "{text:?}");
+        assert!(text[1].starts_with(&" ".repeat(12)) && !text[1].starts_with(&" ".repeat(13)));
+        assert_eq!(text[text.len() - 2], " Longer-than-column");
+        assert_eq!(text[text.len() - 1], format!("{}value", " ".repeat(12)));
     }
 
     #[test]

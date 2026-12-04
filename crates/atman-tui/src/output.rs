@@ -8056,11 +8056,11 @@ fn permission_detail_sections(
         "approval",
         format!(
             "{} · {}",
-            format!("{:?}", request.state).to_lowercase(),
-            format!("{:?}", payload.tier).to_lowercase()
+            crate::approval::state_text(request.state),
+            crate::approval::tier_text(payload.tier)
         ),
     )];
-    sections.push(("target", format!("{:?}", payload.target)));
+    sections.push(("target", crate::approval::target_text(&payload.target)));
     if let Some(reason) = &payload.reason {
         sections.push(("reason", reason.clone()));
     }
@@ -8068,10 +8068,10 @@ fn permission_detail_sections(
         sections.push(("purpose", call_intent.as_str().into()));
     }
     if let Some(actor) = &payload.actor {
-        sections.push(("actor", format!("{actor:?}")));
+        sections.push(("actor", crate::approval::actor_text(actor)));
     }
     if let Some(scope) = &payload.scope {
-        sections.push(("scope", format!("{scope:?}")));
+        sections.push(("scope", crate::approval::scope_text(scope)));
     }
     if payload.provenance.risks.contains("ProcessSpawn") {
         sections.push((
@@ -10638,7 +10638,8 @@ mod tests {
         let node = projection.find_node(&tool_node_id).unwrap();
         let sections = permission_detail_sections(projection.graph(), Some(&projection), node);
 
-        assert_eq!(sections[0], ("approval", "pending · two".into()));
+        assert_eq!(sections[0], ("approval", "pending · tier 2".into()));
+        assert!(sections.iter().all(|(_, text)| !text.contains(['{', '}'])));
         assert!(sections.contains(&("reason", "legacy pending".into())));
         assert!(!sections.contains(&("reason", "canonical".into())));
     }
