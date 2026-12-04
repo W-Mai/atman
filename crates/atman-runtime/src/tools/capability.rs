@@ -1,6 +1,6 @@
 //! Request-scoped discovery and invocation of deferred tools.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{cmp::Reverse, collections::BTreeMap, sync::Arc};
 
 use serde_json::{Value as Json, json};
 
@@ -107,7 +107,7 @@ impl ToolCatalog {
     fn search(&self, args: &ToolArgs) -> Result<Value, RuntimeError> {
         let query = match args.named("query") {
             None => String::new(),
-            Some(Value::Str(value)) if value.len() <= 1024 => value.to_lowercase(),
+            Some(Value::Str(value)) if value.len() <= 1024 => value.trim().to_lowercase(),
             _ => return Err(failed("query must be text of at most 1024 bytes")),
         };
         let limit = match args.named("limit") {
@@ -115,7 +115,7 @@ impl ToolCatalog {
             Some(Value::Int(count @ 1..=50)) => *count as usize,
             _ => return Err(failed("limit must be an integer between 1 and 50")),
         };
-        let mut hash = blake3::Hasher::new_derive_key("atman capability search page v1");
+        let mut hash = blake3::Hasher::new_derive_key("atman capability search page v2");
         hash.update(self.fingerprint.as_bytes());
         hash.update(query.as_bytes());
         let digest = hash.finalize().to_hex();
@@ -129,10 +129,16 @@ impl ToolCatalog {
                 .ok_or_else(|| failed("cursor does not belong to this capability query"))?,
             _ => return Err(failed("cursor must be text")),
         };
-        let mut matching = self
+        let mut terms: Vec<_> = query.split_whitespace().collect();
+        terms.sort_unstable();
+        terms.dedup();
+        let mut ranked: Vec<_> = self
             .entries
             .values()
-            .filter(|entry| {
+            .filter_map(|entry| {
+                if terms.is_empty() {
+                    return Some(((false, 0, 0), entry));
+                }
                 let description = entry
                     .spec
                     .description
@@ -140,11 +146,20 @@ impl ToolCatalog {
                     .unwrap_or("")
                     .to_lowercase();
                 let name = entry.spec.name.to_lowercase();
-                query
-                    .split_whitespace()
-                    .all(|term| name.contains(term) || description.contains(term))
+                let mut matched_terms = 0;
+                let mut matched_name_terms = 0;
+                for &term in &terms {
+                    let name_matches = name.contains(term);
+                    matched_name_terms += usize::from(name_matches);
+                    matched_terms += usize::from(name_matches || description.contains(term));
+                }
+                (matched_terms > 0)
+                    .then_some(((name == query, matched_terms, matched_name_terms), entry))
             })
-            .skip(offset);
+            .collect();
+        // Stable sorting keeps equal scores in catalog name order across pages.
+        ranked.sort_by_key(|(rank, _)| Reverse(*rank));
+        let mut matching = ranked.into_iter().skip(offset).map(|(_, entry)| entry);
         let page: Vec<_> = matching.by_ref().take(limit).map(|entry| json!({
             "kind": "tool",
             "name": entry.spec.name,
@@ -244,7 +259,7 @@ impl Tool for Capability {
     fn description(&self) -> Option<&str> {
         Some(match self.0 {
             SEARCH => {
-                "Search deferred tools by purpose. Returns brief entries and refs, with a cursor for more matches."
+                "Find deferred tools by exact name or short keywords. Returns ranked entries and refs, with a cursor for more matches."
             }
             DESCRIBE => {
                 "Get the complete input schema for a tool ref returned by capability.search."
@@ -264,7 +279,7 @@ impl Tool for Capability {
             SEARCH => json!({
                 "type":"object",
                 "properties": {
-                    "query": {"type":"string", "description":"Words describing the needed task."},
+                    "query": {"type":"string", "description":"Exact tool name (for example, bash.spawn) or one or two keywords. An empty query lists tools by name."},
                     "limit": {"type":"integer", "minimum":1, "maximum":50, "default":12},
                     "cursor":{"type":"string", "description":"Continue from next_cursor using the same query."}
                 },
@@ -299,5 +314,58 @@ impl Tool for Capability {
                 )),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::ToolRegistry;
+    use crate::tools::{bash_bg, term};
+
+    #[test]
+    fn search_prefers_exact_names_and_pages_partial_matches() {
+        let registry = ToolRegistry::new();
+        let selected: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(bash_bg::BashSpawn),
+            Arc::new(bash_bg::BashStatus),
+            Arc::new(term::TermSpawn),
+        ];
+        for tool in &selected {
+            registry.register(tool.clone());
+        }
+        let catalog = ToolCatalog::capture(&registry.snapshot(), selected).unwrap();
+        let search = |query: &str, cursor: Option<&str>| {
+            let mut named = vec![
+                ("query".into(), Value::Str(query.into())),
+                ("limit".into(), Value::Int(1)),
+            ];
+            if let Some(cursor) = cursor {
+                named.push(("cursor".into(), Value::Str(cursor.into())));
+            }
+            catalog
+                .search(&ToolArgs {
+                    positional: Vec::new(),
+                    named,
+                })?
+                .to_json()
+        };
+
+        let exact = search(" BASH.STATUS ", None).unwrap();
+        assert_eq!(exact["entries"][0]["name"], "bash.status");
+        let full = search("shell bash", None).unwrap();
+        assert_eq!(full["entries"][0]["name"], "bash.spawn");
+
+        let query = "run shell command execute terminal bash";
+        let first = search(query, None).unwrap();
+        assert_eq!(first["entries"][0]["name"], "bash.spawn");
+        let cursor = first["next_cursor"].as_str().unwrap();
+        let second = search(query, Some(cursor)).unwrap();
+        assert_eq!(second["entries"][0]["name"], "term.spawn");
+        assert!(search("shell bash", Some(cursor)).is_err());
+        assert_eq!(
+            search("unrelated-keyword", None).unwrap()["entries"],
+            json!([])
+        );
     }
 }

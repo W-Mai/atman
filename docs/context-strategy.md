@@ -72,7 +72,7 @@ The stable system template retains the agent identity, voice, durable work contr
 
 ## Deferred tools
 
-`llm.call(tools: ["fs.read"], deferred_tools: ["git.*", "mcp.docs.*"])` keeps explicitly named native tools in the provider request and exposes `capability.search`, `capability.describe`, and `capability.call` for the selected deferred tools. Search accepts a query, a page limit from 1 to 50, and the cursor from a previous page of the same query. Describe returns the input schema for a returned ref. A call uses that ref, the matching input object, and `_atman_intent`.
+`llm.call(tools: ["fs.read"], deferred_tools: ["git.*", "mcp.docs.*"])` keeps explicitly named native tools in the provider request and exposes `capability.search`, `capability.describe`, and `capability.call` for the selected deferred tools. Search puts exact names first, then ranks by how many keywords match the name or description, favoring name matches at the same count. An empty query lists tools by name. Search accepts a page limit from 1 to 50 and a cursor from a previous page of the same query. Describe returns the input schema for a returned ref. A call uses that ref, the matching input object, and `_atman_intent`.
 
 Refs belong to the captured tool registry edition and the request’s selection. A later model call can reuse a ref while it exposes the same edition and selection. Tool changes require a fresh search. Deferred calls pass through the same execution lane, validation, permissions, and approval as each leaf tool. The managed primary agent reserves frequent tools for native calls and places its remaining tools in the catalog.
 
