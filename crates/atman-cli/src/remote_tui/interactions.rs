@@ -66,7 +66,7 @@ impl Interactions {
                     _ = pulse.tick(), if running => {},
                 }
                 let view = conversation.borrow_and_update().clone();
-                running = matches!(view.activity.as_str(), "Running" | "Waiting" | "Finishing");
+                running = atman_tui::status::HeaderState::from_instance(&view.state, 0).spins();
                 if view.disconnected.is_some() {
                     continue;
                 }
