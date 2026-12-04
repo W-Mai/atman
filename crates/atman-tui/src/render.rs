@@ -2043,6 +2043,52 @@ mod quote_tests {
     }
 
     #[test]
+    fn timers_clock_runs_only_while_a_timer_card_is_drawn() {
+        use chrono::{Duration, Utc};
+        let now = Utc::now();
+        let mut ui = UiState::new(crate::app::AppState::new("test".into(), None));
+        ui.app.focus_rail.activity = true;
+        ui.app.flow_activity.timers = std::sync::Arc::new(crate::timers::TimersView {
+            loaded: true,
+            scheduled: vec![crate::timers::TimerRow {
+                id: uuid::Uuid::from_u128(1),
+                label: "timer".into(),
+                scheduled_at: now,
+                due_at: now + Duration::seconds(60),
+                ended_at: None,
+                status: atman_runtime::flow_store::timer::TimerStatus::Scheduled,
+            }],
+            ..crate::timers::TimersView::default()
+        });
+        let editor = InputEditor::default();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 40)).unwrap();
+        // The compact drawer is closed: the Activity tab is selected but no page is drawn.
+        terminal
+            .draw(|f| render_frame(f, &mut ui, &editor))
+            .unwrap();
+        assert!(ui.app.last_task_panel_rect.is_none());
+        assert!(!ui.app.timers_clock_visible());
+        assert!(ui.wm.dispatch_meta_command(":sidebar", &mut ui.app, None));
+        terminal
+            .draw(|f| render_frame(f, &mut ui, &editor))
+            .unwrap();
+        assert!(ui.app.last_task_panel_rect.is_some());
+        assert!(ui.app.timers_clock_visible());
+        // Closing the drawer clears the flag on the next frame.
+        assert!(ui.app.focus_page_event(&crossterm::event::Event::Key(
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::NONE
+            )
+        )));
+        terminal
+            .draw(|f| render_frame(f, &mut ui, &editor))
+            .unwrap();
+        assert!(!ui.app.timers_clock_visible());
+    }
+
+    #[test]
     fn pending_quote_remains_visible_when_the_card_does_not_fit() {
         let backend = ratatui::backend::TestBackend::new(80, 10);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();

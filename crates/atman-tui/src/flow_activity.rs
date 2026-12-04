@@ -127,6 +127,8 @@ pub(crate) struct FlowActivity {
     /// `Some(None)` opens the Timers window; `Some(Some(id))` also selects that timer.
     timers_request: Option<Option<uuid::Uuid>>,
     timer_stops: Vec<(FooterFocus, Rect)>,
+    /// Set while the last frame drew at least one scheduled timer; cleared with the hit rectangles.
+    timers_drawn: bool,
 }
 
 impl FlowActivity {
@@ -358,6 +360,7 @@ impl FlowActivity {
     pub fn clear_hits(&mut self) {
         self.hits.clear();
         self.timer_stops.clear();
+        self.timers_drawn = false;
     }
 
     pub fn project(&mut self, viewport: crate::focus_rail::AuxiliaryViewport) {
@@ -821,9 +824,10 @@ impl crate::app::AppState {
         }
     }
 
-    /// Scheduled timers count down only on the Activity page, so only a visible page needs the clock tick.
+    /// Countdowns tick only while the last frame drew a scheduled timer. A collapsed sidebar or a closed
+    /// drawer draws no Activity page, so the selected tab alone must not keep a 1 s redraw alive.
     pub(crate) fn timers_clock_visible(&self) -> bool {
-        self.focus_rail.activity && self.flow_activity.timers.counts_down()
+        self.flow_activity.timers_drawn && self.flow_activity.timers.counts_down()
     }
 
     pub(crate) fn sync_activity(&mut self, snapshot: ActivitySnapshot) {

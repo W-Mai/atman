@@ -27,6 +27,7 @@ impl FlowActivity {
     /// Draw the group into `area`, which starts at the first row below the task groups.
     /// Lines and hit rectangles come from the same pass, so a drawn control is always clickable.
     pub(crate) fn timers_lines(&mut self, area: Rect, now: DateTime<Utc>) -> Vec<Line<'static>> {
+        self.timers_drawn = false;
         let view = self.timers.clone();
         let (scheduled, watching) = (view.scheduled.len(), view.watching.len());
         if !view.loaded || scheduled + watching == 0 || area.height < 2 || area.width < 12 {
@@ -132,6 +133,7 @@ impl FlowActivity {
             placed += 1;
         }
 
+        self.timers_drawn = placed > 0;
         let hidden = scheduled - placed;
         if hidden > 0 && capacity > lines.len() {
             let hit = Hit::TimersMore;
