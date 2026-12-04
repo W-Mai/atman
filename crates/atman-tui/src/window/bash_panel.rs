@@ -504,6 +504,7 @@ mod tests {
             title: None,
             command: Some("cargo test --workspace".into()),
             output: output.to_string(),
+            outcome: Default::default(),
             done,
             expanded: false,
         }

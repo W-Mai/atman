@@ -239,7 +239,7 @@ impl ToolMaterializer {
                     };
                     logs.entry(path.to_owned()).or_insert_with(|| {
                         std::fs::read_to_string(path)
-                            .map(|output| Arc::from(super::strip_log_prefixes(&output)))
+                            .map(Arc::from)
                             .map_err(|error| {
                                 Arc::from(if error.kind() == std::io::ErrorKind::NotFound {
                                     format!("log file removed: {path}")

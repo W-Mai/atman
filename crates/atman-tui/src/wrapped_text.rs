@@ -91,6 +91,11 @@ impl WrappedRowIndex {
         source.get(row.start..row.end)
     }
 
+    /// Byte offset where the physical line holding wrapped row `index` starts.
+    pub(crate) fn row_line_start(&self, index: usize) -> Option<usize> {
+        self.rows.get(index).map(|row| row.line_start)
+    }
+
     fn guard_matches(&self, source: &str) -> bool {
         if self.source_len == 0 {
             return true;

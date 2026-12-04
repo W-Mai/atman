@@ -11,8 +11,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::{
-    Disclosure, FlowDocument, FsDetail, FsSearchHit, NoteLevel, OutputItem, ToolCallStatus,
-    ToolCallView,
+    BashOutcome, Disclosure, FlowDocument, FsDetail, FsSearchHit, NoteLevel, OutputItem,
+    ToolCallStatus, ToolCallView,
 };
 
 mod disclosure;
@@ -1750,6 +1750,7 @@ impl LayoutCache {
             title,
             command,
             output,
+            outcome,
             done,
             expanded,
         } = item
@@ -1764,6 +1765,7 @@ impl LayoutCache {
                 title: title.as_deref(),
                 command: command.as_deref(),
                 output,
+                outcome,
                 generation: revision.source_generation,
                 done: *done,
                 expanded: *expanded,
@@ -3859,6 +3861,7 @@ pub fn render_item(item: &OutputItem, ctx: &RenderCtx<'_>) -> Vec<Line<'static>>
             title,
             command,
             output,
+            outcome,
             done,
             expanded,
         } => render_bash(
@@ -3866,6 +3869,7 @@ pub fn render_item(item: &OutputItem, ctx: &RenderCtx<'_>) -> Vec<Line<'static>>
             title.as_deref(),
             command.as_deref(),
             output,
+            outcome,
             *done,
             *expanded,
             ctx.animation_frame,
@@ -5156,6 +5160,7 @@ fn render_sub_agent_activity(
         glyph,
         None,
         output,
+        None,
         expanded,
         panel_width,
         fullscreen_hovered,
@@ -8624,12 +8629,60 @@ fn append_command_lines(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Whether the output line starting at `line_start` is stderr. A live item still carries
+/// the `[err] ` marker; a restored item lists its stderr lines and has the marker stripped.
+fn bash_line_is_stderr(outcome: &BashOutcome, source: &str, line_start: usize) -> bool {
+    match &outcome.stderr_lines {
+        Some(lines) => lines.binary_search(&line_start).is_ok(),
+        None => source
+            .get(line_start..)
+            .is_some_and(|rest| rest.starts_with("[err] ")),
+    }
+}
+
+/// The non-zero exit code a finished command reported, if any.
+fn bash_failure_code(outcome: Option<&BashOutcome>) -> Option<i32> {
+    outcome
+        .and_then(|outcome| outcome.exit_code)
+        .filter(|code| *code != 0)
+}
+
+/// Wrapped output rows, each flagged when its source line is stderr. `tail` keeps only the
+/// last rows and still reports the total, like `wrap_tail_with_prefix`.
+fn wrap_marked_rows(
+    text: &str,
+    target: usize,
+    tail: Option<usize>,
+    outcome: Option<&BashOutcome>,
+) -> (usize, Vec<(PaddedRow, bool)>) {
+    let mut total = 0usize;
+    let mut rows = std::collections::VecDeque::new();
+    let mut offset = 0usize;
+    for raw in text.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw.len();
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let stderr = outcome.is_some_and(|outcome| bash_line_is_stderr(outcome, text, line_start));
+        for row in wrap_with_prefix(line, target, DOCUMENT_PAD, DOCUMENT_PAD) {
+            total = total.saturating_add(1);
+            if tail.is_some_and(|max| rows.len() == max) {
+                rows.pop_front();
+            }
+            rows.push_back((row, stderr));
+        }
+    }
+    (total, rows.into())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_output_block(
     title: &str,
     metadata: Option<&str>,
     glyph: &str,
     command: Option<&str>,
     output: &str,
+    outcome: Option<&BashOutcome>,
     expanded: bool,
     panel_width: u16,
     fullscreen_hovered: bool,
@@ -8651,14 +8704,28 @@ fn render_output_block(
     let mut lines: Vec<Line<'static>> = Vec::new();
     lines.push(blank.clone());
 
+    let failure = bash_failure_code(outcome);
+    let glyph = if failure.is_some() { "✗" } else { glyph };
+    let glyph_style = if failure.is_some() {
+        Style::default()
+            .fg(t.error.into())
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        header_style
+    };
+    let exit_text = failure.map(|code| format!("{DOCUMENT_PAD}exit {code}"));
+    let exit_width = exit_text.as_deref().map_or(0, crate::width::width);
     let header_lead = format!("{DOCUMENT_PAD}{glyph}{DOCUMENT_PAD}");
     let header_trailing = format!("{DOCUMENT_PAD}⤢{DOCUMENT_PAD}");
     let label_budget = target
         .saturating_sub(crate::width::width(header_lead.as_str()))
-        .saturating_sub(crate::width::width(&header_trailing));
+        .saturating_sub(crate::width::width(&header_trailing))
+        .saturating_sub(exit_width);
     let label = compact_header_label(title, metadata, label_budget);
-    let header_prefix = format!("{header_lead}{label}");
-    let header_used = crate::width::width(header_prefix.as_str());
+    let header_used = crate::width::width(header_lead.as_str())
+        .saturating_add(crate::width::width(label.as_str()))
+        .saturating_add(exit_width);
     let fs_btn = "⤢";
     let fs_btn_used = crate::width::width(fs_btn);
     let gap = DOCUMENT_PAD_X;
@@ -8666,9 +8733,22 @@ fn render_output_block(
         .saturating_sub(header_used)
         .saturating_sub(fs_btn_used)
         .saturating_sub(gap * 2);
-    let mut header_spans = vec![Span::styled(header_prefix, header_style)];
+    let mut header_spans = vec![
+        Span::styled(DOCUMENT_PAD.to_string(), header_style),
+        Span::styled(glyph.to_string(), glyph_style),
+        Span::styled(format!("{DOCUMENT_PAD}{label}"), header_style),
+    ];
     if header_pad > 0 {
         header_spans.push(Span::styled(" ".repeat(header_pad), header_style));
+    }
+    if let Some(text) = exit_text {
+        header_spans.push(Span::styled(
+            text,
+            Style::default()
+                .fg(t.error.into())
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ));
     }
     header_spans.push(Span::styled(" ".repeat(gap), header_style));
     header_spans.push(Span::styled(
@@ -8690,23 +8770,18 @@ fn render_output_block(
         &mut lines, command, expanded, target, body_style, hint_style,
     );
 
-    let (total_rows, output_rows) = if expanded {
-        let rows = output
-            .lines()
-            .flat_map(|line| wrap_with_prefix(line, target, DOCUMENT_PAD, DOCUMENT_PAD))
-            .collect::<Vec<_>>();
-        (rows.len(), rows)
-    } else {
-        wrap_tail_with_prefix(output, target, DOCUMENT_PAD, 8)
-    };
+    let (total_rows, output_rows) =
+        wrap_marked_rows(output, target, (!expanded).then_some(8), outcome);
     let hidden_rows = total_rows.saturating_sub(output_rows.len());
-    for row in output_rows {
+    let stderr_style = Style::default().fg(t.error.into()).bg(bg);
+    for (row, stderr) in output_rows {
+        let style = if stderr { stderr_style } else { body_style };
         lines.push(line_with_right_pad(
             &row.prefix,
             &row.body,
             target,
-            body_style,
-            body_style,
+            style,
+            style,
         ));
     }
     if !expanded && hidden_rows > 0 {
@@ -8731,6 +8806,7 @@ struct BashProjectionInput<'a> {
     title: Option<&'a str>,
     command: Option<&'a str>,
     output: &'a str,
+    outcome: &'a BashOutcome,
     generation: u64,
     done: bool,
     expanded: bool,
@@ -8740,6 +8816,8 @@ struct BashProjectionInput<'a> {
 
 #[derive(Clone)]
 struct BashOutputProjection {
+    outcome: BashOutcome,
+    stderr_style: Style,
     index: crate::wrapped_text::WrappedRowIndex,
     before_output: Arc<[Line<'static>]>,
     after_output: Arc<[Line<'static>]>,
@@ -8756,6 +8834,8 @@ struct BashOutputProjection {
 impl Default for BashOutputProjection {
     fn default() -> Self {
         Self {
+            outcome: BashOutcome::default(),
+            stderr_style: Style::default(),
             index: crate::wrapped_text::WrappedRowIndex::default(),
             before_output: Arc::from([]),
             after_output: Arc::from([]),
@@ -8780,6 +8860,8 @@ impl BashOutputProjection {
         let bg: Color = t.code_bg.into();
         self.target = input.panel_width.max(20) as usize;
         self.body_style = Style::default().fg(t.subtle_fg.into()).bg(bg);
+        self.stderr_style = Style::default().fg(t.error.into()).bg(bg);
+        self.outcome = input.outcome.clone();
         let body_width = self
             .target
             .saturating_sub(crate::width::width(Self::OUTPUT_PREFIX))
@@ -8807,6 +8889,7 @@ impl BashOutputProjection {
             glyph,
             input.command,
             "",
+            Some(input.outcome),
             input.expanded,
             input.panel_width,
             input.fullscreen_hovered,
@@ -8890,12 +8973,21 @@ impl BashOutputProjection {
                     .output_start
                     .saturating_add(row.saturating_sub(output_offset));
                 let body = self.index.row(source, source_row).unwrap_or_default();
+                let stderr = self
+                    .index
+                    .row_line_start(source_row)
+                    .is_some_and(|start| bash_line_is_stderr(&self.outcome, source, start));
+                let style = if stderr {
+                    self.stderr_style
+                } else {
+                    self.body_style
+                };
                 lines.push(line_with_right_pad(
                     Self::OUTPUT_PREFIX,
                     body,
                     self.target,
-                    self.body_style,
-                    self.body_style,
+                    style,
+                    style,
                 ));
             } else {
                 lines.push(self.after_output[row.saturating_sub(after_offset)].clone());
@@ -8932,6 +9024,7 @@ fn render_bash(
     title: Option<&str>,
     command: Option<&str>,
     output: &str,
+    outcome: &BashOutcome,
     done: bool,
     expanded: bool,
     animation_frame: u32,
@@ -8950,6 +9043,7 @@ fn render_bash(
         glyph,
         command,
         output,
+        Some(outcome),
         expanded,
         panel_width,
         fullscreen_hovered,
@@ -9306,6 +9400,7 @@ line2
             Some("运行测试"),
             Some("cargo test --workspace\nprintf 'done'"),
             "ok",
+            &BashOutcome::default(),
             true,
             true,
             0,
@@ -9318,9 +9413,91 @@ line2
     }
 
     #[test]
+    fn failed_bash_shows_exit_code_and_colours_only_stderr_rows() {
+        let error: Color = crate::theme::theme().error.into();
+        let colour_of = |lines: &[Line<'_>], needle: &str| {
+            lines
+                .iter()
+                .find(|line| rendered_text(std::slice::from_ref(line)).contains(needle))
+                .and_then(|line| line.spans.iter().find_map(|span| span.style.fg))
+        };
+        // Live form: the `[err] ` marker is part of the text. The long line wraps.
+        let live = format!("ok\n[err] {}\nlast", "E".repeat(60));
+        // Restored form: marker stripped, stderr lines listed by offset.
+        let restored = format!("ok\n{}\nlast", "E".repeat(60));
+        let marks = BashOutcome {
+            exit_code: Some(101),
+            stderr_lines: Some(std::sync::Arc::from([3usize])),
+        };
+        let marked = BashOutcome {
+            exit_code: Some(101),
+            stderr_lines: None,
+        };
+        for (output, outcome) in [(&live, &marked), (&restored, &marks)] {
+            let lines = render_bash("b1", None, None, output, outcome, true, true, 0, 40, false);
+            let header = rendered_text(&lines[1..2]);
+            assert!(
+                header.contains("✗") && header.contains("exit 101"),
+                "{header}"
+            );
+            assert_eq!(
+                colour_of(&lines, "ok"),
+                Some(crate::theme::theme().subtle_fg.into())
+            );
+            assert_eq!(colour_of(&lines, "EEEE"), Some(error));
+            // The wrapped continuation row keeps the stderr colour too.
+            let stderr_rows = lines
+                .iter()
+                .filter(|line| rendered_text(std::slice::from_ref(line)).contains("EEEE"))
+                .count();
+            assert_eq!(stderr_rows, 2);
+            assert_ne!(colour_of(&lines, "last"), Some(error));
+            // The projection used by the document draws the same rows.
+            let mut projection = BashOutputProjection::default();
+            projection.update(BashProjectionInput {
+                handle: "b1",
+                title: None,
+                command: None,
+                output,
+                outcome,
+                generation: 1,
+                done: true,
+                expanded: true,
+                panel_width: 40,
+                fullscreen_hovered: false,
+            });
+            projection.prepare_range(output, 0, projection.rows());
+            let mut projected = Vec::new();
+            assert!(projection.append_prepared_range(0, projection.rows(), &mut projected));
+            let mut expected = lines;
+            expected.push(Line::from(Span::styled(String::new(), RESET)));
+            assert_eq!(projected, expected);
+        }
+        // Exit 0 keeps the plain header.
+        let ok = BashOutcome {
+            exit_code: Some(0),
+            stderr_lines: None,
+        };
+        let lines = render_bash("b1", None, None, "x", &ok, true, true, 0, 40, false);
+        assert!(!rendered_text(&lines).contains("exit 0"));
+        assert!(rendered_text(&lines[1..2]).contains("✓"));
+    }
+
+    #[test]
     fn collapsed_bash_limits_wrapped_visual_rows() {
         let output = format!("{}{}", "A".repeat(68), "B".repeat(272));
-        let lines = render_bash("bg_s_0", None, None, &output, true, false, 0, 40, false);
+        let lines = render_bash(
+            "bg_s_0",
+            None,
+            None,
+            &output,
+            &BashOutcome::default(),
+            true,
+            false,
+            0,
+            40,
+            false,
+        );
         let rendered = rendered_text(&lines);
 
         assert_eq!(lines.len(), 13, "header + 8 output rows + hint + padding");
@@ -9355,6 +9532,7 @@ line2
                         title: Some("运行测试"),
                         command: Some("printf 'hello'\nprintf 'world'"),
                         output,
+                        outcome: &BashOutcome::default(),
                         generation: 1,
                         done: true,
                         expanded,
@@ -9369,6 +9547,7 @@ line2
                         Some("运行测试"),
                         Some("printf 'hello'\nprintf 'world'"),
                         output,
+                        &BashOutcome::default(),
                         true,
                         expanded,
                         0,
@@ -11110,6 +11289,7 @@ mod tests {
             title: Some("inspect output".into()),
             command: Some("printf 'large output'".into()),
             output,
+            outcome: Default::default(),
             done: true,
             expanded: true,
         }]);
@@ -11165,6 +11345,7 @@ mod tests {
                     title: None,
                     command: Some(format!("printf '{index}'")),
                     output: format!("output {index}\n"),
+                    outcome: Default::default(),
                     done: true,
                     expanded: true,
                 })
@@ -11239,6 +11420,7 @@ mod tests {
             title: Some("baseline"),
             command: Some("produce output"),
             output: std::hint::black_box(&source),
+            outcome: &BashOutcome::default(),
             generation: 1,
             done: false,
             expanded: false,
@@ -11257,6 +11439,7 @@ mod tests {
                     title: Some("baseline"),
                     command: Some("produce output"),
                     output: std::hint::black_box(&source),
+                    outcome: &BashOutcome::default(),
                     generation: 1,
                     done: false,
                     expanded: false,
@@ -11281,6 +11464,7 @@ mod tests {
                     title: None,
                     command: None,
                     output: std::hint::black_box(&appended),
+                    outcome: &BashOutcome::default(),
                     generation: 2,
                     done: false,
                     expanded: false,
@@ -11298,6 +11482,7 @@ mod tests {
             title: Some("baseline"),
             command: Some("produce output"),
             output: &source,
+            outcome: &BashOutcome::default(),
             generation: 1,
             done: true,
             expanded: true,
@@ -12712,7 +12897,8 @@ mod tests {
             ),
             (
                 plain_line(
-                    &render_output_block("bash", None, "✓", None, "", false, target, false)[1],
+                    &render_output_block("bash", None, "✓", None, "", None, false, target, false)
+                        [1],
                 ),
                 "  ✓  bash",
             ),
@@ -14599,6 +14785,7 @@ mod tests {
                 .map(|index| format!("line {index}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
+            outcome: Default::default(),
             done: true,
             expanded: false,
         }));
@@ -14844,6 +15031,7 @@ mod tests {
                 title: None,
                 command: Some("true".into()),
                 output: String::new(),
+                outcome: Default::default(),
                 done: false,
                 expanded: false,
             })),

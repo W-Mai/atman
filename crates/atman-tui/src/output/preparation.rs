@@ -1376,6 +1376,7 @@ mod tests {
                 title: None,
                 command: Some("show log".into()),
                 output: (0..4096).map(|row| format!("row {row:04}\n")).collect(),
+                outcome: Default::default(),
                 done: true,
                 expanded: true,
             },

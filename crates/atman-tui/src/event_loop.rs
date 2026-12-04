@@ -8117,6 +8117,7 @@ mod tests {
             title: Some("command".into()),
             command: Some("printf output".into()),
             output: "tool output line".into(),
+            outcome: Default::default(),
             done: true,
             expanded: true,
         }]);

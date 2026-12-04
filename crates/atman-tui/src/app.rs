@@ -461,6 +461,17 @@ impl FsDetail {
     }
 }
 
+/// What a finished Bash command reported. Styling data only: `output` stays the source of
+/// copy and selection text.
+#[derive(Debug, Clone, Default)]
+pub struct BashOutcome {
+    /// `None` while running, and for async spawns restored without a recorded exit.
+    pub exit_code: Option<i32>,
+    /// Byte offsets of stderr line starts in `output`. `None` means `output` still carries
+    /// live `[err] ` markers; a restored item has them stripped and lists the lines here.
+    pub stderr_lines: Option<std::sync::Arc<[usize]>>,
+}
+
 #[derive(Debug, Clone)]
 pub enum OutputItem {
     UserTurn {
@@ -526,6 +537,7 @@ pub enum OutputItem {
         title: Option<String>,
         command: Option<String>,
         output: String,
+        outcome: BashOutcome,
         done: bool,
         expanded: bool,
     },
@@ -2982,6 +2994,7 @@ impl AppState {
                 title: create_title,
                 command: create_command,
                 output: String::new(),
+                outcome: Default::default(),
                 done: false,
                 expanded: false,
             },
@@ -4116,6 +4129,7 @@ impl AppState {
                         title,
                         command,
                         output: text,
+                        outcome: Default::default(),
                         done: false,
                         expanded: false,
                     }));
@@ -4125,14 +4139,22 @@ impl AppState {
         )
     }
 
-    fn finish_streaming_tool_detail(&mut self, tool_use_id: &str, status: ToolCallStatus) -> bool {
+    fn finish_streaming_tool_detail(
+        &mut self,
+        tool_use_id: &str,
+        status: ToolCallStatus,
+        exit_code: Option<i32>,
+    ) -> bool {
         self.mutate_tool_call(tool_use_id, OutputMutation::Semantic, |call| {
             call.status = status;
             call.ended_at = Some(Instant::now());
-            if let Some(OutputItem::Terminal { done, .. } | OutputItem::Bash { done, .. }) =
-                call.detail.as_mut().map(std::sync::Arc::make_mut)
-            {
-                *done = true;
+            match call.detail.as_mut().map(std::sync::Arc::make_mut) {
+                Some(OutputItem::Bash { done, outcome, .. }) => {
+                    *done = true;
+                    outcome.exit_code = exit_code;
+                }
+                Some(OutputItem::Terminal { done, .. }) => *done = true,
+                _ => {}
             }
             true
         })
@@ -4947,6 +4969,7 @@ impl AppState {
                         } else {
                             ToolCallStatus::Error
                         },
+                        None,
                     )
                 {
                     return;
@@ -5082,6 +5105,7 @@ impl AppState {
                         title: call_intent.map(|intent| intent.as_str().to_owned()),
                         command: task_command,
                         output,
+                        outcome: Default::default(),
                         done: false,
                         expanded: false,
                     });
@@ -5120,6 +5144,7 @@ impl AppState {
                         } else {
                             ToolCallStatus::Error
                         },
+                        exit_code,
                     )
                 {
                     return;
@@ -5130,6 +5155,7 @@ impl AppState {
                         let OutputItem::Bash {
                             title,
                             command,
+                            outcome,
                             done,
                             ..
                         } = item
@@ -5145,6 +5171,10 @@ impl AppState {
                             *command = task_command;
                             changed = true;
                         }
+                        if outcome.exit_code != exit_code {
+                            outcome.exit_code = exit_code;
+                            changed = true;
+                        }
                         if !*done {
                             *done = true;
                             changed = true;
@@ -5157,6 +5187,10 @@ impl AppState {
                         title: call_intent.map(|intent| intent.as_str().to_owned()),
                         command: task_command,
                         output: String::new(),
+                        outcome: BashOutcome {
+                            exit_code,
+                            stderr_lines: None,
+                        },
                         done: true,
                         expanded: false,
                     });
@@ -5380,7 +5414,7 @@ impl AppState {
                         true
                     });
                     if let Some(tool_use_id) = tool_use_id {
-                        self.finish_streaming_tool_detail(&tool_use_id, call_status);
+                        self.finish_streaming_tool_detail(&tool_use_id, call_status, None);
                     }
                 }
             }
@@ -7217,6 +7251,56 @@ mod tests {
     }
 
     #[test]
+    fn live_bash_exit_code_lands_on_the_detail_and_keeps_stderr_markers() {
+        use atman_runtime::message::{MessageOrigin, MessagePart, MessageRole};
+        let mut app = AppState::new("s".into(), None);
+        app.apply_stream_frame(StreamFrame::AssistantMsg {
+            flow_run_id: None,
+            message: Message {
+                role: MessageRole::Assistant,
+                parts: vec![MessagePart::ToolUse {
+                    id: "shell".into(),
+                    name: "bash.spawn".into(),
+                    input: serde_json::json!({"cmd": "cargo test"}),
+                    intent: None,
+                }],
+                turn_id: atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now(),
+                origin: MessageOrigin::User,
+            },
+        });
+        for (kind, line) in [("stdout", "ok\n"), ("stderr", "bad\n")] {
+            app.apply_stream_frame(StreamFrame::BashChunk {
+                start: Default::default(),
+                handle: "bg_s_0".into(),
+                tool_use_id: Some("shell".into()),
+                kind: kind.into(),
+                line: line.into(),
+                call_intent: None,
+                run_id: None,
+            });
+        }
+        app.apply_stream_frame(StreamFrame::BashExited {
+            handle: "bg_s_0".into(),
+            tool_use_id: Some("shell".into()),
+            exit_code: Some(101),
+            error: None,
+            call_intent: None,
+            run_id: None,
+        });
+        let OutputItem::ToolDispatch { calls } = &app.items[0] else {
+            panic!("expected grouped tool dispatch");
+        };
+        assert_eq!(calls[0].status, ToolCallStatus::Error);
+        assert!(matches!(
+            calls[0].detail.as_deref(),
+            Some(OutputItem::Bash { output, outcome, done: true, .. })
+                if output == "ok\n[err] bad\n"
+                    && outcome.exit_code == Some(101)
+                    && outcome.stderr_lines.is_none()
+        ));
+    }
+
+    #[test]
     fn scoped_root_assistant_reconciles_canonical_tool_input() {
         use atman_runtime::message::{MessageOrigin, MessagePart, MessageRole, ToolCallIntent};
 
@@ -7852,6 +7936,7 @@ mod tests {
             title: None,
             command: None,
             output: "done".into(),
+            outcome: Default::default(),
             done: true,
             expanded: false,
         });
@@ -8443,6 +8528,7 @@ mod tests {
                 title: None,
                 command: None,
                 output: String::new(),
+                outcome: Default::default(),
                 done: true,
                 expanded: false,
             },
@@ -8544,6 +8630,7 @@ mod tests {
             title: None,
             command: None,
             output: String::new(),
+            outcome: Default::default(),
             done: false,
             expanded: false,
         });

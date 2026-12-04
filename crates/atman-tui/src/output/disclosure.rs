@@ -196,6 +196,7 @@ mod tests {
                     title: None,
                     command: None,
                     output: "line\n".repeat(if long { 1000 } else { 1 }),
+                    outcome: Default::default(),
                     done: true,
                     expanded: false,
                 })),

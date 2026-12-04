@@ -1204,19 +1204,26 @@ pub(crate) fn finish_restored_call_shared(
     false
 }
 
-fn strip_log_prefixes(raw: &str) -> String {
-    raw.lines()
-        .map(|line| {
-            if let Some(rest) = line.strip_prefix("[out] ") {
-                rest
-            } else if let Some(rest) = line.strip_prefix("[err] ") {
-                rest
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Strips the `[out] ` / `[err] ` framing of a Bash log and lists the byte offsets where
+/// stderr lines start in the stripped text, so the colour survives while copy text stays plain.
+fn strip_log_frames(raw: &str) -> (String, std::sync::Arc<[usize]>) {
+    let mut text = String::with_capacity(raw.len());
+    let mut stderr = Vec::new();
+    for (index, line) in raw.lines().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        let rest = if let Some(rest) = line.strip_prefix("[out] ") {
+            rest
+        } else if let Some(rest) = line.strip_prefix("[err] ") {
+            stderr.push(text.len());
+            rest
+        } else {
+            line
+        };
+        text.push_str(rest);
+    }
+    (text, stderr.into())
 }
 
 fn fs_input_string(tool_meta: &ToolDisplayMeta, key: &str) -> Option<String> {
@@ -1472,32 +1479,40 @@ pub(crate) fn restore_tool_item_with_sources(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let output = parsed
+        let plain = |text: String| (text, std::sync::Arc::<[usize]>::from([]));
+        let (output, stderr_lines) = parsed
             .get("output")
             .and_then(|v| v.as_str())
-            .map(strip_log_prefixes)
+            .map(strip_log_frames)
             .or_else(|| {
                 parsed.get("log_path").and_then(|v| v.as_str()).map(|p| {
                     if let Some(materialized) = materialized {
                         return match materialized.log(p) {
-                            Some(Ok(output)) => output.to_owned(),
-                            Some(Err(error)) => format!("[{error}]\n\n{content}"),
-                            None => format!("[log not prepared: {p}]\n\n{content}"),
+                            Some(Ok(output)) => strip_log_frames(output),
+                            Some(Err(error)) => plain(format!("[{error}]\n\n{content}")),
+                            None => plain(format!("[log not prepared: {p}]\n\n{content}")),
                         };
                     }
                     if !std::path::Path::new(p).exists() {
-                        return format!("[log file removed: {p}]\n\n{content}");
+                        return plain(format!("[log file removed: {p}]\n\n{content}"));
                     }
                     let raw = std::fs::read_to_string(p).unwrap_or_default();
-                    strip_log_prefixes(&raw)
+                    strip_log_frames(&raw)
                 })
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| plain(String::new()));
         Some(OutputItem::Bash {
             handle,
             title,
             command: tool_meta.and_then(|meta| meta.command.clone()),
             output,
+            outcome: crate::app::BashOutcome {
+                exit_code: parsed
+                    .get("exit_code")
+                    .and_then(|v| v.as_i64())
+                    .and_then(|code| i32::try_from(code).ok()),
+                stderr_lines: Some(stderr_lines),
+            },
             done: true,
             expanded: false,
         })
@@ -2132,6 +2147,28 @@ mod tests {
                 .iter()
                 .any(|item| matches!(item, OutputItem::UserTurn { .. }))
         );
+    }
+
+    #[test]
+    fn restored_bash_keeps_exit_code_and_stderr_lines_with_plain_text() {
+        let meta = ToolDisplayMeta::from_tool_use("bash.spawn", &serde_json::json!({}), None);
+        let content = serde_json::json!({
+            "handle": "b1",
+            "status": "exited",
+            "exit_code": 2,
+            "output": "[out] a\n[err] b\n[out] c\n[err] d\n",
+        })
+        .to_string();
+        let Some(OutputItem::Bash {
+            output, outcome, ..
+        }) = restore_tool_item(Some(&meta), &content, false)
+        else {
+            panic!("expected a Bash item");
+        };
+        // Copy and selection text is the plain log: no markers.
+        assert_eq!(output, "a\nb\nc\nd");
+        assert_eq!(outcome.exit_code, Some(2));
+        assert_eq!(outcome.stderr_lines.as_deref(), Some(&[2usize, 6][..]));
     }
 
     #[test]
@@ -2973,6 +3010,7 @@ mod tests {
                 title: Some("运行测试".into()),
                 command: Some("cargo test --workspace".into()),
                 output: "started".into(),
+                outcome: Default::default(),
                 done: true,
                 expanded: false,
             },
@@ -2981,6 +3019,7 @@ mod tests {
                 title: None,
                 command: None,
                 output: "completed".into(),
+                outcome: Default::default(),
                 done: true,
                 expanded: false,
             },
@@ -3002,6 +3041,7 @@ mod tests {
                 title: None,
                 command: None,
                 output: "completed".into(),
+                outcome: Default::default(),
                 done: true,
                 expanded: false,
             },
@@ -3010,6 +3050,7 @@ mod tests {
                 title: Some("运行测试".into()),
                 command: Some("cargo test --workspace".into()),
                 output: String::new(),
+                outcome: Default::default(),
                 done: true,
                 expanded: false,
             },

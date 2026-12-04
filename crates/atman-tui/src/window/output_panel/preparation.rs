@@ -553,6 +553,7 @@ mod tests {
             title: None,
             command: Some("echo result".into()),
             output: "result".into(),
+            outcome: Default::default(),
             done: false,
             expanded: true,
         };
