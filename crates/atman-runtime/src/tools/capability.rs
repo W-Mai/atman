@@ -115,7 +115,7 @@ impl ToolCatalog {
             Some(Value::Int(count @ 1..=50)) => *count as usize,
             _ => return Err(failed("limit must be an integer between 1 and 50")),
         };
-        let mut hash = blake3::Hasher::new_derive_key("atman capability search page v2");
+        let mut hash = blake3::Hasher::new_derive_key("atman capability search page");
         hash.update(self.fingerprint.as_bytes());
         hash.update(query.as_bytes());
         let digest = hash.finalize().to_hex();
