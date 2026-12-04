@@ -327,6 +327,14 @@ impl<'a> StreamingLlmStream<'a> {
                         events.recv().await
                     }
                 }, if !events_closed => {
+                    let made_progress = match &ev {
+                        Ok(NodeEvent::LlmChunk { text, .. } | NodeEvent::ThinkingChunk { text }) => !text.is_empty(),
+                        Ok(NodeEvent::ToolCallDraft { arguments_delta, .. }) => !arguments_delta.is_empty(),
+                        _ => false,
+                    };
+                    if stall_active && made_progress {
+                        stall_sleep.as_mut().reset(tokio::time::Instant::now() + stall_dur);
+                    }
                     if let (Some(live), Ok(event)) = (&self.live, &ev) {
                         live.observe(event);
                     }
@@ -334,9 +342,6 @@ impl<'a> StreamingLlmStream<'a> {
                         Ok(NodeEvent::LlmChunk { text, cumulative_tokens }) => {
                             self.on_chunk(&model_name, run_id.as_deref(), &text, cumulative_tokens);
                             state.on_chunk(&text, cumulative_tokens, self.base.request_start, self.watch_rules.as_ref(), &cancel);
-                            if stall_active {
-                                stall_sleep.as_mut().reset(tokio::time::Instant::now() + stall_dur);
-                            }
                         }
                         Ok(NodeEvent::ThinkingChunk { text }) => {
                             self.on_thinking(&model_name, run_id.as_deref(), text);
@@ -767,6 +772,7 @@ mod tests {
     enum Step {
         Chunk(&'static str, u64),
         Thinking(&'static str),
+        ToolArguments(&'static str),
         Done(u64),
         Sleep(Duration),
         WaitCancel,
@@ -852,6 +858,14 @@ mod tests {
                             }
                             Step::Thinking(s) => {
                                 let _ = tx.send(NodeEvent::ThinkingChunk { text: s.into() });
+                            }
+                            Step::ToolArguments(args) => {
+                                let _ = tx.send(NodeEvent::ToolCallDraft {
+                                    index: 0,
+                                    call_id: "call-1".into(),
+                                    name: "final.answer".into(),
+                                    arguments_delta: args.into(),
+                                });
                             }
                             Step::Done(t) => {
                                 tokens = t;
@@ -981,34 +995,45 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn stall_timeout_fires_without_token() {
+    #[tokio::test(start_paused = true)]
+    async fn stall_timeout_fires_without_output_progress() {
+        let gap = Step::Sleep(Duration::from_millis(600));
         let provider = ScriptProvider::new(vec![vec![
-            Step::Sleep(Duration::from_millis(1100)),
+            gap.clone(),
+            Step::Chunk("", 0),
+            Step::Thinking(""),
+            Step::ToolArguments(""),
+            gap,
             Step::Chunk("late", 1),
         ]]);
         let (stream_tx, _) = broadcast::channel(16);
-        let mut stream = LlmStream::new(&provider, req(0)).with_stream_tx(stream_tx);
-        stream.base.req.stall_timeout_secs = 1;
-        let out = tokio::time::timeout(Duration::from_secs(2), stream.run())
-            .await
-            .unwrap();
+        let mut stream = LlmStream::new(&provider, req(1)).with_stream_tx(stream_tx);
+        let out = stream.run().await;
         assert!(
             matches!(out, Err(RuntimeError::ToolFailed(msg)) if msg.contains("llm stall timeout"))
         );
     }
 
-    #[tokio::test]
-    async fn stall_timer_resets_after_chunk() {
-        let provider = ScriptProvider::new(vec![vec![
-            Step::Chunk("a", 1),
-            Step::Sleep(Duration::from_millis(10)),
-            Step::Chunk("b", 2),
-            Step::Done(2),
-        ]]);
-        let (stream_tx, _) = broadcast::channel(16);
-        let mut stream = LlmStream::new(&provider, req(1)).with_stream_tx(stream_tx);
-        assert_eq!(stream.run().await.unwrap().text_concat(), "ab");
+    #[tokio::test(start_paused = true)]
+    async fn stall_timer_resets_on_each_kind_of_streamed_output() {
+        let gap = Step::Sleep(Duration::from_millis(600));
+        for chunk in [
+            Step::Chunk("text", 1),
+            Step::Thinking("thinking"),
+            Step::ToolArguments("answer"),
+        ] {
+            let provider = ScriptProvider::new(vec![vec![
+                gap.clone(),
+                chunk.clone(),
+                gap.clone(),
+                chunk,
+                gap.clone(),
+                Step::Done(2),
+            ]]);
+            let (stream_tx, _) = broadcast::channel(16);
+            let mut stream = LlmStream::new(&provider, req(1)).with_stream_tx(stream_tx);
+            stream.run().await.unwrap();
+        }
     }
 
     #[tokio::test]
