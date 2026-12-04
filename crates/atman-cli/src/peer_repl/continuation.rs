@@ -444,8 +444,9 @@ mod tests {
                     matches!(&review.request, SessionRemovalRequest::Legacy(request) if request.session_id == session)
                 );
                 let request = review.request.clone();
-                let current =
-                    atman_tui::project_hub::SessionTarget::Persistent(target.session_id.0);
+                let current = Some(atman_tui::project_hub::SessionTarget::Persistent(
+                    target.session_id.0,
+                ));
                 assert_eq!(
                     FlowHubPage::SessionRemoval(review).first(),
                     HubRequest::ContinuationRemoval {

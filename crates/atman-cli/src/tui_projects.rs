@@ -342,7 +342,7 @@ mod tests {
         assert!(directory.details[&fingerprint].scope.is_none());
         let failed = request(
             data.path().to_owned(),
-            SessionTarget::Legacy("legacy-saved".into()),
+            Some(SessionTarget::Legacy("legacy-saved".into())),
             Some(project),
             Some(config),
             None,

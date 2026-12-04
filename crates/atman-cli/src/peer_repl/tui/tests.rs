@@ -1087,7 +1087,7 @@ async fn default_flow_details_and_selection_do_not_load_execution_or_replace_sta
     assert!(!restored.archived);
     assert!(matches!(
         restored.recorded_state,
-        atman_rt::InstanceState::Closed
+        atman_tui::flow_hub::FlowRecordedState::Native(atman_rt::InstanceState::Closed)
     ));
     assert_eq!(
         owner.snapshot().await.unwrap().catalog.default_flow,
@@ -1443,12 +1443,7 @@ fn expect_instance(content: atman_tui::FlowViewContent<'_>) -> &FlowView {
     match content {
         atman_tui::FlowViewContent::Instance(view)
         | atman_tui::FlowViewContent::Materialized { view, .. } => view,
-        atman_tui::FlowViewContent::Legacy(_)
-        | atman_tui::FlowViewContent::Remote(_)
-        | atman_tui::FlowViewContent::Initial { .. }
-        | atman_tui::FlowViewContent::History { .. } => {
-            panic!("expected an execution-backed view")
-        }
+        _ => panic!("expected an execution-backed view"),
     }
 }
 
