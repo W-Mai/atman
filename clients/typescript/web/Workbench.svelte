@@ -360,10 +360,19 @@
       {#if hubConnection || mapOpen}<FlowHub bind:this={hub} connection={hubConnection} {map} pending={mapBlocked} open={mapOpen} />{/if}
     </div>
     <div class="flow-window-layer" hidden={mapOpen} inert={mapOpen}></div>
-    {#if approvals?.review}
-      {#key approvals.key}
-        <div class="approval-dock"><ApprovalReview view={approvals} review={reviewApproval} dismiss={dismissApproval} issue={issueApproval} /></div>
-      {/key}
+    {#if approvals?.review || interactions?.attention}
+      <div class="approval-dock">
+        {#if approvals?.review}
+          {#key approvals.key}<ApprovalReview view={approvals} review={reviewApproval} dismiss={dismissApproval} issue={issueApproval} />{/key}
+        {/if}
+        {#if interactions?.attention}
+          {#key interactions.key}
+            <InteractionPanel wide view={interactions} {startCompact} refresh={() => interactionActions?.refresh()}
+              check={(view) => interactionActions?.check(view)} dismissUnknown={(view) => interactionActions?.dismissUnknown(view)}
+              issue={(view, id, kind, reply) => interactionActions?.issue(view, id, kind, reply)} />
+          {/key}
+        {/if}
+      </div>
     {/if}
     <div bind:this={status} class="status-line" role="status"></div>
     <div bind:this={composer} class="composer-slot" class:map-hidden={mapOpen} inert={mapOpen}></div>
@@ -392,7 +401,7 @@
           check={checkApproval} dismissPending={dismissPendingApproval} />
       {/key}
     {/if}
-    {#if interactions}
+    {#if interactions && !interactions.attention}
       {#key interactions.key}
         <InteractionPanel view={interactions} {startCompact} refresh={() => interactionActions?.refresh()}
           check={(view) => interactionActions?.check(view)} dismissUnknown={(view) => interactionActions?.dismissUnknown(view)}

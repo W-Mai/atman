@@ -4,7 +4,8 @@
   import type { InteractionKind, InteractionView } from "./interaction-activity.ts";
   import FlowFormReply from "./FlowFormReply.svelte";
 
-  let { view, refresh, startCompact, check, dismissUnknown, issue }: {
+  let { view, refresh, startCompact, check, dismissUnknown, issue, wide = false }: {
+    wide?: boolean;
     view: InteractionView;
     refresh: () => void;
     startCompact: (view: InteractionView, trigger: HTMLButtonElement) => void;
@@ -40,6 +41,18 @@
     });
   });
 
+  /** In the wide block a and d answer a compact review from inside it; typing in a field is left alone. */
+  function reviewKeys(event: KeyboardEvent) {
+    if (!wide || !compact || !view.writable || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
+    if (event.key !== "a" && event.key !== "d") return;
+    if (event.key === "a" && new TextEncoder().encode(summary).length > 65536) return;
+    // Handled here, so the approval review's window-level keys do not also act on this press.
+    event.preventDefault();
+    event.stopPropagation();
+    decide(event.key === "a");
+  }
+
   function decide(accept: boolean) {
     if (!compact || !view.writable) return;
     const reply = !accept ? { kind: "reject_summary" } as const
@@ -50,7 +63,8 @@
 </script>
 
 {#if view.attention || feedback || view.error || view.compactResult || view.manual}
-  <section class="interactions" aria-label="Flow requests" bind:this={region}>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keys act only on the compact review inside this block.) -->
+  <section class="interactions" class:wide aria-label="Flow requests" bind:this={region} onkeydown={reviewKeys}>
     <header>
       <h3 title={view.label} tabindex="-1" bind:this={heading}>Requests</h3>
       {#if view.error}<button type="button" aria-label="Refresh requests" title="Refresh requests" onclick={refresh}>↻</button>{/if}
@@ -101,13 +115,13 @@
             {#if compact.slice_preview}
               <details><summary>Source preview</summary><pre>{compact.slice_preview}</pre></details>
             {/if}
-            <textarea aria-label="Proposed summary" rows="6" spellcheck="false" maxlength="65536"
+            <textarea aria-label="Proposed summary" rows={wide ? 10 : 6} spellcheck="false" maxlength="65536"
               value={summary} readonly={!view.writable}
               oninput={(event) => { if (compact) edit = { id: compact.id, summary: event.currentTarget.value }; }}></textarea>
             <div class="actions">
               <button type="button" class="primary" disabled={!view.writable || new TextEncoder().encode(summary).length > 65536}
-                onclick={() => decide(true)}>{summary === compact.summary ? "Accept summary" : "Apply edited summary"}</button>
-              <button type="button" disabled={!view.writable} onclick={() => decide(false)}>Keep context</button>
+                onclick={() => decide(true)}>{wide ? "[a] " : ""}{summary === compact.summary ? "Accept summary" : "Apply edited summary"}</button>
+              <button type="button" disabled={!view.writable} onclick={() => decide(false)}>{wide ? "[d] " : ""}Keep context</button>
             </div>
           </section>
         {/key}
@@ -129,4 +143,9 @@
   .compact textarea { min-inline-size: 0; resize: vertical; }
   .actions button, header button { padding: .25rem .55rem; }
   pre { white-space: pre-wrap; }
+  /* Wide: a block at reading width over the conversation, like the approval review. */
+  .wide { inline-size: min(100%, var(--read-width)); max-block-size: 100%; overflow: auto; pointer-events: auto; padding: 12px; gap: 12px; background: var(--panel);
+    border-inline-start: 3px solid var(--warn); font-size: var(--fs); }
+  .wide .request { padding: 12px; border-inline-start: 0; background: var(--surface); }
+  .wide textarea { inline-size: 100%; box-sizing: border-box; }
 </style>

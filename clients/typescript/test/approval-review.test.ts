@@ -44,3 +44,15 @@ test("scope tabs offer wider scopes only when the owner grants them", () => {
   expect(tabText("Same tool", true)).toBe("[x] Same tool");
   expect(tabText("Same tool", false)).toBe("[ ] Same tool");
 });
+
+test("a waiting form or compact review moves to the wide block, and the rail keeps it otherwise", async () => {
+  const { readFileSync } = await import("node:fs");
+  const bench = readFileSync(new URL("../web/Workbench.svelte", import.meta.url), "utf8");
+  expect(bench).toContain("{#if interactions && !interactions.attention}");
+  expect(bench).toContain("<InteractionPanel wide view={interactions}");
+  expect(bench).toContain("{#if approvals?.review || interactions?.attention}");
+  const panel = readFileSync(new URL("../web/InteractionPanel.svelte", import.meta.url), "utf8");
+  // Both blocks listen for a and d; the compact review claims its own presses first.
+  expect(panel).toContain("event.stopPropagation();");
+  expect(panel).toContain('if (event.key !== "a" && event.key !== "d") return;');
+});
