@@ -704,28 +704,7 @@ async fn read_transcript(
             required_at_least,
             allowed,
         },
-        runtime::QuestionTranscriptState::Ready(page) => {
-            let tools =
-                conversation::call_names(page.batches.iter().flat_map(|batch| &batch.facts));
-            QuestionTranscriptState::Ready {
-                batches: page
-                    .batches
-                    .into_iter()
-                    .map(|batch| {
-                        Ok(QuestionTranscriptBatch {
-                            receipt: transcript_position(batch.receipt)?,
-                            items: batch
-                                .facts
-                                .into_iter()
-                                .map(|item| conversation::project_item(item, true, None, &tools))
-                                .collect(),
-                        })
-                    })
-                    .collect::<Result<_>>()?,
-                next: page.next.map(transcript_position).transpose()?,
-                has_more: page.has_more,
-            }
-        }
+        runtime::QuestionTranscriptState::Ready(page) => project_page(page)?,
     };
     let bytes = serde_json::to_vec(&response)?;
     if bytes.len() > TRANSCRIPT_WIRE_BYTES {
@@ -737,6 +716,33 @@ async fn read_transcript(
     }
     let drafts = drafts.map(super::live::project_question).transpose()?;
     Ok((response, drafts))
+}
+
+/// Batches are oldest first, so a result names the nearest earlier call across batches.
+pub(super) fn project_page(
+    page: atman_runtime::flow_store::position::FlowPage<
+        atman_runtime::flow_store::branches::ConversationItem,
+    >,
+) -> Result<QuestionTranscriptState> {
+    let mut tools = std::collections::HashMap::new();
+    Ok(QuestionTranscriptState::Ready {
+        batches: page
+            .batches
+            .into_iter()
+            .map(|batch| {
+                Ok(QuestionTranscriptBatch {
+                    receipt: transcript_position(batch.receipt)?,
+                    items: batch
+                        .facts
+                        .into_iter()
+                        .map(|item| conversation::project_item(item, true, None, &mut tools))
+                        .collect(),
+                })
+            })
+            .collect::<Result<_>>()?,
+        next: page.next.map(transcript_position).transpose()?,
+        has_more: page.has_more,
+    })
 }
 
 pub(super) fn transcript_position(position: FlowPosition) -> Result<QuestionPosition> {

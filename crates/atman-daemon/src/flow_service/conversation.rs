@@ -400,7 +400,7 @@ fn project(
         ConversationEvidence::DiskPrefix { trailing_bytes } => trailing_bytes,
         ConversationEvidence::OwnerAcknowledged => 0,
     };
-    let tools = call_names(&page.items);
+    let mut tools = HashMap::new();
     let items = page
         .items
         .into_iter()
@@ -409,7 +409,7 @@ fn project(
                 item,
                 include_source_parts,
                 include_source_parts.then_some(&flow),
-                &tools,
+                &mut tools,
             )
         })
         .collect();
@@ -430,29 +430,15 @@ fn project(
     }
 }
 
-/// Tool name by call id for every call in `items`, so a result can name its tool when the call sits
-/// in an earlier item of the same page.
-pub(super) fn call_names<'a>(
-    items: impl IntoIterator<Item = &'a atman_runtime::flow_store::branches::ConversationItem>,
-) -> HashMap<String, String> {
-    let mut names = HashMap::new();
-    for item in items {
-        if let ConversationItemBody::Inline(message) = &item.body {
-            for part in &message.parts {
-                if let MessagePart::ToolUse { name, id, .. } = part {
-                    names.insert(id.clone(), name.clone());
-                }
-            }
-        }
-    }
-    names
-}
-
+/// Items must come oldest first. `tools` maps a call id to the name of the nearest earlier call
+/// with that id, so a result can name its tool when the call sits in an earlier item of the same
+/// page. Call ids are only unique per run: a reused id takes the latest call seen before the result,
+/// and a result listed before its call gets no name from a later one.
 pub(super) fn project_item(
     item: atman_runtime::flow_store::branches::ConversationItem,
     include_source_parts: bool,
     approval_flow: Option<&atman_proto::flows::FlowAddress>,
-    tools: &HashMap<String, String>,
+    tools: &mut HashMap<String, String>,
 ) -> ConversationItem {
     let mut source_parts = None;
     let mut image_offsets = Vec::new();
@@ -530,17 +516,20 @@ pub(super) fn project_item(
                     }
                     MessagePart::ToolUse {
                         name, id, intent, ..
-                    } => ConversationPart::ToolCall {
-                        action_label: include_source_parts
-                            .then(|| super::live::tool_action_label(&name)),
-                        name,
-                        intent: if include_source_parts {
-                            intent.map(|value| value.as_str().to_owned())
-                        } else {
-                            None
-                        },
-                        approval_key: call_key(&id),
-                    },
+                    } => {
+                        tools.insert(id.clone(), name.clone());
+                        ConversationPart::ToolCall {
+                            action_label: include_source_parts
+                                .then(|| super::live::tool_action_label(&name)),
+                            name,
+                            intent: if include_source_parts {
+                                intent.map(|value| value.as_str().to_owned())
+                            } else {
+                                None
+                            },
+                            approval_key: call_key(&id),
+                        }
+                    }
                     MessagePart::ToolResult {
                         tool_use_id,
                         content,
@@ -660,13 +649,15 @@ mod tests {
     }
 
     fn project_results(items: Vec<CoreItem>) -> Vec<serde_json::Value> {
-        let tools = call_names(&items);
+        let mut tools = HashMap::new();
         items
             .into_iter()
-            .flat_map(|item| match project_item(item, false, None, &tools).body {
-                ConversationBody::Message { parts, .. } => parts,
-                ConversationBody::Deferred { .. } => Vec::new(),
-            })
+            .flat_map(
+                |item| match project_item(item, false, None, &mut tools).body {
+                    ConversationBody::Message { parts, .. } => parts,
+                    ConversationBody::Deferred { .. } => Vec::new(),
+                },
+            )
             .filter(|part| matches!(part, ConversationPart::ToolResult { .. }))
             .map(|part| serde_json::to_value(part).unwrap())
             .collect()
@@ -724,6 +715,81 @@ mod tests {
         assert!(results[2].get("tool").is_none() && results[2].get("soft_failed").is_none());
         assert_eq!(results[3]["failed"], true);
         assert!(results[3].get("soft_failed").is_none());
+    }
+
+    #[test]
+    fn a_reused_call_id_names_the_nearest_earlier_call() {
+        let bash = r#"{"handle":"b1","status":"exited","exit_code":2,"output":""}"#;
+        let results = project_results(vec![
+            // A result listed before any call with its id gets no name.
+            core_item(1, MessageRole::Tool, vec![result("c1", bash, false)]),
+            core_item(2, MessageRole::Assistant, vec![call("c1", "bash.spawn")]),
+            core_item(3, MessageRole::Tool, vec![result("c1", bash, false)]),
+            // The same id again in a later run.
+            core_item(4, MessageRole::Assistant, vec![call("c1", "fs.read")]),
+            core_item(5, MessageRole::Tool, vec![result("c1", bash, false)]),
+            // A result that comes before the call of a later run keeps the earlier name.
+            core_item(6, MessageRole::Tool, vec![result("c1", bash, false)]),
+            core_item(7, MessageRole::Assistant, vec![call("c1", "bash.spawn")]),
+        ]);
+        assert!(results[0].get("tool").is_none() && results[0].get("soft_failed").is_none());
+        assert_eq!(results[1]["tool"], "bash.spawn");
+        assert_eq!(results[1]["soft_failed"], true);
+        assert_eq!(results[2]["tool"], "fs.read");
+        assert!(results[2].get("soft_failed").is_none());
+        assert_eq!(results[3]["tool"], "fs.read");
+    }
+
+    #[test]
+    fn a_quick_ask_result_names_the_call_of_an_earlier_batch() {
+        use atman_runtime::flow_store::position::{
+            FlowBatch, FlowPage, FlowPosition, TransientPosition,
+        };
+        let bash = r#"{"handle":"b1","status":"exited","exit_code":2,"output":""}"#;
+        let batch = |sequence: u64, facts| FlowBatch {
+            receipt: FlowPosition::Transient {
+                transient: TransientPosition {
+                    host_generation: uuid::Uuid::nil(),
+                    flow_id: uuid::Uuid::nil(),
+                    sequence,
+                    digest: String::new(),
+                },
+            },
+            facts,
+        };
+        let page = FlowPage {
+            batches: vec![
+                batch(
+                    1,
+                    vec![core_item(
+                        1,
+                        MessageRole::Assistant,
+                        vec![call("c1", "bash.spawn")],
+                    )],
+                ),
+                batch(
+                    2,
+                    vec![core_item(
+                        2,
+                        MessageRole::Tool,
+                        vec![result("c1", bash, false)],
+                    )],
+                ),
+            ],
+            next: None,
+            has_more: false,
+        };
+        let atman_proto::questions::QuestionTranscriptState::Ready { batches, .. } =
+            super::super::questions::project_page(page).unwrap()
+        else {
+            panic!("expected a ready page");
+        };
+        let ConversationBody::Message { parts, .. } = &batches[1].items[0].body else {
+            panic!("expected a message");
+        };
+        let part = serde_json::to_value(&parts[0]).unwrap();
+        assert_eq!(part["tool"], "bash.spawn");
+        assert_eq!(part["soft_failed"], true);
     }
 
     #[test]
