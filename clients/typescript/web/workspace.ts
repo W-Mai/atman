@@ -30,6 +30,7 @@ import type { ApprovalView } from "./approval-activity.ts";
 import { flowWindows } from "./flow-windows.ts";
 import { ProjectPreviews } from "./project-previews.ts";
 import { ProjectDirectory } from "./project-directory.ts";
+import { redact } from "./tool-safe.ts";
 import type { ProjectSort } from "./project-directory.ts";
 import type { InboxControls } from "./inbox.ts";
 import { sharedConsole } from "./shared-console.ts";
@@ -353,7 +354,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     focusConversation: () => content.focus({ preventScroll: true }),
   } });
   forkStatusButton.addEventListener("click", () => fork.show(forkStatusButton), { signal: lifetime.signal });
-  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean; updated_at?: string | null};
+  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean; updated_at?: string | null; tail?: string};
   type OpenSession = Pick<Dtos["SessionView"], "session_id" | "project_root" | "title">;
   const mainSessions = new Map<string, OpenSession>();
   const panelSessions = new Map<string, OpenSession>();
@@ -711,7 +712,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   function paintProjectPreview(row: HTMLButtonElement, id: string): void {
     const preview = row.querySelector<HTMLElement>(".session-preview");
     const { text, activity, unread } = projectPreviews.view(id);
-    if (preview && preview.textContent !== text) preview.textContent = text;
+    // A Session that is not open has no live preview: keep the recorded tail the directory sent.
+    const shown = text || (row.classList.contains("session-open") ? "" : preview?.textContent ?? "");
+    if (preview && preview.textContent !== shown) preview.textContent = shown;
     row.dataset.activity = activity;
     row.dataset.unread = unread ?? "";
     const bar = sessionBar({ activity, unread, current: row.getAttribute("aria-current") === "true", open: row.classList.contains("session-open") });
@@ -719,7 +722,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (marker) marker.dataset.bar = bar;
     const hint = barHint(bar);
     row.title = [row.getAttribute("aria-label"), hint].filter(Boolean).join(" · ");
-    const description = [hint?.replace(/ · Enter to .*$/, ""), text].filter(Boolean).join(" · ");
+    const description = [hint?.replace(/ · Enter to .*$/, ""), shown].filter(Boolean).join(" · ");
     if (description) row.setAttribute("aria-description", description);
     else row.removeAttribute("aria-description");
   }
@@ -764,6 +767,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       previewRows.set(row.id, node);
       previewRowId.set(node, row.id);
       previewVisibility.observe(node);
+    } else if (row.tail) {
+      // The end of the latest output of a closed Session, as the directory recorded it.
+      copy.append(element("span", "session-preview", redact(row.tail)));
     } else if (row.status !== "idle") {
       copy.append(element("span", "session-meta", row.status));
     }
@@ -826,17 +832,23 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     for (const group of projectDirectory.groups.value?.rows ?? []) {
       const root = group.project_root ?? "";
       const page = projectDirectory.sessions(root)?.value;
+      // A page of one project's Sessions has no tails of its own: the listing in the group has them.
+      const tails = new Map(group.preview.flatMap((row) => row.preview ? [[row.id, row.preview] as const] : []));
       groups.set(root, {
         root,
         label: group.label,
         pinned: group.record?.pinned ?? false,
         ...(group.record == null ? {} : { record: group.record }),
         count: page?.page.total ?? group.session_count,
-        sessions: (page?.rows ?? group.preview).map((row): SessionRow => ({
-          id: row.id, title: row.title, project_root: root || null,
-          cleanupPending: !!row.cleanup_pending, status: row.available ? "idle" : "unavailable", ...(row.kind === "native" ? { persistent: {} } : {}),
-          ...(row.updated_at ? { updated_at: row.updated_at } : {}),
-        })),
+        sessions: (page?.rows ?? group.preview).map((row): SessionRow => {
+          const tail = tails.get(row.id) ?? row.preview;
+          return {
+            id: row.id, title: row.title, project_root: root || null,
+            cleanupPending: !!row.cleanup_pending, status: row.available ? "idle" : "unavailable", ...(row.kind === "native" ? { persistent: {} } : {}),
+            ...(row.updated_at ? { updated_at: row.updated_at } : {}),
+            ...(tail ? { tail } : {}),
+          };
+        }),
       });
     }
     for (const project of projectPage?.projects ?? []) {

@@ -38,6 +38,15 @@ test("the operator page asks for the input of a tool call only when the daemon n
   expect(read("device-workspace.ts")).not.toContain("toolInput");
 });
 
+test("a closed Session row shows the recorded tail from the directory, masked, and live rows keep their own", () => {
+  const workspace = read("workspace.ts");
+  expect(workspace).toContain("const tail = tails.get(row.id) ?? row.preview;");
+  expect(workspace).toContain('copy.append(element("span", "session-preview", redact(row.tail)));');
+  // The live painter must not blank the tail of a row that is not open.
+  expect(workspace).toContain('const shown = text || (row.classList.contains("session-open") ? "" : preview?.textContent ?? "");');
+  expect(workspace).toContain("[hint?.replace(/ · Enter to .*$/, \"\"), shown]");
+});
+
 test("the call row and the MCP browser draw the new rows from the shared helpers", () => {
   expect(read("ConversationPane.svelte")).toContain("{#each inputRows(part.name, part.input) as row}");
   expect(read("ConversationPane.svelte")).toContain('import { inputRows } from "./tool-input.ts";');
