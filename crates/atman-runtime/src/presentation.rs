@@ -1279,6 +1279,62 @@ mod tests {
     }
 
     #[test]
+    fn the_input_view_limit_and_the_schema_depth_and_property_limits_hold_at_the_edge() {
+        let redactor = hostile_redactor();
+        // Whole view: exactly INPUT_VIEW_BYTES is shown, one byte more is left out.
+        let view_of = |last: usize| {
+            serde_json::json!({
+                "path": "x".repeat(512),
+                "cmd": "x".repeat(512),
+                "command": "x".repeat(512),
+                "query": "x".repeat(last),
+            })
+        };
+        let at_limit = tool_input_view(&view_of(468), &redactor).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&at_limit).unwrap().len(),
+            INPUT_VIEW_BYTES
+        );
+        assert!(tool_input_view(&view_of(469), &redactor).is_none());
+        // Depth: the root is 0 and a node deeper than SCHEMA_DEPTH is left out.
+        let nested = |levels: usize| {
+            let mut schema = serde_json::json!({"type": "string"});
+            for _ in 0..levels {
+                schema = serde_json::json!({"type": "array", "items": schema});
+            }
+            schema
+        };
+        assert!(tool_schema_view(&nested(SCHEMA_DEPTH), &redactor).is_some());
+        assert!(tool_schema_view(&nested(SCHEMA_DEPTH + 1), &redactor).is_none());
+        // Properties: 48 are read and a 49th is not shown.
+        let properties = |count: usize| {
+            let map: serde_json::Map<_, _> = (0..count)
+                .map(|index| (format!("p{index:02}"), serde_json::json!({})))
+                .collect();
+            serde_json::json!({"properties": map})
+        };
+        let shown = |count| {
+            tool_schema_view(&properties(count), &redactor).unwrap()["properties"]
+                .as_object()
+                .unwrap()
+                .len()
+        };
+        assert_eq!((shown(48), shown(49)), (48, 48));
+    }
+
+    #[test]
+    fn a_capability_call_without_an_object_input_is_shown_as_it_is() {
+        for input in [
+            serde_json::json!({"ref": {"name": "fs.read"}, "input": "path"}),
+            serde_json::json!({"ref": {"name": "fs.read"}}),
+            serde_json::json!({"ref": {"name": 7}, "input": {"path": "a"}}),
+        ] {
+            let (tool, arguments) = presented_tool_use("capability.call", &input);
+            assert_eq!((tool, arguments), ("capability.call", &input));
+        }
+    }
+
+    #[test]
     fn a_capability_call_is_shown_as_its_target() {
         let input = serde_json::json!({"ref": {"name": "fs.read"}, "input": {"path": "a"}});
         let (tool, arguments) = presented_tool_use("capability.call", &input);
