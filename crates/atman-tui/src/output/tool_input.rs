@@ -98,6 +98,7 @@ fn one_line(text: &str) -> String {
 
 /// The text of a value, cleaned and cut to `VALUE_CHARS`, and the number of characters cut.
 fn text_value(text: &str) -> (String, usize) {
+    let text = &crate::history::summary::url_safe_text(text);
     let head: String = text.chars().take(VALUE_CHARS).collect();
     let cut = text[head.len()..].chars().count();
     (clean_text(&head).replace('\t', "  "), cut)
@@ -153,8 +154,21 @@ pub(super) fn draft_names_secret(draft: &str) -> bool {
         let key_position = matches!(previous, '{' | ',');
         previous = '"';
         let (mut text, mut escaped, mut closed) = (String::new(), false, false);
-        for c in chars.by_ref() {
+        while let Some(c) = chars.next() {
             match (escaped, c) {
+                (true, 'u') => {
+                    escaped = false;
+                    // `\u005f` is `_`: the escape names the same key as the letter.
+                    let hex: String = std::iter::from_fn(|| chars.next_if(char::is_ascii_hexdigit))
+                        .take(4)
+                        .collect();
+                    text.push(
+                        u32::from_str_radix(&hex, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .unwrap_or('\u{fffd}'),
+                    );
+                }
                 (true, c) => {
                     escaped = false;
                     text.push(c);
@@ -484,6 +498,41 @@ mod tests {
         assert_eq!(draft.len(), 1);
         assert!(!draft[0].value.contains("spawn_s3"));
         assert_eq!(draft_rows("{\"query\": \"bash").len(), 1);
+    }
+
+    #[test]
+    fn more_credential_names_and_escaped_keys_are_hidden() {
+        for name in ["ssh_key", "sshKey", "otp", "pin"] {
+            assert!(is_secret_key(name), "{name}");
+        }
+        for name in ["pinned", "footprint", "spinner", "options"] {
+            assert!(!is_secret_key(name), "{name}");
+        }
+        // `\u005f` is `_` and `\u0070` is `p`: the escaped key is the same key.
+        for draft in [
+            r#"{"api\u005fkey": "sk-123"#,
+            r#"{"\u0070assword": "hunter2"#,
+            r#"{"a": 1, "ssh\u005Fkey": "x"}"#,
+        ] {
+            assert!(draft_names_secret(draft), "{draft}");
+        }
+        assert!(!draft_names_secret(r#"{"na\u006de": "x"}"#));
+    }
+
+    #[test]
+    fn a_url_value_hides_its_login_and_secret_query_values() {
+        let rows = drawn(
+            &json!({"url": "https://u:pw@x.test/a?access_token=abc123&page=2", "note": "see https://x.test/?token=zz"}),
+            100,
+        )
+        .join("\n");
+        assert!(
+            rows.contains("https://x.test/a?access_token=••••••••&page=2"),
+            "{rows}"
+        );
+        assert!(!rows.contains("abc123") && !rows.contains("pw@"), "{rows}");
+        // Text that only mentions a URL is not rewritten.
+        assert!(rows.contains("see https://x.test/?token=zz"), "{rows}");
     }
 
     #[test]

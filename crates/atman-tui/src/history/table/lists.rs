@@ -35,7 +35,7 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
 }
 
 /// A URL without its login and without the value of any secret query parameter.
-fn safe_url(url: &str) -> String {
+pub(crate) fn safe_url(url: &str) -> String {
     let url = one_line(url);
     let (head, query) = match url.split_once('?') {
         Some((head, query)) => (head, Some(query)),

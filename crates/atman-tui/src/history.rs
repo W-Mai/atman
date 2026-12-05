@@ -2769,6 +2769,33 @@ mod tests {
     }
 
     #[test]
+    fn credentials_in_urls_and_typed_answers_are_not_drawn() {
+        // A secret query value is hidden in the card subject, the login too.
+        let input = serde_json::json!({"url": "https://u:pw@x.test/a?token=abc123&page=2"});
+        let (_, _, subject, ..) = card_parts(
+            "web.fetch",
+            input,
+            serde_json::json!({"status": 404, "body": "gone"}),
+        );
+        assert_eq!(subject, "https://x.test/a?token=••••••••&page=2");
+        // A text answer to a credential prompt is hidden; other answers stay.
+        let ask = |prompt: &str| {
+            let (.., rows) = card_parts(
+                "form.ask",
+                serde_json::json!({"questions": [{"id": "a", "kind": "text", "prompt": prompt}]}),
+                serde_json::json!({"kind": "submitted", "answers": [{"kind": "text_entered", "text": "hunter2"}]}),
+            );
+            rows.iter().map(text_of).collect::<Vec<_>>().join("|")
+        };
+        assert_eq!(
+            ask("Enter your API key"),
+            "Enter your API key|→  ••••••••  hidden"
+        );
+        assert!(!ask("Enter your password").contains("hunter2"));
+        assert_eq!(ask("Why?"), "Why?|→  hunter2");
+    }
+
+    #[test]
     fn list_items_never_take_their_label_from_a_credential_field() {
         let meta = ToolDisplayMeta::from_tool_use("foo.list", &serde_json::json!({}), None);
         let rows = |value: serde_json::Value| {

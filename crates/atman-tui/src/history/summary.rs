@@ -41,7 +41,7 @@ pub(crate) fn is_secret_key(key: &str) -> bool {
         .flat_map(char::to_lowercase)
         .collect();
     key.ends_with("token")
-        || matches!(key.as_str(), "auth" | "pwd")
+        || matches!(key.as_str(), "auth" | "pwd" | "otp" | "pin")
         || [
             "secret",
             "password",
@@ -50,6 +50,7 @@ pub(crate) fn is_secret_key(key: &str) -> bool {
             "authorization",
             "apikey",
             "privatekey",
+            "sshkey",
             "accesskey",
             "credential",
             "cookie",
@@ -59,6 +60,16 @@ pub(crate) fn is_secret_key(key: &str) -> bool {
         ]
         .iter()
         .any(|word| key.contains(word))
+}
+
+/// A value that is one whole URL, without its login and without the value of a secret query
+/// parameter. Any other text is returned as it is.
+pub(crate) fn url_safe_text(text: &str) -> String {
+    if text.contains("://") && !text.contains(char::is_whitespace) {
+        super::table::safe_url(text)
+    } else {
+        text.to_owned()
+    }
 }
 
 fn segment(text: impl Into<String>, tone: SummaryTone) -> SummarySegment {
@@ -541,7 +552,7 @@ fn web_fetch_failed_card(input: Option<&Value>, parsed: &Value) -> Option<Output
     let url = input
         .and_then(|input| input.get("url"))
         .and_then(Value::as_str)
-        .map(clean_text)
+        .map(|url| url_safe_text(&clean_text(url)))
         .unwrap_or_default();
     let mut right = Vec::new();
     if let Some(kind) = parsed.get("content_type").and_then(Value::as_str) {
@@ -624,6 +635,23 @@ fn hunk_apply_card(parsed: &Value) -> Option<OutputItem> {
     })
 }
 
+/// True when a form prompt asks for a credential.
+fn asks_for_secret(prompt: &str) -> bool {
+    let prompt: String = prompt.to_lowercase();
+    [
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "api key",
+        "api-key",
+        "apikey",
+    ]
+    .iter()
+    .any(|word| prompt.contains(word))
+}
+
 /// The text of one `form.ask` answer, and whether the user cancelled it.
 fn form_answer(answer: &Value) -> (String, bool) {
     let text = |key: &str| clean_text(answer.get(key).and_then(Value::as_str).unwrap_or(""));
@@ -682,6 +710,12 @@ fn form_ask_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
     let mut cancelled = 0;
     for (index, answer) in answers.iter().enumerate().take(BODY_LINES / 2) {
         let (text, was_cancelled) = form_answer(answer);
+        // The form has no secret kind: a typed answer to a credential prompt is not drawn.
+        let asks_secret = prompts
+            .get(index)
+            .is_some_and(|prompt| asks_for_secret(prompt));
+        let hide =
+            asks_secret && answer.get("kind").and_then(Value::as_str) == Some("text_entered");
         cancelled += usize::from(was_cancelled);
         if let Some(prompt) = prompts.get(index).filter(|prompt| !prompt.is_empty()) {
             rows.push(vec![segment(prompt.replace('\n', " "), SummaryTone::Meta)]);
@@ -691,10 +725,14 @@ fn form_ask_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
         } else {
             SummaryTone::Value
         };
-        rows.push(vec![
-            segment("→  ", SummaryTone::Meta),
-            segment(text.replace('\n', " "), tone),
-        ]);
+        let mut row = vec![segment("→  ", SummaryTone::Meta)];
+        if hide {
+            row.push(segment("••••••••", tone));
+            row.push(segment("  hidden", SummaryTone::Meta));
+        } else {
+            row.push(segment(text.replace('\n', " "), tone));
+        }
+        rows.push(row);
     }
     Some(if !answers.is_empty() && cancelled == answers.len() {
         summary_item(

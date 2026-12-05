@@ -4043,7 +4043,7 @@ fn preferred_tool_input_fields(tool: &str) -> &'static [&'static str] {
 
 fn scalar_preview(value: &serde_json::Value) -> Option<String> {
     match value {
-        serde_json::Value::String(value) => Some(value.clone()),
+        serde_json::Value::String(value) => Some(crate::history::summary::url_safe_text(value)),
         serde_json::Value::Number(value) => Some(value.to_string()),
         serde_json::Value::Bool(value) => Some(value.to_string()),
         _ => None,
@@ -4120,7 +4120,7 @@ fn tool_input_summary(call: &ToolCallView) -> Option<String> {
     }
     for field in preferred_tool_input_fields(tool) {
         if let Some(value) = decode_partial_json_string(draft, field) {
-            return Some(value);
+            return Some(crate::history::summary::url_safe_text(&value));
         }
     }
     None
@@ -15495,6 +15495,63 @@ mod tests {
             "{drawn}"
         );
         assert!(!drawn.contains("a1b2"), "{drawn}");
+    }
+
+    #[test]
+    fn a_long_input_above_a_result_card_keeps_full_depth() {
+        let card = |input: serde_json::Value| {
+            let meta = crate::history::ToolDisplayMeta::from_tool_use("git.commit", &input, None);
+            let mut call = call_of("git.commit", input);
+            call.detail = crate::history::restore_tool_item_with_output_store(
+                Some(&meta),
+                r#"{"commit_id":"c0ffee1","files":2}"#,
+                false,
+                None,
+            )
+            .map(std::sync::Arc::new);
+            call
+        };
+        let short = card(serde_json::json!({"message": "fix"}));
+        assert!(matches!(
+            tool_disclosure_depth(&short, 100),
+            ToolDisclosureDepth::Preview
+        ));
+        let many: serde_json::Map<String, serde_json::Value> = (0..20)
+            .map(|n| (format!("field{n:02}"), serde_json::json!("value")))
+            .collect();
+        let long = card(serde_json::Value::Object(many));
+        assert!(matches!(
+            tool_disclosure_depth(&long, 100),
+            ToolDisclosureDepth::Full
+        ));
+    }
+
+    #[test]
+    fn summary_tones_map_to_their_own_theme_colours() {
+        use crate::app::SummaryTone;
+        let t = crate::theme::theme();
+        let bg = Color::Reset;
+        for (tone, expected) in [
+            (SummaryTone::Value, t.tinted_fg),
+            (SummaryTone::Meta, t.meta_fg),
+            (SummaryTone::Accent, t.accent),
+            (SummaryTone::Success, t.success),
+            (SummaryTone::Warn, t.warn),
+            (SummaryTone::Error, t.error),
+        ] {
+            assert_eq!(summary_style(tone, false, bg).fg, Some(expected.into()));
+        }
+        assert_ne!(t.warn, t.error);
+    }
+
+    #[test]
+    fn a_url_in_the_call_row_tail_hides_its_secret_query_value() {
+        let call = call_of(
+            "web.fetch",
+            serde_json::json!({"url": "https://x.test/a?api_key=abc123&page=2"}),
+        );
+        let tail = tool_input_summary(&call).unwrap();
+        assert_eq!(tail, "https://x.test/a?api_key=••••••••&page=2");
     }
 
     #[test]
