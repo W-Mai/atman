@@ -1,7 +1,7 @@
 /**
  * Rows for the timers of a Flow. The daemon sends the order (scheduled by due time, then finished ones
- * with the latest end first), already masked and cut; the page masks the label again and only adds
- * the countdown and the symbol. Countdown shapes follow `countdown` in crates/atman-tui/src/timers.rs.
+ * with the latest end first), already masked and cut by the daemon; the page adds the countdown and
+ * the symbol, and runs `redact` over the label only as a guard for the simplest shapes. Countdown shapes follow `countdown` in crates/atman-tui/src/timers.rs.
  */
 import { redact } from "./tool-safe.ts";
 

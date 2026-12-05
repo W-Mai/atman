@@ -1,7 +1,8 @@
 /**
  * A parameter table from the input schema the daemon sends with an MCP tool (`McpCatalogEntry.input_schema`).
- * The daemon already reduced it to the keywords below and masked its text; the page shows it through
- * `safeText` again and ignores anything of another shape.
+ * The daemon already reduced it to the keywords below and masked its text (that is where masking is
+ * decided). The page ignores anything of another shape and runs `redact` over the text only as a guard
+ * for the simplest shapes (`key=value`, `Bearer`, URL logins), not as a second masker.
  */
 import { redact } from "./tool-safe.ts";
 

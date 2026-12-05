@@ -107,7 +107,11 @@ export function urlSafeText(text: string): string {
   return url.includes("://") && !/\s/.test(url) ? safeUrl(url) : text;
 }
 
-/** Text with credentials hidden: URL logins, `key=value` words with a secret key, the word after Bearer or Basic. */
+/**
+ * Text with credentials hidden: URL logins, `key=value` words with a secret key, the word after Bearer or Basic.
+ * Only those shapes. Flags (`--password x`), quoted values and `Header: value` are not handled here; the daemon's
+ * `redact_line` (crates/atman-runtime/src/presentation.rs) is the masker, and this is a guard for text it sent.
+ */
 export function redact(text: string): string {
   let hideNext = false;
   return oneLine(text).split(/\s+/).filter(Boolean).map(word => {

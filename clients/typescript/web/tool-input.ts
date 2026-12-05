@@ -1,7 +1,9 @@
 /**
  * What a tool call is about, from the audited fields the daemon sends in `ToolCall.input`
- * (`path`, `cmd`, `url`, `query` and the other listed names, already masked there). The page shows
- * them again through `redact`, so a daemon that missed a shape is still covered by this second layer.
+ * (`path`, `cmd`, `url`, `query` and the other listed names, already masked there). Masking is
+ * decided in the daemon (`redact_line` in crates/atman-runtime/src/presentation.rs). The page runs
+ * `redact` over the text as a guard that only knows `key=value`, `Bearer` and URL logins: it does not
+ * cover flags, quoted values or `Header: value`, so it is not a second masker.
  * Order follows `preferred_tool_input_fields` in crates/atman-tui/src/output.rs: the field that says
  * most about the tool comes first.
  */
