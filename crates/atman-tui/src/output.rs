@@ -5849,6 +5849,28 @@ fn render_diff_preview(
     expanded: bool,
     panel_width: u16,
 ) -> Vec<Line<'static>> {
+    // File content reaches the cells below, so it loses control characters and escape sequences
+    // first. The `+`, `-` and space markers of a unified diff are not content and stay.
+    let clean_diff = |diff: &str| {
+        diff.lines()
+            .map(|line| match line.chars().next() {
+                Some(marker @ ('+' | '-' | ' ')) => {
+                    format!(
+                        "{marker}{}",
+                        crate::history::summary::clean_text(&line[1..])
+                    )
+                }
+                _ => crate::history::summary::clean_text(line),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let title = &crate::history::summary::clean_text(title);
+    let old_content = old_content.map(crate::history::summary::clean_text);
+    let new_content = new_content.map(crate::history::summary::clean_text);
+    let (old_content, new_content) = (old_content.as_deref(), new_content.as_deref());
+    let unified_diff = unified_diff.map(clean_diff);
+    let unified_diff = unified_diff.as_deref();
     let t = crate::theme::theme();
     let bg: Color = t.code_bg.into();
     let target = panel_width.max(20) as usize;
@@ -15259,6 +15281,70 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn diff_card_cells_hold_no_control_characters_from_file_content() {
+        let evil = "x\u{1b}]0;x\u{7}y\u{1b}[31mz\0w\u{8}v";
+        let unified = format!(
+            "--- a/{evil}\n+++ b/{evil}\n@@ -1,2 +1,2 @@\n ctx {evil}\n-old {evil}\n+new {evil}\n"
+        );
+        let (old, new) = (format!("old {evil}\n"), format!("new {evil}\n"));
+        for width in [100u16, 60, 40] {
+            let cards = [
+                render_diff_preview(evil, None, None, Some(&unified), true, width),
+                render_diff_preview(evil, Some(&old), Some(&new), None, true, width),
+                render_diff_preview(evil, Some(&old), Some(&new), Some(&unified), true, width),
+            ];
+            // The same card from text that is already clean: same rows, same column widths.
+            // (A side-by-side hunk header is one column too wide at width 100: an old limit.)
+            let (clean_unified, clean_old, clean_new) = (
+                unified.replace(evil, "xyzwv"),
+                old.replace(evil, "xyzwv"),
+                new.replace(evil, "xyzwv"),
+            );
+            let expected = [
+                render_diff_preview("xyzwv", None, None, Some(&clean_unified), true, width),
+                render_diff_preview(
+                    "xyzwv",
+                    Some(&clean_old),
+                    Some(&clean_new),
+                    None,
+                    true,
+                    width,
+                ),
+                render_diff_preview(
+                    "xyzwv",
+                    Some(&clean_old),
+                    Some(&clean_new),
+                    Some(&clean_unified),
+                    true,
+                    width,
+                ),
+            ];
+            for (lines, expected) in cards.into_iter().zip(expected) {
+                let widths = |lines: &[Line<'static>]| {
+                    lines
+                        .iter()
+                        .map(|l| (plain_line(l), crate::width::spans_width(l.spans.iter())))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(widths(&lines), widths(&expected), "{width}");
+                let text = lines.iter().map(plain_line).collect::<Vec<_>>().join("\n");
+                assert!(
+                    !text.chars().any(|c| c != '\n' && c.is_control()),
+                    "{width}: {text:?}"
+                );
+                assert!(text.contains("xyzwv"), "{width}: {text}");
+            }
+        }
+        // The markers stay, and only the content is cleaned.
+        let lines = render_diff_preview("t", None, None, Some(&unified), true, 60);
+        let text = lines.iter().map(plain_line).collect::<Vec<_>>().join("\n");
+        assert!(
+            text.contains("+  new xyzwv") && text.contains("-  old xyzwv"),
+            "{text}"
+        );
     }
 
     #[test]
