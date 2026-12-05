@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import logo from "../../../static/ATMAN-LOGO.png";
+  import { connectionTone, mediaPanelDocked, mediaPanelTabs, mediaRailDrawer } from "./shell-layout.ts";
   import FormulaSettings from "./FormulaSettings.svelte";
   import CommandMenu from "./CommandMenu.svelte";
   import { usable, type CommandId } from "./command-menu.ts";
@@ -52,6 +52,8 @@
   $effect(() => observeTheme((choice) => { themeChoice = choice; }));
   let focusRail: FocusRail | undefined = $state();
   let overview = $state.raw<OverviewView | undefined>();
+  // One line of the goal for the header; empty until the Overview has read it.
+  let goalLine = $derived((overview?.snapshot?.goal?.objective.text ?? "").replace(/s+/g, " ").trim());
   let overviewActions: Parameters<WorkbenchElements["bindOverviewActions"]>[0] | undefined;
   function showOverview(visible: boolean) { overviewActions?.visible(visible); }
   function refreshOverview() { overviewActions?.refresh(); }
@@ -86,7 +88,7 @@
   let overviewOpen = $state(false);
   let projectsDrawer = $state(false);
   let compactFocus = $state(false);
-  let desktopOverview = matchMedia("(min-width: 80rem)").matches;
+  let desktopOverview = matchMedia(mediaPanelDocked).matches;
   let map = $state.raw<FlowMapView | undefined>();
   let hubConnection = $state.raw<FlowHubConnection>();
   let hub: FlowHub | undefined = $state();
@@ -138,8 +140,8 @@
       presentInteractions: (view) => { interactions = view; },
       bindInteractionActions: (actions) => { interactionActions = actions; },
     });
-    const projectsMedia = matchMedia("(width < 48rem)");
-    const focusMedia = matchMedia("(width < 64rem)");
+    const projectsMedia = matchMedia(mediaRailDrawer);
+    const focusMedia = matchMedia(mediaPanelTabs);
     function syncLayout() {
       const wasDrawer = projectsDrawer;
       projectsDrawer = projectsMedia.matches && shell.classList.contains("sidebar-open");
@@ -154,6 +156,14 @@
           (sidebar.querySelector<HTMLElement>('.session-row[aria-current="true"]') ?? sidebar).focus({ preventScroll: true });
       });
     }
+    const paintTone = () => {
+      const { tone: next, mark } = connectionTone(connectionState.textContent ?? "");
+      if (connectionState.dataset.tone !== next) connectionState.dataset.tone = next;
+      if (connectionState.dataset.mark !== mark) connectionState.dataset.mark = mark;
+    };
+    const tone = new MutationObserver(paintTone);
+    paintTone();
+    tone.observe(connectionState, { childList: true, characterData: true, subtree: true });
     const observer = new MutationObserver(syncLayout);
     observer.observe(sidebarToggle, { attributeFilter: ["aria-expanded"] });
     observer.observe(tabs, { attributeFilter: ["inert"] });
@@ -172,6 +182,7 @@
     syncLayout();
     return () => {
       observer.disconnect();
+      tone.disconnect();
       projectsMedia.removeEventListener("change", syncLayout);
       focusMedia.removeEventListener("change", syncLayout);
       window.removeEventListener("keydown", commandKeys, true);
@@ -269,14 +280,14 @@
   <header class="topbar">
     <div class="brand">
       <button bind:this={sidebarToggle} data-command="project-sidebar" type="button" class="icon sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" aria-label="Projects" title="Projects">
-        <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="2.5" y="3" width="13" height="12" rx="1"/><path d="M7 3v12"/></svg>
+        ≡
       </button>
-      <img class="brand-logo" src={logo} alt="" width="24" height="24" />
-      <span>atman</span>
+      <span class="brand-chip">∴ atman</span>
     </div>
     <div class="target-path">
       {#if projectName}<span class="target-project" title={projectRoot}>{projectName}</span><span class="path-separator" aria-hidden="true">/</span>{/if}
       <h1 class="target-title" title={sessionTitle}>{sessionTitle}</h1>
+      <span class="header-goal" title={goalLine}>{goalLine}</span>
     </div>
     <div class="connection" inert={projectsDrawer}>
       <button type="button" class="icon" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>

@@ -336,7 +336,7 @@
 
   .model-browser[open] { display: grid; gap: 0.7rem; }
   @supports (position-area: top) {
-    @media (min-height: 36rem) and (min-width: 48rem) {
+    @media (min-height: 36rem) and (min-width: 624px) {
       .model-browser { position-anchor: --active-console; position-area: top; inset: auto; margin: 0 auto .85rem; max-block-size: min(32rem, 100%); }
     }
   }

@@ -1,3 +1,4 @@
+import { mediaPanelTabs } from "./shell-layout.ts";
 import { cascadePanel, clampPanel, consoleUnderPanel, panelCanvas, panelGap, PanelSpring } from "./flow-window-geometry.ts";
 import type { PanelRect } from "./flow-window-geometry.ts";
 
@@ -34,7 +35,7 @@ export function flowWindows(main: HTMLElement, content: HTMLElement, status: HTM
   const layer = main.querySelector<HTMLElement>(".flow-window-layer")!;
   const shell = main.closest<HTMLElement>(".shell")!;
   const sidebar = shell.querySelector<HTMLElement>(".sidebar")!;
-  const narrow = matchMedia("(width < 64rem)");
+  const narrow = matchMedia(mediaPanelTabs);
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
   const lifetime = new AbortController();
   const remembered = new Map<string, PanelRect>();

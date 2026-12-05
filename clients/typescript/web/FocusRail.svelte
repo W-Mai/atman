@@ -90,13 +90,13 @@
     </button>
     <button bind:this={overviewTrigger} data-command="overview" type="button" class="focus-trigger" aria-expanded={open && selected === "overview"}
       aria-controls={`${id}-overview`} aria-label="Overview" title="Overview" onclick={() => activate("overview")}>
-      <span class="focus-initial" aria-hidden="true">O</span>
+      <span class="focus-initial" aria-hidden="true">≡</span>
       <span class="focus-label">Overview</span>
     </button>
     {#if available}
       <button bind:this={activityTrigger} data-command="activity" type="button" class="focus-trigger" aria-expanded={open && selected === "activity"}
         aria-controls={`${id}-activity`} aria-label={activityLabel} title={activityLabel} onclick={() => activate("activity")}>
-        <span class="focus-initial" aria-hidden="true">A</span>
+        <span class="focus-initial" aria-hidden="true">⣿</span>
         <span class="focus-label">Activity</span>
         {#if attention}<span class="attention loading-mark" aria-hidden="true"></span>{/if}
       </button>

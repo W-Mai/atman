@@ -1,3 +1,4 @@
+import { mediaRailDrawer } from "./shell-layout.ts";
 import { ageLabel, barHint, sessionBar } from "./session-state.ts";
 import { collectCommands, usable } from "./command-menu.ts";
 import { confirmQuestionBring, includesReceipt } from "./conversation-target.ts";
@@ -165,7 +166,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let choosingDeletion = false;
   let sidebarOpen = false;
   let desktopSidebarOpen = true;
-  const narrowProjects = matchMedia("(width < 48rem)");
+  const narrowProjects = matchMedia(mediaRailDrawer);
   let requestedSession: string | undefined;
   let requestedLegacy = false;
   let selected: Dtos["SessionView"] | undefined;

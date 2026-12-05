@@ -1,3 +1,4 @@
+import { mediaRailDrawer } from "./shell-layout.ts";
 import { mount, unmount } from "svelte";
 import SessionFork from "./SessionFork.svelte";
 import { BrowserDeviceClient, canonicalUuid, ClientError, methods } from "../src/index.ts";
@@ -137,7 +138,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const life = new AbortController();
   const listener = { signal: life.signal };
   const auth = native ? undefined : new BrowserDeviceClient({ origin: location.origin });
-  const narrow = matchMedia("(width < 48rem)");
+  const narrow = matchMedia(mediaRailDrawer);
   const memory = new Map<string, ConversationMemory>();
   const storage = viewStorage(native !== undefined);
   const drafts = new ConversationDrafts(storage, "paired");

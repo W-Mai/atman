@@ -176,7 +176,7 @@
 <style>
   .goal-edit { color: var(--accent); padding: .15lh 1ch; }
   .overview-planning { display: grid; }
-  .overview-section, .workspace-summary { min-inline-size: 0; border-block-start: 1px solid var(--line); }
+  .overview-section, .workspace-summary { min-inline-size: 0; }
   summary { list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
   summary:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }

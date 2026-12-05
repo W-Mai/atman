@@ -743,7 +743,7 @@
   .approval-strip,
   .attachment-strip,
   .delivery {
-    max-inline-size: 80ch;
+    max-inline-size: var(--read-width);
     margin-inline: auto;
     font-family: var(--atman-mono);
   }

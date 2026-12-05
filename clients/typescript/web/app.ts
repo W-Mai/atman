@@ -7,6 +7,7 @@ import "./tokens.css";
 import "./app.css";
 import "./controls.css";
 import "./rail.css";
+import "./shell.css";
 
 const target = document.querySelector("#app");
 if (target === null) throw new Error("Missing workbench mount point");

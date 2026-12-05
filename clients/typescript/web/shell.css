@@ -1,0 +1,94 @@
+/*
+ * Shell: header, right panel and reading width.
+ * Breakpoints are terminal columns at 13px monospace (one column = 7.8px), kept in shell-layout.ts:
+ *   at least 120 columns (936px): rail and right panel are docked;
+ *   80 to 119 columns: the right panel sits behind text tabs above the conversation;
+ *   under 80 columns (624px): the rail is a drawer.
+ */
+.shell { --bar-height: 44px; --projects-width: clamp(24ch, 20vw, 32ch); --focus-width: 44px; background: var(--bg); }
+
+/* Header: brand chip, session name, goal one-liner, connection state as text. */
+.topbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: grid;
+  grid-template-columns: var(--projects-width) minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 2ch;
+  min-inline-size: 0;
+  background: var(--bg);
+}
+.brand, .connection { display: flex; align-items: center; white-space: nowrap; }
+.brand { align-self: stretch; gap: 1ch; padding-inline: 1ch 2ch; background: var(--rail); }
+.brand-chip { background: var(--accent); color: var(--on-accent); padding-inline: 1ch; font-weight: 700; line-height: 24px; }
+.connection { gap: 1ch; padding-inline-end: 1ch; }
+.connection-state { color: var(--muted); padding-inline: 1ch; }
+.connection-state[data-tone="ok"] { color: var(--success); }
+.connection-state[data-tone="warn"] { color: var(--warn); }
+.connection-state[data-tone="bad"] { color: var(--danger); }
+.connection-state::before { content: attr(data-mark) " "; }
+.target-path { display: flex; align-items: baseline; gap: 2ch; min-inline-size: 0; }
+.target-project { max-inline-size: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-xs); }
+.path-separator { color: var(--faint); }
+.target-title { flex: none; max-inline-size: 45%; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs); font-weight: 600; letter-spacing: 0; }
+.header-goal { flex: 1 1 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-xs); }
+.header-goal::before { content: "goal "; color: var(--faint); }
+.header-goal:empty { display: none; }
+
+/* Right panel: flat blocks separated by the darkest shade. */
+.focus-rail { grid-column: 3; grid-row: 2; display: grid; grid-template-rows: auto minmax(0, 1fr); min-block-size: 0; min-inline-size: 0; background: var(--gap); }
+.focus-controls { display: grid; grid-auto-flow: row; gap: 4px; padding: 4px; }
+.focus-controls button {
+  position: relative;
+  display: grid;
+  place-content: center;
+  min-inline-size: 0;
+  min-block-size: var(--row-h);
+  padding: 0 1ch;
+  background: var(--panel);
+  color: var(--muted);
+  border-inline-start: 3px solid transparent;
+  font: var(--fs) var(--atman-mono);
+}
+.focus-controls button:not(:disabled):hover { background: var(--hover); color: var(--fg); }
+.focus-controls button[hidden], .focus-label { display: none; }
+.focus-controls button[aria-expanded="true"], .focus-controls button[aria-pressed="true"] {
+  background: var(--tab-on);
+  color: var(--accent);
+  border-inline-start-color: var(--accent);
+}
+.overview-open .focus-controls { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 12px; padding: 12px 12px 0; }
+.overview-open .focus-label { display: inline; }
+.overview-open .focus-initial { display: none; }
+.overview { min-block-size: 0; min-inline-size: 0; padding: 12px; }
+.focus-content { display: grid; gap: 12px; align-content: start; }
+.focus-content > *, .overview-planning > * { background: var(--panel); }
+.overview-planning { gap: 12px; }
+
+@media (width < 936px) {
+  .focus-rail { display: contents; }
+  .focus-controls {
+    grid-area: 2 / 2;
+    display: flex;
+    gap: 12px;
+    padding: 0 12px;
+    background: var(--bg);
+  }
+  .focus-controls button { flex: 0 1 auto; min-inline-size: 14ch; }
+  .focus-label { display: inline; }
+  .focus-initial { display: none; }
+  .overview { grid-area: 3 / 2; z-index: 1; background: var(--gap); padding: 12px; }
+}
+@media (width < 624px) {
+  .topbar { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .brand { padding-inline: 0.5ch; }
+  .brand-chip { display: none; }
+  .header-goal, .target-project, .path-separator { display: none; }
+  .connection { gap: 0; }
+  .connection-state { max-inline-size: 12ch; overflow: hidden; text-overflow: ellipsis; padding-inline: 0.5ch; }
+  .theme-switch { padding-inline: 0.5ch; }
+}
+
+/* Reading width: the conversation and the composer share one column. */
+.transcript { max-inline-size: var(--read-width); }
+.status-line { max-inline-size: var(--read-width); }
