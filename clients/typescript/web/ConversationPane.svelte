@@ -21,6 +21,7 @@
   import type { WorkflowObservation } from "./workflow.ts";
   import type { UsageObservation } from "./work-usage.ts";
   import { maxWorkOverrides, type WorkOverrides } from "./conversation-reading.ts";
+  import { callStatus, resultFailure } from "./tool-status.ts";
 
   type View = {
     rows: readonly Row[];
@@ -247,7 +248,7 @@
   const intent = (call: ToolCall) => call.intent && call.intent !== call.name ? call.intent : call.action_label || call.name;
   function toolHeader(parts: readonly Part[], results?: ReadonlyMap<string, ToolResultLink | undefined>) {
     const intents: string[] = [];
-    let completed = 0, waiting = 0, failed = false;
+    let completed = 0, waiting = 0, failures = 0;
     let correlated = true;
     for (const part of parts) {
       if (part.kind !== "tool_call") continue;
@@ -255,10 +256,10 @@
       const label = intent(part);
       if (label && label !== intents.at(-1)) intents.push(label);
       const result = part.approval_key && results?.get(part.approval_key);
-      if (result) { completed++; failed ||= result.part.failed; }
+      if (result) { completed++; if (resultFailure(part.name, result.part) !== undefined) failures++; }
       else if (part.approval_key && toolApprovals.has(part.approval_key)) waiting++;
     }
-    return {intents, completed, failed, correlated, waiting: waiting > 0 && completed + waiting === parts.length};
+    return {intents, completed, failures, correlated, waiting: waiting > 0 && completed + waiting === parts.length};
   }
   function openToolOutput(result: ToolResultLink) {
     const node = root?.querySelector<HTMLElement>(`[data-unit="${CSS.escape(result.unit)}"] .tool-preview`);
@@ -315,13 +316,14 @@
       {:else if first?.kind === "tool_call"}
         {@const summary = toolHeader(unit.parts, results)}
         <details class="tool-group">
-          <summary class="dispatch-heading" class:failed={summary.failed} class:done={summary.completed === unit.parts.length}
+          <summary class="dispatch-heading" class:failed={summary.failures > 0} class:done={summary.completed === unit.parts.length}
             onclick={(event) => anchor(event.currentTarget)}>
             {#if summary.waiting}<span aria-hidden="true">Ⅱ</span>{:else}{@render mark(live)}{/if}
             <strong>{summary.waiting ? "waiting" : "working"}</strong>
             <span class="intents" title={summary.intents.join(" → ")}>
               <span class="trail">{#each summary.intents as label, i}<span class:latest={i === summary.intents.length - 1}>{i ? " → " : " · "}{label}</span>{/each}</span>
             </span>
+            {#if summary.failures > 0}<span class="tool-count tool-failures" title="Failed tool calls">✗ {summary.failures} failed</span>{/if}
             {#if summary.correlated}<span class="tool-count" title="Recorded results / tool calls">{summary.completed}/{unit.parts.length}</span>
             {:else if unit.parts.length > 1}<span class="tool-count" title="Tool calls">×{unit.parts.length}</span>{/if}
           </summary>
@@ -329,9 +331,11 @@
             {@const request = part.kind === "tool_call" && part.approval_key ? toolApprovals.get(part.approval_key) : undefined}
             {#if part.kind === "tool_call"}
               {@const result = part.approval_key ? results?.get(part.approval_key) : undefined}
+              {@const status = callStatus({ tool: part.name, result: result?.part, waiting: !!request, running, linked: !!part.approval_key })}
               <div class="tool-member" data-read-part={partIndex}>
-                <span class="tool-state" class:failed={result?.part.failed} class:done={result && !result.part.failed}
-                  aria-label={result ? result.part.failed ? "Failed" : "Completed" : request ? "Awaiting approval" : "Tool call"}>{result ? result.part.failed ? "×" : "✓" : request ? "Ⅱ" : "·"}</span>
+                <span class="tool-state" data-tone={status.tone}>
+                  <span aria-hidden="true">{status.glyph}</span> {status.word}
+                </span>
                 <span class="tool-info"><strong>{part.name}</strong>{#if intent(part) !== part.name}<span>{intent(part)}</span>{/if}</span>
                 {#if result && (result.part.preview || view.artifacts?.targets.has(result.part))}
                   <button class="tool-output-link" type="button" title="Go to recorded output" aria-label={"Go to output for " + part.name}
@@ -668,10 +672,16 @@
   .intents { justify-content: flex-end; }
   .intents .trail { flex: none; min-width: 100%; text-align: start; }
   .intents .latest { color: var(--fg); font-weight: bold; }
-  .dispatch-heading.done :global(.braille), .tool-state.done { color: var(--success); }
-  .dispatch-heading.failed :global(.braille), .tool-state.failed { color: var(--danger); }
+  .dispatch-heading.done :global(.braille) { color: var(--success); }
+  .dispatch-heading.failed :global(.braille), .tool-failures { color: var(--danger); }
+  .tool-state { flex: none; min-inline-size: 11ch; white-space: nowrap; }
+  .tool-state[data-tone="ok"] { color: var(--success); }
+  .tool-state[data-tone="bad"] { color: var(--danger); }
+  .tool-state[data-tone="run"] { color: var(--accent); }
+  .tool-state[data-tone="wait"] { color: var(--warn); }
+  .tool-state[data-tone="idle"] { color: var(--muted); }
   .tool-count { flex: none; font-variant-numeric: tabular-nums; }
-  .tool-member { display: flex; align-items: baseline; gap: 1ch; padding: .3lh 2ch; }
+  .tool-member { display: flex; align-items: baseline; gap: 1ch; padding: .3lh 2ch; min-block-size: var(--row-h); }
   .tool-info { display: flex; align-items: baseline; flex: 1; flex-wrap: wrap; gap: 0 2ch; min-width: 0; overflow-wrap: anywhere; }
   .tool-output-link { background: transparent; border: 0; padding: 0 1ch; color: var(--accent); cursor: pointer; }
   .tool-output-link:is(:hover,:focus-visible) { background: var(--work-hover); }
