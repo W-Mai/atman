@@ -61,3 +61,11 @@ test("raw text that is not valid JSON still loses secret members, URL logins and
   expect(shown).toContain(`"password":"${HIDDEN}"`);
   expect(safeText(`{"pin": 1234, "count": 5}`)).toBe(`{"pin": "${HIDDEN}", "count": 5}`);
 });
+
+test("the call row shows the intent and action label with credentials hidden", async () => {
+  const { readFileSync } = await import("node:fs");
+  const pane = readFileSync(new URL("../web/ConversationPane.svelte", import.meta.url), "utf8");
+  expect(pane).toContain("redact(call.intent && call.intent !== call.name ? call.intent : call.action_label || call.name)");
+  expect(pane).toContain("redact(call.action_label)");
+  expect(redact("deploy --token=abc123 to https://u:p@h.example/x")).toBe(`deploy --token=${HIDDEN} to https://h.example/x`);
+});
