@@ -108,6 +108,12 @@ fn plain_name(key: &str) -> String {
         .collect()
 }
 
+/// `pass` and `pw`: credential names in a flag, a form body or a URL (`--pass x`, `&pw=x`). They are
+/// not in `is_secret_key`, because as a field name `pass` is as often a test result.
+fn short_password_name(key: &str) -> bool {
+    matches!(plain_name(key).as_str(), "pass" | "pw")
+}
+
 /// True for a field name that carries a credential: `spawn_token`, `api_key`, `private_key`,
 /// `Authorization`, `password`. Separators and case are ignored. `max_tokens` is a count, not a
 /// secret, so a name matches `token` only when it ends with it; `auth` and `pwd` match only as the
@@ -153,6 +159,7 @@ pub fn url_safe_text(text: &str) -> String {
 /// takes the ones that only mean something in a URL: signatures, `code`, `key` and `sas`.
 fn url_secret_key(key: &str) -> bool {
     is_secret_key(key)
+        || short_password_name(key)
         || matches!(
             plain_name(key).as_str(),
             "sig" | "signature" | "xamzsignature" | "code" | "key" | "sas"
@@ -221,15 +228,47 @@ fn later_secret_value(word: &str, first: usize) -> Option<usize> {
         .filter(|(at, c)| *at > first && matches!(c, '=' | ':'))
     {
         let key = word[from..at]
-            .rsplit([',', '{', '[', '(', ';'])
+            .rsplit([',', '{', '[', '(', ';', '&'])
             .next()
             .unwrap_or_default();
-        if is_secret_key(key) || (separator == '=' && env_secret_name(key)) {
+        if is_secret_key(key)
+            || (separator == '=' && (env_secret_name(key) || short_password_name(key)))
+        {
             return Some(at + 1);
         }
         from = at + 1;
     }
     None
+}
+
+/// Programs whose `-p` takes a password, and `login` for `docker login -p`.
+///
+/// shortcut: any earlier word of the line counts, not only the command that owns the flag; use a
+/// real command split if `-p` after `mysql ... | other -p` ever matters.
+const PASSWORD_PROGRAMS: [&str; 6] = [
+    "sshpass",
+    "mysql",
+    "mysqldump",
+    "mysqladmin",
+    "mariadb",
+    "login",
+];
+
+/// True when one of `earlier` is one of `programs`, by its last path part (`/usr/bin/mysql`).
+fn runs_any(earlier: &[&str], programs: &[&str]) -> bool {
+    earlier
+        .iter()
+        .any(|word| programs.contains(&word.rsplit('/').next().unwrap_or(word)))
+}
+
+/// The flag part of `--user=a:b`, `--proxy-user=a:b` or `-ua:b`, when a login is joined to it.
+fn attached_login(word: &str) -> Option<&str> {
+    let end = match word.split_once('=') {
+        Some((flag @ ("--user" | "--proxy-user"), login)) if login.contains(':') => flag.len() + 1,
+        _ if word.starts_with("-u") && !word.starts_with("--") && word[2..].contains(':') => 2,
+        _ => return None,
+    };
+    (!word.contains("://")).then(|| &word[..end])
 }
 
 /// The quote that a value opens and does not close in the same word: `"a` of `"a b"`.
@@ -267,8 +306,8 @@ pub fn redact_line(text: &str) -> String {
             if matches!(word, "=" | ":") || is_auth_scheme(word) {
                 out.push(word.to_owned());
             } else {
-                hide_next = word.ends_with(';');
                 quote = open_quote(word);
+                hide_next = word.ends_with(';') && quote.is_none();
                 out.push(HIDDEN.to_owned());
             }
             continue;
@@ -280,6 +319,33 @@ pub fn redact_line(text: &str) -> String {
         }
         if is_auth_scheme(word) {
             scheme_next = true;
+            out.push(word.to_owned());
+            continue;
+        }
+        // `--user=name:secret`, `-uname:secret`: the login is joined to its flag.
+        if let Some(flag) = attached_login(word) {
+            out.push(format!("{flag}{HIDDEN}"));
+            continue;
+        }
+        // `sshpass -p x`, `mysql -px`, `docker login -p x`: `-p` is a password only for these.
+        if word.starts_with("-p")
+            && !word.starts_with("--")
+            && runs_any(&words[..index], &PASSWORD_PROGRAMS)
+        {
+            if word.len() > 2 {
+                quote = open_quote(word[2..].trim_start_matches('='));
+                out.push(format!("-p{HIDDEN}"));
+                continue;
+            }
+            if index + 1 < words.len() {
+                hide_next = true;
+                out.push(word.to_owned());
+                continue;
+            }
+        }
+        // `curl -b 'sid=x'`: a cookie jar string.
+        if word == "-b" && index + 1 < words.len() && runs_any(&words[..index], &["curl"]) {
+            hide_next = true;
             out.push(word.to_owned());
             continue;
         }
@@ -295,14 +361,18 @@ pub fn redact_line(text: &str) -> String {
         }
         if let Some(at) = word.find(['=', ':']) {
             let (key, rest) = word.split_at(at);
-            if is_secret_key(key) || (rest.starts_with('=') && env_secret_name(key)) {
+            // A form body (`a=1&pass=x`) is one word: the last name before the separator counts.
+            let name = key.rsplit('&').next().unwrap_or(key);
+            if is_secret_key(name)
+                || (rest.starts_with('=') && (env_secret_name(name) || short_password_name(name)))
+            {
                 let value = &rest[1..];
                 if value.is_empty() || is_auth_scheme(value) {
                     hide_next = true;
                     out.push(word.to_owned());
                 } else {
-                    hide_next = value.ends_with(';');
                     quote = open_quote(value);
+                    hide_next = value.ends_with(';') && quote.is_none();
                     out.push(format!("{key}{}{HIDDEN}", &rest[..1]));
                 }
                 continue;
@@ -315,7 +385,8 @@ pub fn redact_line(text: &str) -> String {
                 out.push(format!("{}{HIDDEN}", &word[..end]));
                 continue;
             }
-        } else if is_secret_key(word.trim_start_matches('-'))
+        } else if (is_secret_key(word.trim_start_matches('-'))
+            || (word.starts_with("--") && short_password_name(word)))
             && (word.starts_with('-')
                 || words
                     .get(index + 1)
@@ -767,6 +838,81 @@ mod tests {
             ("--password 'a b v", "--password ••••••••"),
         ] {
             assert_eq!(redact_line(raw), shown, "{raw}");
+        }
+    }
+
+    #[test]
+    fn redact_line_hides_short_password_flags_pass_names_and_joined_logins() {
+        for (raw, shown) in [
+            ("sshpass -p v ssh host", "sshpass -p •••••••• ssh host"),
+            (
+                "/usr/bin/sshpass -p v ssh",
+                "/usr/bin/sshpass -p •••••••• ssh",
+            ),
+            (
+                "docker login -u me -p v reg.test",
+                "docker login -u me -p •••••••• reg.test",
+            ),
+            ("mysql -pv -h db", "mysql -p•••••••• -h db"),
+            ("mysql -p=v -h db", "mysql -p•••••••• -h db"),
+            ("mysql -p'a b' -h db", "mysql -p•••••••• -h db"),
+            ("run --pass v next", "run --pass •••••••• next"),
+            ("run --pw v next", "run --pw •••••••• next"),
+            ("run --pass=v --pw=w", "run --pass=•••••••• --pw=••••••••"),
+            (
+                "https://h.test/x?pass=v&a=1",
+                "https://h.test/x?pass=••••••••&a=1",
+            ),
+            (
+                "https://h.test/x?a=1&pw=v",
+                "https://h.test/x?a=1&pw=••••••••",
+            ),
+            (
+                "curl -d 'user=a&pass=v' x",
+                "curl -d 'user=a&pass=•••••••• x",
+            ),
+            ("-d a=1&pwd=v next", "-d a=1&pwd=•••••••• next"),
+            ("a&pass=v", "a&pass=••••••••"),
+            // shortcut: a plain `pass=1` is hidden too, as a test count is rarely written so.
+            ("pass=1 next", "pass=•••••••• next"),
+            (
+                "curl -b 'sid=v; x=y' https://h.test",
+                "curl -b •••••••• https://h.test",
+            ),
+            (
+                "curl -b sid=v https://h.test",
+                "curl -b •••••••• https://h.test",
+            ),
+            (
+                "curl -uadmin:v https://h.test",
+                "curl -u•••••••• https://h.test",
+            ),
+            (
+                "curl --user=admin:v https://h.test",
+                "curl --user=•••••••• https://h.test",
+            ),
+            (
+                "curl --proxy-user admin:v https://h.test",
+                "curl --proxy-user •••••••• https://h.test",
+            ),
+            (
+                "curl --proxy-user=admin:v https://h.test",
+                "curl --proxy-user=•••••••• https://h.test",
+            ),
+        ] {
+            assert_eq!(redact_line(raw), shown, "{raw}");
+        }
+        // `-p` is a port or a mode outside the password programs; `pass` stays a plain name.
+        for plain in [
+            "ssh -p 22 host",
+            "mkdir -p a/b",
+            "docker run -p 80:80 img",
+            "mysql -p",
+            "git branch -b x",
+            "passed=3 --pass-file x --passthrough y",
+            "curl --user-agent x -ufoo https://h.test",
+        ] {
+            assert_eq!(redact_line(plain), plain, "{plain}");
         }
     }
 
