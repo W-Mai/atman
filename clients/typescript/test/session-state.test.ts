@@ -34,6 +34,9 @@ test("age is one short token and tolerates bad input", () => {
   expect(ageLabel(ago(3 * 3_600_000), now)).toBe("3h");
   expect(ageLabel(ago(3 * 86_400_000), now)).toBe("3d");
   expect(ageLabel(ago(21 * 86_400_000), now)).toBe("3w");
+  expect(ageLabel(ago(7 * 86_400_000), now)).toBe("7d");
+  expect(ageLabel(ago(13 * 86_400_000), now)).toBe("13d");
+  expect(ageLabel(ago(14 * 86_400_000), now)).toBe("2w");
   expect(ageLabel(undefined, now)).toBe("");
   expect(ageLabel("not a date", now)).toBe("");
   expect(ageLabel(ago(-3_600_000), now)).toBe("");
