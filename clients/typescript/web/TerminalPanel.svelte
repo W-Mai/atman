@@ -277,6 +277,7 @@
         {#if canStop && frame && !frame.task.finished}
           <button type="button" class="stop" data-armed={armed?.task === selected.id || undefined} disabled={stopping}
             title="Stop this terminal. Press twice." onclick={stop}>[■] {stopLabel(armed, selected.id, Date.now())}</button>
+          <span class="armed-note" role="status" aria-live="polite">{armed?.task === selected.id ? `Press again within ${ARM_MS / 1000} seconds to stop this terminal.` : ""}</span>
         {/if}
         {#if stopped}<span role="status">{stopped}</span>{/if}
         {#if frame.rows > 64 || frame.cols > 160}
@@ -332,5 +333,6 @@
   .line span { flex: none; white-space: pre; }
   .unit { position: absolute; visibility: hidden; width: 1ch; height: 1lh; }
   .stop[data-armed] { color: var(--danger); border-color: var(--danger); }
+  .armed-note { color: var(--danger); }
   .italic { font-style: italic; } .bold { font-weight: bold; } .underline { text-decoration: underline; } .dim { opacity: .64; }
 </style>
