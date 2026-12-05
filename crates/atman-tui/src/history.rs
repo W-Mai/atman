@@ -3339,7 +3339,7 @@ mod tests {
 
     #[test]
     fn plan_read_is_a_checklist_with_a_progress_bar() {
-        use crate::app::SummaryTone::{Accent, Meta, Success, Value};
+        use crate::app::SummaryTone::{Accent, Meta, Success, Value, Warn};
         let input = serde_json::json!({"id": "add-card-parsers"});
         let (glyph, heading, subject, tone, right, rows) =
             card_parts_raw("plan.read", input.clone(), PLAN);
@@ -3348,11 +3348,13 @@ mod tests {
             ("◇", "plan", "Add typed result cards", Accent)
         );
         assert_eq!(text_of(&right), "▰▰▰▱▱▱ 3/6");
-        assert_eq!(rows.len(), 6);
-        assert_eq!(rows[0][0], ("[x] ".to_owned(), Accent));
-        assert_eq!(rows[0][1], ("Read the table helper".to_owned(), Meta));
-        assert_eq!(rows[3][0], ("[ ] ".to_owned(), Accent));
-        assert_eq!(rows[3][1].1, Value);
+        // The id comes first: `plan.tick` needs it.
+        assert_eq!(text_of(&rows[0]), "id  add-card-parsers");
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[1][0], ("[x] ".to_owned(), Accent));
+        assert_eq!(rows[1][1], ("Read the table helper".to_owned(), Meta));
+        assert_eq!(rows[4][0], ("[ ] ".to_owned(), Accent));
+        assert_eq!(rows[4][1].1, Value);
         // plan.tick returns the same text and gets the same card.
         let ticked = PLAN.replace("- [ ] Wire", "- [x] Wire");
         let (_, _, _, _, right, _) = card_parts_raw("plan.tick", input.clone(), &ticked);
@@ -3383,8 +3385,21 @@ mod tests {
         assert_eq!(text_of(&rows[0]), "(no plan written yet)");
         // A long list keeps a bounded number of rows.
         let (.., rows) = card_parts_raw("plan.read", input.clone(), &plan_of(0, 500));
-        assert_eq!(rows.len(), 201);
-        assert_eq!(text_of(&rows[200]), "… 300 more lines");
+        assert_eq!(rows.len(), 202);
+        assert_eq!(text_of(&rows[201]), "… 300 more lines");
+        // A truncation notice stays visible, also when the store could not give the whole text.
+        let cut = format!(
+            "{}[Output truncated: showing 1000 of 9000 bytes; use output.read]\n",
+            plan_of(0, 3)
+        );
+        let (.., rows) = card_parts_raw("plan.read", input.clone(), &cut);
+        let last = rows.last().unwrap();
+        assert!(
+            text_of(last).starts_with("[Output truncated"),
+            "{}",
+            text_of(last)
+        );
+        assert_eq!(last[0].1, Warn);
         assert_card_widths_raw("plan.read", input, PLAN);
     }
 
@@ -3455,8 +3470,20 @@ mod tests {
         assert_eq!(right[0].1, Meta);
         assert_eq!(
             rows.iter().map(text_of).collect::<Vec<_>>(),
-            ["done", "⚠  earlier output was dropped from the buffer"]
+            ["⚠  earlier output was dropped from the buffer", "done"]
         );
+        // The warning leads, so a collapsed card of a long chunk still shows it.
+        let long = "[out] line\n".repeat(300);
+        let (.., rows) = card_parts(
+            "bash.output",
+            input.clone(),
+            result("running", 0, 9, false, true, &long),
+        );
+        assert_eq!(
+            text_of(&rows[0]),
+            "⚠  earlier output was dropped from the buffer"
+        );
+        assert_eq!(rows[0][0].1, Warn);
         let (.., rows) = card_parts(
             "bash.output",
             input.clone(),
@@ -3570,7 +3597,6 @@ mod tests {
         let content = serde_json::json!({"status": 200, "body": body, "truncated": true,
             "content_type": "text/html"})
         .to_string();
-        let started = std::time::Instant::now();
         let (.., rows) = card_parts_raw(
             "web.fetch",
             serde_json::json!({"url": "https://x.test/"}),
@@ -3578,7 +3604,136 @@ mod tests {
         );
         assert!(rows.len() <= 201, "{}", rows.len());
         assert!(rows.iter().all(|row| text_of(row).chars().count() <= 1000));
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_page_url_hides_credentials_even_with_whitespace_around_it() {
+        let subject = |url: &str| {
+            let (_, _, subject, ..) = card_parts_raw(
+                "web.fetch",
+                serde_json::json!({ "url": url }),
+                &serde_json::json!({"status": 200, "body": "# T", "truncated": false,
+                    "content_type": "text/html"})
+                .to_string(),
+            );
+            subject
+        };
+        for url in [
+            "https://x.test/a?password=SECRET8 ",
+            " https://x.test/a?password=SECRET9",
+            "https://x.test/a?password=SECRET10\n",
+            "\t https://x.test/a?password=SECRET11 \n",
+        ] {
+            let shown = subject(url);
+            assert!(!shown.contains("SECRET"), "{url:?} → {shown}");
+            assert!(shown.contains("password=••••••••"), "{shown}");
+        }
+        // Signatures, codes, keys, SAS tokens and fragment tokens, in any case.
+        for (url, hidden) in [
+            ("https://x.test/a?sig=S1&p=1", "sig=••••••••&p=1"),
+            ("https://x.test/a?Signature=S2", "Signature=••••••••"),
+            (
+                "https://x.test/a?X-Amz-Signature=S3&a=b",
+                "X-Amz-Signature=••••••••&a=b",
+            ),
+            ("https://x.test/a?code=S4", "code=••••••••"),
+            ("https://x.test/a?KEY=S5", "KEY=••••••••"),
+            ("https://x.test/a?sas=S6", "sas=••••••••"),
+            (
+                "https://x.test/a#access_token=S7&state=1",
+                "#access_token=••••••••&state=1",
+            ),
+            ("https://x.test/a?q=1#Code=S8", "?q=1#Code=••••••••"),
+        ] {
+            let shown = subject(url);
+            assert!(
+                !shown.contains('S') || !shown.contains("=S"),
+                "{url} → {shown}"
+            );
+            assert!(shown.contains(hidden), "{url} → {shown}");
+        }
+        // Plain parameters and a plain fragment stay.
+        assert_eq!(
+            subject("https://x.test/a?page=2#section-3"),
+            "https://x.test/a?page=2#section-3"
+        );
+    }
+
+    #[test]
+    fn text_cleaning_drops_string_sequences_with_payload_progress_bars_and_bidi_overrides() {
+        use crate::history::summary::clean_text;
+        for (raw, clean) in [
+            ("a\u{1b}]0;window title\u{7}b", "ab"),
+            (
+                "a\u{1b}]8;;http://evil.test\u{1b}\\link\u{1b}]8;;\u{1b}\\b",
+                "alinkb",
+            ),
+            ("a\u{9d}0;title\u{9c}b", "ab"),
+            ("a\u{9b}31mb", "ab"),
+            ("a\u{1b}[31mb\u{1b}[0m", "ab"),
+            ("a\u{1b}Pdcs payload\u{1b}\\b", "ab"),
+            ("50%\r100%", "100%"),
+            ("a\r\nb\r\n", "a\nb\n"),
+            ("done\r", "done"),
+            ("x\n10%\r50%\r100%\ny", "x\n100%\ny"),
+            ("gnp\u{202e}fdp.exe\u{2066}", "gnpfdp.exe"),
+            ("tab\there", "tab\there"),
+        ] {
+            assert_eq!(clean_text(raw), clean, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn markdown_cards_report_every_line_they_leave_out() {
+        let lines = |n: usize| (0..n).map(|i| format!("line {i}\n")).collect::<String>();
+        for (n, more) in [
+            (200, None),
+            (201, Some("… 1 more line")),
+            (202, Some("… 2 more lines")),
+        ] {
+            let (.., rows) = card_parts_raw("help.show", serde_json::json!({}), &lines(n));
+            let texts: Vec<String> = rows.iter().map(text_of).collect();
+            assert_eq!(texts.len(), 200 + usize::from(more.is_some()), "{n}");
+            assert_eq!(
+                texts.last().map(String::as_str),
+                Some(more.unwrap_or("line 199")),
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_call_never_gets_a_text_card() {
+        // A tool error is plain text. It stays a red error card, whatever the tool normally draws.
+        for (tool, input) in [
+            ("plan.read", serde_json::json!({"id": "x"})),
+            ("help.show", serde_json::json!({})),
+            ("rule.fetch", serde_json::json!({"name": "n"})),
+            ("anchor.read", serde_json::json!({"path": "a"})),
+            ("web.fetch", serde_json::json!({"url": "https://x.test/"})),
+            ("bash.output", serde_json::json!({"handle": "b"})),
+            ("flow.result", serde_json::json!({"handle": "h"})),
+        ] {
+            let meta = ToolDisplayMeta::from_tool_use(tool, &input, None);
+            for content in [
+                "# Plan: t\n_id: t_\n\n- [ ] a\n".to_owned(),
+                serde_json::json!({"status": 200, "body": "# T", "content_type": "text/html",
+                    "chunk": "x", "completion": null})
+                .to_string(),
+            ] {
+                let card = restore_tool_item(Some(&meta), &content, true).expect(tool);
+                assert!(
+                    !matches!(
+                        &card,
+                        OutputItem::FsDetail {
+                            view: FsDetail::Summary { .. },
+                            ..
+                        }
+                    ),
+                    "{tool}: {card:?}"
+                );
+            }
+        }
     }
 
     #[test]

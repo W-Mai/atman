@@ -67,9 +67,11 @@ fn markdown_rows(text: &str) -> Vec<Row> {
     let text = bounded(text);
     let mut rows: Vec<Row> = Vec::new();
     let mut in_code = false;
-    let mut lines = text.lines();
-    for line in lines.by_ref() {
+    let total = text.lines().count();
+    let mut consumed = total;
+    for (index, line) in text.lines().enumerate() {
         if rows.len() >= BODY_LINES {
+            consumed = index;
             break;
         }
         let line = line_text(line);
@@ -122,9 +124,7 @@ fn markdown_rows(text: &str) -> Vec<Row> {
     while rows.last().is_some_and(|row| row.is_empty()) {
         rows.pop();
     }
-    if lines.next().is_some() {
-        rows.push(vec![segment("… more lines", SummaryTone::Meta)]);
-    }
+    rows.extend(more_row(total, consumed));
     rows
 }
 
@@ -181,19 +181,42 @@ pub(in crate::history) fn text_card(
 }
 
 /// The step list of a rendered plan: `- [x] text` and `- [ ] text` lines, and the title.
-fn plan_steps(content: &str) -> (String, Vec<(bool, String)>) {
+fn plan_steps(content: &str) -> PlanText {
     let mut title = String::new();
+    let mut id = String::new();
+    let mut notices = Vec::new();
     let mut steps = Vec::new();
     for line in bounded(content).lines() {
         if let Some(rest) = line.strip_prefix("# Plan:") {
             title = line_text(rest).trim().to_owned();
+        } else if let Some(rest) = line.strip_prefix("_id: ") {
+            // `_id: add-cards · 3/6 done_`: `plan.tick` needs the id.
+            id = line_text(rest.split(" · ").next().unwrap_or(rest))
+                .trim_end_matches('_')
+                .to_owned();
+        } else if line.starts_with("[Output truncated") || line.starts_with("[atman: ") {
+            notices.push(line_text(line));
         } else if let Some(text) = line.strip_prefix("- [x] ") {
             steps.push((true, line_text(text)));
         } else if let Some(text) = line.strip_prefix("- [ ] ") {
             steps.push((false, line_text(text)));
         }
     }
-    (title, steps)
+    PlanText {
+        title,
+        id,
+        notices,
+        steps,
+    }
+}
+
+/// What a rendered plan holds.
+struct PlanText {
+    title: String,
+    id: String,
+    /// The tool's own truncation notices. A plan cut off here has more steps than shown.
+    notices: Vec<String>,
+    steps: Vec<(bool, String)>,
 }
 
 /// `▰▰▰▱▱▱`: full only when every step is done, never empty once one is.
@@ -209,7 +232,12 @@ fn plan_bar(done: usize, total: usize) -> (String, String) {
 }
 
 fn plan_card(content: &str) -> Option<OutputItem> {
-    let (title, steps) = plan_steps(content);
+    let PlanText {
+        title,
+        id,
+        notices,
+        steps,
+    } = plan_steps(content);
     if title.is_empty() && steps.is_empty() {
         // No plan yet is an empty string; any other text is not a plan.
         return content.trim().is_empty().then(|| {
@@ -239,7 +267,11 @@ fn plan_card(content: &str) -> Option<OutputItem> {
         meta(empty),
         meta(format!(" {done}/{total}")),
     ];
-    let mut rows: Vec<Row> = steps
+    let mut rows: Vec<Row> = Vec::new();
+    if !id.is_empty() {
+        rows.push(vec![meta("id  "), segment(id, SummaryTone::Value)]);
+    }
+    let step_rows = steps
         .iter()
         .take(BODY_LINES)
         .map(|(done, text)| {
@@ -255,11 +287,17 @@ fn plan_card(content: &str) -> Option<OutputItem> {
                 ),
             ]
         })
-        .collect();
-    rows.extend(more_row(total, BODY_LINES));
-    if rows.is_empty() {
+        .collect::<Vec<Row>>();
+    if step_rows.is_empty() && notices.is_empty() {
         rows.push(vec![meta("(no steps)")]);
     }
+    rows.extend(step_rows);
+    rows.extend(more_row(total, BODY_LINES));
+    rows.extend(
+        notices
+            .into_iter()
+            .map(|notice| vec![segment(notice, SummaryTone::Warn)]),
+    );
     Some(summary_item(
         if complete { "✓" } else { "◇" },
         "plan",
@@ -359,11 +397,15 @@ fn bash_output_card(parsed: &Value) -> Option<OutputItem> {
         })
         .collect();
     rows.extend(more_row(chunk.lines().count(), BODY_LINES));
+    // First, so a collapsed card still shows that the start of the output is missing.
     if flag("truncated") == Some(true) {
-        rows.push(vec![segment(
-            "⚠  earlier output was dropped from the buffer",
-            SummaryTone::Warn,
-        )]);
+        rows.insert(
+            0,
+            vec![segment(
+                "⚠  earlier output was dropped from the buffer",
+                SummaryTone::Warn,
+            )],
+        );
     }
     if rows.is_empty() {
         rows.push(vec![meta("(no new output)")]);

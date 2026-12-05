@@ -11,25 +11,67 @@ type Row = Vec<SummarySegment>;
 mod text;
 pub(super) use text::{json_text_card, text_card};
 
-/// Keeps newlines and tabs, drops every other control character and terminal escape sequence
-/// (`ESC [ ... final byte`, and `ESC` plus one character).
+/// Keeps newlines and tabs and drops every other control character and terminal escape sequence:
+/// `ESC [ ... final byte` and the one-character `U+009B` form, string sequences with their payload
+/// (`ESC ]` title and link, `ESC P`, `ESC _`, `ESC ^`, `ESC X` and the `U+009D` form, up to BEL or
+/// a string terminator), and `ESC` plus one other character. A bare carriage return starts the line
+/// again, so a progress bar keeps its last state. Bidirectional overrides and isolates are dropped,
+/// because they reorder what the reader sees.
 pub(crate) fn clean_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
+    let mut line_start = 0;
+    let mut restart = false;
+    let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\u{1b}' {
-            if chars.next() == Some('[') {
-                for next in chars.by_ref() {
-                    if ('\u{40}'..='\u{7e}').contains(&next) {
-                        break;
-                    }
-                }
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => skip_csi(&mut chars),
+                Some(']' | 'P' | '_' | '^' | 'X') => skip_string(&mut chars),
+                _ => {}
+            },
+            '\u{9b}' => skip_csi(&mut chars),
+            '\u{9d}' | '\u{90}' | '\u{9f}' | '\u{9e}' | '\u{98}' => skip_string(&mut chars),
+            '\r' => restart = chars.peek() != Some(&'\n'),
+            '\n' => {
+                restart = false;
+                out.push(c);
+                line_start = out.len();
             }
-        } else if !c.is_control() || matches!(c, '\n' | '\t') {
-            out.push(c);
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
+            c if c.is_control() && c != '\t' => {}
+            c => {
+                if restart {
+                    out.truncate(line_start);
+                    restart = false;
+                }
+                out.push(c);
+            }
         }
     }
     out
+}
+
+/// The rest of a `CSI` sequence: up to and including its final byte.
+fn skip_csi(chars: &mut impl Iterator<Item = char>) {
+    for next in chars {
+        if ('\u{40}'..='\u{7e}').contains(&next) {
+            break;
+        }
+    }
+}
+
+/// The rest of a string sequence: up to and including `BEL`, `U+009C` or `ESC \`.
+fn skip_string(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) {
+    while let Some(next) = chars.next() {
+        match next {
+            '\u{7}' | '\u{9c}' => break,
+            '\u{1b}' if chars.peek() == Some(&'\\') => {
+                chars.next();
+                break;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// True for a field name that carries a credential: `spawn_token`, `api_key`, `private_key`,
@@ -68,8 +110,10 @@ pub(crate) fn is_secret_key(key: &str) -> bool {
 /// A value that is one whole URL, without its login and without the value of a secret query
 /// parameter. Any other text is returned as it is.
 pub(crate) fn url_safe_text(text: &str) -> String {
-    if text.contains("://") && !text.contains(char::is_whitespace) {
-        super::table::safe_url(text)
+    // A fetch tool trims the URL it is given, so a space or newline around it must not hide it.
+    let url = text.trim();
+    if url.contains("://") && !url.contains(char::is_whitespace) {
+        super::table::safe_url(url)
     } else {
         text.to_owned()
     }
