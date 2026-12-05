@@ -63,6 +63,7 @@ mod providers;
 pub(crate) mod questions;
 mod suggestions;
 mod terminals;
+mod timers;
 mod wire;
 pub(crate) mod worktrees;
 
@@ -683,6 +684,9 @@ enum Request {
     Terminals(atman_proto::terminals::TerminalQuery),
     TerminalScreen(atman_proto::terminals::TerminalScreenQuery),
     TerminalResize(atman_proto::terminals::TerminalSize),
+    TerminalStop(atman_proto::terminals::TerminalStop),
+    Timers(atman_proto::timers::ReadFlowTimers),
+    CancelTimer(atman_proto::timers::CancelTimerRequest),
     ProviderLogin(atman_proto::providers::StartProviderLogin),
     ProviderLoginStatus(atman_proto::providers::ProviderLoginSource),
     ProviderAccount(atman_proto::providers::ProviderAccountRequest),
@@ -875,6 +879,9 @@ impl Request {
             Method::FlowTerminals => Self::Terminals(decode(params)?),
             Method::FlowTerminalScreen => Self::TerminalScreen(decode(params)?),
             Method::FlowTerminalResize => Self::TerminalResize(decode(params)?),
+            Method::FlowTerminalStop => Self::TerminalStop(decode(params)?),
+            Method::FlowTimers => Self::Timers(decode(params)?),
+            Method::FlowCancelTimer => Self::CancelTimer(decode(params)?),
             Method::FlowProviderLogin => Self::ProviderLogin(decode(params)?),
             Method::FlowProviderLoginStatus => Self::ProviderLoginStatus(decode(params)?),
             Method::FlowProviderAccount => Self::ProviderAccount(decode(params)?),
@@ -1175,6 +1182,17 @@ impl Request {
                 if r.task.is_nil() || !(1..=64).contains(&r.rows) || !(1..=160).contains(&r.cols) {
                     return Err(JsonRpcError::invalid_params("Invalid terminal dimensions"));
                 }
+                (r.flow.session_id.0, Some(r.flow.instance_id))
+            }
+            Self::TerminalStop(r) => {
+                if r.task.is_nil() {
+                    return Err(JsonRpcError::invalid_params("Invalid terminal task"));
+                }
+                (r.flow.session_id.0, Some(r.flow.instance_id))
+            }
+            Self::Timers(r) => (r.flow.session_id.0, Some(r.flow.instance_id)),
+            Self::CancelTimer(r) => {
+                controls::validate_identity(r.id)?;
                 (r.flow.session_id.0, Some(r.flow.instance_id))
             }
             Self::ProviderLogin(request) => {
@@ -1926,6 +1944,9 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::Terminals(request) => terminals::list(service, request).await,
         Request::TerminalScreen(request) => terminals::screen(service, request).await,
         Request::TerminalResize(request) => terminals::resize(service, request).await,
+        Request::TerminalStop(request) => terminals::stop(service, request).await,
+        Request::Timers(request) => timers::list(state, request).await,
+        Request::CancelTimer(request) => timers::cancel(state, request).await,
         Request::ProviderLogin(request) => provider_login::start(state, service, request).await,
         Request::ProviderLoginStatus(request) => provider_login::status(service, request).await,
         Request::ProviderAccount(request) => providers::account(state, service, request).await,

@@ -488,6 +488,9 @@ async fn dispatch_with_routing(
         | Method::FlowTerminals
         | Method::FlowTerminalScreen
         | Method::FlowTerminalResize
+        | Method::FlowTerminalStop
+        | Method::FlowTimers
+        | Method::FlowCancelTimer
         | Method::FlowProviderLogin
         | Method::FlowProviderLoginStatus
         | Method::FlowProviderAccount

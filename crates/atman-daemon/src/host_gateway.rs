@@ -270,6 +270,15 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowTerminalResize => {
             parsed::<atman_proto::terminals::TerminalSize>(params, |v| Some(v.flow.session_id.0))
         }
+        Method::FlowTerminalStop => {
+            parsed::<atman_proto::terminals::TerminalStop>(params, |v| Some(v.flow.session_id.0))
+        }
+        Method::FlowTimers => {
+            parsed::<atman_proto::timers::ReadFlowTimers>(params, |v| Some(v.flow.session_id.0))
+        }
+        Method::FlowCancelTimer => {
+            parsed::<atman_proto::timers::CancelTimerRequest>(params, |v| Some(v.flow.session_id.0))
+        }
         Method::FlowProviderLogin => {
             parsed::<atman_proto::providers::StartProviderLogin>(params, |v| {
                 Some(v.source.flow.session_id.0)

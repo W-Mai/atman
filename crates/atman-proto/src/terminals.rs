@@ -51,6 +51,30 @@ pub struct TerminalSize {
     pub cols: u16,
 }
 
+/// Stop a running terminal the way the operator's stop control does. Operator tokens only.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalStop {
+    pub flow: FlowAddress,
+    pub task: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalStopOutcome {
+    /// The stop was requested, or was already under way.
+    Stopping,
+    /// The terminal had already finished.
+    NotRunning,
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+pub struct TerminalStopReceipt {
+    pub flow: FlowAddress,
+    pub task: Uuid,
+    pub outcome: TerminalStopOutcome,
+}
+
 #[derive(Deserialize, Serialize, ToSchema)]
 pub struct TerminalRun {
     pub text: String,

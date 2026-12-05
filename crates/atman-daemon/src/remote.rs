@@ -903,6 +903,34 @@ mod tests {
     }
 
     #[test]
+    fn no_scope_of_a_paired_device_reaches_timers_terminal_stop_or_the_mcp_catalog() {
+        let scope: Scope = serde_json::from_value(serde_json::json!({
+            "session_id": Uuid::from_u128(7), "permission": "send_and_approve", "history": true,
+            "image_input": true, "execution_control": true, "interactions": true, "live_output": true,
+            "work_details": true, "inbox_insert": true, "overview": true, "model_settings": true,
+            "overview_details": true, "default_flow": true, "quick_ask": true, "session_fork": true,
+        }))
+        .unwrap();
+        for method in [
+            Method::FlowTimers,
+            Method::FlowCancelTimer,
+            Method::FlowTerminalStop,
+            Method::FlowTerminals,
+            Method::FlowMcpBrowse,
+            Method::ProjectDirectory,
+        ] {
+            assert!(!permits(scope, method), "{}", method.name());
+            assert!(
+                device_rpc::required_scope(method).is_none(),
+                "{}",
+                method.name()
+            );
+        }
+        // The same scope does reach what a device is meant to use.
+        assert!(permits(scope, Method::FlowConversation));
+    }
+
+    #[test]
     fn a_device_is_not_told_that_tool_input_exists_and_operators_are() {
         let all = |method: Method| (method.name().to_owned(), method.capability());
         let response = atman_proto::capabilities::CapabilitiesResponse {

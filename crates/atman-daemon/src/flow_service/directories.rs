@@ -439,7 +439,9 @@ async fn prepare_publisher(
     Ok(())
 }
 
-fn exact_owner(owner: FlowRef) -> impl Fn(&FlowRef) -> std::io::Result<()> + Send + Sync + 'static {
+pub(super) fn exact_owner(
+    owner: FlowRef,
+) -> impl Fn(&FlowRef) -> std::io::Result<()> + Send + Sync + 'static {
     move |actual| {
         if actual == &owner {
             Ok(())

@@ -3,7 +3,7 @@ use super::*;
 use atman_proto::terminals::*;
 use atman_runtime::{
     redact::Redactor,
-    task_registry::{TaskFilter, TaskId, TaskKind, TaskSnapshot},
+    task_registry::{KillOutcome, TaskFilter, TaskId, TaskKind, TaskSnapshot},
     tools::term::{TermEntry, TermState, TerminalCell, TerminalColor},
 };
 use std::sync::OnceLock;
@@ -94,6 +94,32 @@ fn source(worker: &FlowWorker, id: Uuid) -> Result<(TaskSnapshot, Arc<TermEntry>
         "Terminal task changed"
     );
     Ok((task, entry))
+}
+
+fn stop_outcome(outcome: KillOutcome) -> Result<TerminalStopOutcome> {
+    match outcome {
+        KillOutcome::Killed { .. } => Ok(TerminalStopOutcome::Stopping),
+        KillOutcome::NotRunning => Ok(TerminalStopOutcome::NotRunning),
+        // An operator has no Flow identity, so a self kill cannot happen; a missing task is gone.
+        KillOutcome::NotFound | KillOutcome::SelfKillRejected => {
+            anyhow::bail!("Terminal task is unavailable on this Flow")
+        }
+    }
+}
+
+/// The operator's stop control, as the terminal UI has it. Only the Flow's own terminal tasks can be
+/// stopped (`source` checks the owner and the kind); typing into a terminal is not offered.
+pub(super) async fn stop(service: &SessionService, request: TerminalStop) -> Result<Value> {
+    let (session, worker) = interactions::loaded_flow(service, &request.flow)
+        .context("Terminal owner is unavailable")?;
+    let _operation = session.retain_operation().await?;
+    let (task, _) = source(&worker, request.task)?;
+    let outcome = stop_outcome(worker.resources().tasks().kill_from_operator(&task.id))?;
+    Ok(serde_json::to_value(TerminalStopReceipt {
+        flow: request.flow,
+        task: request.task,
+        outcome,
+    })?)
 }
 
 pub(super) async fn resize(service: &SessionService, size: TerminalSize) -> Result<Value> {
@@ -297,6 +323,21 @@ pub(super) async fn screen(service: &SessionService, query: TerminalScreenQuery)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_answers_stopping_or_not_running_and_refuses_what_is_not_there() {
+        use atman_runtime::task_registry::TaskTermination;
+        let killed = KillOutcome::Killed {
+            termination: TaskTermination::Killed,
+        };
+        assert_eq!(stop_outcome(killed).unwrap(), TerminalStopOutcome::Stopping);
+        assert_eq!(
+            stop_outcome(KillOutcome::NotRunning).unwrap(),
+            TerminalStopOutcome::NotRunning
+        );
+        assert!(stop_outcome(KillOutcome::NotFound).is_err());
+        assert!(stop_outcome(KillOutcome::SelfKillRejected).is_err());
+    }
 
     #[test]
     fn viewport_masks_a_wrapped_secret_across_styles_before_clipping() {
