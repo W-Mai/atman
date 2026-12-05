@@ -2607,6 +2607,34 @@ export class FlowClient {
     source(canonicalUuid(receipt.task) === task && receipt.rows === rows && receipt.cols === cols, "Unexpected terminal resize receipt");
   }
 
+  /** Operator tokens only. The daemon refuses the request for a paired device. */
+  async stopTerminal(id: string, options: RequestOptions = {}) {
+    const task = canonicalUuid(id);
+    const receipt = await this.#transport.request(methods["flow.terminal_stop"], { flow: this.#address, task }, options);
+    sameFlow(this.#address, receipt.flow);
+    source(canonicalUuid(receipt.task) === task, "Terminal stop belongs to another task");
+    return receipt.outcome;
+  }
+
+  /** The timers the Flow has recorded: scheduled first by due time, then finished ones, at most 64. Operator tokens only. */
+  async timers(options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.timers"], { flow: this.#address }, options);
+    sameFlow(this.#address, result.flow);
+    source(result.timers.length <= Math.min(64, result.total) &&
+      new Set(result.timers.map(timer => canonicalUuid(timer.id))).size === result.timers.length, "Unexpected timer list");
+    return result;
+  }
+
+  /** Operator tokens only. */
+  async cancelTimer(id: string, options: RequestOptions = {}) {
+    const timer = canonicalUuid(id);
+    const receipt = await this.#transport.request(methods["flow.cancel_timer"], { flow: this.#address, id: timer }, options);
+    sameFlow(this.#address, receipt.flow);
+    source(canonicalUuid(receipt.id) === timer, "Cancellation belongs to another timer");
+    durableCursor(receipt.receipt, this.#address);
+    return receipt;
+  }
+
   async providers(query = "", offset = 0, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.providers"], {flow:this.#address, query, offset}, options);
     sameFlow(this.#address, result.flow);

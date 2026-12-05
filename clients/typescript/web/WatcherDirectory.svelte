@@ -2,16 +2,19 @@
   import { onMount } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
   import WatcherEditor from "./WatcherEditor.svelte";
+  import TimerList from "./TimerList.svelte";
   import WorkMark from "./WorkMark.svelte";
   import { useNames } from "./names.ts";
   const names = useNames();
 
-  let { flow, current, flowAt, cancelSupported, saveSupported, navigateTo }: {
+  let { flow, current, flowAt, cancelSupported, saveSupported, timersSupported, cancelTimerSupported, navigateTo }: {
     flow: FlowClient;
     current: () => boolean;
     flowAt: (address: Dtos["FlowAddress"]) => FlowClient;
     cancelSupported: boolean;
     saveSupported: boolean;
+    timersSupported: boolean;
+    cancelTimerSupported: boolean;
     navigateTo: (session: string, flow?: Dtos["FlowAddress"]) => void;
   } = $props();
 
@@ -119,6 +122,9 @@
   <button type="button" disabled={busy || !!cancelling} onclick={() => read()}>Refresh</button>
 </div>
 
+{#if timersSupported && (!global || owner)}
+  {#key owner ?? flow}<TimerList flow={owner ?? flow} {current} cancelSupported={cancelTimerSupported} />{/key}
+{/if}
 {#if global && !owner}
   {#if directory}
     <ul aria-label="Watcher owners">

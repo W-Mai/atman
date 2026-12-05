@@ -28,6 +28,8 @@
     watchers: boolean;
     cancelWatcher: boolean;
     saveWatcher: boolean;
+    timers: boolean;
+    cancelTimer: boolean;
     flowAt: (address: Dtos["FlowAddress"]) => FlowClient;
     navigateTo: (session: string, flow?: Dtos["FlowAddress"]) => void;
     suggest: boolean;
@@ -310,7 +312,7 @@
   {:else if mode === "links"}
     {#if visible}<FlowLinks flow={target.flow} current={target.current} {navigateTo}/>{/if}
   {:else if mode === "watchers"}
-    {#if visible}<WatcherDirectory bind:this={guarded} flow={target.flow} current={target.current} flowAt={target.flowAt} cancelSupported={target.cancelWatcher} saveSupported={target.saveWatcher} {navigateTo}/>{/if}
+    {#if visible}<WatcherDirectory bind:this={guarded} flow={target.flow} current={target.current} flowAt={target.flowAt} cancelSupported={target.cancelWatcher} saveSupported={target.saveWatcher} timersSupported={target.timers} cancelTimerSupported={target.cancelTimer} {navigateTo}/>{/if}
   {:else if mode === "workspace"}
     {#if workspace}
       <dl class="workspace-details">

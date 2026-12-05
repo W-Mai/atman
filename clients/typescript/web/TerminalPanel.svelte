@@ -3,7 +3,32 @@
   import { onDestroy, onMount, tick } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
 
-  let { flow }: { flow: FlowClient } = $props();
+  import { press, stopLabel, ARM_MS, type Armed } from "./terminal-stop.ts";
+
+  let { flow, canStop }: { flow: FlowClient; canStop: boolean } = $props();
+  let armed = $state.raw<Armed>();
+  let armTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopping = $state(false);
+  let stopped = $state("");
+
+  /** Two presses, as in the terminal UI. The daemon refuses a paired device, so this never offers it there. */
+  async function stop() {
+    const task = selected?.id;
+    if (!task || stopping) return;
+    const next = press(armed, task, Date.now());
+    armed = next.armed;
+    clearTimeout(armTimer);
+    if (next.act === "arm") { armTimer = setTimeout(() => { armed = undefined; }, ARM_MS + 50); return; }
+    stopping = true; error = ""; stopped = "";
+    try {
+      const outcome = await flow.stopTerminal(task);
+      if (selected?.id !== task) return;
+      stopped = outcome === "stopping" ? "Stop requested." : "Already finished.";
+      void refresh();
+    } catch (e) {
+      if (selected?.id === task) error = e instanceof Error ? e.message : "Could not stop the terminal.";
+    } finally { stopping = false; }
+  }
   let dialog!: HTMLDialogElement;
   let viewport = $state<HTMLDivElement>();
   let cell = $state<HTMLSpanElement>();
@@ -92,7 +117,7 @@
     read = undefined;
     busy = false;
   }
-  onDestroy(() => { retire(); endSelection(); });
+  onDestroy(() => { retire(); endSelection(); clearTimeout(armTimer); });
 
   export function open() {
     if (dialog.open) return;
@@ -137,6 +162,7 @@
   async function select(task: Dtos["TerminalTask"]) {
     retire();
     returnTo = task.id;
+    armed = undefined; stopped = "";
     top = left = 0;
     fitted = "";
     error = "";
@@ -248,6 +274,11 @@
         <span>{frame.exit_code == null ? frame.task.status : `Exited (${frame.exit_code})`}</span>
         <span>{frame.cols} × {frame.rows}</span>
         <button aria-pressed={!!selection} title="Select terminal text (V)" onclick={() => selection ? endSelection() : selectText("v")}>Select text</button>
+        {#if canStop && frame && !frame.task.finished}
+          <button type="button" class="stop" data-armed={armed?.task === selected.id || undefined} disabled={stopping}
+            title="Stop this terminal. Press twice." onclick={stop}>[■] {stopLabel(armed, selected.id, Date.now())}</button>
+        {/if}
+        {#if stopped}<span role="status">{stopped}</span>{/if}
         {#if frame.rows > 64 || frame.cols > 160}
           <button aria-label="Previous rows" disabled={top === 0} onclick={() => page(Math.max(0, top - 64), left)}>↑</button>
           <button aria-label="Next rows" disabled={top + 64 >= frame.rows} onclick={() => page(top + 64, left)}>↓</button>
@@ -300,5 +331,6 @@
   .line { display: flex; width: max-content; min-height: 1lh; }
   .line span { flex: none; white-space: pre; }
   .unit { position: absolute; visibility: hidden; width: 1ch; height: 1lh; }
+  .stop[data-armed] { color: var(--danger); border-color: var(--danger); }
   .italic { font-style: italic; } .bold { font-weight: bold; } .underline { text-decoration: underline; } .dim { opacity: .64; }
 </style>

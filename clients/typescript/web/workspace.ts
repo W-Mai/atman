@@ -193,6 +193,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let overviewDirectoryGeneration = 0;
   let activitySupported = false;
   let terminalsSupported = false;
+  let terminalStopSupported = false;
+  let timersSupported = false;
+  let cancelTimerSupported = false;
   let approvalsSupported = false;
   let draftsSupported = false;
   let artifactsSupported = false;
@@ -306,7 +309,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         target?.flow.address.instance_id);
     }
     syncOrigin(!question ? target?.view?.session_id : undefined);
-    presentTerminals(terminalsSupported && !question ? target?.flow : undefined);
+    presentTerminals(terminalsSupported && !question ? target?.flow : undefined, terminalStopSupported);
     activity.select(activitySupported ? target : undefined);
     approvals.select(approvalsSupported ? target : undefined);
     interactions.select(target, target?.draft.head());
@@ -2015,7 +2018,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
       operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, worktrees: worktreesSupported, changeWorktree: changeWorktreeSupported, inboxHistory: inboxHistorySupported,
-        links: linksSupported, ...(managementSupported ? { management: source } : {}), ...(namesSupported ? { directory: source } : {}), watchers: watchersSupported, cancelWatcher: cancelWatcherSupported, saveWatcher: saveWatcherSupported,
+        links: linksSupported, ...(managementSupported ? { management: source } : {}), ...(namesSupported ? { directory: source } : {}), watchers: watchersSupported, cancelWatcher: cancelWatcherSupported, saveWatcher: saveWatcherSupported, timers: timersSupported, cancelTimer: cancelTimerSupported,
         flowAt: address => source.session(address.session_id).flow(address.instance_id),
         navigateTo: (session, address) => {
           if (source !== api || read.signal.aborted) return;
@@ -2308,6 +2311,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       draftsSupported = negotiated.methods["flow.drafts"]?.revision === 1;
       const available = (method: string) => negotiated.methods[method]?.revision === 1;
       terminalsSupported = ["flow.terminals", "flow.terminal_screen", "flow.terminal_resize"].every(available);
+      terminalStopSupported = terminalsSupported && available("flow.terminal_stop");
+      timersSupported = available("flow.timers");
+      cancelTimerSupported = timersSupported && available("flow.cancel_timer");
       originalEditSupported = ["history.original_review","history.original_edit"].every(available);
       originSupported = originalEditSupported && available("history.continuation_origin");
       historicalSessionsSupported=["history.session_review","history.session_continue"].every(available);
@@ -2536,6 +2542,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     worktreesSupported = changeWorktreeSupported = false;
     inboxHistorySupported = false;
     linksSupported = managementSupported = namesSupported = watchersSupported = cancelWatcherSupported = saveWatcherSupported = false;
+    terminalStopSupported = timersSupported = cancelTimerSupported = false;
     coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);

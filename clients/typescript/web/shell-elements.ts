@@ -33,7 +33,8 @@ export type WorkbenchElements = {
   showConversationTarget: (target: HTMLElement) => Promise<void>;
   presentOverview: (view: OverviewView | undefined) => void;
   bindOverviewActions: (actions: Pick<FlowOverview, "refresh" | "visible">) => void;
-  presentTerminals: (flow: FlowClient | undefined) => void;
+  /** `stop`: the daemon offers the terminal stop control (operator tokens only). */
+  presentTerminals: (flow: FlowClient | undefined, stop?: boolean) => void;
   presentActivity: (view: ActivityView | undefined) => void;
   presentUsage: (observation: UsageObservation | undefined) => void;
   presentLogs: (observation: LogObservation | undefined) => void;

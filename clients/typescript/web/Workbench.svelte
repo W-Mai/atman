@@ -64,6 +64,7 @@
   let activity = $state.raw<ActivityView | undefined>();
   let usage = $state.raw<UsageObservation | undefined>();
   let terminalFlow = $state.raw<FlowClient>();
+  let terminalStop = $state(false);
   let terminalPanel = $state<TerminalPanel>();
   let logs = $state.raw<LogObservation | undefined>();
   let approvals = $state.raw<ApprovalView | undefined>();
@@ -139,7 +140,7 @@
       presentFlowHub: (connection) => { hubConnection = connection; if (!connection) mapOpen = false; },
       presentOverview: (view) => { overview = view; },
       bindOverviewActions: (actions) => { overviewActions = actions; },
-      presentTerminals: (flow) => { terminalFlow = flow; },
+      presentTerminals: (flow, stop = false) => { terminalFlow = flow; terminalStop = stop; },
       presentActivity: (view) => { activity = view; },
       presentUsage: (observation) => { usage = observation; },
       presentLogs: (observation) => { logs = observation; },
@@ -280,7 +281,7 @@
   {#if terminalFlow}
     {#key terminalFlow}
       <button type="button" class="command-action" data-command="terminals" onclick={() => terminalPanel?.open()}>Terminals</button>
-      <TerminalPanel bind:this={terminalPanel} flow={terminalFlow} />
+      <TerminalPanel bind:this={terminalPanel} flow={terminalFlow} canStop={terminalStop} />
     {/key}
   {/if}
   {#if activity?.canControl}
