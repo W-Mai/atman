@@ -394,6 +394,122 @@ pub fn tool_input_view(
     .then_some(view)
 }
 
+/// Nodes of a tool schema that are read before the rest is left out.
+const SCHEMA_NODES: usize = 256;
+/// How deep a tool schema is followed.
+const SCHEMA_DEPTH: usize = 6;
+/// Bytes of a tool schema once serialized, after masking. Over this it is left out entirely.
+pub const SCHEMA_VIEW_BYTES: usize = 4096;
+
+/// A tool's input schema as a server published it, reduced to what a parameter table needs and
+/// masked. The server decides every word of it, so this is an allow-list too: the type, a
+/// description, the allowed values, the bounds, `required`, and the structure that holds them
+/// (`properties`, `items`, `anyOf`, `oneOf`, `allOf`, `additionalProperties`). A `default`, an
+/// `example`, a `const`, a `$ref` and every keyword that is not listed are dropped, because a
+/// default or an example is where a pasted credential would sit. Every string is cleaned and
+/// masked with `masked_line`. At most `SCHEMA_NODES` nodes are read, so a huge schema costs a
+/// bounded amount of work; a schema that is cut short, over `SCHEMA_VIEW_BYTES`, or not an object
+/// is left out (`None`) rather than shown half.
+pub fn tool_schema_view(
+    schema: &serde_json::Value,
+    redactor: &Redactor,
+) -> Option<serde_json::Value> {
+    let mut budget = SCHEMA_NODES;
+    let view = schema_node(schema, 0, &mut budget, redactor)?;
+    (serde_json::to_vec(&view).ok()?.len() <= SCHEMA_VIEW_BYTES).then_some(view)
+}
+
+fn schema_text(text: &str, limit: usize, redactor: &Redactor) -> serde_json::Value {
+    let (mut shown, cut) = masked_line(text, limit, redactor);
+    if cut {
+        shown.push('…');
+    }
+    serde_json::Value::String(shown)
+}
+
+fn schema_node(
+    schema: &serde_json::Value,
+    depth: usize,
+    budget: &mut usize,
+    redactor: &Redactor,
+) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    let object = schema.as_object()?;
+    *budget = budget.checked_sub(1)?;
+    if depth > SCHEMA_DEPTH {
+        return None;
+    }
+    let mut view = serde_json::Map::new();
+    for (key, value) in object {
+        let shown = match (key.as_str(), value) {
+            ("type", Value::String(_)) => Some(schema_text(value.as_str()?, 32, redactor)),
+            ("type", Value::Array(types)) => Some(Value::Array(
+                types
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(8)
+                    .map(|text| schema_text(text, 32, redactor))
+                    .collect(),
+            )),
+            ("description" | "title" | "format", Value::String(text)) => {
+                Some(schema_text(text, 512, redactor))
+            }
+            ("required", Value::Array(names)) => Some(Value::Array(
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(64)
+                    .map(|name| schema_text(name, 128, redactor))
+                    .collect(),
+            )),
+            ("enum", Value::Array(values)) => Some(Value::Array(
+                values
+                    .iter()
+                    .take(24)
+                    .filter_map(|value| match value {
+                        Value::String(text) => Some(schema_text(text, 128, redactor)),
+                        Value::Number(_) | Value::Bool(_) => Some(value.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            )),
+            (
+                "minimum" | "maximum" | "minLength" | "maxLength" | "minItems" | "maxItems",
+                Value::Number(_),
+            ) => Some(value.clone()),
+            ("properties", Value::Object(properties)) => {
+                let mut shown = serde_json::Map::new();
+                for (name, property) in properties.iter().take(48) {
+                    let (name, _) = masked_line(name, 128, redactor);
+                    // A property that is not an object (`true`) says nothing a table can show.
+                    let node = match property {
+                        Value::Object(_) => schema_node(property, depth + 1, budget, redactor)?,
+                        _ => Value::Object(serde_json::Map::new()),
+                    };
+                    shown.insert(name, node);
+                }
+                Some(Value::Object(shown))
+            }
+            ("items" | "additionalProperties", Value::Object(_)) => {
+                Some(schema_node(value, depth + 1, budget, redactor)?)
+            }
+            ("additionalProperties", Value::Bool(_)) => Some(value.clone()),
+            ("anyOf" | "oneOf" | "allOf", Value::Array(variants)) => Some(Value::Array(
+                variants
+                    .iter()
+                    .take(8)
+                    .map(|variant| schema_node(variant, depth + 1, budget, redactor))
+                    .collect::<Option<_>>()?,
+            )),
+            _ => None,
+        };
+        if let Some(shown) = shown {
+            view.insert(key.clone(), shown);
+        }
+    }
+    Some(Value::Object(view))
+}
+
 /// Whitespace runs folded to one space, no leading or trailing space, and a `…` after `limit`
 /// characters.
 pub fn one_line(text: &str, limit: usize) -> String {
@@ -734,6 +850,87 @@ mod tests {
         let paths: Vec<_> = (0..12).map(|index| format!("p{index}")).collect();
         let view = tool_input_view(&serde_json::json!({"paths": paths}), &redactor).unwrap();
         assert_eq!(view["paths"].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn a_tool_schema_keeps_the_table_and_drops_defaults_examples_and_unknown_keywords() {
+        let redactor = hostile_redactor();
+        let schema = serde_json::json!({
+            "type": "object",
+            "description": "Run a query. Use API_KEY=abc123 to sign in.",
+            "required": ["sql"],
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+                "sql": {"type": "string", "description": "The text", "default": "select sk-abcdefghijklmnop1234567890", "examples": ["x"]},
+                "mode": {"type": ["string", "null"], "enum": ["fast", "slow", 3, true, {"a": 1}], "const": "fast"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "x-internal": "yes"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "any": true,
+                "pick": {"anyOf": [{"type": "string"}, {"type": "number"}], "$ref": "#/$defs/x"}
+            },
+            "additionalProperties": false,
+            "$defs": {"x": {"type": "string"}}
+        });
+        let view = tool_schema_view(&schema, &redactor).unwrap();
+        assert_eq!(
+            view,
+            serde_json::json!({
+                "type": "object",
+                "description": "Run a query. Use API_KEY=•••••••• to sign in.",
+                "required": ["sql"],
+                "properties": {
+                    "sql": {"type": "string", "description": "The text"},
+                    "mode": {"type": ["string", "null"], "enum": ["fast", "slow", 3, true]},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "any": {},
+                    "pick": {"anyOf": [{"type": "string"}, {"type": "number"}]}
+                },
+                "additionalProperties": false
+            })
+        );
+        // Not an object schema: nothing to show.
+        assert!(tool_schema_view(&serde_json::json!(true), &redactor).is_none());
+    }
+
+    #[test]
+    fn a_tool_schema_that_is_too_big_or_too_deep_is_left_out_not_cut() {
+        let redactor = hostile_redactor();
+        // More nodes than the budget reads.
+        let many: serde_json::Map<_, _> = (0..40)
+            .map(|index| {
+                let inner: serde_json::Map<_, _> = (0..10)
+                    .map(|inner| (format!("p{inner}"), serde_json::json!({"type": "string"})))
+                    .collect();
+                (
+                    format!("g{index}"),
+                    serde_json::json!({"type": "object", "properties": inner}),
+                )
+            })
+            .collect();
+        let wide = serde_json::json!({"type": "object", "properties": many});
+        assert!(tool_schema_view(&wide, &redactor).is_none());
+        // Deeper than the depth limit.
+        let mut deep = serde_json::json!({"type": "string"});
+        for _ in 0..10 {
+            deep = serde_json::json!({"type": "array", "items": deep});
+        }
+        assert!(tool_schema_view(&deep, &redactor).is_none());
+        // Over the size limit once serialized: long descriptions on a few properties.
+        let long = "w ".repeat(400);
+        let heavy: serde_json::Map<_, _> = (0..12)
+            .map(|index| {
+                (
+                    format!("p{index}"),
+                    serde_json::json!({"description": long}),
+                )
+            })
+            .collect();
+        let heavy = serde_json::json!({"properties": heavy});
+        assert!(tool_schema_view(&heavy, &redactor).is_none());
+        // Just under every limit is shown.
+        let small = serde_json::json!({"properties": {"a": {"description": "d"}}});
+        assert!(tool_schema_view(&small, &redactor).is_some());
     }
 
     #[test]
