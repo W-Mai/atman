@@ -2,15 +2,17 @@
   import { onMount, onDestroy } from "svelte";
   import type { ApprovalAction, ApprovalSelection } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
-  import { escapeAction, escapeLabel, escapeTitle, nextSelection, queueItems, queuePosition, reviewKey, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
+  import { allowLabel, auditRows, escapeAction, escapeLabel, escapeTitle, nextSelection, queueItems, queuePosition, reviewKey, scopedEscapeLabel, scopedEscapeTitle, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
   import { reviewTrigger } from "./approval-focus.ts";
 
   /** The approval review at reading width: the whole request, scope as text tabs, direct keys for the decision. */
-  let { view, review, dismiss, issue }: {
+  let { view, review, dismiss, issue, escape }: {
     view: ApprovalView;
     review: (view: ApprovalView, selection: ApprovalSelection) => boolean;
     dismiss: (view: ApprovalView) => void;
     issue: (view: ApprovalView, action: ApprovalAction) => void;
+    /** Deny every pending request, then stop the turn. */
+    escape: (view: ApprovalView) => void;
   } = $props();
 
   const risks: Readonly<Record<string, string>> = {
@@ -34,9 +36,12 @@
 
   function allow() { if (canAllow) issue(view, allowAction); }
   function decide(action: "deny" | typeof escapeAction) { if (view.canDecide) issue(view, action); }
+  // A paired device sends a scoped `cancel_request`; an operator token denies the whole queue and stops the turn.
+  const scoped = $derived(view.currentCallOnly);
+  function esc() { if (!view.canDecide) return; if (scoped) issue(view, escapeAction); else escape(view); }
   function next() { if (following) { scope = undefined; review(view, following); } }
   function run(key: ReviewKey) {
-    if (key === "allow") allow(); else if (key === "deny") decide("deny"); else if (key === "cancel") decide(escapeAction); else next();
+    if (key === "allow") allow(); else if (key === "deny") decide("deny"); else if (key === "cancel") esc(); else next();
   }
   function keys(event: KeyboardEvent) {
     if (!selected || event.defaultPrevented || document.querySelector("dialog:modal")) return;
@@ -72,8 +77,15 @@
       <p class="queue"><span>{position.index} of {position.total} queued</span>
         <button type="button" disabled={!following} aria-keyshortcuts="n" onclick={next}>[n] next</button></p>
     {/if}
+    {#if selected.selection.kind === "group"}
+      <div class="members">
+        <p class="muted">Members · {selected.requests.length}</p>
+        <ol>{#each selected.requests as member (member.id)}<li title={member.toolUseId ?? member.id}><span class="tool">{member.tool || "Tool call"}</span> {member.review.intent || ""}</li>{/each}</ol>
+      </div>
+    {/if}
     {#each selected.requests as request (request.id)}
       {@const detail = request.review}
+      {@const audit = auditRows(request.audit)}
       <div class="request">
         <dl>
           <dt>tool</dt><dd title={request.toolUseId ?? request.id}>{request.tool || "Tool call"}</dd>
@@ -87,6 +99,12 @@
           {#each detail.targets.filter(target => target !== detail.cwd) as target}<dt>target</dt><dd><code>{target}</code></dd>{/each}
         </dl>
         {#if detail.preview}<pre>{detail.preview}</pre>{/if}
+        {#if audit.length}
+          <details class="audit">
+            <summary>Audit</summary>
+            <dl>{#each audit as [label, value]}<dt>{label}</dt><dd>{value}</dd>{/each}</dl>
+          </details>
+        {/if}
       </div>
     {/each}
     {#if incomplete}<p class="note">Review the complete request in the terminal before allowing it.</p>{/if}
@@ -99,11 +117,10 @@
       {/each}
     </div>
     <div class="decide" role="group" aria-label="Decide approval">
-      <button type="button" class="primary" aria-keyshortcuts="a" aria-disabled={!canAllow} onclick={allow}>[a] {allowAction === "allow_once" ? "Allow once"
-        : allowAction === "allow_tool" ? "Allow same tool" : "Allow same path"}</button>
+      <button type="button" class="primary" aria-keyshortcuts="a" aria-disabled={!canAllow} onclick={allow}>[a] {allowLabel(selected, allowAction)}</button>
       <button type="button" class="danger" aria-keyshortcuts="d" aria-disabled={!view.canDecide} onclick={() => decide("deny")}>[d] Deny</button>
-      <button type="button" aria-keyshortcuts="Escape" aria-disabled={!view.canDecide} title={escapeTitle}
-        onclick={() => decide(escapeAction)}>[Esc] {escapeLabel}</button>
+      <button type="button" aria-keyshortcuts="Escape" aria-disabled={!view.canDecide} title={scoped ? scopedEscapeTitle : escapeTitle}
+        onclick={esc}>[Esc] {scoped ? scopedEscapeLabel : escapeLabel}</button>
     </div>
   </section>
 {/if}
@@ -128,6 +145,12 @@
   code, pre { font-family: var(--atman-mono); overflow-wrap: anywhere; }
   pre { margin: 0; padding: 10px 2ch; background: var(--code-bg); white-space: pre-wrap; font-size: var(--fs); max-block-size: 40dvh; overflow: auto; }
   .note { color: var(--warn); }
+  .muted { color: var(--muted); }
+  .members { display: grid; gap: 4px; }
+  .members ol { margin: 0; padding-inline-start: 3ch; }
+  .members .tool { color: var(--muted); }
+  .audit summary { cursor: pointer; color: var(--muted); }
+  .audit dl { margin-block-start: 4px; }
   .scope, .decide { display: flex; flex-wrap: wrap; gap: 12px; }
   .scope .tab { padding-inline: 2ch; }
   button[aria-disabled="true"] { opacity: 0.4; cursor: default; }

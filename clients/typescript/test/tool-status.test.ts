@@ -110,3 +110,22 @@ test("the cut reader keeps only top-level keys and ignores quoted look-alikes", 
   expect(resultFailure("git.push", { failed: false, preview: "plain text {\"ok\":false," })).toBeUndefined();
   expect(resultFailure("git.push", { failed: false, preview: '{"ok":false,"output":"' + "[".repeat(3000) })).toBe("push failed");
 });
+
+test("the daemon's verdict decides when it named the tool, including a key behind the cut", () => {
+  const behind = cut({ output: long, exit_code: 2 });
+  // Behind the cut the scan cannot see it; the daemon's flag can.
+  expect(resultFailure("bash.spawn", { failed: false, preview: behind })).toBeUndefined();
+  expect(resultFailure(undefined, { failed: false, preview: behind, tool: "bash.spawn", soft_failed: true })).toBe("failed");
+  expect(resultFailure(undefined, { failed: false, preview: cut({ text: long, is_error: true, raw: {} }), tool: "mcp.a.b", soft_failed: true })).toBe("mcp error");
+  // The reason word comes from the preview when its key is still there.
+  expect(resultFailure(undefined, { failed: false, preview: json({ exit: 101 }), tool: "test.run", soft_failed: true })).toBe("exit 101");
+  // A named tool with no flag is not failed, even when the scan of the preview would say so.
+  expect(resultFailure("git.push", { failed: false, preview: json({ ok: false }), tool: "git.push" })).toBeUndefined();
+  expect(resultFailure("git.push", { failed: false, preview: json({ ok: false }), tool: "git.push", soft_failed: false })).toBeUndefined();
+  // The tool's own error wins, and an old daemon (no tool, no flag) keeps the scan.
+  expect(resultFailure(undefined, { failed: true, tool: "git.push" })).toBe("error");
+  expect(resultFailure("git.push", { failed: false, preview: json({ ok: false }) })).toBe("push failed");
+  expect(resultFailure("git.push", { failed: false, preview: json({ ok: false }), tool: null })).toBe("push failed");
+  // The daemon's tool name beats the name of the linked call.
+  expect(resultFailure("fs.read", { failed: false, preview: json({ exit: 1 }), tool: "test.run", soft_failed: true })).toBe("exit 1");
+});

@@ -25,7 +25,7 @@ export function collectProblems(rows: readonly Row[]): Problem[] {
       if (part.kind === "tool_call" && part.approval_key) names.set(part.approval_key, part.name);
     for (const unit of row.units) for (const [index, part] of unit.parts.entries()) {
       if (part.kind !== "tool_result") continue;
-      const tool = resolveTool(part.call_key ? names.get(part.call_key) : undefined, part.preview);
+      const tool = resolveTool(part.call_key ? names.get(part.call_key) : undefined, part.preview, part.tool);
       const reason = resultFailure(tool, part);
       if (reason !== undefined) found.push({ key: problemKey(unit.key, index), row: row.key, tool, reason });
     }

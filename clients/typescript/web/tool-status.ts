@@ -157,17 +157,26 @@ export function toolResultFailed(tool: string, content: string | null | undefine
   return softFailure(tool, parseObject(content)) !== undefined;
 }
 
-type ResultLike = Readonly<{ failed: boolean; preview?: string | null }>;
+/**
+ * `tool` and `soft_failed` are set by the daemon, which decides on the whole committed result before the preview
+ * is cut. A daemon that predates them sends neither, and a result whose call is on an earlier page has no `tool`.
+ */
+type ResultLike = Readonly<{ failed: boolean; preview?: string | null; tool?: string | null | undefined; soft_failed?: boolean | undefined }>;
 
 /**
- * The failure of a recorded result: the tool's own error first, then the soft rule. The preview is the first
- * 2048 bytes of the result; a JSON result cut there is read as far as it goes (`partialObject`), so a failure
- * key before the cut counts. A key after the cut (the `is_error` of an MCP result whose text is long) cannot
- * be seen, and the result keeps the tool's own flag.
+ * The failure of a recorded result: the tool's own error first, then the daemon's verdict, then the scan of the
+ * preview. When the daemon named the tool, its `soft_failed` is the answer, including a failure key after the cut
+ * of the preview; the reason word is read from the preview when the key is still in it. Without a tool name the
+ * preview is scanned: it holds the first 2048 bytes of the result, and a JSON result cut there is read as far as
+ * it goes (`partialObject`), so a failure key before the cut counts and one after it is not seen.
  */
 export function resultFailure(tool: string | undefined, result: ResultLike): string | undefined {
   if (result.failed) return "error";
-  return tool ? softFailure(tool, parseObject(result.preview)) : undefined;
+  const name = result.tool ?? tool;
+  const seen = name ? softFailure(name, parseObject(result.preview)) : undefined;
+  if (result.tool == null) return seen;
+  if (result.soft_failed !== true) return undefined;
+  return seen ?? (name?.startsWith("mcp.") ? "mcp error" : "failed");
 }
 
 export function resultStatus(tool: string | undefined, result: ResultLike): ToolStatus {

@@ -26,6 +26,7 @@
   import type { ApprovalAction, ApprovalSelection } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
   import type { ActivityView, ExecutionAction } from "./execution-activity.ts";
+  import { escapeAll } from "./approval-review.ts";
   import type { WorkbenchElements } from "./shell-elements.ts";
   import { chooseTheme, nextChoice, observeTheme, type ThemeChoice } from "./theme.ts";
 
@@ -81,6 +82,18 @@
   }
   function dismissApproval(view: ApprovalView) { approvalActions?.dismiss(view); }
   function issueApproval(view: ApprovalView, action: ApprovalAction) { approvalActions?.issue(view, action); }
+  /** Esc in the review: deny everything pending, then stop the current turn, as the terminal does. */
+  function escapeApproval(view: ApprovalView) {
+    void escapeAll({
+      denyAll: async () => approvalActions ? approvalActions.denyAll(view) : false,
+      stopTurn: () => {
+        const current = activity;
+        if (!current?.canControl || !current.observed?.allowed_actions.includes("cancel_turn")) return false;
+        issue(current, "cancel_turn");
+        return true;
+      },
+    });
+  }
   function checkApproval(view: ApprovalView) { approvalActions?.check(view); }
   function dismissPendingApproval(view: ApprovalView) { approvalActions?.dismissPending(view); }
   function refreshApprovals() { approvalActions?.refresh(); }
@@ -365,7 +378,7 @@
     {#if approvals?.review || interactions?.attention || (approvals && decisionFeedback(approvals))}
       <div class="approval-dock">
         {#if approvals?.review}
-          {#key approvals.key}<ApprovalReview view={approvals} review={reviewApproval} dismiss={dismissApproval} issue={issueApproval} />{/key}
+          {#key approvals.key}<ApprovalReview view={approvals} review={reviewApproval} dismiss={dismissApproval} issue={issueApproval} escape={escapeApproval} />{/key}
         {:else if approvals}
           {#key approvals.key}<ApprovalReceipt view={approvals} check={checkApproval} dismissPending={dismissPendingApproval} />{/key}
         {/if}

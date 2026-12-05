@@ -39,7 +39,7 @@ export type Card =
   | Readonly<{ kind: "diff"; title: string; lines: readonly DiffLine[]; failed: false }>
   | Readonly<{ kind: "text"; lines: readonly string[]; clipped: boolean; failed: boolean }>;
 
-export type ResultInput = Readonly<{ failed: boolean; preview?: string | null; clipped?: boolean }>;
+export type ResultInput = Readonly<{ failed: boolean; preview?: string | null; clipped?: boolean; tool?: string | null | undefined; soft_failed?: boolean | undefined }>;
 
 /** Rows of a long body kept, and characters of one line. */
 export const BODY_LINES = 200;
@@ -848,8 +848,12 @@ export function buildCard(tool: string | undefined, result: ResultInput): Card {
   return genericCard(name ?? "result", maskSecrets(parsed)) ?? textual();
 }
 
-/** The name of the tool that made a result: the call's name when known, otherwise read from the shape. */
-export function resolveTool(tool: string | undefined, preview: string | null | undefined): string | undefined {
+/**
+ * The name of the tool that made a result: the daemon's `tool`, else the name of the call it is linked to, and
+ * only without either read from the shape. A name that is known is never second-guessed by the shape.
+ */
+export function resolveTool(tool: string | undefined, preview: string | null | undefined, reported?: string | null): string | undefined {
+  if (reported) return reported;
   if (tool) return tool;
   let parsed: unknown;
   try { parsed = JSON.parse(preview ?? ""); } catch { parsed = undefined; }

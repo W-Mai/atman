@@ -166,3 +166,16 @@ test("widths and cuts count display cells, so a wide character takes two", async
   const message = pickColumns(card.columns, card.rows, 200).find(c => card.columns[c.index]!.label === "message");
   expect(message!.width).toBeGreaterThan(14);
 });
+
+test("a named tool is never replaced by a guess from the shape", async () => {
+  const { resolveTool } = await import("../web/tool-card.ts");
+  const shape = JSON.stringify({ ok: false, output: "x" });
+  expect(resolveTool(undefined, shape)).toBe("git.push");
+  expect(resolveTool(undefined, shape, "fs.read")).toBe("fs.read");
+  expect(resolveTool("web.fetch", shape, "fs.read")).toBe("fs.read");
+  expect(resolveTool("fs.read", shape)).toBe("fs.read");
+  expect(resolveTool(undefined, shape, null)).toBe("git.push");
+  // The card follows the daemon's flag even when the preview alone looks fine.
+  const card = buildCard("test.run", { failed: false, preview: "stdout without json", tool: "test.run", soft_failed: true });
+  expect(card).toMatchObject({ kind: "text", failed: true });
+});

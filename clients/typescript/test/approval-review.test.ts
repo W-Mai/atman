@@ -77,21 +77,34 @@ test("the receipt beside the dock says what became of the decision, in the same 
   expect(read("ApprovalReceipt.svelte")).toContain("Check receipt");
 });
 
-test("Esc is named for what it sends (cancel request, sent as defer), and only counts from inside the block", async () => {
-  const { escapeAction, escapeLabel, escapeTitle } = await import("../web/approval-review.ts");
+test("Esc is named for what it does: deny all pending, then stop the turn; a paired device keeps cancel request", async () => {
+  const { escapeAction, escapeLabel, escapePlan, escapeTitle, scopedEscapeLabel, scopedEscapeTitle } = await import("../web/approval-review.ts");
   const { readFileSync } = await import("node:fs");
-  const block = readFileSync(new URL("../web/ApprovalReview.svelte", import.meta.url), "utf8");
+  const read = (name: string) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
+  const block = read("ApprovalReview.svelte");
+  const bench = read("Workbench.svelte");
   const wire = readFileSync(new URL("../src/approvals.ts", import.meta.url), "utf8");
-  // Label, key and button share one action; the client sends that action as `defer`, never as a denial.
+  // The label names exactly the two steps `escapeAll` runs, in this order.
+  expect(escapePlan).toEqual(["deny_all", "cancel_turn"]);
+  expect(escapeLabel).toBe("Deny all, stop turn");
+  expect(escapeLabel.toLowerCase().indexOf("deny")).toBeLessThan(escapeLabel.toLowerCase().indexOf("stop"));
+  expect(escapeTitle).toMatch(/denies every pending request.*then stops the current turn/);
+  const run = bench.slice(bench.indexOf("function escapeApproval"), bench.indexOf("function checkApproval"));
+  expect(run).toContain("denyAll: async () => approvalActions ? approvalActions.denyAll(view) : false");
+  expect(run).toContain('issue(current, "cancel_turn")');
+  expect(run.indexOf("denyAll")).toBeLessThan(run.indexOf("cancel_turn"));
+  expect(bench).toContain("escape={escapeApproval}");
+  // The block shows the label for an operator and the old one for a paired device, and Esc and the button share one path.
+  expect(block).toContain("[Esc] {scoped ? scopedEscapeLabel : escapeLabel}");
+  expect(block).toContain("onclick={esc}");
+  expect(block).toContain('key === "cancel") esc()');
+  expect(block).toContain("if (scoped) issue(view, escapeAction); else escape(view);");
+  expect(block).not.toContain('decide("cancel_request")');
+  // A paired device still sends cancel_request, which the client sends as `defer`, never as a denial.
   expect(escapeAction).toBe("cancel_request");
   expect(wire).toContain('cancel_request: "defer"');
-  expect(wire).toContain('cancel_request: "cancelled"');
-  expect(escapeLabel).toBe("Cancel request");
-  expect(`${escapeLabel} ${escapeTitle}`).not.toMatch(/deny all|denies/i);
-  expect(block).toContain("[Esc] {escapeLabel}");
-  expect(block).toContain("onclick={() => decide(escapeAction)}");
-  expect(block).toContain('key === "cancel") decide(escapeAction)');
-  expect(block).not.toContain('decide("cancel_request")');
+  expect(scopedEscapeLabel).toBe("Cancel request");
+  expect(`${scopedEscapeLabel} ${scopedEscapeTitle}`).not.toMatch(/deny all|denies/i);
   // The key handler decides "inside" from the focused element, so Esc elsewhere on the page never reaches a request.
   expect(block).toContain("inside: !!target && !!root?.contains(target)");
   expect(reviewKey(key("Escape"), { inside: false, editable: false })).toBeUndefined();

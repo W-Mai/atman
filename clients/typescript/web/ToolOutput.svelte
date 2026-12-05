@@ -23,9 +23,9 @@
 
   // A card is the result itself, so it is open; the raw text of a full output is read on request.
   let open = $state(true);
-  const name = $derived(resolveTool(tool, part.preview));
+  const name = $derived(resolveTool(tool, part.preview, part.tool));
   const status = $derived(resultStatus(name, part));
-  const card = $derived(part.preview ? buildCard(name, { failed: part.failed, preview: part.preview, clipped: part.preview_truncated === true }) : undefined);
+  const card = $derived(part.preview ? buildCard(name, { failed: part.failed, preview: part.preview, clipped: part.preview_truncated === true, tool: part.tool, soft_failed: part.soft_failed }) : undefined);
   let full = $state(false);
   let page = $state.raw<OutputPage>();
   let notice = $state.raw<Notice>();

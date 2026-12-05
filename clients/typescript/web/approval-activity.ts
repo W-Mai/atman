@@ -9,6 +9,7 @@ import type {
   ScopedApprovalCommand,
 } from "../src/approvals.ts";
 import { maxPendingApprovals, type ApprovalReceipts } from "./approval-receipts.ts";
+import { nextDenial } from "./approval-review.ts";
 
 type Flow = Pick<FlowClient, "address" | "approvals">;
 export type ApprovalTarget = Readonly<{ flow: Flow; label: string }>;
@@ -40,6 +41,8 @@ export type ApprovalView = Readonly<{
 }>;
 
 const keyOf = ({ address }: Flow) => `${address.session_id}/${address.instance_id}`;
+/** The most decisions one deny-all sends: the owner lists at most 64 requests, so more means the queue is not draining. */
+const maxDenials = 128;
 const actions = new Set<ApprovalAction>(["allow_once", "allow_tool", "allow_path", "deny", "cancel_request"]);
 
 function seal(snapshot: ApprovalSnapshot, selection: ApprovalSelection): Seal | undefined {
@@ -198,6 +201,52 @@ export class ApprovalActivity {
     }
     void this.#deliver(target, "sending", undefined,
       () => target.flow.approvals.resolve(snapshot, review.selection, action, { signal: connection.signal }));
+  }
+
+  /**
+   * The first half of Esc in the review: deny every pending request and group, one decision at a time. Each
+   * decision is read against a fresh queue, so a request that changed meanwhile is decided as it now is. Only an
+   * operator token can do this; a paired device's scoped grant decides single calls. Resolves `true` when the
+   * queue is empty at the end and nothing failed, which is when the turn may be stopped.
+   */
+  async denyAll(view: ApprovalView): Promise<boolean> {
+    const target = this.#target;
+    const connection = this.#connection;
+    if (view !== this.#view || !target || !connection || this.#receipts || !view.canDecide || this.#operations.size >= maxPendingApprovals) return false;
+    const key = keyOf(target.flow);
+    this.#read?.abort();
+    this.#read = undefined;
+    this.#dirty = false;
+    this.#retiredSnapshot = this.#snapshot;
+    this.#operations.set(key, "sending");
+    this.#notices.delete(key);
+    this.#show();
+    const current = () => this.#connection === connection && !connection.signal.aborted;
+    let emptied = false;
+    try {
+      const options = { signal: connection.signal };
+      let receipt: ApprovalAcknowledgement | undefined;
+      let last: string | undefined;
+      for (let step = 0; step < maxDenials; step++) {
+        const snapshot = await target.flow.approvals.observe(options);
+        const selection = nextDenial(snapshot);
+        if (!selection) { emptied = snapshot.state === "ready"; break; }
+        const id = JSON.stringify(selection);
+        if (id === last) break; // the owner kept what was denied: stop instead of looping
+        last = id;
+        receipt = await target.flow.approvals.resolve(snapshot, selection, "deny", options);
+      }
+      if (current() && receipt) this.#notice(key, { state: "settled", receipt });
+    } catch (error) {
+      emptied = false;
+      if (current()) this.#notice(key, { state: error instanceof ClientError && error.outcome === "not_sent" ? "not_sent" : "unknown" });
+    } finally {
+      if (current()) {
+        this.#operations.delete(key);
+        if (this.#target && keyOf(this.#target.flow) === key) this.refresh();
+      }
+    }
+    return emptied && current();
   }
 
   check(view: ApprovalView): void {

@@ -4,6 +4,7 @@ import type { FlowSource } from "./cursor.ts";
 import { ClientError } from "./errors.ts";
 import { methods } from "./generated.ts";
 import type { Dtos } from "./generated.ts";
+import type { JsonValue } from "./schema.ts";
 
 export type PendingApproval = Readonly<{
   id: string;
@@ -16,6 +17,8 @@ export type PendingApproval = Readonly<{
   sameToolGrant: boolean;
   samePathGrant?: string;
   review: Dtos["FlowApprovalDetail"];
+  /** Redacted audit record of the request. The owner sends it to operator tokens only. */
+  audit?: Readonly<Record<string, JsonValue>>;
 }>;
 export type PendingApprovalGroup = Readonly<{
   id: string;
@@ -144,6 +147,7 @@ export class FlowApprovals {
           sameToolGrant: row.same_tool_grant === true && row.tool.length > 0,
           ...(row.same_tool_grant === true && row.tool && row.workspace_relative_grant_path
             ? { samePathGrant: row.workspace_relative_grant_path } : {}),
+          ...(row.native_audit == null ? {} : { audit: Object.freeze({ ...row.native_audit }) }),
           ...(row.tool_use_id == null ? {} : { toolUseId: row.tool_use_id }),
           ...(row.tool_call_key == null ? {} : { toolCallKey: row.tool_call_key }) });
       });

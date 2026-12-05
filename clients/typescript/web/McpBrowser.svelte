@@ -3,6 +3,7 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
 
   import McpSettings from "./McpSettings.svelte";
+  import { safeText } from "./tool-safe.ts";
   let configuring = $state(false);
   let settings = $state<McpSettings>();
   /** Closing the window or switching tab asks first when the configuration form has unsaved edits. */
@@ -91,6 +92,7 @@
     {#each page.rows.servers as item}
       <button disabled={item.state !== "connected" || item.name.truncated} onclick={() => select(item.name.text)}>
         <strong>{item.name.text}</strong><small>{item.transport} · {item.state}{item.tool_count == null ? "" : " · " + item.tool_count + " tools"}</small>
+        {#if item.message}<small class="reason" title="Why this server is not connected">{safeText(item.message.text)}{item.message.truncated ? "…" : ""}</small>{/if}
       </button>
     {:else}<p>No matching servers.</p>{/each}
   </div>
@@ -115,5 +117,6 @@
   .rows { max-height: 45dvh; overflow: auto; }
   .rows button, article { width: 100%; display: grid; text-align: start; border: 0; padding: .35lh 1ch; overflow-wrap: anywhere; }
   small { color: var(--work-meta); }
+  small.reason { color: var(--danger); }
   button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 </style>

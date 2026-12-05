@@ -6,6 +6,7 @@
 
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { safeText } from "./tool-safe.ts";
 
   let { view, refresh, flows }: {
     view: OverviewView | undefined;
@@ -146,7 +147,8 @@
       <summary><span>MCP</span><span class="meter" aria-label={mcp.connected + " of " + mcp.total + " connected"}>{mcp.connected}/{mcp.total}</span></summary>
       <ul class="mcp-servers">
         {#each mcp.servers as server}
-          <li><span>{@render text(server.name)}</span><span class="muted">{server.transport} · {mcpState[server.state]}{#if server.tool_count != null} · {server.tool_count} tools{/if}</span></li>
+          <li><span>{@render text(server.name)}</span><span class="muted">{server.transport} · {mcpState[server.state]}{#if server.tool_count != null} · {server.tool_count} tools{/if}</span>
+            {#if server.message}<span class="reason" title="Why this server is not connected">{safeText(server.message.text)}{#if server.message.truncated}…{/if}</span>{/if}</li>
         {/each}
       </ul>
       {#if mcp.servers.length < mcp.total}<p class="muted limit">Showing {mcp.servers.length} of {mcp.total} servers</p>{/if}
@@ -203,6 +205,7 @@
   .context-metrics dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
   .mcp-servers { list-style: none; }
   .mcp-servers li { display: grid; gap: .15rem; padding-block: .16rem; }
+  .mcp-servers .reason { color: var(--danger); }
   .goal-text, .plan-title, .limit { padding: .15rem .65rem .5rem 1.65rem; }
   .goal-text, .plan-title, li, .workspace-summary, .overview-feedback, .limit { font-size: var(--fs-xs); overflow-wrap: anywhere; }
   .goal-text, li, dd { white-space: pre-wrap; }

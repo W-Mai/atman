@@ -97,3 +97,19 @@ test("the problems filter says when nothing failed and does not force tool group
   expect(pane).toContain('<details class="tool-group">');
   expect(pane).not.toContain('open={filter === "problems"}');
 });
+
+test("a result names its own tool and flag, so a call on an earlier page and a bare shape no longer guess", () => {
+  const cut = JSON.stringify({ output: "x".repeat(3000), exit_code: 2 }).slice(0, 2048);
+  const rows = [
+    // No call in the page: the daemon's name and flag decide, including a key behind the cut.
+    item("i1", unit("u1", result(cut, { tool: "bash.spawn", soft_failed: true }))),
+    // A foreign `{ok, output}` JSON from a tool the daemon named is not a push failure.
+    item("i2", unit("u2", result(JSON.stringify({ ok: false, output: "x" }), { tool: "fs.read" }))),
+    // An old daemon names nothing, and the shape is still read.
+    item("i3", unit("u3", result(JSON.stringify({ valid: false, errors: [] })))),
+  ];
+  expect(collectProblems(rows).map(p => [p.key, p.tool, p.reason])).toEqual([
+    [problemKey("u1", 0), "bash.spawn", "failed"],
+    [problemKey("u3", 0), "flow.check", "invalid"],
+  ]);
+});
