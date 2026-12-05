@@ -113,6 +113,8 @@
     }
     await tick();
     const summary = root.querySelector<HTMLElement>(`[data-problem="${CSS.escape(target.key)}"] .tool-preview > summary`);
+    // A folded tool group around the result is opened by hand: the filter itself does not force it open.
+    for (let group = summary?.closest("details.tool-group"); group instanceof HTMLDetailsElement; group = group.parentElement?.closest("details.tool-group")) group.open = true;
     summary?.focus({ preventScroll: true });
     summary?.scrollIntoView({ block: "center" });
   }
@@ -361,7 +363,7 @@
       {:else if first?.kind === "tool_call"}
         {@const summary = toolHeader(unit.parts, results)}
         {#if filter === "all" || summary.failures > 0}
-        <details class="tool-group" open={filter === "problems"}>
+        <details class="tool-group">
           <summary class="dispatch-heading" class:failed={summary.failures > 0} class:done={summary.completed === unit.parts.length}
             onclick={(event) => anchor(event.currentTarget)}>
             {#if summary.waiting}<span aria-hidden="true">Ⅱ</span>{:else}{@render mark(live)}{/if}
@@ -430,6 +432,7 @@
         <button type="button" aria-keyshortcuts="n" disabled={problems.length === 0} onclick={() => gotoProblem(1)}>[n] next problem</button>
       </div>
     {/if}
+    {#if filter === "problems" && problems.length === 0}<small role="status">No failed tool results.</small>{/if}
     {#if toolNotice}<small role="status">{toolNotice}</small>{/if}
     {#if view.rows.length}<TranscriptReader bind:this={reader} rows={view.rows} active={artifactActive} artifacts={view.artifacts} />{/if}
     {#if view.history}<button type="button" class="command-action" data-command="revert" onclick={openTurns}>Revert to a user turn</button>{/if}

@@ -90,3 +90,10 @@ test("a long result cut at the preview limit is still counted as a problem, and 
   expect(buildCard("test.run", { failed: false, preview, clipped: true }).failed).toBe(true);
   expect(buildCard("test.run", { failed: false, preview: cutText({ exit: 0, stdout_tail: "x".repeat(5000) }), clipped: true }).failed).toBe(false);
 });
+
+test("the problems filter says when nothing failed and does not force tool groups open", () => {
+  const pane = readFileSync(new URL("../web/ConversationPane.svelte", import.meta.url), "utf8");
+  expect(pane).toContain('{#if filter === "problems" && problems.length === 0}<small role="status">No failed tool results.</small>{/if}');
+  expect(pane).toContain('<details class="tool-group">');
+  expect(pane).not.toContain('open={filter === "problems"}');
+});
