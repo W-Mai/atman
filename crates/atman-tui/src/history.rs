@@ -2964,7 +2964,7 @@ mod tests {
             card_rows(restore_tool_item(Some(&meta("mcp.await")), "true", false)),
             ["true"]
         );
-        assert!(restore_tool_item(Some(&meta("plan.write")), "null", false).is_none());
+        assert!(restore_tool_item(Some(&meta("sleep")), "null", false).is_none());
         assert!(restore_tool_item(None, &result, false).is_none());
         // Cards that exist stay: a table, a diff and an error are not replaced.
         let diff = r#"{"diff":"--- a\n+++ b\n","path":"a"}"#;
