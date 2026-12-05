@@ -1290,8 +1290,6 @@ fn render_lower_content(
     let accent = Style::default()
         .fg(t.accent.into())
         .add_modifier(Modifier::BOLD);
-    let plain = Style::default();
-
     let mut lines: Vec<Line<'_>> = Vec::new();
 
     // ── Context section ──
@@ -1310,130 +1308,25 @@ fn render_lower_content(
     lines.push(Line::from(Span::styled(ctx_hdr, accent)));
 
     if !inputs.context_collapsed {
-        let ctx = inputs.context;
-        let model = if ctx.model.is_empty() {
-            "—".to_string()
-        } else {
-            ctx.model.clone()
-        };
-        use atman_runtime::humanize::format_count;
-        let window = if ctx.window_budget == 0 && ctx.window_tokens == 0 {
-            "—".to_string()
-        } else if ctx.window_budget == 0 {
-            format_count(ctx.window_tokens)
-        } else {
-            let raw_percent = ctx.window_tokens as f64 / ctx.window_budget as f64 * 100.0;
-            let percent = if raw_percent > 100.0 {
-                "100%+".to_owned()
-            } else {
-                format!("{}%", raw_percent as u64)
-            };
-            format!(
-                "{} / {} ({})",
-                format_count(ctx.window_tokens),
-                format_count(ctx.window_budget),
-                percent
-            )
-        };
         let kv_w = content_w.saturating_sub(2);
-        let primary = ctx.primary_usage();
-        let primary_tokens_in = primary.map_or(ctx.tokens_in, |usage| usage.tokens_in);
-        let primary_tokens_out = primary.map_or(ctx.tokens_out, |usage| usage.tokens_out);
-        let primary_cache_read = primary.map_or(ctx.cache_read, |usage| usage.cache_read);
-        let primary_cache_write = primary.map_or(ctx.cache_write, |usage| usage.cache_write);
-        let main = format!(
-            "↑{} · ↓{}",
-            format_count(primary_tokens_in),
-            format_count(primary_tokens_out)
+        let context_rows = context_rows(
+            inputs.context,
+            inputs.attach_count,
+            kv_w.saturating_sub(CONTEXT_VALUE_COL),
         );
-        let cache_val = if primary_cache_read > 0 || primary_cache_write > 0 {
-            let hit_rate = if primary_tokens_in > 0 {
-                (primary_cache_read as f64 / primary_tokens_in as f64 * 100.0) as u64
-            } else {
-                0
-            };
-            format!(
-                "read {} · write {} · {}%",
-                format_count(primary_cache_read),
-                format_count(primary_cache_write),
-                hit_rate,
-            )
-        } else {
-            "—".to_string()
-        };
-        let auxiliary_calls = ctx
-            .usage_buckets
-            .iter()
-            .filter(|usage| usage.call_purpose != atman_runtime::ContextCallPurpose::General)
-            .map(|usage| usage.calls)
-            .sum::<u64>();
-        let child_calls = ctx
-            .usage_buckets
-            .iter()
-            .filter(|usage| usage.call_scope == atman_runtime::ContextCallScope::Child)
-            .map(|usage| usage.calls)
-            .sum::<u64>();
-        let other = (auxiliary_calls > 0 || child_calls > 0)
-            .then(|| format!("aux {auxiliary_calls} · child {child_calls}"));
-        let last = format!(
-            "ttft {} · {:.0} tok/s",
-            if ctx.last_ttft_ms > 0 {
-                format!("{}ms", ctx.last_ttft_ms)
-            } else {
-                "—".to_string()
-            },
-            ctx.last_tokens_per_sec
-        );
-        let context_rows: Vec<(&str, String)> = [
-            ("model", model),
-            ("window", window),
-            ("main", main),
-            ("cache", cache_val),
-            ("last", last),
-            ("attach", inputs.attach_count.to_string()),
-            ("memory", format!("recent×{}", ctx.memory_recent_count)),
-        ]
-        .into_iter()
-        .chain(other.into_iter().map(|value| ("other", value)))
-        .collect();
-        for (key, value) in &context_rows {
-            lines.push(kv_line_bg(key, value, plain, kv_w, content_bg));
+        for row in &context_rows {
+            lines.push(kv_line_bg(row, t, content_bg));
         }
-        let mut atoms = Vec::new();
-        let context_start = area.y + 1;
-        for (index, (key, value)) in context_rows.iter().enumerate() {
-            let row = context_start + index as u16;
-            let key_width = crate::width::width(&format!("  {key}:"));
-            let rect = Rect {
-                x: area.x,
-                y: row,
-                width: area.width,
-                height: 1,
-            };
-            atoms.extend(crate::sidebar_selection::row_atoms(
-                rect,
-                rect.x
-                    .saturating_add(u16::try_from(key_width).unwrap_or(u16::MAX)),
-                value,
-                context_rows[..index]
-                    .iter()
-                    .map(|(previous_key, previous_value)| {
-                        format!("{previous_key}: {previous_value}")
-                            .graphemes(true)
-                            .count()
-                            + 1
-                    })
-                    .sum::<usize>()
-                    + key_width.saturating_sub(2),
-            ));
-        }
+        let atoms = context_atoms(&context_rows, area);
+        let values: Vec<String> = context_rows.iter().map(ContextRow::value).collect();
         result
             .selection
             .surfaces
             .push(crate::sidebar_selection::SidebarSurface::context(
                 context_rows
                     .iter()
-                    .map(|(key, value)| (*key, value.as_str())),
+                    .zip(&values)
+                    .map(|(row, value)| (row.key, value.as_str())),
                 atoms,
             ));
     }
@@ -1787,27 +1680,304 @@ fn abbreviate_dir(dir: &str) -> String {
     format!("{head}…{tail}")
 }
 
-/// kv_line with bg fill for content area.
+/// Longest Context key ("window", "attach", "memory"). Every key is padded to this width so
+/// all values start in the same column, whether or not the optional `other` row is shown.
+const CONTEXT_KEY_W: usize = 6;
+/// Display column (from the row's left edge) where Context values start:
+/// two spaces, the key padded to `CONTEXT_KEY_W`, a colon and one space.
+const CONTEXT_VALUE_COL: usize = 2 + CONTEXT_KEY_W + 1 + 1;
+/// Cells in the window usage bar.
+const WINDOW_BAR_CELLS: usize = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Value,
+    Dim,
+    Ok,
+    Warn,
+    Bad,
+}
+
+type Part = (String, Tone);
+
+/// Level colour of the window usage percent: below 80% ok, 80% and above warn, 95% and above bad.
+fn window_tone(percent: f64) -> Tone {
+    if percent >= 95.0 {
+        Tone::Bad
+    } else if percent >= 80.0 {
+        Tone::Warn
+    } else {
+        Tone::Ok
+    }
+}
+
+/// Level colour of the cache hit rate: 90% and above ok, 70% and above warn, lower bad.
+/// These cut-offs are a first guess; change them here only.
+fn cache_tone(percent: u64) -> Tone {
+    if percent >= 90 {
+        Tone::Ok
+    } else if percent >= 70 {
+        Tone::Warn
+    } else {
+        Tone::Bad
+    }
+}
+
+fn tone_style(tone: Tone, t: &crate::theme::Theme, bg: ratatui::style::Color) -> Style {
+    let style = Style::default().bg(bg);
+    match tone {
+        Tone::Value => style,
+        Tone::Dim => style.fg(t.subtle_fg.into()),
+        Tone::Ok => style.fg(t.success.into()),
+        Tone::Warn => style.fg(t.warn.into()),
+        Tone::Bad => style.fg(t.error.into()),
+    }
+}
+
+struct ContextRow {
+    key: &'static str,
+    parts: Vec<Part>,
+}
+
+impl ContextRow {
+    /// The value text exactly as drawn; selection and copy use this same string.
+    fn value(&self) -> String {
+        self.parts.iter().map(|(text, _)| text.as_str()).collect()
+    }
+}
+
+fn parts_width(parts: &[Part]) -> usize {
+    parts
+        .iter()
+        .map(|(text, _)| crate::width::width(text))
+        .sum()
+}
+
+/// End-truncate across styled parts so the result is at most `max_w` cells.
+fn fit_parts(parts: Vec<Part>, max_w: usize) -> Vec<Part> {
+    if parts_width(&parts) <= max_w {
+        return parts;
+    }
+    if max_w == 0 {
+        return Vec::new();
+    }
+    let mut budget = max_w - 1;
+    let mut out = Vec::new();
+    for (text, tone) in parts {
+        let w = crate::width::width(&text);
+        if w <= budget {
+            budget -= w;
+            out.push((text, tone));
+        } else {
+            let cut = crate::width::truncate_plain(&text, budget);
+            if !cut.is_empty() {
+                out.push((cut, tone));
+            }
+            break;
+        }
+    }
+    out.push(("…".to_owned(), Tone::Dim));
+    out
+}
+
+/// Model names that do not fit lose the provider prefix (through the last `/`) first,
+/// then are end-truncated, so the part that tells models apart survives.
+fn shorten_model(model: &str, max_w: usize) -> String {
+    if crate::width::width(model) <= max_w {
+        return model.to_owned();
+    }
+    let name = model.rsplit_once('/').map_or(model, |(_, name)| name);
+    crate::width::truncate(name, max_w)
+}
+
+fn window_parts(ctx: &ContextSnapshot, max_w: usize) -> Vec<Part> {
+    use atman_runtime::humanize::format_count;
+    if ctx.window_budget == 0 && ctx.window_tokens == 0 {
+        return vec![("—".to_owned(), Tone::Dim)];
+    }
+    if ctx.window_budget == 0 {
+        return vec![(format_count(ctx.window_tokens), Tone::Value)];
+    }
+    let raw = ctx.window_tokens as f64 / ctx.window_budget as f64 * 100.0;
+    let percent = if raw > 100.0 {
+        "100%+".to_owned()
+    } else {
+        format!("{}%", raw as u64)
+    };
+    let tone = if raw > 100.0 {
+        Tone::Bad
+    } else {
+        window_tone(raw)
+    };
+    let mut parts = vec![
+        (format_count(ctx.window_tokens), Tone::Value),
+        (" / ".to_owned(), Tone::Dim),
+        (format_count(ctx.window_budget), Tone::Value),
+        (" ".to_owned(), Tone::Value),
+    ];
+    let filled =
+        ((raw.min(100.0) * WINDOW_BAR_CELLS as f64 / 100.0).round() as usize).min(WINDOW_BAR_CELLS);
+    let with_bar = [
+        ("▰".repeat(filled), tone),
+        ("▱".repeat(WINDOW_BAR_CELLS - filled), Tone::Dim),
+        (" ".to_owned(), Tone::Value),
+    ];
+    let bar_w = parts_width(&with_bar);
+    // The percent outranks the bar: drop the bar when both do not fit.
+    if parts_width(&parts) + bar_w + crate::width::width(&percent) <= max_w {
+        parts.extend(with_bar);
+    }
+    parts.push((percent, tone));
+    parts
+}
+
+fn cache_parts(read: u64, write: u64, tokens_in: u64, max_w: usize) -> Vec<Part> {
+    use atman_runtime::humanize::format_count;
+    if read == 0 && write == 0 {
+        return vec![("—".to_owned(), Tone::Dim)];
+    }
+    let hit_rate = if tokens_in > 0 {
+        (read as f64 / tokens_in as f64 * 100.0) as u64
+    } else {
+        0
+    };
+    let mut parts = vec![
+        (format!("{hit_rate}%"), cache_tone(hit_rate)),
+        (" · ".to_owned(), Tone::Dim),
+        ("read ".to_owned(), Tone::Dim),
+        (format_count(read), Tone::Value),
+    ];
+    if write > 0 {
+        let tail = [
+            (" · ".to_owned(), Tone::Dim),
+            ("write ".to_owned(), Tone::Dim),
+            (format_count(write), Tone::Value),
+        ];
+        // Only the lowest-priority tail may go; a half-cut write figure would mislead.
+        if parts_width(&parts) + parts_width(&tail) <= max_w {
+            parts.extend(tail);
+        }
+    }
+    parts
+}
+
+fn context_rows(ctx: &ContextSnapshot, attach_count: usize, value_w: usize) -> Vec<ContextRow> {
+    use atman_runtime::humanize::format_count;
+    let dot = || (" · ".to_owned(), Tone::Dim);
+    let primary = ctx.primary_usage();
+    let tokens_in = primary.map_or(ctx.tokens_in, |usage| usage.tokens_in);
+    let tokens_out = primary.map_or(ctx.tokens_out, |usage| usage.tokens_out);
+    let cache_read = primary.map_or(ctx.cache_read, |usage| usage.cache_read);
+    let cache_write = primary.map_or(ctx.cache_write, |usage| usage.cache_write);
+    let model = if ctx.model.is_empty() {
+        vec![("—".to_owned(), Tone::Dim)]
+    } else {
+        vec![(shorten_model(&ctx.model, value_w), Tone::Value)]
+    };
+    let main = vec![
+        ("↑".to_owned(), Tone::Dim),
+        (format_count(tokens_in), Tone::Value),
+        dot(),
+        ("↓".to_owned(), Tone::Dim),
+        (format_count(tokens_out), Tone::Value),
+    ];
+    let last = vec![
+        ("ttft ".to_owned(), Tone::Dim),
+        if ctx.last_ttft_ms > 0 {
+            (format!("{}ms", ctx.last_ttft_ms), Tone::Value)
+        } else {
+            ("—".to_owned(), Tone::Dim)
+        },
+        dot(),
+        (format!("{:.0}", ctx.last_tokens_per_sec), Tone::Value),
+        (" tok/s".to_owned(), Tone::Dim),
+    ];
+    let auxiliary_calls = ctx
+        .usage_buckets
+        .iter()
+        .filter(|usage| usage.call_purpose != atman_runtime::ContextCallPurpose::General)
+        .map(|usage| usage.calls)
+        .sum::<u64>();
+    let child_calls = ctx
+        .usage_buckets
+        .iter()
+        .filter(|usage| usage.call_scope == atman_runtime::ContextCallScope::Child)
+        .map(|usage| usage.calls)
+        .sum::<u64>();
+    let other = (auxiliary_calls > 0 || child_calls > 0).then(|| {
+        vec![
+            (format!("aux {auxiliary_calls}"), Tone::Value),
+            dot(),
+            (format!("child {child_calls}"), Tone::Value),
+        ]
+    });
+    [
+        ("model", model),
+        ("window", window_parts(ctx, value_w)),
+        ("main", main),
+        (
+            "cache",
+            cache_parts(cache_read, cache_write, tokens_in, value_w),
+        ),
+        ("last", last),
+        ("attach", vec![(attach_count.to_string(), Tone::Value)]),
+        (
+            "memory",
+            vec![(format!("recent×{}", ctx.memory_recent_count), Tone::Value)],
+        ),
+    ]
+    .into_iter()
+    .chain(other.map(|parts| ("other", parts)))
+    .map(|(key, parts)| ContextRow {
+        key,
+        parts: fit_parts(parts, value_w),
+    })
+    .collect()
+}
+
+/// Selection atoms for the value cells of every Context row. The grapheme offsets index
+/// `SidebarSurface::context` source, which is `key: value` per row joined by newlines.
+fn context_atoms(rows: &[ContextRow], area: Rect) -> Vec<crate::sidebar_selection::SidebarRowAtom> {
+    let value_col = u16::try_from(CONTEXT_VALUE_COL).unwrap_or(u16::MAX);
+    let mut atoms = Vec::new();
+    let mut row_start = 0usize;
+    for (index, row) in rows.iter().enumerate() {
+        let value = row.value();
+        let rect = Rect {
+            x: area.x,
+            y: area.y + 1 + index as u16,
+            width: area.width,
+            height: 1,
+        };
+        atoms.extend(crate::sidebar_selection::row_atoms(
+            rect,
+            rect.x.saturating_add(value_col),
+            &value,
+            row_start + format!("{}: ", row.key).graphemes(true).count(),
+        ));
+        row_start += format!("{}: {value}", row.key).graphemes(true).count() + 1;
+    }
+    atoms
+}
+
+/// One Context row: dim key padded to the shared key width, then the styled value parts.
 fn kv_line_bg<'a>(
-    key: &'a str,
-    value: &str,
-    value_style: Style,
-    max_w: usize,
+    row: &ContextRow,
+    t: &crate::theme::Theme,
     bg: ratatui::style::Color,
 ) -> Line<'a> {
-    let key_str = format!("  {key}:");
-    let key_w = crate::width::width(&key_str);
-    let val_max = max_w.saturating_sub(key_w);
-    let val = crate::width::truncate(value, val_max);
-    Line::from(vec![
-        Span::styled(
-            key_str,
-            Style::default()
-                .fg(crate::theme::theme().subtle_fg.into())
-                .bg(bg),
-        ),
-        Span::styled(val, value_style.bg(bg)),
-    ])
+    let key_str = format!(
+        "  {}:{} ",
+        row.key,
+        " ".repeat(CONTEXT_KEY_W.saturating_sub(row.key.len()))
+    );
+    let mut spans = vec![Span::styled(key_str, tone_style(Tone::Dim, t, bg))];
+    spans.extend(
+        row.parts
+            .iter()
+            .map(|(text, tone)| Span::styled(text.clone(), tone_style(*tone, t, bg))),
+    );
+    Line::from(spans)
 }
 
 /// Render a sidebar popup showing the full text of a clicked plan step or todo item.
@@ -1958,5 +2128,157 @@ mod tests {
     #[test]
     fn sidebar_mode_default_is_open() {
         assert_eq!(SidebarMode::default(), SidebarMode::Open);
+    }
+
+    fn worst_case_context() -> ContextSnapshot {
+        ContextSnapshot {
+            model: "vendor/very-long-reasoning-model-name-2026-12".into(),
+            window_tokens: 1_020_000,
+            window_budget: 1_020_000,
+            tokens_in: 1_600_000_000,
+            tokens_out: 340_000_000,
+            cache_read: 1_500_000_000,
+            cache_write: 12_000_000,
+            last_ttft_ms: 12_345,
+            last_tokens_per_sec: 123.0,
+            memory_recent_count: 12,
+            ..ContextSnapshot::default()
+        }
+    }
+
+    /// Sidebar width -> value cells, the way `render_lower_content` derives them.
+    fn value_w(sidebar_w: usize) -> usize {
+        (sidebar_w - 4 - 2) - CONTEXT_VALUE_COL
+    }
+
+    fn drawn(row: &ContextRow) -> String {
+        let t = crate::theme::theme();
+        kv_line_bg(row, &t, ratatui::style::Color::Reset)
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn context_rows_fit_and_keep_percentages_at_narrow_widths() {
+        for sidebar_w in [40, 34, 28] {
+            let w = value_w(sidebar_w);
+            let rows = context_rows(&worst_case_context(), 3, w);
+            assert_eq!(rows.len(), 7);
+            for row in &rows {
+                assert!(
+                    crate::width::width(&drawn(row)) <= sidebar_w - 4 - 2,
+                    "{sidebar_w}: {}",
+                    drawn(row)
+                );
+            }
+        }
+        let rows = context_rows(&worst_case_context(), 3, value_w(40));
+        let text = |key: &str| rows.iter().find(|row| row.key == key).unwrap().value();
+        assert_eq!(text("window"), "1.02M / 1.02M 100%");
+        assert!(
+            text("cache").starts_with("93% · read 1.50G"),
+            "{}",
+            text("cache")
+        );
+        assert_eq!(text("cache"), "93% · read 1.50G");
+    }
+
+    #[test]
+    fn window_bar_levels_and_overflow() {
+        let mut ctx = ContextSnapshot {
+            window_budget: 1_020_000,
+            window_tokens: 470_000,
+            ..ContextSnapshot::default()
+        };
+        let parts = window_parts(&ctx, 24);
+        assert_eq!(
+            parts.iter().map(|p| p.0.as_str()).collect::<String>(),
+            "470K / 1.02M ▰▰▰▱▱▱ 46%"
+        );
+        assert!(parts.iter().any(|p| p == &("▰▰▰".to_owned(), Tone::Ok)));
+        ctx.window_tokens = 900_000;
+        assert!(window_parts(&ctx, 40).iter().any(|p| p.1 == Tone::Warn));
+        ctx.window_tokens = 2_000_000;
+        let parts = window_parts(&ctx, 40);
+        assert_eq!(
+            parts.iter().map(|p| p.0.as_str()).collect::<String>(),
+            "2.00M / 1.02M ▰▰▰▰▰▰ 100%+"
+        );
+        assert_eq!(parts.last().unwrap().1, Tone::Bad);
+    }
+
+    #[test]
+    fn cache_row_is_percent_first_and_write_is_optional() {
+        let text = |parts: Vec<Part>| parts.iter().map(|p| p.0.as_str()).collect::<String>();
+        assert_eq!(text(cache_parts(98, 0, 100, 40)), "98% · read 98",);
+        assert_eq!(
+            text(cache_parts(98_000_000, 12_000_000, 100_000_000, 40)),
+            "98% · read 98.0M · write 12.0M"
+        );
+        assert_eq!(text(cache_parts(0, 0, 100, 40)), "—");
+        assert_eq!(cache_tone(90), Tone::Ok);
+        assert_eq!(cache_tone(70), Tone::Warn);
+        assert_eq!(cache_tone(69), Tone::Bad);
+    }
+
+    #[test]
+    fn context_values_start_in_one_column() {
+        let mut ctx = worst_case_context();
+        ctx.usage_buckets.push(atman_runtime::ContextUsageBucket {
+            call_purpose: atman_runtime::ContextCallPurpose::Compaction,
+            calls: 2,
+            ..Default::default()
+        });
+        let rows = context_rows(&ctx, 3, value_w(40));
+        assert_eq!(rows.len(), 8);
+        for row in &rows {
+            let line = drawn(row);
+            let prefix = line.strip_suffix(&row.value()).unwrap();
+            assert_eq!(crate::width::width(prefix), CONTEXT_VALUE_COL, "{line}");
+        }
+    }
+
+    #[test]
+    fn context_selection_copies_exactly_the_drawn_value() {
+        let area = Rect::new(2, 10, 36, 20);
+        let rows = context_rows(&worst_case_context(), 3, value_w(40));
+        let atoms = context_atoms(&rows, area);
+        let surface = crate::sidebar_selection::SidebarSurface::context(
+            rows.iter()
+                .map(|row| (row.key, row.value()))
+                .collect::<Vec<_>>()
+                .iter()
+                .map(|(k, v)| (*k, v.as_str())),
+            atoms,
+        );
+        for (index, row) in rows.iter().enumerate() {
+            let y = area.y + 1 + index as u16;
+            let first = surface
+                .point_at(y, area.x + CONTEXT_VALUE_COL as u16)
+                .unwrap();
+            let last_col =
+                area.x + (CONTEXT_VALUE_COL + crate::width::width(&row.value())) as u16 - 1;
+            let last = surface.point_at(y, last_col).unwrap();
+            assert_eq!(surface.serialize(first..last + 1).unwrap(), row.value());
+        }
+    }
+
+    #[test]
+    fn model_name_drops_provider_prefix_before_truncating() {
+        assert_eq!(shorten_model("vendor/model-x", 24), "vendor/model-x");
+        assert_eq!(
+            shorten_model("vendor/reasoning-model-2026", 24),
+            "reasoning-model-2026"
+        );
+        assert_eq!(
+            shorten_model("a/b/c-model-name-long-enough", 12),
+            "c-model-nam…"
+        );
+        assert_eq!(
+            shorten_model("no-prefix-model-name-very-long", 12),
+            "no-prefix-m…"
+        );
     }
 }
