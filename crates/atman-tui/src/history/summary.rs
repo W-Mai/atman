@@ -29,9 +29,11 @@ pub(crate) fn clean_text(text: &str) -> String {
     out
 }
 
-/// True for a field name that carries a credential: `spawn_token`, `api_key`, `Authorization`,
-/// `password`. Separators and case are ignored. `max_tokens` is a count, not a secret, so a name
-/// matches `token` only when it ends with it. The cards show such a value as hidden.
+/// True for a field name that carries a credential: `spawn_token`, `api_key`, `private_key`,
+/// `Authorization`, `password`. Separators and case are ignored. `max_tokens` is a count, not a
+/// secret, so a name matches `token` only when it ends with it; `auth` and `pwd` match only as the
+/// whole name. A plain `key` is a memory or map key, not a credential, so it stays visible. The
+/// cards show such a value as hidden.
 pub(crate) fn is_secret_key(key: &str) -> bool {
     let key: String = key
         .chars()
@@ -39,14 +41,21 @@ pub(crate) fn is_secret_key(key: &str) -> bool {
         .flat_map(char::to_lowercase)
         .collect();
     key.ends_with("token")
+        || matches!(key.as_str(), "auth" | "pwd")
         || [
             "secret",
             "password",
             "passwd",
+            "passphrase",
             "authorization",
             "apikey",
+            "privatekey",
+            "accesskey",
             "credential",
             "cookie",
+            "bearer",
+            "sessionid",
+            "jwt",
         ]
         .iter()
         .any(|word| key.contains(word))
@@ -222,9 +231,14 @@ pub(super) fn mcp_card(tool: &str, parsed: &Value) -> Option<OutputItem> {
 /// Rows shown for one object or list in the generic card.
 const GENERIC_ROWS: usize = 24;
 /// Fields tried, in order, to name an item of a list of objects.
-const ITEM_NAME_FIELDS: [&str; 10] = [
-    "name", "title", "id", "handle", "path", "file", "key", "query", "url", "message",
+const ITEM_NAME_FIELDS: [&str; 9] = [
+    "name", "title", "id", "handle", "path", "file", "query", "url", "message",
 ];
+/// Fields of the generic card whose object value opens one more level, so an error such as
+/// `{"code": 3, "message": "denied"}` is readable.
+const OPEN_FIELDS: [&str; 4] = ["error", "message", "reason", "status"];
+/// Rows one opened field adds.
+const OPEN_ROWS: usize = 6;
 
 /// A value on one line. A list of at most five plain values is written out; anything nested shows
 /// only its size, so the card never grows with the tool's data.
@@ -250,7 +264,7 @@ fn inline_label(value: &Value) -> String {
 }
 
 /// The line for one item of a list: a plain value, the first name-like field of an object, or
-/// the first plain field as `key: value`.
+/// the first plain field as `key: value`. A credential field never names an item.
 fn item_label(item: &Value) -> String {
     let Value::Object(fields) = item else {
         return inline_label(item);
@@ -263,7 +277,7 @@ fn item_label(item: &Value) -> String {
         .or_else(|| {
             fields
                 .iter()
-                .find(|(_, value)| plain(value))
+                .find(|(key, value)| plain(value) && !is_secret_key(key))
                 .map(|(key, value)| format!("{}: {}", clean_text(key), value_label(value)))
         })
         .unwrap_or_else(|| value_label(item))
@@ -300,6 +314,27 @@ pub(super) fn generic_card(tool: &str, parsed: &Value) -> Option<OutputItem> {
                     row.push(segment(inline_label(value), SummaryTone::Value));
                 }
                 rows.push(row);
+                if let Value::Object(inner) = value
+                    && OPEN_FIELDS.contains(&key.as_str())
+                {
+                    for (name, inner_value) in inner.iter().take(OPEN_ROWS) {
+                        let shown = if is_secret_key(name) {
+                            "••••••••".to_owned()
+                        } else {
+                            inline_label(inner_value)
+                        };
+                        rows.push(vec![
+                            meta(format!("   {}  ", clean_text(name).replace('\n', " "))),
+                            segment(shown, SummaryTone::Value),
+                        ]);
+                    }
+                    if inner.len() > OPEN_ROWS {
+                        rows.push(vec![meta(format!(
+                            "   … {} more",
+                            plural(inner.len() - OPEN_ROWS, "field", "fields")
+                        ))]);
+                    }
+                }
             }
             if fields.len() > GENERIC_ROWS {
                 rows.push(vec![meta(format!(

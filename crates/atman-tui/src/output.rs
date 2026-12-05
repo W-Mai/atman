@@ -4098,6 +4098,7 @@ fn tool_input_summary(call: &ToolCallView) -> Option<String> {
         }
         let mut scalar_fields = object
             .iter()
+            .filter(|(key, _)| !crate::history::summary::is_secret_key(key))
             .filter_map(|(key, value)| scalar_preview(value).map(|value| (key, value)))
             .collect::<Vec<_>>();
         scalar_fields.sort_by_key(|(key, _)| *key);
@@ -4113,8 +4114,12 @@ fn tool_input_summary(call: &ToolCallView) -> Option<String> {
             return Some(name.to_owned());
         }
     }
+    let draft = call.draft_preview.arguments();
+    if tool_input::draft_names_secret(draft) {
+        return None;
+    }
     for field in preferred_tool_input_fields(tool) {
-        if let Some(value) = decode_partial_json_string(call.draft_preview.arguments(), field) {
+        if let Some(value) = decode_partial_json_string(draft, field) {
             return Some(value);
         }
     }
@@ -15343,6 +15348,121 @@ mod tests {
             assert!(!rendered.contains("a1b2c3d4") && !rendered.contains("s3cr3t"));
             assert!(!rendered.contains("fingerprint"));
         }
+    }
+
+    fn call_of(tool: &str, input: serde_json::Value) -> ToolCallView {
+        ToolCallView {
+            id: "c".into(),
+            tool: tool.into(),
+            intent: String::new(),
+            input,
+            status: ToolCallStatus::Ok,
+            disclosure: Disclosure::Preview,
+            detail: None,
+            draft_index: None,
+            draft_preview: Default::default(),
+            applied_edit: None,
+            started_at: Instant::now(),
+            ended_at: Some(Instant::now()),
+        }
+    }
+
+    #[test]
+    fn header_tail_never_shows_a_credential_value() {
+        let hash = "a1b2c3d4".repeat(8);
+        for (tool, input, tail) in [
+            (
+                "flow.spawn",
+                serde_json::json!({"spawn_token": "tok_abc", "arguments": {"x": 1}}),
+                None,
+            ),
+            (
+                "foo.login",
+                serde_json::json!({"password": "hunter2", "username": "bob"}),
+                Some("bob"),
+            ),
+            (
+                "foo.auth",
+                serde_json::json!({"authorization": "Bearer zzz"}),
+                None,
+            ),
+            (
+                "capability.call",
+                serde_json::json!({
+                    "ref": {"name": "foo.login", "fingerprint": hash, "version": hash},
+                    "input": {"api_key": "sk-1", "user": "u"},
+                }),
+                Some("u"),
+            ),
+            // A plain `key` is a value, not a credential.
+            (
+                "foo.set",
+                serde_json::json!({"key": "memory-key", "value": {"a": 1}}),
+                Some("memory-key"),
+            ),
+        ] {
+            let summary = tool_input_summary(&call_of(tool, input));
+            assert_eq!(summary.as_deref(), tail, "{tool}");
+        }
+    }
+
+    #[test]
+    fn streaming_header_tail_and_body_hide_a_draft_that_names_a_credential() {
+        for draft in [
+            r#"{"password": "hunter2", "key": "sk-live-2"#,
+            r#"{"cmd": "say \"hi", "spawn_token": "tok_abc"#,
+            r#"{"a": "x\"", "b": "y", "api_key": "sk-1"#,
+        ] {
+            let mut call = call_of("foo.login", serde_json::Value::Null);
+            call.status = ToolCallStatus::Running;
+            call.draft_preview.push("foo.login", draft);
+            assert_eq!(tool_input_summary(&call), None, "{draft}");
+            let rows = tool_input_rows(&call).unwrap();
+            let drawn = tool_input::lines(&rows, 60, Color::Reset)
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<String>();
+            assert!(drawn.contains("hidden while streaming"), "{drawn}");
+            assert!(
+                !drawn.contains("tok_abc") && !drawn.contains("sk-"),
+                "{drawn}"
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_call_over_fs_read_shows_the_file_and_no_reference_rows() {
+        let hash = "a1b2c3d4".repeat(8);
+        let call = call_of(
+            "capability.call",
+            serde_json::json!({
+                "ref": {"name": "fs.read", "version": hash, "fingerprint": hash},
+                "input": {"path": "/repo/README.md", "offset": 3, "limit": 10},
+            }),
+        );
+        let rows = tool_input_rows(&call).unwrap();
+        let drawn = tool_input::lines(&rows, 60, Color::Reset)
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(drawn.contains("file   /repo/README.md"), "{drawn}");
+        assert!(drawn.contains("range  3 + 10 lines"), "{drawn}");
+        assert!(
+            !drawn.contains("ref") && !drawn.contains("input"),
+            "{drawn}"
+        );
+        assert!(!drawn.contains("a1b2"), "{drawn}");
     }
 
     #[test]

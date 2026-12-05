@@ -2413,6 +2413,94 @@ mod tests {
     }
 
     #[test]
+    fn list_items_never_take_their_label_from_a_credential_field() {
+        let meta = ToolDisplayMeta::from_tool_use("foo.list", &serde_json::json!({}), None);
+        let rows = |value: serde_json::Value| {
+            card_rows(restore_tool_item(Some(&meta), &value.to_string(), false))
+        };
+        // First plain field is a credential: it is skipped, the next one names the item.
+        assert_eq!(
+            rows(serde_json::json!([{"token": "t-abc", "x": 1}])),
+            ["1 item", "·  x: 1"]
+        );
+        // `key` is no longer a name field, so a credential stored under it cannot label an item.
+        assert_eq!(
+            rows(serde_json::json!([{"key": "sk-live-9", "id2": 1}])),
+            ["1 item", "·  key: sk-live-9"]
+        );
+        assert_eq!(
+            rows(serde_json::json!([{"password": "p", "id": "i1"}])),
+            ["1 item", "·  i1"]
+        );
+        // Only credentials: the item shows its size, never a value.
+        assert_eq!(
+            rows(serde_json::json!([{"api_key": "sk-1", "password": "p"}])),
+            ["1 item", "·  {2 fields}"]
+        );
+    }
+
+    #[test]
+    fn generic_card_opens_one_level_of_an_error_and_hides_credentials_in_it() {
+        let meta = ToolDisplayMeta::from_tool_use("foo.get", &serde_json::json!({}), None);
+        let result = serde_json::json!({
+            "ok": false,
+            "error": {"code": 3, "message": "denied by policy", "api_key": "sk-1"},
+            "status": {"state": "failed"},
+            "other": {"a": 1},
+        })
+        .to_string();
+        assert_eq!(
+            card_rows(restore_tool_item(Some(&meta), &result, false)),
+            [
+                "ok      false",
+                "error   {3 fields}",
+                "   code  3",
+                "   message  denied by policy",
+                "   api_key  ••••••••",
+                "status  {1 field}",
+                "   state  failed",
+                "other   {1 field}",
+            ]
+        );
+    }
+
+    #[test]
+    fn restored_capability_search_shows_the_query_and_marks_the_words() {
+        let hash = "a1b2c3d4".repeat(8);
+        let input = serde_json::json!({"query": "Terminal screen"});
+        let meta = ToolDisplayMeta::from_tool_use("capability.search", &input, None);
+        let result = serde_json::json!({
+            "entries": [{"kind": "tool", "name": "term.capture", "summary": "Read the terminal screen",
+                         "ref": {"name": "term.capture", "version": hash, "fingerprint": hash}}],
+            "next_cursor": null,
+        })
+        .to_string();
+        let item = restore_tool_item(Some(&meta), &result, false).expect("search card");
+        let ctx = crate::output::RenderCtx {
+            panel_width: 100,
+            ..crate::output::RenderCtx::empty()
+        };
+        let lines = crate::output::render_item(&item, &ctx);
+        let text: String = lines
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect();
+        assert!(text.contains("\"Terminal screen\""), "{text}");
+        let marked: Vec<&str> = lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .filter(|span| {
+                span.style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::BOLD)
+                    && (span.content == "terminal" || span.content == "screen")
+            })
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(marked, ["terminal", "screen"], "{text}");
+    }
+
+    #[test]
     fn tools_without_a_card_get_a_key_value_result_card() {
         let meta = |tool: &str| ToolDisplayMeta::from_tool_use(tool, &serde_json::json!({}), None);
         let result = serde_json::json!({

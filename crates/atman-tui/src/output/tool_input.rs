@@ -127,15 +127,55 @@ pub(super) fn json_rows(root: &Value) -> Vec<InputRow> {
 /// Rows for arguments that are still streaming. The text may name a credential before the object
 /// is complete, so it is not drawn then.
 pub(super) fn draft_rows(draft: &str) -> Vec<InputRow> {
-    // shortcut: quotes are paired without reading escapes, so a mismatched pair can miss a key;
-    // upgrade by parsing the partial JSON once the streaming parser exposes complete keys.
-    if draft.split('"').skip(1).step_by(2).any(is_secret_key) {
+    if draft_names_secret(draft) {
         return vec![InputRow::bare(
             "arguments hidden while streaming".into(),
             Tone::Meta,
         )];
     }
     draft.lines().map(InputRow::plain).take(MAX_ROWS).collect()
+}
+
+/// True when streaming arguments contain a string that names a credential field, that is a JSON
+/// string (escapes read) followed by `:`. A string that is still open at the end counts too.
+// shortcut: scans the whole draft per call (the draft is capped at 16 KiB); upgrade by keeping the
+// scan state on the draft when a profile shows it.
+pub(super) fn draft_names_secret(draft: &str) -> bool {
+    let mut chars = draft.chars().peekable();
+    let mut previous = ' ';
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            if !c.is_whitespace() {
+                previous = c;
+            }
+            continue;
+        }
+        let key_position = matches!(previous, '{' | ',');
+        previous = '"';
+        let (mut text, mut escaped, mut closed) = (String::new(), false, false);
+        for c in chars.by_ref() {
+            match (escaped, c) {
+                (true, c) => {
+                    escaped = false;
+                    text.push(c);
+                }
+                (false, '\\') => escaped = true,
+                (false, '"') => {
+                    closed = true;
+                    break;
+                }
+                (false, c) => text.push(c),
+            }
+        }
+        if !closed {
+            return key_position && is_secret_key(&text);
+        }
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        if chars.peek() == Some(&':') && is_secret_key(&text) {
+            return true;
+        }
+    }
+    false
 }
 
 fn scalar_row(value: &Value) -> InputRow {
@@ -422,11 +462,51 @@ mod tests {
             assert!(!rows.contains("s3cr3t") && !rows.contains("a1b2") && !rows.contains("abc"));
         }
         assert!(is_secret_key("accessToken") && !is_secret_key("max_tokens"));
+        // Names a review found missing; plain `key`, `author` and counts stay visible.
+        for name in [
+            "private_key",
+            "privateKey",
+            "AWS_ACCESS_KEY_ID",
+            "passphrase",
+            "Bearer",
+            "session_id",
+            "jwt",
+            "auth",
+            "pwd",
+        ] {
+            assert!(is_secret_key(name), "{name}");
+        }
+        for name in ["key", "author", "authority", "pwd_len", "keys", "monkey"] {
+            assert!(!is_secret_key(name), "{name}");
+        }
         // Streaming text that names a credential is not drawn.
         let draft = draft_rows("{\"spawn_token\": \"spawn_s3");
         assert_eq!(draft.len(), 1);
         assert!(!draft[0].value.contains("spawn_s3"));
         assert_eq!(draft_rows("{\"query\": \"bash").len(), 1);
+    }
+
+    #[test]
+    fn draft_guard_reads_escaped_quotes_and_ignores_secret_words_in_values() {
+        for draft in [
+            r#"{"cmd": "say \"hi", "spawn_token": "tok_abc"#,
+            r#"{"task": "fix \"x\"", "spawn_token": "tok_abc"#,
+            r#"{"a": "x\"", "b": "y", "api_key": "sk-123"#,
+            r#"{"a": 1, "private_key"#,
+            r#"{"env": {"AWS_ACCESS_KEY_ID" : "AKIA"#,
+        ] {
+            assert!(draft_names_secret(draft), "{draft}");
+            assert_eq!(draft_rows(draft).len(), 1, "{draft}");
+            assert!(draft_rows(draft)[0].value.contains("hidden"), "{draft}");
+        }
+        // A value that mentions a credential word is not a credential field.
+        for draft in [
+            r#"{"task": "rotate the password"#,
+            r#"{"task": "rotate the password", "cwd": "/tmp"#,
+            r#"{"text": "say \"password\": ok"#,
+        ] {
+            assert!(!draft_names_secret(draft), "{draft}");
+        }
     }
 
     #[test]
