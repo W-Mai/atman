@@ -70,13 +70,40 @@ fn skip_string(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) {
     }
 }
 
+/// `%5F` read as `_`, so `api%5Fkey` is matched as `api_key`. A `%` that is not followed by two hex
+/// digits stays as it is.
+fn percent_decoded(key: &str) -> std::borrow::Cow<'_, str> {
+    if !key.contains('%') {
+        return key.into();
+    }
+    let bytes = key.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = key
+            .get(at + 1..at + 3)
+            .filter(|hex| bytes[at] == b'%' && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+        match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned().into()
+}
+
 /// True for a field name that carries a credential: `spawn_token`, `api_key`, `private_key`,
 /// `Authorization`, `password`. Separators and case are ignored. `max_tokens` is a count, not a
 /// secret, so a name matches `token` only when it ends with it; `auth` and `pwd` match only as the
 /// whole name. A plain `key` is a memory or map key, not a credential, so it stays visible. The
 /// cards show such a value as hidden.
 pub fn is_secret_key(key: &str) -> bool {
-    let key: String = key
+    let key: String = percent_decoded(key)
         .chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -118,7 +145,7 @@ pub fn url_safe_text(text: &str) -> String {
 /// A key of a URL parameter whose value is a credential. Besides the usual credential names it
 /// takes the ones that only mean something in a URL: signatures, `code`, `key` and `sas`.
 fn url_secret_key(key: &str) -> bool {
-    let plain: String = key
+    let plain: String = percent_decoded(key)
         .chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -172,35 +199,73 @@ pub fn safe_url(url: &str) -> String {
     out
 }
 
-/// Text with credentials hidden: the login of a URL, the value of a `key=value` word whose key is
-/// a secret, the word after `Bearer` or `Basic`, and the word after a `Secret-Name:` header name.
-/// Whitespace is collapsed. Names are matched by key and shape only: a secret that has neither (a
-/// bare token in prose) is left to the configured value redactor.
+fn is_auth_scheme(word: &str) -> bool {
+    word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
+}
+
+/// Text with credentials hidden: the login of a URL, the value of a `key=value` or `key:value` word
+/// whose key is a secret, the word after `Bearer` or `Basic`, the word after a `Secret-Name:`
+/// header, `Secret-Name =` or a `--secret-flag` (whatever its length), and every `;` separated
+/// part of a cookie. Whitespace is collapsed. Names are matched by key and shape only: a secret that
+/// has neither (a bare token in prose) is left to the configured value redactor.
 pub fn redact_line(text: &str) -> String {
+    let cleaned = clean_text(text).replace(['\n', '\t'], " ");
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    let mut out = Vec::with_capacity(words.len());
     let mut hide_next = false;
-    clean_text(text)
-        .replace(['\n', '\t'], " ")
-        .split_whitespace()
-        .map(|word| {
-            if std::mem::take(&mut hide_next) && word.chars().count() >= 8 {
-                return HIDDEN.to_owned();
+    let mut scheme_next = false;
+    for (index, &word) in words.iter().enumerate() {
+        if hide_next {
+            // The separator of `password = x` and the scheme of `Bearer x` are not the value.
+            if matches!(word, "=" | ":") || is_auth_scheme(word) {
+                out.push(word.to_owned());
+            } else {
+                hide_next = word.ends_with(';');
+                out.push(HIDDEN.to_owned());
             }
-            if word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic") {
-                hide_next = true;
+            continue;
+        }
+        // A scheme word in prose ("Basic usage") hides only a long word: a short one is no token.
+        if std::mem::take(&mut scheme_next) && word.chars().count() >= 8 {
+            out.push(HIDDEN.to_owned());
+            continue;
+        }
+        if is_auth_scheme(word) {
+            scheme_next = true;
+            out.push(word.to_owned());
+            continue;
+        }
+        if let Some(at) = word.find(['=', ':']) {
+            let (key, rest) = word.split_at(at);
+            if is_secret_key(key) {
+                let value = &rest[1..];
+                if value.is_empty() || is_auth_scheme(value) {
+                    hide_next = true;
+                    out.push(word.to_owned());
+                } else {
+                    hide_next = value.ends_with(';');
+                    out.push(format!("{key}{}{HIDDEN}", &rest[..1]));
+                }
+                continue;
             }
-            if word.strip_suffix(':').is_some_and(is_secret_key) {
-                hide_next = true;
-            }
-            if word.contains("://") {
-                return safe_url(word);
-            }
-            match word.split_once('=') {
-                Some((key, _)) if is_secret_key(key) => format!("{key}={HIDDEN}"),
-                _ => word.to_owned(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+        } else if is_secret_key(word.trim_start_matches('-'))
+            && (word.starts_with('-')
+                || words
+                    .get(index + 1)
+                    .is_some_and(|next| next.starts_with(['=', ':'])))
+        {
+            // A flag (`--password x`) or a name followed by its separator (`password = x`).
+            hide_next = true;
+            out.push(word.to_owned());
+            continue;
+        }
+        out.push(if word.contains("://") {
+            safe_url(word)
+        } else {
+            word.to_owned()
+        });
+    }
+    out.join(" ")
 }
 
 /// Whitespace runs folded to one space, no leading or trailing space, and a `…` after `limit`
@@ -347,5 +412,55 @@ mod tests {
         // A header name hides its value even without a scheme word; an ordinary word with a colon does not.
         let shown = redact_line("X-Api-Key: sk_live_0123456789 Note: connection refused");
         assert_eq!(shown, "X-Api-Key: •••••••• Note: connection refused");
+    }
+
+    #[test]
+    fn redact_line_hides_flags_spaced_pairs_short_headers_cookies_and_encoded_names() {
+        for (raw, shown) in [
+            (
+                "run --password hunter22 --verbose",
+                "run --password •••••••• --verbose",
+            ),
+            ("--api-key sk-abc123 next", "--api-key •••••••• next"),
+            ("--token abc", "--token ••••••••"),
+            ("password = hunter2222 done", "password = •••••••• done"),
+            ("password= hunter2 done", "password= •••••••• done"),
+            ("password =hunter2 done", "password •••••••• done"),
+            ("password: hunter2 done", "password: •••••••• done"),
+            ("x-api-key:abcdefgh1234 done", "x-api-key:•••••••• done"),
+            ("X-Api-Key: short", "X-Api-Key: ••••••••"),
+            (
+                "Authorization: Bearer abc",
+                "Authorization: Bearer ••••••••",
+            ),
+            ("Authorization:Bearer abc", "Authorization:Bearer ••••••••"),
+            (
+                "Cookie: a=b; c=d; e=f next",
+                "Cookie: •••••••• •••••••• •••••••• next",
+            ),
+            ("Set-Cookie: sid=1;Path=/ next", "Set-Cookie: •••••••• next"),
+            ("api%5Fkey=abc123 next", "api%5Fkey=•••••••• next"),
+            ("%70assword=abc123", "%70assword=••••••••"),
+            (
+                "https://h.test/x?api%5Fkey=abc&a=1",
+                "https://h.test/x?api%5Fkey=••••••••&a=1",
+            ),
+            (
+                r#"{"access_token":"abc123def"}"#,
+                r#"{"access_token":••••••••"#,
+            ),
+            (r#""password": "hunter2""#, r#""password": ••••••••"#),
+        ] {
+            assert_eq!(redact_line(raw), shown, "{raw}");
+        }
+        // Counts, plain words and a name without a value stay as they are.
+        for plain in [
+            "max_tokens=5 limit:3 host:8080 pinned=1",
+            "the token expired",
+            "see --token-file x and --no-auth y",
+            "100%zz=1 50%=2",
+        ] {
+            assert_eq!(redact_line(plain), plain, "{plain}");
+        }
     }
 }

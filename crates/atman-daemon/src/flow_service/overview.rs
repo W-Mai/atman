@@ -412,7 +412,9 @@ mod tests {
         let redactor = Redactor::builtin();
         let hostile = "spawn failed \u{1b}[31mred\u{1b}[0m \
             https://u:hunter2@h.example/x?api_key=abc123 Authorization: Bearer abcdefgh12345 \
-            --token=zzz9 ghp_0123456789abcdefghijklmnopqrstuvwxyz01";
+            --token=zzz9 ghp_0123456789abcdefghijklmnopqrstuvwxyz01 \
+            --password flagpw1 password = spacedpw2 x-api-key:nospacekey3 X-Auth-Token: sh0rt \
+            Cookie: sess=cookiea4; other=cookieb5 api%5Fkey=encodedkey6";
         for state in [
             McpServerState::Error {
                 message: hostile.into(),
@@ -437,6 +439,13 @@ mod tests {
                 "abcdefgh12345",
                 "zzz9",
                 "ghp_0123",
+                "flagpw1",
+                "spacedpw2",
+                "nospacekey3",
+                "sh0rt",
+                "cookiea4",
+                "cookieb5",
+                "encodedkey6",
                 "\u{1b}",
             ] {
                 assert!(
