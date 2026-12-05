@@ -1,22 +1,16 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import type { ApprovalAction, ApprovalSelection, PendingApproval } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
+  import { reviewTrigger } from "./approval-focus.ts";
 
-  let { view, refresh, review, dismiss, issue, check, dismissPending }: {
+  let { view, refresh, review, check, dismissPending }: {
     view: ApprovalView;
     refresh: () => void;
     review: (view: ApprovalView, selection: ApprovalSelection) => boolean;
-    dismiss: (view: ApprovalView) => void;
-    issue: (view: ApprovalView, action: ApprovalAction) => void;
     check: (view: ApprovalView) => void;
     dismissPending: (view: ApprovalView) => void;
   } = $props();
 
-  const risks: Readonly<Record<string, string>> = {
-    workspace_external: "Outside workspace", network: "Network", irreversible: "Irreversible",
-    filesystem_write: "File write", process_spawn: "Process", repository_mutation: "Repository change",
-  };
   const results: Readonly<Record<ApprovalAction, string>> = {
     allow_once: "Approval recorded · Call may now execute",
     allow_tool: "Same-tool approval recorded · Current run only",
@@ -28,11 +22,6 @@
   let requests = $derived(view.snapshot?.requests ?? []);
   let groups = $derived(view.snapshot?.groups ?? []);
   let selected = $derived(view.review);
-  let single = $derived(selected?.selection.kind === "requests" ? selected.requests[0] : undefined);
-  let scope = $state<{ key: string; action: "allow_tool" | "allow_path" }>();
-  let allowAction: ApprovalAction = $derived(!view.currentCallOnly && scope && scope.key === `${view.key}/${selected?.revisionKey}` &&
-    (scope.action === "allow_path" ? single?.samePathGrant : single?.sameToolGrant) ? scope.action : "allow_once");
-  let incomplete = $derived(selected?.requests.some(({ review }) => review.incomplete) === true);
   let feedback = $derived(view.sending ? "Sending decision…"
     : view.checking ? "Checking decision…"
     : view.pending ? "Decision unconfirmed."
@@ -46,57 +35,15 @@
     : view.snapshot?.state === "unavailable" ? "The Flow owner is unavailable."
     : undefined);
   let empty = $derived(view.currentCallOnly && view.snapshot?.state === "ready" && !requests.length && !feedback && !failure);
-  let region: HTMLElement | undefined = $state();
-  let reviewBox: HTMLElement | undefined = $state();
-  let reviewHeading: HTMLHeadingElement | undefined = $state();
-  let trigger: HTMLButtonElement | undefined;
-  let focusGeneration = 0;
 
-  function restoreReviewFocus(): void {
-    if (trigger?.isConnected && !trigger.closest("[hidden], [inert]")) {
-      trigger.focus({ preventScroll: true });
-    } else if (region?.isConnected && !region.closest("[hidden], [inert]")) {
-      region.focus();
-    }
+  /** Opens the review at reading width (ApprovalReview.svelte) and remembers the row so focus can return to it. */
+  function show(selection: ApprovalSelection, button: HTMLButtonElement) {
+    if (review(view, selection)) reviewTrigger.element = button;
   }
-
-  async function show(selection: ApprovalSelection, button: HTMLButtonElement) {
-    if (!review(view, selection)) return;
-    scope = undefined;
-    trigger = button;
-    const generation = ++focusGeneration;
-    const key = view.key;
-    await tick();
-    if (generation === focusGeneration && key === view.key && selected)
-      reviewHeading?.focus({ preventScroll: true });
-  }
-
-  async function close() {
-    scope = undefined;
-    const original = view;
-    dismiss(original);
-    const generation = ++focusGeneration;
-    await tick();
-    if (generation === focusGeneration && view.key === original.key && !selected) restoreReviewFocus();
-  }
-
-  $effect.pre(() => {
-    if (selected || !reviewBox?.contains(document.activeElement)) return;
-    const focused = document.activeElement;
-    const key = view.key;
-    const generation = focusGeneration;
-    void tick().then(() => {
-      // Preserve focus only when this review disappeared while the user was inside it.
-      if (generation === focusGeneration && key === view.key && !selected &&
-        (document.activeElement === focused || document.activeElement === document.body)) {
-        restoreReviewFocus();
-      }
-    });
-  });
 </script>
 
 {#if requests.length || feedback || failure || empty || (view.reading && !view.snapshot)}
-  <section class="approval-activity" bind:this={region} aria-label="Approvals" data-approval-region tabindex="-1">
+  <section class="approval-activity" aria-label="Approvals" data-approval-region tabindex="-1">
     <header>
       <h3 title={view.label}><span aria-hidden="true">⚑</span> Approvals{#if requests.length}<span class="count">{requests.length}</span>{/if}</h3>
       {#if failure || (!view.pending && view.notice?.state === "unknown") || view.notice?.state === "not_sent"}
@@ -139,70 +86,14 @@
         {/each}
       </ul>
     {/if}
-    {#if selected}
-      <div class="approval-review" bind:this={reviewBox}>
-        <div class="review-heading">
-          <h4 tabindex="-1" bind:this={reviewHeading}>{selected.label}</h4>
-          <button type="button" aria-label="Hide approval review" title="Hide review" onclick={close}>×</button>
-        </div>
-        {#each selected.requests as request (request.id)}
-          {@const detail = request.review}
-          <div class="request-detail">
-            <p class="tool-name" title={request.toolUseId ?? request.id}>{request.tool || "Tool call"}</p>
-            {#if detail.execution_boundary === "direct"}<p class="direct">Runs directly on the host.</p>
-            {:else if detail.execution_boundary === "sandboxed"}<p>Runs in the sandbox.</p>{/if}
-            {#if detail.risks.length || detail.network}
-              <ul class="risk-list" aria-label="Risks">
-                {#each detail.risks as risk}<li>{risks[risk] ?? risk}</li>{/each}
-                {#if detail.network && !detail.risks.includes("network")}<li>Network</li>{/if}
-              </ul>
-            {/if}
-            {#if detail.preview}<pre>{detail.preview}</pre>{/if}
-            {#if detail.cwd}<p class="resource"><span>Directory</span><code>{detail.cwd}</code></p>{/if}
-            {#if detail.targets.some((target) => target !== detail.cwd)}
-              <ul class="targets" aria-label="Targets">
-                {#each detail.targets.filter((target) => target !== detail.cwd) as target}<li><code>{target}</code></li>{/each}
-              </ul>
-            {/if}
-          </div>
-        {/each}
-        {#if incomplete}<p class="feedback">Review the complete request in the terminal before allowing it.</p>{/if}
-        {#if !view.writable}<p class="feedback">This owner provides read-only review.</p>{/if}
-        <div class="approval-scope" aria-label="Approval scope">
-          {#if !view.currentCallOnly && single?.sameToolGrant && selected && !incomplete && view.writable}
-            {@const key = `${view.key}/${selected.revisionKey}`}
-            <button type="button" aria-pressed={allowAction === "allow_once"} onclick={() => scope = undefined}>Current call</button>
-            <button type="button" aria-pressed={allowAction === "allow_tool"}
-              title="Same tool in this run, within this grant’s authority"
-              onclick={() => scope = { key, action: "allow_tool" }}>Same tool</button>
-            {#if single.samePathGrant}
-              <button type="button" aria-pressed={allowAction === "allow_path"}
-                title="Same tool and workspace path in this run, within this grant’s authority"
-                onclick={() => scope = { key, action: "allow_path" }}>Same path</button>
-            {/if}
-          {:else}
-            <span title="Only the pending selection" class="scope-current">Current call</span>
-          {/if}
-        </div>
-        <div class="decision-bar" aria-label="Decide approval">
-          <button type="button" class="allow" aria-disabled={!view.canDecide || incomplete}
-            onclick={() => issue(view, allowAction)}>{allowAction === "allow_once" ? "Allow once"
-              : allowAction === "allow_tool" ? "Allow same tool" : "Allow same path"}</button>
-          <button type="button" class="deny" aria-disabled={!view.canDecide}
-            onclick={() => issue(view, "deny")}>Deny</button>
-          <button type="button" aria-disabled={!view.canDecide}
-            onclick={() => issue(view, "cancel_request")}>Cancel request</button>
-        </div>
-      </div>
-    {/if}
   </section>
 {/if}
 
 <style>
   .approval-activity { display: grid; gap: .55rem; border-block-start: 1px solid var(--line); padding: .7rem .55rem; font-size: var(--fs-xs); }
-  p, h3, h4 { margin: 0; }
-  h3, h4 { font-size: inherit; }
-  header, .review-heading { display: flex; align-items: center; justify-content: space-between; gap: .45rem; min-inline-size: 0; }
+  p, h3 { margin: 0; }
+  h3 { font-size: inherit; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: .45rem; min-inline-size: 0; }
   h3 span:first-child { color: var(--accent); margin-inline-end: .2rem; }
   .count { margin-inline-start: .45rem; color: var(--muted); font-family: var(--atman-mono); }
   ul { list-style: none; padding: 0; margin: 0; }
@@ -212,22 +103,9 @@
   .review-button[aria-pressed="true"] { background: var(--surface); color: var(--accent); border-inline-start-color: var(--accent); }
   .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row-meta { margin-inline-start: auto; color: var(--muted); }
+  .queue-refresh { flex: none; border-color: transparent; }
+  .decision-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .28rem; }
+  .direct { color: var(--danger); }
   .row-mark, .feedback { color: var(--muted); }
-  .approval-review { display: grid; gap: .6rem; min-inline-size: 0; border-inline-start: 1px solid var(--line); padding-inline-start: .55rem; }
-  .review-heading h4 { overflow-wrap: anywhere; }
-  .review-heading button, .queue-refresh { flex: none; border-color: transparent; }
-  .request-detail { min-inline-size: 0; display: grid; gap: .3rem; }
-  .request-detail + .request-detail { border-block-start: 1px dashed var(--line); padding-block-start: .45rem; }
-  .direct, .deny { color: var(--danger); }
-  .tool-name, code, pre { font-family: var(--atman-mono); overflow-wrap: anywhere; }
-  .tool-name, .resource > span { color: var(--muted); }
-  .resource code { display: block; }
-  pre { margin: 0; padding: .35rem .45rem; background: var(--surface); white-space: pre-wrap; font-size: inherit; }
-  .risk-list, .approval-scope, .decision-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .28rem; }
-  .risk-list li { border: 1px solid var(--line); padding: .1rem .34rem; }
-  .approval-scope { font-size: var(--fs-xs); }
-  .approval-scope button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
-  .scope-current { color: var(--accent); padding-inline: .3rem; }
-  .allow { color: var(--accent); }
   button[aria-disabled="true"] { color: var(--muted); opacity: .55; cursor: default; }
 </style>

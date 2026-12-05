@@ -13,6 +13,7 @@
   import FocusRail from "./FocusRail.svelte";
   import ExecutionPanel from "./ExecutionPanel.svelte";
   import ApprovalActivity from "./ApprovalActivity.svelte";
+  import ApprovalReview from "./ApprovalReview.svelte";
   import TerminalPanel from "./TerminalPanel.svelte";
   import type { FlowClient } from "../src/index.ts";
   import WorkUsage from "./WorkUsage.svelte";
@@ -358,6 +359,11 @@
       {#if hubConnection || mapOpen}<FlowHub bind:this={hub} connection={hubConnection} {map} pending={mapBlocked} open={mapOpen} />{/if}
     </div>
     <div class="flow-window-layer" hidden={mapOpen} inert={mapOpen}></div>
+    {#if approvals?.review}
+      {#key approvals.key}
+        <div class="approval-dock"><ApprovalReview view={approvals} review={reviewApproval} dismiss={dismissApproval} issue={issueApproval} /></div>
+      {/key}
+    {/if}
     <div bind:this={status} class="status-line" role="status"></div>
     <div bind:this={composer} class="composer-slot" class:map-hidden={mapOpen} inert={mapOpen}></div>
   </main>
@@ -382,7 +388,7 @@
     {#if approvals}
       {#key approvals.key}
         <ApprovalActivity view={approvals} refresh={refreshApprovals} review={reviewApproval}
-          dismiss={dismissApproval} issue={issueApproval} check={checkApproval} dismissPending={dismissPendingApproval} />
+          check={checkApproval} dismissPending={dismissPendingApproval} />
       {/key}
     {/if}
     {#if interactions}
