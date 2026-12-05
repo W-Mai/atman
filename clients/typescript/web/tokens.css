@@ -29,6 +29,11 @@
   --hover: #e2e6e9;
   --work-hover: #d9e2e7;
   --code-bg: #f0f0f0;
+  /* Diff tints: the terminal's diff_add / diff_remove pairs. */
+  --diff-add-fg: #4e6756;
+  --diff-add-bg: #e1e7e3;
+  --diff-remove-fg: #78585c;
+  --diff-remove-bg: #e9e1e3;
   --scrim: #20202080;
 
   /* Text. */
@@ -80,6 +85,10 @@
   --hover: #2c2d33;
   --work-hover: #222730;
   --code-bg: #16181c;
+  --diff-add-fg: #7e9686;
+  --diff-add-bg: #1a211e;
+  --diff-remove-fg: #a08084;
+  --diff-remove-bg: #231c1e;
   --scrim: #000000a0;
 
   --fg: #cdd6f4;

@@ -1,0 +1,143 @@
+import { expect, test } from "bun:test";
+import { buildCard, diffPreviewRows, inferTool, parseDiff, pickColumns, type Card } from "../web/tool-card.ts";
+import { HIDDEN } from "../web/tool-safe.ts";
+
+const ok = (value: unknown) => ({ failed: false, preview: typeof value === "string" ? value : JSON.stringify(value) });
+const flat = (card: Card): string => {
+  if (card.kind === "summary") return [card.heading, card.subject, ...card.right.map(s => s.text), ...card.rows.map(r => r.map(s => s.text).join(""))].join("\n");
+  if (card.kind === "table") return [card.heading, ...card.rows.map(r => r.cells.map(c => c.map(s => s.text).join("")).join("|"))].join("\n");
+  if (card.kind === "diff") return card.lines.map(l => l.text).join("\n");
+  return card.lines.join("\n");
+};
+
+test("git.push with ok:false is a red push-failed card whose rejected line is an error", () => {
+  const card = buildCard("git.push", ok({ ok: false, remote: "origin", branch: "main", output: "To host\n ! [rejected] main -> main\nhint: pull first" }));
+  expect(card).toMatchObject({ kind: "summary", glyph: "✗", heading: "push failed", subject: "origin/main", tone: "error", failed: true });
+  if (card.kind !== "summary") throw new Error();
+  expect(card.rows.map(r => r[0]!.tone)).toEqual(["value", "error", "meta"]);
+  expect(buildCard("git.push", ok({ ok: true, output: "done" }))).toMatchObject({ glyph: "✓", heading: "pushed", failed: false });
+});
+
+test("flow.check lists errors and warnings with their counts", () => {
+  const card = buildCard("flow.check", ok({ valid: false, errors: [{ message: "no start", kind: "syntax", flow: "a.at" }], warnings: [{ message: "unused" }] }));
+  expect(card).toMatchObject({ heading: "flow invalid", failed: true });
+  expect(flat(card)).toContain("1 error");
+  expect(flat(card)).toContain("syntax · a.at");
+});
+
+test("test.run shows exit, counts and failed names from one cargo result line", () => {
+  const stdout = "test a ... ok\ntest b::c ... FAILED\ntest result: FAILED. 41 passed; 3 failed; 1 ignored; 0 measured";
+  const card = buildCard("test.run", ok({ exit: 101, framework: "cargo", duration_ms: 2500, stdout_tail: stdout, cmd: "cargo test" }));
+  expect(card).toMatchObject({ heading: "tests failed", failed: true });
+  const text = flat(card);
+  expect(text).toContain("exit 101");
+  expect(text).toContain("2.5s");
+  expect(text).toContain("41 passed  ·  3 failed  ·  1 ignored");
+  expect(text).toContain("✗  b::c");
+  expect(text).toContain("$  cargo test");
+  expect(flat(buildCard("test.run", ok({ exit: 0, framework: "cargo", stdout_tail: stdout + "\ntest result: ok. 1 passed; 0 failed; 0 ignored" })))).not.toContain("41 passed");
+});
+
+test("plan.read is a checklist with a progress bar", () => {
+  const card = buildCard("plan.read", ok("# Plan: Ship cards\n_id: ship · 1/3 done_\n- [x] one\n- [ ] two\n- [ ] three"));
+  expect(card).toMatchObject({ kind: "summary", heading: "plan", subject: "Ship cards", glyph: "◇" });
+  if (card.kind !== "summary") throw new Error();
+  expect(card.rows.map(r => r.map(s => s.text).join(""))).toEqual(["id  ship", "[x] one", "[ ] two", "[ ] three"]);
+  expect(card.right.map(s => s.text).join("")).toBe("▰▰▱▱▱▱ 1/3");
+  expect(buildCard("plan.read", ok("# Plan: x\n- [x] a"))).toMatchObject({ glyph: "✓" });
+  expect(buildCard("plan.read", ok(""))).toMatchObject({ heading: "no plan" });
+});
+
+test("git.status is a table with an area, a change and a path column", () => {
+  const card = buildCard("git.status", ok({ staged: [{ path: "a.rs", status: "modified" }], unstaged: [{ path: "a.rs", status: "deleted" }], untracked: ["n.txt"] }));
+  expect(card.kind).toBe("table");
+  expect(flat(card)).toBe("status\nstaged|modified|a.rs\nunstaged|deleted|a.rs\nnew|new|n.txt");
+  expect(buildCard("git.status", ok({ staged: [], unstaged: [], untracked: [] }))).toMatchObject({ headers: [{ count: "clean" }] });
+});
+
+test("tables drop low-priority columns at narrow widths, and keep the others", () => {
+  const card = buildCard("web.search", ok([{ title: "Rust book", url: "https://www.rust-lang.org/learn", snippet: "Learn Rust with the book" }]));
+  if (card.kind !== "table") throw new Error();
+  const names = (width: number) => pickColumns(card.columns, card.rows, width).map(c => card.columns[c.index]!.label);
+  expect(names(100)).toEqual(["#", "title", "site", "snippet"]);
+  expect(names(40)).toEqual(["title", "site"]);
+  expect(names(24)).toEqual(["title"]);
+  for (const width of [24, 40, 60, 100]) {
+    const picked = pickColumns(card.columns, card.rows, width);
+    expect(picked.reduce((sum, c) => sum + c.width, 0) + 2 * (picked.length - 1)).toBeLessThanOrEqual(width);
+  }
+  // Flex columns take what is left over.
+  const wide = pickColumns(card.columns, card.rows, 100);
+  expect(wide.reduce((sum, c) => sum + c.width, 0) + 2 * (wide.length - 1)).toBe(100);
+});
+
+test("a remote URL loses its login and secret query value in the table and its details", () => {
+  const card = buildCard("git.remote.list", ok([{ name: "origin", url: "https://u:p@h.example/r.git?token=abc" }]));
+  if (card.kind !== "table") throw new Error();
+  expect(flat(card)).not.toContain("u:p");
+  expect(JSON.stringify(card)).not.toContain("token=abc");
+  expect(card.rows[0]!.details[0]!.value).toBe(`https://h.example/r.git?token=${HIDDEN}`);
+});
+
+test("a unified diff has numbered rows and a bounded preview around the changes", () => {
+  const lines = parseDiff("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -3,3 +3,3 @@\n keep\n-old\n+new\n tail\n");
+  expect(lines.map(l => [l.kind, l.old, l.new])).toEqual([
+    ["meta", undefined, undefined], ["meta", undefined, undefined], ["meta", undefined, undefined], ["hunk", undefined, undefined],
+    ["ctx", 3, 3], ["del", 4, undefined], ["add", undefined, 4], ["ctx", 5, 5]]);
+  const long = parseDiff("@@ -1,60 +1,60 @@\n" + Array.from({ length: 60 }, (_, i) => i === 30 ? "-x\n+y" : ` c${i}`).join("\n"));
+  const shown = diffPreviewRows(long);
+  expect(shown.length).toBeLessThanOrEqual(15);
+  expect(shown.length).toBeGreaterThan(8);
+  expect(shown.some(at => long[at]!.kind === "add")).toBe(true);
+  expect(diffPreviewRows(lines)).toEqual(lines.map((_, at) => at));
+  const card = buildCard("git.diff", ok({ diff: "@@ -1 +1 @@\n-a\n+b" }));
+  expect(card).toMatchObject({ kind: "diff", title: "git diff" });
+  expect(buildCard("fs.edit", ok({ path: "src/x.rs", diff: "@@ -1 +1 @@\n-a\n+b" }))).toMatchObject({ kind: "diff", title: "src/x.rs" });
+});
+
+test("an unknown shape is a readable key/value card, never raw JSON, and credentials stay hidden", () => {
+  const card = buildCard("custom.tool", ok({ name: "srv", api_key: "sk-live-1", max_tokens: 5, error: { code: 3, message: "denied" }, tags: ["a", "b"] }));
+  if (card.kind !== "summary") throw new Error();
+  const text = flat(card);
+  expect(text).not.toContain("sk-live-1");
+  expect(text).not.toContain('"');
+  expect(text).toMatch(new RegExp(`api_key +${HIDDEN}  hidden`));
+  expect(text).toMatch(/max_tokens +5/);
+  expect(text).toContain("code  3");
+  expect(text).toContain("tags");
+  expect(text).toContain("a, b");
+});
+
+test("text and a preview cut off at the limit become a cleaned text card with the secrets hidden", () => {
+  const cut = buildCard("custom.tool", { failed: false, preview: `\u001b[1m{"env":{"TOKEN_KEY":"abc","name":"n"},"password":"unfini`, clipped: true });
+  expect(cut).toMatchObject({ kind: "text", clipped: true });
+  expect(flat(cut)).not.toContain("unfini");
+  expect(flat(cut)).not.toContain("\u001b");
+  expect(buildCard("bash.output", ok("just text"))).toMatchObject({ kind: "text", lines: ["just text"] });
+});
+
+test("a tool error is a red card with its message and an MCP error shows the server's text", () => {
+  expect(buildCard("fs.read", { failed: true, preview: "no such file" })).toMatchObject({ kind: "summary", glyph: "✗", tone: "error", failed: true });
+  const mcp = buildCard("mcp.call", { failed: true, preview: JSON.stringify({ is_error: true, raw: { content: [{ type: "text", text: "rate limited" }] } }) });
+  expect(flat(mcp)).toContain("rate limited");
+  const soft = buildCard("mcp.call", ok({ is_error: true, raw: { content: [{ type: "text", text: "bad input" }] } }));
+  expect(soft).toMatchObject({ glyph: "✗", failed: true });
+});
+
+test("bash results show the exit state and err lines in the error tone", () => {
+  const card = buildCard("bash.spawn", ok({ handle: "b1", exit_code: 2, output: "[out] hi\n[err] boom" }));
+  expect(card).toMatchObject({ glyph: "✗", heading: "exit 2", subject: "b1" });
+  if (card.kind !== "summary") throw new Error();
+  expect(card.rows.map(r => [r[0]!.text, r[0]!.tone])).toEqual([["hi", "value"], ["boom", "error"]]);
+  expect(buildCard("bash.spawn", ok({ handle: "b1", exit_code: 0, output: "" }))).toMatchObject({ glyph: "✓", heading: "exit 0" });
+  expect(buildCard("bash.status", ok({ handle: "b1", status: "timed_out" }))).toMatchObject({ heading: "timed out", failed: true });
+});
+
+test("a result without a call is recognised by an unmistakable shape only", () => {
+  expect(inferTool({ ok: false, output: "x" }, "")).toBe("git.push");
+  expect(inferTool({ valid: true, errors: [] }, "")).toBe("flow.check");
+  expect(inferTool([{ title: "t", url: "u" }], "")).toBe("web.search");
+  expect(inferTool({ ok: false }, "")).toBeUndefined();
+  expect(inferTool([{ name: "n" }], "")).toBeUndefined();
+  expect(buildCard(undefined, ok({ ok: false, output: "no" }))).toMatchObject({ heading: "push failed" });
+});

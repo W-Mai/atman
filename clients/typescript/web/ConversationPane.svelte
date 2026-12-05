@@ -94,6 +94,19 @@
     return requests;
   });
 
+  // The call each linked result belongs to, so a card knows which tool made it.
+  const resultTools = $derived.by(() => {
+    const names = new WeakMap<object, string>();
+    for (const row of view.rows) {
+      if (row.kind !== "work") continue;
+      for (const { parts } of row.units) for (const part of parts) {
+        const link = part.kind === "tool_call" && part.approval_key ? row.results?.get(part.approval_key) : undefined;
+        if (link && part.kind === "tool_call") names.set(link.part, part.name);
+      }
+    }
+    return names;
+  });
+
   function workflowReview(id: string) {
     const view = approvals;
     if (!view || view.failed || view.reading || view.sending || view.snapshot?.state !== "ready") return;
@@ -294,7 +307,7 @@
   {:else if part.kind === "tool_call"}
     <p class="entry-muted">{part.name}</p>
   {:else if part.kind === "tool_result"}
-    <ToolOutput {part} {anchor} {visible} active={artifactActive}
+    <ToolOutput {part} tool={resultTools.get(part)} {anchor} {visible} active={artifactActive}
       target={view.artifacts?.targets.get(part)} read={view.artifacts?.read} />
   {:else if part.kind === "image"}
     <ConversationImage {anchor} {visible} active={artifactActive}

@@ -2,13 +2,18 @@
   import { onDestroy } from "svelte";
   import { ClientError, type Dtos } from "../src/index.ts";
   import { safeText } from "./tool-safe.ts";
+  import { buildCard, resolveTool } from "./tool-card.ts";
+  import { resultStatus } from "./tool-status.ts";
+  import ToolCard from "./ToolCard.svelte";
   import { describeArtifact, type ArtifactTarget, type OutputPage, type ReadArtifact } from "./tool-output.ts";
 
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
   type Notice = { text: string; retry: boolean };
 
-  let { part, target, read, active, visible, anchor }: {
+  let { part, tool, target, read, active, visible, anchor }: {
     part: Extract<Dtos["ConversationPart"], { kind: "tool_result" }>;
+    /** Name of the call this result belongs to, when the transcript links them. */
+    tool?: string | undefined;
     target: ArtifactTarget | undefined;
     read: ReadArtifact | undefined;
     active: boolean;
@@ -16,7 +21,11 @@
     anchor: (node: HTMLElement) => void;
   } = $props();
 
-  let open = $state(false);
+  // A card is the result itself, so it is open; the raw text of a full output is read on request.
+  let open = $state(true);
+  const name = $derived(resolveTool(tool, part.preview));
+  const status = $derived(resultStatus(name, part));
+  const card = $derived(part.preview ? buildCard(name, { failed: part.failed, preview: part.preview, clipped: part.preview_truncated === true }) : undefined);
   let full = $state(false);
   let page = $state.raw<OutputPage>();
   let notice = $state.raw<Notice>();
@@ -117,7 +126,8 @@
 {#if part.preview || target}
   <details class="tool-preview" bind:open>
     <summary bind:this={heading} onclick={(event) => anchor(event.currentTarget)}>
-      {part.failed ? "Tool failed" : "Output"}
+      <span class="state" data-tone={status.tone}><span aria-hidden="true">{status.glyph}</span> {status.word}</span>
+      <span>{name ?? "result"}</span>
       {#if part.preview_truncated}
         <span class="clipped" title="Preview clipped" aria-hidden="true">…</span>
         <span class="visually-hidden"> (preview clipped)</span>
@@ -160,11 +170,15 @@
         {/if}
       </div>
     {/if}
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex (The bounded output region supports keyboard scrolling.) -->
-    <div bind:this={region} class="tool-preview-text" class:full role="region"
-      aria-label="Tool output" aria-busy={pending !== undefined} tabindex="0">
-      <pre>{shown}</pre>
-    </div>
+    {#if card && !full}
+      <ToolCard {card} />
+    {:else if full || !part.preview}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (The bounded output region supports keyboard scrolling.) -->
+      <div bind:this={region} class="tool-preview-text" class:full role="region"
+        aria-label="Tool output" aria-busy={pending !== undefined} tabindex="0">
+        <pre>{shown}</pre>
+      </div>
+    {/if}
   </details>
 {:else}
   <p class="clipped">{part.failed ? "Tool failed" : "Tool completed"}</p>
@@ -172,6 +186,9 @@
 
 <style>
   .clipped { color: var(--muted); font-size: var(--fs-xs); }
+  .state { margin-inline-end: 1ch; }
+  .state[data-tone="ok"] { color: var(--success); }
+  .state[data-tone="bad"] { color: var(--danger); }
   .tool-preview {
     padding: 0.2rem 0.75rem;
     border-inline-start: 1px dashed var(--line);

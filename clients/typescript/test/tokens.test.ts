@@ -70,3 +70,10 @@ test("a completed session bar uses the terminal's completion colour, not the suc
   expect(light.get("--project-completion")).toBe("#8f38b9");
   expect(dark.get("--project-completion")).toBe("#cf8bff");
 });
+
+for (const [name, tokens] of [["light", light], ["dark", dark]] as const) {
+  test(`${name}: diff text reaches 4.5:1 on its own tint`, () => {
+    for (const side of ["add", "remove"] as const)
+      expect(contrast(tokens.get(`--diff-${side}-fg`)!, tokens.get(`--diff-${side}-bg`)!)).toBeGreaterThanOrEqual(4.5);
+  });
+}
