@@ -55,5 +55,18 @@ test("switching away is held back only while a guarded page has unsaved edits", 
   const panels = readFileSync(new URL("../web/OperatorPanels.svelte", import.meta.url), "utf8");
   expect(panels).toContain('document.addEventListener("click", switchAway, true)');
   expect(panels).toContain("onbeforeunload={unloading}");
-  expect(panels).toContain(".session-row:not([aria-current=\"true\"])");
+  expect(panels).toContain("closest<HTMLElement>(SWITCH_CONTROLS)");
+});
+
+test("every rail control that replaces the conversation is on the guarded list", async () => {
+  const { SWITCH_CONTROLS } = await import("../web/edit-guard.ts");
+  const { readFileSync } = await import("node:fs");
+  const rail = readFileSync(new URL("../web/workspace.ts", import.meta.url), "utf8");
+  // The controls are built in workspace.ts with these classes and labels; the guard selector must name them.
+  expect(rail).toContain('"flow-tab"');
+  expect(rail).toContain('"flow-tab flow-more"');
+  expect(rail).toContain('button("New Session", "New Session"');
+  expect(rail).toContain("`New Session in ${project.label}`");
+  for (const part of [".session-row", ".flow-tab:not(.flow-more):not([aria-pressed=\"true\"])", '[aria-label^="New Session"]', '[aria-label="Disconnect"]'])
+    expect(SWITCH_CONTROLS).toContain(part);
 });

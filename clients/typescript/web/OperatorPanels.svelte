@@ -61,7 +61,7 @@
   import AnswerText from "./AnswerText.svelte";
   import WorkMark from "./WorkMark.svelte";
   import LeaveReview from "./LeaveReview.svelte";
-  import { heldBack, saveShortcut } from "./edit-guard.ts";
+  import { SWITCH_CONTROLS, heldBack, saveShortcut } from "./edit-guard.ts";
   let { target }: { target: OperatorPanelsTarget } = $props();
   const names = new Names(untrack(() => target.directory));
   provideNames(names);
@@ -82,7 +82,7 @@
   let replaying = false;
   function switchAway(event: MouseEvent) {
     if (replaying || !dialog?.open || !(event.target instanceof Element)) return;
-    const link = event.target.closest<HTMLElement>('.session-row:not([aria-current="true"]), [aria-label="Disconnect"]');
+    const link = event.target.closest<HTMLElement>(SWITCH_CONTROLS);
     if (!link || dialog.contains(link)) return;
     const repeat = () => { replaying = true; try { link.click(); } finally { replaying = false; } };
     if (!heldBack(leave, repeat)) return;

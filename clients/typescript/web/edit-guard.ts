@@ -49,3 +49,11 @@ export function leaveChoice(key: string, modifiers: { ctrl: boolean; meta: boole
   if (modifiers.ctrl || modifiers.meta || modifiers.alt) return undefined;
   return (leaveKeys as Record<string, LeaveChoice>)[key.length === 1 ? key.toLowerCase() : key];
 }
+
+/**
+ * Rail controls that replace the open conversation (and so close its panels): another Session, another Flow
+ * tab of the same Session, a new Session, and Disconnect. A click on one of them asks about unsaved edits first.
+ * shortcut: a list of the controls built in workspace.ts, so a new switch control must be added here;
+ * the palette and keyboard shortcuts that switch Session are not covered yet.
+ */
+export const SWITCH_CONTROLS = '.session-row:not([aria-current="true"]), .flow-tab:not(.flow-more):not([aria-pressed="true"]), [aria-label^="New Session"], [aria-label="Disconnect"]';
