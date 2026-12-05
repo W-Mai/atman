@@ -5,7 +5,7 @@ import Workbench from "../web/Workbench.svelte";
 import { bindDeviceWorkbench } from "../web/device-workspace.ts";
 import { deviceStore, fetchDevice, fetchRelay, notificationTaps, scanInvitation } from "./device-bridge.ts";
 import { bindNativeNotifications } from "./notification-settings.ts";
-import "../web/app.css";
+import "../web/styles.ts";
 import "./app.css";
 
 const target = document.querySelector<HTMLElement>("#app");
