@@ -3,7 +3,7 @@ use super::*;
 use atman_proto::terminals::*;
 use atman_runtime::{
     redact::Redactor,
-    task_registry::{KillOutcome, TaskFilter, TaskId, TaskKind, TaskSnapshot},
+    task_registry::{KillOutcome, TaskFilter, TaskId, TaskKind, TaskRegistry, TaskSnapshot},
     tools::term::{TermEntry, TermState, TerminalCell, TerminalColor},
 };
 use std::sync::OnceLock;
@@ -77,14 +77,17 @@ fn terminal_key(worker: &FlowWorker, flow: &FlowAddress, task: &TaskSnapshot) ->
     super::approvals::tool_call_key(flow, origin.run.0.0, &origin.tool_use_id)
 }
 
-fn source(worker: &FlowWorker, id: Uuid) -> Result<(TaskSnapshot, Arc<TermEntry>)> {
-    let owner = worker.context().id().to_string();
-    let task = worker
-        .resources()
-        .tasks()
+/// The terminal task of this Flow with this id, running or finished.
+fn owned_task(tasks: &TaskRegistry, owner: &str, id: Uuid) -> Result<TaskSnapshot> {
+    tasks
         .lookup(&TaskId(id))
         .filter(|t| t.kind == TaskKind::Terminal && t.session_id == owner)
-        .context("Terminal task is unavailable on this Flow")?;
+        .context("Terminal task is unavailable on this Flow")
+}
+
+fn source(worker: &FlowWorker, id: Uuid) -> Result<(TaskSnapshot, Arc<TermEntry>)> {
+    let owner = worker.context().id().to_string();
+    let task = owned_task(worker.resources().tasks(), &owner, id)?;
     let entry = worker
         .resources()
         .terminals()
@@ -107,14 +110,21 @@ fn stop_outcome(outcome: KillOutcome) -> Result<TerminalStopOutcome> {
     }
 }
 
+fn stop_task(tasks: &TaskRegistry, owner: &str, id: Uuid) -> Result<TerminalStopOutcome> {
+    let task = owned_task(tasks, owner, id)?;
+    stop_outcome(tasks.kill_from_operator(&task.id))
+}
+
 /// The operator's stop control, as the terminal UI has it. Only the Flow's own terminal tasks can be
-/// stopped (`source` checks the owner and the kind); typing into a terminal is not offered.
+/// stopped (`owned_task` checks the owner and the kind); typing into a terminal is not offered. The
+/// task registry decides, so a terminal that already ended, even one whose screen is gone, answers
+/// `not_running` and not an error.
 pub(super) async fn stop(service: &SessionService, request: TerminalStop) -> Result<Value> {
     let (session, worker) = interactions::loaded_flow(service, &request.flow)
         .context("Terminal owner is unavailable")?;
     let _operation = session.retain_operation().await?;
-    let (task, _) = source(&worker, request.task)?;
-    let outcome = stop_outcome(worker.resources().tasks().kill_from_operator(&task.id))?;
+    let owner = worker.context().id().to_string();
+    let outcome = stop_task(worker.resources().tasks(), &owner, request.task)?;
     Ok(serde_json::to_value(TerminalStopReceipt {
         flow: request.flow,
         task: request.task,
@@ -337,6 +347,45 @@ mod tests {
         );
         assert!(stop_outcome(KillOutcome::NotFound).is_err());
         assert!(stop_outcome(KillOutcome::SelfKillRejected).is_err());
+    }
+
+    #[test]
+    fn a_stop_is_refused_for_another_kind_or_flow_and_a_finished_terminal_is_not_running() {
+        use atman_runtime::task_registry::TaskStatus;
+        let tasks = TaskRegistry::new();
+        let add = |kind, owner: &str| {
+            tasks.register(
+                kind,
+                "t".into(),
+                "term_1".into(),
+                owner.into(),
+                tokio_util::sync::CancellationToken::new(),
+            )
+        };
+        let own = add(TaskKind::Terminal, "flow-a");
+        let bash = add(TaskKind::Bash, "flow-a");
+        let other = add(TaskKind::Terminal, "flow-b");
+        // Not a terminal, another Flow's terminal, an unknown id: refused, and nothing is stopped.
+        for refused in [bash.0, other.0, Uuid::new_v4()] {
+            assert!(stop_task(&tasks, "flow-a", refused).is_err(), "{refused}");
+        }
+        for untouched in [&bash, &other] {
+            assert_eq!(tasks.lookup(untouched).unwrap().status, TaskStatus::Running);
+        }
+        assert_eq!(
+            stop_task(&tasks, "flow-a", own.0).unwrap(),
+            TerminalStopOutcome::Stopping
+        );
+        // Once it has ended, by the stop or by itself, a stop answers `not_running`.
+        tasks.finish(&own, TaskStatus::Killed);
+        let done = add(TaskKind::Terminal, "flow-a");
+        tasks.finish(&done, TaskStatus::Ok);
+        for id in [own, done] {
+            assert_eq!(
+                stop_task(&tasks, "flow-a", id.0).unwrap(),
+                TerminalStopOutcome::NotRunning
+            );
+        }
     }
 
     #[test]
