@@ -32,6 +32,18 @@ pub struct McpCatalogEntry {
     pub name: String,
     pub description: String,
     pub detail: String,
+    /// A tool's input schema reduced to a parameter table: types, descriptions, allowed values,
+    /// bounds and `required`, masked, at most 4 KiB. No defaults, examples or other keywords.
+    /// Absent for anything but a tool, and for a schema that is missing, too big or too deep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Object)]
+    pub input_schema: Option<serde_json::Value>,
+    /// The server's own hint that the tool only reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+    /// The server's own hint that the tool can destroy data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destructive: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
