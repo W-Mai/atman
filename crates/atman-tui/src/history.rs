@@ -1705,6 +1705,7 @@ pub(crate) fn restore_tool_item_with_sources(
         })
     } else if (tool_name.starts_with("fs.edit")
         || tool_name.starts_with("fs.write")
+        || matches!(tool_name, "anchor.edit" | "anchor.write" | "anchor.undo")
         || tool_name.starts_with("hunk.")
         || matches!(tool_name, "git.diff" | "git.show"))
         && let Some(diff) = parsed
@@ -4883,6 +4884,94 @@ mod tests {
                 .all(|item| !matches!(item, OutputItem::DiffPreview { .. })),
             "correlated previews must stay inside their tool row"
         );
+    }
+
+    #[test]
+    fn anchor_edits_restore_a_diff_card_and_the_row_chip_and_old_results_keep_their_card() {
+        let diff = "--- a.rs\n+++ a.rs\n@@ -1,1 +1,2 @@\n-old\n+new\n+more\n";
+        for tool in ["anchor.edit", "anchor.write", "anchor.undo"] {
+            let call = |id: &str, content: String| {
+                [
+                    TranscriptEntry::Message {
+                        message: Message {
+                            role: MessageRole::Assistant,
+                            parts: vec![MessagePart::ToolUse {
+                                id: id.into(),
+                                name: tool.into(),
+                                input: serde_json::json!({"path": "a.rs"}),
+                                intent: None,
+                            }],
+                            turn_id: TurnId::now(),
+                            origin: atman_runtime::message::MessageOrigin::User,
+                        },
+                        flow_run_id: None,
+                        presentation: None,
+                    },
+                    TranscriptEntry::FileEditApplied {
+                        turn_id: None,
+                        flow_run_id: None,
+                        tool_use_id: Some(id.into()),
+                        tool_name: tool.into(),
+                        path: "a.rs".into(),
+                        metrics: atman_runtime::activity::EditMetrics {
+                            hunks: 1,
+                            insertions: 2,
+                            deletions: 1,
+                        },
+                    },
+                    TranscriptEntry::Message {
+                        message: Message {
+                            role: MessageRole::Tool,
+                            parts: vec![MessagePart::ToolResult {
+                                tool_use_id: id.into(),
+                                content,
+                                is_error: false,
+                            }],
+                            turn_id: TurnId::now(),
+                            origin: atman_runtime::message::MessageOrigin::User,
+                        },
+                        flow_run_id: None,
+                        presentation: None,
+                    },
+                ]
+            };
+            // New format: the result carries `diff`.
+            let new = serde_json::json!({
+                "change_id": "c1", "path": "a.rs", "before_hash": "h1", "after_hash": "h2",
+                "diff": diff,
+            })
+            .to_string();
+            let out = flatten_transcript(&call("new", new));
+            assert!(
+                matches!(
+                    tool_detail(&out, "new"),
+                    Some(OutputItem::DiffPreview { title, unified_diff, .. })
+                        if title == "a.rs" && unified_diff.as_deref() == Some(diff)
+                ),
+                "{tool}"
+            );
+            let chip = out.iter().find_map(|item| match item {
+                OutputItem::ToolDispatch { calls } => {
+                    calls.iter().find(|c| c.id == "new").and_then(|c| {
+                        c.applied_edit
+                            .as_ref()
+                            .map(|(_, m)| (m.insertions, m.deletions))
+                    })
+                }
+                _ => None,
+            });
+            assert_eq!(chip, Some((2, 1)), "{tool}");
+            // Old format: no `diff`, so no diff card (the key/value card of any result stays).
+            let old = r#"{"change_id":"c1","path":"a.rs","before_hash":"h1","after_hash":"h2"}"#;
+            let out = flatten_transcript(&call("old", old.into()));
+            assert!(
+                !matches!(
+                    tool_detail(&out, "old"),
+                    Some(OutputItem::DiffPreview { .. })
+                ),
+                "{tool}"
+            );
+        }
     }
 
     #[test]

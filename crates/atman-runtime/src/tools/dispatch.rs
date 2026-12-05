@@ -927,7 +927,7 @@ fn emit_diff_preview_if_relevant(ctx: &ToolCtx, tool_use_id: &str, tool_name: &s
             let diff = value_struct_string(value, "diff");
             diff.map(|d| (path.unwrap_or_default(), None, None, Some(d)))
         }
-        "fs.write" => {
+        "fs.write" | "anchor.edit" | "anchor.write" | "anchor.undo" => {
             let path = value_struct_string(value, "path").unwrap_or_default();
             let diff = value_struct_string(value, "diff");
             diff.map(|d| (path, None, None, Some(d)))
@@ -1203,6 +1203,32 @@ mod tests {
             .with_anchors(None, Some(run_id), None);
         ctx.flow_identity = Some(identity);
         ctx
+    }
+
+    #[test]
+    fn anchor_results_with_a_diff_emit_the_diff_preview_event() {
+        let sink = crate::event::EventSink::new();
+        let ctx = ToolCtx::new().with_events(sink.clone());
+        let result = |diff: Option<&str>| {
+            let mut fields = vec![("path".into(), Value::Str("a.rs".into()))];
+            fields.extend(diff.map(|d| ("diff".into(), Value::Str(d.into()))));
+            Value::Struct(fields)
+        };
+        for tool in ["anchor.edit", "anchor.write", "anchor.undo"] {
+            emit_diff_preview_if_relevant(&ctx, "id", tool, &result(Some("-a\n+b\n")));
+        }
+        // An old result has no diff and emits nothing.
+        emit_diff_preview_if_relevant(&ctx, "id", "anchor.edit", &result(None));
+        let previews = sink
+            .snapshot()
+            .into_iter()
+            .filter(|event| {
+                matches!(event, crate::event::Event::DiffPreview { title, unified_diff, .. }
+                    if title == "a.rs" && unified_diff.as_deref() == Some("-a\n+b\n"))
+            })
+            .count();
+        assert_eq!(previews, 3);
+        assert_eq!(sink.snapshot().len(), 3);
     }
 
     #[test]
