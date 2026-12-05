@@ -29,6 +29,7 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
         "git.branch.list" => git_branches(parsed),
         "git.tag.list" => git_tags(parsed),
         "git.remote.list" => git_remotes(parsed),
+        "rule.fetch" => rule_index(input, parsed),
         "git.worktree.list" => git_worktrees(parsed),
         _ => None,
     }
@@ -311,6 +312,49 @@ fn git_remotes(parsed: &Value) -> Option<TableData> {
         rows,
         "(no remotes)",
         "full urls",
+    ))
+}
+
+/// `rule.fetch` by query or with no argument: `[{name, description, scope, source, source_path}]`.
+/// The source path is under the row; the rule text is never part of the index.
+fn rule_index(input: Option<&Value>, parsed: &Value) -> Option<TableData> {
+    let rows = parsed
+        .as_array()?
+        .iter()
+        .map(|rule| {
+            let name = text(rule, "name")?;
+            let mut details = Vec::new();
+            if let Some(path) = text(rule, "source_path") {
+                details.push(Field::new("path", path));
+            }
+            Some(Row {
+                cells: vec![
+                    plain(name, Tone::Value),
+                    text(rule, "scope").map_or_else(dash, |scope| plain(scope, Tone::Meta)),
+                    text(rule, "source").map_or_else(dash, |source| plain(source, Tone::Accent)),
+                    text(rule, "description").map_or_else(dash, |text| plain(text, Tone::Meta)),
+                ],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let count = plural(rows.len(), "match", "matches");
+    let query = input
+        .and_then(|input| input.get("query"))
+        .and_then(Value::as_str)
+        .map(|query| format!("\"{}\"", one_line(query)));
+    Some(table(
+        "rules",
+        headers(query, &count, &count, rows.len()),
+        vec![
+            column("name", Sizing::Fixed(24), Align::Left, 0),
+            column("scope", Sizing::Fixed(7), Align::Left, 1),
+            column("source", Sizing::Fixed(7), Align::Left, 2),
+            flex("description", 1, 14),
+        ],
+        rows,
+        "(no rules match)",
+        "source paths",
     ))
 }
 
@@ -1573,6 +1617,29 @@ mod tests {
         assert!(!expanded.contains("SECRET") && !expanded.contains("abc123"));
         assert_widths(&data);
         assert!(parse("git.remote.list", None, &json!([{"url": "x"}])).is_none());
+    }
+
+    #[test]
+    fn rule_index_lists_name_scope_source_and_description() {
+        let result = json!([
+            {"name": "skill:code-review", "description": "Review a diff for correctness",
+             "scope": "project", "source": "skill", "source_path": "/p/.claude/skills/code-review/SKILL.md"},
+            {"name": "规则：代码风格", "description": "团队的代码风格说明，需要遵守。".repeat(3),
+             "scope": "user", "source": "cursor", "source_path": "/h/.cursorrules"},
+        ]);
+        let data = parse("rule.fetch", Some(&json!({"query": "review"})), &result).expect("table");
+        assert_eq!(data.heading, "rules");
+        assert_eq!(cell_text(&data.rows[0].cells[0]), "skill:code-review");
+        assert_eq!(cell_text(&data.rows[0].cells[1]), "project");
+        assert_eq!(cell_text(&data.rows[0].cells[2]), "skill");
+        assert_eq!(data.rows[0].details[0].label, "path");
+        assert_eq!(data.headers[0].0.as_deref(), Some("\"review\""));
+        assert_widths(&data);
+        // A rule without a name is not an index entry; the text of a rule is not a list.
+        assert!(parse("rule.fetch", None, &json!([{"scope": "x"}])).is_none());
+        assert!(parse("rule.fetch", None, &json!("# Rule")).is_none());
+        let empty = parse("rule.fetch", None, &json!([])).expect("table");
+        assert!(rendered(&empty, 60, false)[0].contains("no rules match"));
     }
 
     #[test]

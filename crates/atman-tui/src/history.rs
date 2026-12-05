@@ -70,6 +70,12 @@ impl ToolDisplayMeta {
                 | "memory.history.search"
                 | "web.fetch"
                 | "form.ask"
+                | "plan.write"
+                | "rule.fetch"
+                | "help.show"
+                | "anchor.read"
+                | "memory.spec.read"
+                | "output.read"
         )
         .then(|| input.clone());
         Self {
@@ -1534,6 +1540,16 @@ pub(crate) fn restore_tool_item_with_sources(
     {
         return Some(item);
     }
+    // A result that is text, never JSON (a plan, help, a rule, anchored lines).
+    if !is_error
+        && let Some(card) = summary::text_card(
+            tool_name,
+            tool_meta.and_then(|meta| meta.input.as_ref()),
+            content,
+        )
+    {
+        return Some(card);
+    }
     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(content) else {
         // Tool errors are plain text, so the message is only visible through this card.
         if is_error {
@@ -1572,6 +1588,15 @@ pub(crate) fn restore_tool_item_with_sources(
     }
     if !is_error
         && let Some(card) = summary::result_card(
+            tool_name,
+            tool_meta.and_then(|meta| meta.input.as_ref()),
+            &parsed,
+        )
+    {
+        return Some(card);
+    }
+    if !is_error
+        && let Some(card) = summary::json_text_card(
             tool_name,
             tool_meta.and_then(|meta| meta.input.as_ref()),
             &parsed,
@@ -2486,6 +2511,22 @@ mod tests {
         Segments,
         Vec<Segments>,
     ) {
+        card_parts_raw(tool, input, &result.to_string())
+    }
+
+    /// `card_parts` for a result that is given as the exact text the tool returned.
+    fn card_parts_raw(
+        tool: &str,
+        input: serde_json::Value,
+        content: &str,
+    ) -> (
+        String,
+        String,
+        String,
+        crate::app::SummaryTone,
+        Segments,
+        Vec<Segments>,
+    ) {
         let meta = ToolDisplayMeta::from_tool_use(tool, &input, None);
         let Some(OutputItem::FsDetail {
             view:
@@ -2498,7 +2539,7 @@ mod tests {
                     rows,
                 },
             ..
-        }) = restore_tool_item(Some(&meta), &result.to_string(), false)
+        }) = restore_tool_item(Some(&meta), content, false)
         else {
             panic!("{tool} should have a summary card");
         };
@@ -2521,8 +2562,12 @@ mod tests {
 
     /// Every line of the card at the widths the TUI is checked at is exactly that wide.
     fn assert_card_widths(tool: &str, input: serde_json::Value, result: serde_json::Value) {
+        assert_card_widths_raw(tool, input, &result.to_string());
+    }
+
+    fn assert_card_widths_raw(tool: &str, input: serde_json::Value, content: &str) {
         let meta = ToolDisplayMeta::from_tool_use(tool, &input, None);
-        let item = restore_tool_item(Some(&meta), &result.to_string(), false).expect(tool);
+        let item = restore_tool_item(Some(&meta), content, false).expect(tool);
         for width in [40u16, 60, 100] {
             for expanded in [false, true] {
                 let mut card = item.clone();
@@ -3163,6 +3208,13 @@ mod tests {
             ),
             ("git.remote.list", serde_json::json!({}), remotes, "remotes"),
             (
+                "rule.fetch",
+                serde_json::json!({"query": "review"}),
+                serde_json::json!([{"name": "skill:code-review", "description": "d",
+                    "scope": "project", "source": "skill", "source_path": "/p/SKILL.md"}]),
+                "rules",
+            ),
+            (
                 "git.worktree.list",
                 serde_json::json!({}),
                 worktrees,
@@ -3276,6 +3328,450 @@ mod tests {
             assert_eq!(live, restored, "{tool}");
             assert_eq!(restored.heading, heading, "{tool}");
             assert!(!format!("{restored:?}").contains("token123"), "{tool}");
+        }
+    }
+
+    const PLAN: &str = "# Plan: Add typed result cards\n_id: add-card-parsers · 3/6 done_\n\n\
+        - [x] Read the table helper\n- [x] Add parsers\n- [x] 加上警告颜色\n\
+        - [ ] Wire the parsers into restore and check that live and restored cards agree\n\
+        - [ ] Sweep the cards at 40, 60 and 100 columns\n- [ ] Write the CHANGELOG entry\n";
+
+    #[test]
+    fn plan_read_is_a_checklist_with_a_progress_bar() {
+        use crate::app::SummaryTone::{Accent, Meta, Success, Value};
+        let input = serde_json::json!({"id": "add-card-parsers"});
+        let (glyph, heading, subject, tone, right, rows) =
+            card_parts_raw("plan.read", input.clone(), PLAN);
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), subject.as_str(), tone),
+            ("◇", "plan", "Add typed result cards", Accent)
+        );
+        assert_eq!(text_of(&right), "▰▰▰▱▱▱ 3/6");
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0][0], ("[x] ".to_owned(), Accent));
+        assert_eq!(rows[0][1], ("Read the table helper".to_owned(), Meta));
+        assert_eq!(rows[3][0], ("[ ] ".to_owned(), Accent));
+        assert_eq!(rows[3][1].1, Value);
+        // plan.tick returns the same text and gets the same card.
+        let ticked = PLAN.replace("- [ ] Wire", "- [x] Wire");
+        let (_, _, _, _, right, _) = card_parts_raw("plan.tick", input.clone(), &ticked);
+        assert_eq!(text_of(&right), "▰▰▰▰▱▱ 4/6");
+        // Done is full and green; one of twenty is never an empty bar; nineteen of twenty never full.
+        let plan_of = |done: usize, total: usize| {
+            let mut text = String::from("# Plan: t\n_id: t_\n\n");
+            for n in 0..total {
+                text.push_str(&format!(
+                    "- [{}] step {n}\n",
+                    if n < done { "x" } else { " " }
+                ));
+            }
+            text
+        };
+        let (glyph, _, _, tone, right, _) =
+            card_parts_raw("plan.read", input.clone(), &plan_of(3, 3));
+        assert_eq!((glyph.as_str(), tone), ("✓", Success));
+        assert_eq!(text_of(&right), "▰▰▰▰▰▰ 3/3");
+        assert_eq!(right[0].1, Success);
+        let (.., right, _) = card_parts_raw("plan.read", input.clone(), &plan_of(1, 20));
+        assert_eq!(text_of(&right), "▰▱▱▱▱▱ 1/20");
+        let (.., right, _) = card_parts_raw("plan.read", input.clone(), &plan_of(19, 20));
+        assert_eq!(text_of(&right), "▰▰▰▰▰▱ 19/20");
+        // No plan yet is an empty string.
+        let (_, heading, .., rows) = card_parts_raw("plan.read", input.clone(), "");
+        assert_eq!(heading, "no plan");
+        assert_eq!(text_of(&rows[0]), "(no plan written yet)");
+        // A long list keeps a bounded number of rows.
+        let (.., rows) = card_parts_raw("plan.read", input.clone(), &plan_of(0, 500));
+        assert_eq!(rows.len(), 201);
+        assert_eq!(text_of(&rows[200]), "… 300 more lines");
+        assert_card_widths_raw("plan.read", input, PLAN);
+    }
+
+    #[test]
+    fn plan_write_shows_the_saved_title_step_count_and_id() {
+        let input = serde_json::json!({"title": "Add cards", "steps": ["a", "b", "c"]});
+        let (_, heading, subject, _, right, rows) =
+            card_parts_raw("plan.write", input, "add-cards");
+        assert_eq!(
+            (heading.as_str(), subject.as_str()),
+            ("plan saved", "Add cards")
+        );
+        assert_eq!(text_of(&right), "3 steps");
+        assert_eq!(text_of(&rows[0]), "id  add-cards");
+    }
+
+    #[test]
+    fn bash_output_strips_log_frames_and_shows_state_range_and_more() {
+        use crate::app::SummaryTone::{Accent, Error, Meta, Value, Warn};
+        let chunk = "[out]    Compiling atman-tui v1.13.2\n[err] warning: unused import\n\
+            [err]  --> src/history.rs:12:5\n[out]     Finished dev profile\nbare line\n";
+        let result = |status: &str,
+                      cursor: u64,
+                      next: u64,
+                      eof: bool,
+                      truncated: bool,
+                      chunk: &str| {
+            serde_json::json!({"handle": "b3", "status": status, "chunk": chunk, "cursor": cursor,
+                "next_cursor": next, "continuation": {"type": "ByteCursor", "next_byte": next,
+                "has_more": !eof}, "eof": eof, "truncated": truncated, "live": true})
+        };
+        let input = serde_json::json!({"handle": "b3"});
+        let (glyph, heading, subject, tone, right, rows) = card_parts(
+            "bash.output",
+            input.clone(),
+            result("running", 0, 168, false, false, chunk),
+        );
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), subject.as_str(), tone),
+            ("◇", "output", "b3", Accent)
+        );
+        assert_eq!(text_of(&right), "running · bytes 0–168 · more");
+        assert_eq!(
+            (right[0].1, right[2].1),
+            (Accent, Warn),
+            "running is accented, more is a warning"
+        );
+        assert_eq!(
+            rows.iter().map(text_of).collect::<Vec<_>>(),
+            [
+                "   Compiling atman-tui v1.13.2",
+                "warning: unused import",
+                " --> src/history.rs:12:5",
+                "    Finished dev profile",
+                "bare line"
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row[0].1).collect::<Vec<_>>(),
+            [Value, Error, Error, Value, Value]
+        );
+        let (.., right, rows) = card_parts(
+            "bash.output",
+            input.clone(),
+            result("exited", 168, 231, true, true, "[out] done\n"),
+        );
+        assert_eq!(text_of(&right), "exited · bytes 168–231 · end");
+        assert_eq!(right[0].1, Meta);
+        assert_eq!(
+            rows.iter().map(text_of).collect::<Vec<_>>(),
+            ["done", "⚠  earlier output was dropped from the buffer"]
+        );
+        let (.., rows) = card_parts(
+            "bash.output",
+            input.clone(),
+            result("running", 231, 231, false, false, ""),
+        );
+        assert_eq!(text_of(&rows[0]), "(no new output)");
+        let (.., right, _) = card_parts(
+            "bash.output",
+            input.clone(),
+            result("timed_out", 0, 1, true, false, "[err] x"),
+        );
+        assert_eq!(right[0].1, Error);
+        assert_card_widths(
+            "bash.output",
+            input.clone(),
+            result("running", 0, 168, false, true, chunk),
+        );
+        assert_card_widths(
+            "bash.output",
+            input,
+            result(
+                "exited",
+                0,
+                9,
+                true,
+                false,
+                &"[err] 编译失败：找不到这个文件，请检查路径。".repeat(4),
+            ),
+        );
+    }
+
+    const PAGE: &str = "# Capability catalog\n\nThe catalog lists every tool.\n\n## Search\n\n\
+        - `query`: one or more words\n- `limit`: at most 50 hits\n\n```\ncapability.describe ref=x\n```\n\n\
+        > Descriptions are cut at 240 characters.\n\n[atman: truncated at 262144 bytes; full length 412903]";
+
+    #[test]
+    fn web_fetch_pages_are_markdown_cards_and_other_bodies_keep_the_generic_card() {
+        use crate::app::SummaryTone::{Accent, Value, Warn};
+        let input = serde_json::json!({"url": "https://doc.example.org/capability?api_key=abc123"});
+        let page = |status: i64, kind: &str, body: &str, truncated: bool| serde_json::json!({"status": status, "body": body, "truncated": truncated, "content_type": kind});
+        let (glyph, heading, subject, tone, right, rows) = card_parts(
+            "web.fetch",
+            input.clone(),
+            page(200, "text/html; charset=utf-8", PAGE, true),
+        );
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("◇", "fetch 200", Accent)
+        );
+        assert_eq!(
+            subject,
+            "https://doc.example.org/capability?api_key=••••••••"
+        );
+        assert_eq!(
+            text_of(&right),
+            format!("text/html · {} B · truncated", PAGE.len())
+        );
+        assert_eq!(right[1].1, Warn);
+        let texts: Vec<String> = rows.iter().map(text_of).collect();
+        assert_eq!(texts[0], "Capability catalog");
+        assert_eq!(rows[0][0].1, Accent);
+        assert!(
+            texts.contains(&"• `query`: one or more words".to_owned()),
+            "{texts:?}"
+        );
+        assert!(
+            texts.contains(&"  capability.describe ref=x".to_owned()),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&"▎ Descriptions are cut at 240 characters.".to_owned()));
+        let last = rows.last().unwrap();
+        assert_eq!(last[0].1, Warn);
+        assert_eq!(rows[2][0].1, Value);
+        assert!(rows[1].is_empty());
+        // JSON and plain text keep what exists: the generic key/value card.
+        for kind in ["application/json", "text/plain", ""] {
+            let (_, heading, ..) = card_parts(
+                "web.fetch",
+                input.clone(),
+                page(200, kind, "{\"a\":1}", false),
+            );
+            assert_eq!(heading, "result", "{kind}");
+        }
+        // An error status keeps its own card.
+        let (glyph, heading, ..) = card_parts(
+            "web.fetch",
+            input.clone(),
+            page(404, "text/html", "# 404", false),
+        );
+        assert_eq!((glyph.as_str(), heading.as_str()), ("✗", "fetch 404"));
+        assert_card_widths(
+            "web.fetch",
+            input.clone(),
+            page(200, "text/html", PAGE, true),
+        );
+        assert_card_widths(
+            "web.fetch",
+            input,
+            page(
+                200,
+                "text/html",
+                &"# 标题\n\n- 第一项：这是一个很长的列表项目，需要换行显示。\n".repeat(8),
+                false,
+            ),
+        );
+    }
+
+    #[test]
+    fn a_huge_page_costs_bounded_work_and_a_bounded_card() {
+        let body = "word word word word\n".repeat(500_000);
+        let content = serde_json::json!({"status": 200, "body": body, "truncated": true,
+            "content_type": "text/html"})
+        .to_string();
+        let started = std::time::Instant::now();
+        let (.., rows) = card_parts_raw(
+            "web.fetch",
+            serde_json::json!({"url": "https://x.test/"}),
+            &content,
+        );
+        assert!(rows.len() <= 201, "{}", rows.len());
+        assert!(rows.iter().all(|row| text_of(row).chars().count() <= 1000));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn rules_specs_help_and_anchored_text_get_text_cards() {
+        use crate::app::SummaryTone::{Accent, Warn};
+        let (glyph, heading, subject, _, right, rows) = card_parts_raw(
+            "rule.fetch",
+            serde_json::json!({"name": "skill:code-review"}),
+            "# Code review\n\n- [ ] The change matches the task\n",
+        );
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), subject.as_str()),
+            ("◇", "rule", "skill:code-review")
+        );
+        assert_eq!(text_of(&right), "49 B");
+        assert_eq!(text_of(&rows[2]), "• [ ] The change matches the task");
+        // An unknown name is an empty string: a warning, not an empty card.
+        let (glyph, heading, _, tone, ..) =
+            card_parts_raw("rule.fetch", serde_json::json!({"name": "skill:style"}), "");
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("⚠", "rule empty or missing", Warn)
+        );
+        // The index (a list) is not a text card.
+        let meta = ToolDisplayMeta::from_tool_use("rule.fetch", &serde_json::json!({}), None);
+        assert!(!matches!(
+            restore_tool_item(Some(&meta), r#"[{"name":"a","description":"d","scope":"project","source":"agents","source_path":"/a"}]"#, false),
+            Some(OutputItem::FsDetail { view: FsDetail::Summary { heading, .. }, .. }) if heading == "rule"
+        ));
+        // memory.spec.read with a phase: the markdown; without: the entries.
+        let spec = serde_json::json!({"entries": [{"id": "e1", "phase": "design", "content": "Goals\nmore"}],
+            "markdown": "# Spec: cards\n\n- one", "file_revision": "7a1f2c3d4e5f", "phase_revision": null});
+        let input = serde_json::json!({"feature": "table-cards", "phase": "design"});
+        let (_, heading, subject, _, right, rows) =
+            card_parts("memory.spec.read", input.clone(), spec);
+        assert_eq!(
+            (heading.as_str(), subject.as_str()),
+            ("spec", "table-cards · design")
+        );
+        assert_eq!(text_of(&right), "1 entry · rev 7a1f2c3d");
+        assert_eq!(rows[0][0].1, Accent);
+        let all = serde_json::json!({"entries": [{"id": "e1", "phase": "design", "content": "Goals\nmore"}],
+            "markdown": null, "file_revision": null});
+        let (.., rows) = card_parts(
+            "memory.spec.read",
+            serde_json::json!({"feature": "table-cards"}),
+            all,
+        );
+        assert_eq!(text_of(&rows[0]), "design  Goals");
+        // help.show is markdown; anchor.read is plain text with its anchors kept.
+        let (_, heading, subject, _, _, rows) = card_parts_raw(
+            "help.show",
+            serde_json::json!({"topic": "tools"}),
+            "# Tools\n\n- fs.read",
+        );
+        assert_eq!((heading.as_str(), subject.as_str()), ("help", "tools"));
+        assert_eq!(text_of(&rows[2]), "• fs.read");
+        let (_, heading, subject, _, right, rows) = card_parts_raw(
+            "anchor.read",
+            serde_json::json!({"path": "src/a.rs"}),
+            "a1b2§fn main() {\n c3d4§}\n",
+        );
+        assert_eq!((heading.as_str(), subject.as_str()), ("read", "src/a.rs"));
+        assert_eq!(text_of(&right), "2 lines");
+        assert_eq!(text_of(&rows[1]), " c3d4§}");
+        assert_card_widths_raw(
+            "rule.fetch",
+            serde_json::json!({"name": "r"}),
+            "# 规则\n\n- 第一项：这是一个很长的规则说明，需要换行。\n",
+        );
+        assert_card_widths_raw(
+            "anchor.read",
+            serde_json::json!({"path": "p"}),
+            "a1§这是一个很长的一行，需要换行显示，看看会怎样。\n",
+        );
+    }
+
+    #[test]
+    fn child_answers_and_stored_outputs_get_text_cards() {
+        use crate::app::SummaryTone::{Error, Success};
+        let input = serde_json::json!({"handle": "019f2a7c-5b1e-7c00-9a41-0d3e5f6a7b8c"});
+        let (_, heading, subject, _, right, rows) = card_parts(
+            "flow.output",
+            input.clone(),
+            serde_json::json!({"handle": "019f2a7c-5b1e-7c00", "chunk": "## Findings\n\n- two skips",
+                "cursor": 0, "next_cursor": 24, "eof": true}),
+        );
+        assert_eq!(
+            (heading.as_str(), subject.as_str()),
+            ("answer", "flow 019f2a7c")
+        );
+        assert_eq!(text_of(&right), "chars 0–24 · end");
+        assert_eq!(text_of(&rows[2]), "• two skips");
+        let done = serde_json::json!({"completion": {"lease": {"epoch": 1},
+            "finished_at": "2026-12-05T12:04:31.123Z", "outcome": "completed",
+            "result": {"kind": "returned", "value": {"type": "string", "value": "# Done\n\nAll good"}},
+            "receipt": {}}});
+        let (glyph, heading, subject, tone, right, rows) =
+            card_parts("flow.result", input.clone(), done.clone());
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("✓", "result", Success)
+        );
+        assert_eq!(subject, "completed");
+        assert_eq!(text_of(&right), "12:04:31");
+        assert_eq!(text_of(&rows[2]), "All good");
+        let none = serde_json::json!({"completion": null});
+        let (glyph, heading, ..) = card_parts("flow.result", input.clone(), none);
+        assert_eq!((glyph.as_str(), heading.as_str()), ("◐", "no result yet"));
+        let failed = serde_json::json!({"completion": {"finished_at": "2026-12-05T12:04:31Z",
+            "outcome": {"interrupted": "failed"},
+            "result": {"kind": "failed", "value": {"ToolFailed": "no such file"}}, "receipt": {}}});
+        let (glyph, heading, subject, tone, _, rows) =
+            card_parts("flow.result", input.clone(), failed);
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("✗", "failed", Error)
+        );
+        assert_eq!(subject, "interrupted · failed");
+        assert_eq!(text_of(&rows[0]), "no such file");
+        let (glyph, ..) = card_parts(
+            "flow.result",
+            input.clone(),
+            serde_json::json!({"completion": {"outcome": "completed",
+                "result": {"kind": "unobserved", "value": "completed"}}}),
+        );
+        assert_eq!(glyph, "⚠");
+        // output.read: a page, then a search.
+        let page = serde_json::json!({"content": "line a\nline b\n", "mode": "lines", "offset": 0,
+            "next_offset": 2, "total_lines": 90, "total_bytes": 500, "has_more": true});
+        let (_, heading, subject, _, right, rows) = card_parts(
+            "output.read",
+            serde_json::json!({"output_id": "out_1"}),
+            page.clone(),
+        );
+        assert_eq!((heading.as_str(), subject.as_str()), ("output", "out_1"));
+        assert_eq!(text_of(&right), "lines 0–2 of 90 · more");
+        assert_eq!(text_of(&rows[1]), "line b");
+        let search = serde_json::json!({"query": "needle", "total_matches": 3,
+            "hits": [{"line": 4, "snippet": "a needle here"}], "has_more": true, "next_match": 1});
+        let (_, heading, subject, _, right, rows) = card_parts(
+            "output.read",
+            serde_json::json!({"output_id": "out_1"}),
+            search.clone(),
+        );
+        assert_eq!((heading.as_str(), subject.as_str()), ("search", "needle"));
+        assert_eq!(text_of(&right), "1 of 3");
+        assert_eq!(text_of(&rows[0]), "4  a needle here");
+        assert_card_widths("flow.result", input.clone(), done);
+        assert_card_widths("output.read", input, page);
+    }
+
+    /// Text-like results get the same card live and after a restore, and keep their failure mark.
+    #[test]
+    fn text_results_get_the_same_card_live_and_restored() {
+        let cases: Vec<(&str, serde_json::Value, String)> = vec![
+            ("plan.read", serde_json::json!({"id": "x"}), PLAN.to_owned()),
+            ("plan.write", serde_json::json!({"title": "t"}), "t".to_owned()),
+            ("help.show", serde_json::json!({}), "# Help".to_owned()),
+            ("anchor.read", serde_json::json!({"path": "a"}), "a1§x\n".to_owned()),
+            ("rule.fetch", serde_json::json!({"name": "n"}), "# Rule".to_owned()),
+            (
+                "bash.output",
+                serde_json::json!({"handle": "b1"}),
+                serde_json::json!({"handle": "b1", "status": "running", "chunk": "[err] x\n",
+                    "cursor": 0, "next_cursor": 9, "eof": false, "truncated": false}).to_string(),
+            ),
+            (
+                "web.fetch",
+                serde_json::json!({"url": "https://x.test/"}),
+                serde_json::json!({"status": 200, "body": "# T", "truncated": false,
+                    "content_type": "text/html"}).to_string(),
+            ),
+            (
+                "flow.output",
+                serde_json::json!({"handle": "h"}),
+                serde_json::json!({"handle": "h", "chunk": "hi", "cursor": 0, "next_cursor": 2, "eof": true}).to_string(),
+            ),
+        ];
+        for (tool, input, content) in cases {
+            let meta = ToolDisplayMeta::from_tool_use(tool, &input, None);
+            let live = restore_tool_item(Some(&meta), &content, false).expect(tool);
+            let restored = restored_detail(tool, input, &content).expect(tool);
+            assert!(
+                matches!(
+                    &live,
+                    OutputItem::FsDetail {
+                        view: FsDetail::Summary { .. },
+                        ..
+                    }
+                ),
+                "{tool}"
+            );
+            assert_eq!(format!("{live:?}"), format!("{:?}", *restored), "{tool}");
         }
     }
 

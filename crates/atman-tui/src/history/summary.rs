@@ -8,6 +8,9 @@ use serde_json::Value;
 
 type Row = Vec<SummarySegment>;
 
+mod text;
+pub(super) use text::{json_text_card, text_card};
+
 /// Keeps newlines and tabs, drops every other control character and terminal escape sequence
 /// (`ESC [ ... final byte`, and `ESC` plus one character).
 pub(crate) fn clean_text(text: &str) -> String {
