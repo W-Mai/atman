@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::history::summary::{is_secret_key, size_label};
-use atman_runtime::presentation::{HIDDEN, safe_url};
+use atman_runtime::presentation::{HIDDEN, redact_line as redact, safe_url};
 
 pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option<TableData> {
     match tool {
@@ -1337,31 +1337,6 @@ fn mcp_tools(parsed: &Value) -> Option<TableData> {
     Some(data)
 }
 
-/// Text with credentials hidden: the login of a URL, the value of a `key=value` word whose key is
-/// a secret, and the word after `Bearer` or `Basic`. Whitespace is collapsed.
-fn redact(text: &str) -> String {
-    let mut hide_next = false;
-    one_line(text)
-        .split_whitespace()
-        .map(|word| {
-            if std::mem::take(&mut hide_next) && word.chars().count() >= 8 {
-                return HIDDEN.to_owned();
-            }
-            if word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic") {
-                hide_next = true;
-            }
-            if word.contains("://") {
-                return safe_url(word);
-            }
-            match word.split_once('=') {
-                Some((key, _)) if is_secret_key(key) => format!("{key}={HIDDEN}"),
-                _ => word.to_owned(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2117,21 +2092,5 @@ mod tests {
         assert_eq!(kept(&data, 40), ["trigger", "rule"]);
         assert_eq!(kept(&data, 30), ["trigger"]);
         assert!(parse("memory.fetch_confessions", None, &json!([{"id": "c"}])).is_none());
-    }
-
-    #[test]
-    fn redact_hides_logins_secret_pairs_and_bearer_tokens() {
-        let text = "spawn failed API_KEY=abc --token=xyz url https://u:p@h.example/x?password=1 \
-                    Authorization: Bearer abcdefgh12345 max_tokens=5 Basic usage";
-        let shown = redact(text);
-        for secret in ["abc ", "xyz", "u:p", "password=1", "abcdefgh12345"] {
-            assert!(!shown.contains(secret), "{secret} in {shown}");
-        }
-        assert!(shown.contains("API_KEY=••••••••") && shown.contains("--token=••••••••"));
-        assert!(
-            shown.contains("max_tokens=5") && shown.contains("Basic usage"),
-            "{shown}"
-        );
-        assert!(shown.contains("https://h.example/x?password=••••••••"));
     }
 }

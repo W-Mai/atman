@@ -198,7 +198,9 @@ async fn reads_exact_committed_overview_with_or_without_an_owner() {
         name: "fixture-server".into(),
         transport: TransportKind::Http,
         state: McpServerState::Error {
-            message: "private MCP error details".into(),
+            message: "connect failed https://svc:hunter2@mcp.example/sse?token=abc123 \
+                      Authorization: Bearer abcdefgh12345 API_KEY=zzz9 sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV12345"
+                .into(),
         },
     });
     drop(context);
@@ -223,17 +225,30 @@ async fn reads_exact_committed_overview_with_or_without_an_owner() {
         .unwrap();
     assert!(competing_read.is_none());
     let response = dispatch(state.clone(), resources()).await.result.unwrap();
-    assert!(!response.to_string().contains("private MCP error details"));
+    // The reason is shown, and nothing in it that can be used to sign in.
+    let wire = response.to_string();
+    assert!(
+        wire.contains("connect failed https://mcp.example/sse?token="),
+        "{wire}"
+    );
+    for secret in [
+        "hunter2",
+        "abc123",
+        "abcdefgh12345",
+        "zzz9",
+        "ABCDEFGHIJKLMNOPQRSTUV",
+    ] {
+        assert!(!wire.contains(secret), "{secret} in {wire}");
+    }
     let observed: FlowOverviewResourcesResponse = serde_json::from_value(response).unwrap();
     assert_eq!(observed.flow, address);
     assert_eq!(
         observed.context.unwrap().model.unwrap().text,
         "fixture-model"
     );
-    assert_eq!(
-        observed.mcp.unwrap().servers[0].state,
-        OverviewMcpState::Error
-    );
+    let server = &observed.mcp.unwrap().servers[0];
+    assert_eq!(server.state, OverviewMcpState::Error);
+    assert!(!server.message.as_ref().unwrap().truncated);
     let response = tokio::time::timeout(Duration::from_secs(3), dispatch(state, request()))
         .await
         .expect("overview attempted to acquire writer authority");

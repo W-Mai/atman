@@ -53,6 +53,7 @@ pub(super) async fn browse(
         total += 1;
         at >= request.offset && at - request.offset < 48
     };
+    let redactor = overview::flow_redactor(state, &request.flow);
     let rows = match &request.target {
         McpBrowseTarget::Servers => {
             let watch = mcp.subscribe();
@@ -60,7 +61,7 @@ pub(super) async fn browse(
                 .borrow()
                 .iter()
                 .filter(|s| matches(&s.name) && admitted())
-                .map(overview::mcp_server)
+                .map(|server| overview::mcp_server(server, &redactor))
                 .collect();
             McpBrowseRows::Servers { servers }
         }

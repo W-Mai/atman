@@ -172,6 +172,37 @@ pub fn safe_url(url: &str) -> String {
     out
 }
 
+/// Text with credentials hidden: the login of a URL, the value of a `key=value` word whose key is
+/// a secret, the word after `Bearer` or `Basic`, and the word after a `Secret-Name:` header name.
+/// Whitespace is collapsed. Names are matched by key and shape only: a secret that has neither (a
+/// bare token in prose) is left to the configured value redactor.
+pub fn redact_line(text: &str) -> String {
+    let mut hide_next = false;
+    clean_text(text)
+        .replace(['\n', '\t'], " ")
+        .split_whitespace()
+        .map(|word| {
+            if std::mem::take(&mut hide_next) && word.chars().count() >= 8 {
+                return HIDDEN.to_owned();
+            }
+            if word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic") {
+                hide_next = true;
+            }
+            if word.strip_suffix(':').is_some_and(is_secret_key) {
+                hide_next = true;
+            }
+            if word.contains("://") {
+                return safe_url(word);
+            }
+            match word.split_once('=') {
+                Some((key, _)) if is_secret_key(key) => format!("{key}={HIDDEN}"),
+                _ => word.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Whitespace runs folded to one space, no leading or trailing space, and a `…` after `limit`
 /// characters.
 pub fn one_line(text: &str, limit: usize) -> String {
@@ -297,5 +328,24 @@ mod tests {
         assert_eq!(one_line("abc", 3), "abc…");
         assert_eq!(one_line("ab", 3), "ab");
         assert_eq!(one_line("   ", 3), "");
+    }
+
+    #[test]
+    fn redact_line_hides_logins_secret_pairs_bearer_tokens_and_header_values() {
+        let text = "spawn failed API_KEY=abc --token=xyz url https://u:p@h.example/x?password=1 \
+                    Authorization: Bearer abcdefgh12345 max_tokens=5 Basic usage";
+        let shown = redact_line(text);
+        for secret in ["abc ", "xyz", "u:p", "password=1", "abcdefgh12345"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains("API_KEY=••••••••") && shown.contains("--token=••••••••"));
+        assert!(
+            shown.contains("max_tokens=5") && shown.contains("Basic usage"),
+            "{shown}"
+        );
+        assert!(shown.contains("https://h.example/x?password=••••••••"));
+        // A header name hides its value even without a scheme word; an ordinary word with a colon does not.
+        let shown = redact_line("X-Api-Key: sk_live_0123456789 Note: connection refused");
+        assert_eq!(shown, "X-Api-Key: •••••••• Note: connection refused");
     }
 }

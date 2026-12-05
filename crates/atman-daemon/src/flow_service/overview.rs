@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use atman_proto::{
@@ -15,6 +16,7 @@ use atman_runtime::{
         goal::{GoalPauseReason, GoalStatus},
         todo::TodoStatus,
     },
+    redact::Redactor,
 };
 use serde_json::Value;
 
@@ -56,9 +58,10 @@ async fn snapshot_view(state: &DaemonState, request: FlowRequest, device: bool) 
 
 pub(crate) fn resources(state: &DaemonState, request: FlowRequest) -> Result<Value> {
     let address = super::core_address(request.flow.clone());
+    let redactor = flow_redactor(state, &request.flow);
     let (context, mcp) = catalog(state)
         .flow_context(&address, |snapshot| {
-            (project_context(snapshot), project_mcp(snapshot))
+            (project_context(snapshot), project_mcp(snapshot, &redactor))
         })?
         .unwrap_or_default();
     Ok(serde_json::to_value(FlowOverviewResourcesResponse {
@@ -165,7 +168,19 @@ fn project_context(snapshot: &ContextSnapshot) -> Option<OverviewContext> {
     .then_some(context)
 }
 
-fn project_mcp(snapshot: &ContextSnapshot) -> Option<OverviewMcp> {
+/// The Flow's configured redactor, or the built-in one when the Flow is not loaded.
+pub(super) fn flow_redactor(state: &DaemonState, flow: &FlowAddress) -> Arc<Redactor> {
+    static BUILTIN: OnceLock<Arc<Redactor>> = OnceLock::new();
+    super::approvals::loaded_context(state, flow)
+        .and_then(|context| context.sink().redactor())
+        .unwrap_or_else(|| {
+            BUILTIN
+                .get_or_init(|| Arc::new(Redactor::builtin()))
+                .clone()
+        })
+}
+
+fn project_mcp(snapshot: &ContextSnapshot, redactor: &Redactor) -> Option<OverviewMcp> {
     let total = snapshot.mcp_servers.len();
     (total > 0).then(|| OverviewMcp {
         connected: snapshot
@@ -178,21 +193,42 @@ fn project_mcp(snapshot: &ContextSnapshot) -> Option<OverviewMcp> {
             .mcp_servers
             .iter()
             .take(MAX_ITEMS)
-            .map(mcp_server)
+            .map(|server| mcp_server(server, redactor))
             .collect(),
     })
 }
 
-pub(super) fn mcp_server(server: &atman_runtime::mcp::McpServerStatus) -> OverviewMcpServer {
+/// A server's failure text is written by the server or the operating system, so it can hold a URL
+/// with a login, a command line or a header. It is cleaned and masked by shape first, then by the
+/// Flow's value patterns, and only then cut, so a cut never leaves part of a secret.
+fn failure_message(message: &str, redactor: &Redactor) -> OverviewText {
+    let masked = atman_runtime::presentation::redact_line(message);
+    clipped(&redactor.redact(&masked).0, MAX_TEXT_BYTES)
+}
+
+pub(super) fn mcp_server(
+    server: &atman_runtime::mcp::McpServerStatus,
+    redactor: &Redactor,
+) -> OverviewMcpServer {
     use OverviewMcpState::*;
+    let mut message = None;
     let (state, tool_count) = match &server.state {
         McpServerState::Disabled => (Disabled, None),
         McpServerState::Pending => (Pending, None),
         McpServerState::Connecting => (Connecting, None),
         McpServerState::Connected { tool_count, .. } => (Connected, Some(*tool_count)),
-        McpServerState::Error { .. } => (Error, None),
-        McpServerState::Disconnected { .. } => (Disconnected, None),
-        McpServerState::Timeout { .. } => (Timeout, None),
+        McpServerState::Error { message: text } => {
+            message = Some(failure_message(text, redactor));
+            (Error, None)
+        }
+        McpServerState::Disconnected { message: text } => {
+            message = Some(failure_message(text, redactor));
+            (Disconnected, None)
+        }
+        McpServerState::Timeout { message: text } => {
+            message = Some(failure_message(text, redactor));
+            (Timeout, None)
+        }
     };
     OverviewMcpServer {
         name: text(&server.name),
@@ -203,6 +239,7 @@ pub(super) fn mcp_server(server: &atman_runtime::mcp::McpServerStatus) -> Overvi
         },
         state,
         tool_count,
+        message: message.filter(|message| !message.text.is_empty()),
     }
 }
 
@@ -336,4 +373,81 @@ fn project(
         },
         workspace,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atman_runtime::mcp::McpServerStatus;
+
+    fn server(state: McpServerState) -> McpServerStatus {
+        McpServerStatus {
+            name: "docs".into(),
+            transport: TransportKind::Stdio,
+            state,
+        }
+    }
+
+    #[test]
+    fn only_failed_servers_carry_a_masked_and_bounded_reason() {
+        let redactor = Redactor::builtin();
+        let hostile = "spawn failed \u{1b}[31mred\u{1b}[0m \
+            https://u:hunter2@h.example/x?api_key=abc123 Authorization: Bearer abcdefgh12345 \
+            --token=zzz9 ghp_0123456789abcdefghijklmnopqrstuvwxyz01";
+        for state in [
+            McpServerState::Error {
+                message: hostile.into(),
+            },
+            McpServerState::Disconnected {
+                message: hostile.into(),
+            },
+            McpServerState::Timeout {
+                message: hostile.into(),
+            },
+        ] {
+            let view = mcp_server(&server(state), &redactor);
+            let message = view.message.unwrap();
+            assert!(
+                message
+                    .text
+                    .starts_with("spawn failed red https://h.example/x")
+            );
+            for secret in [
+                "hunter2",
+                "abc123",
+                "abcdefgh12345",
+                "zzz9",
+                "ghp_0123",
+                "\u{1b}",
+            ] {
+                assert!(
+                    !message.text.contains(secret),
+                    "{secret} in {}",
+                    message.text
+                );
+            }
+        }
+        for state in [
+            McpServerState::Disabled,
+            McpServerState::Pending,
+            McpServerState::Connecting,
+            McpServerState::Connected {
+                tool_count: 2,
+                tools: Vec::new(),
+            },
+        ] {
+            assert!(mcp_server(&server(state), &redactor).message.is_none());
+        }
+        // The cut comes after masking: a secret that straddles the limit is hidden, not split.
+        let long = format!("{} API_KEY=SECRETSECRET", "x".repeat(MAX_TEXT_BYTES - 6));
+        let view = mcp_server(&server(McpServerState::Error { message: long }), &redactor);
+        let message = view.message.unwrap();
+        assert!(message.truncated && message.text.len() <= MAX_TEXT_BYTES);
+        assert!(!message.text.contains("SECRET"), "{}", message.text);
+        // An empty reason is no reason.
+        let blank = McpServerState::Error {
+            message: " \n ".into(),
+        };
+        assert!(mcp_server(&server(blank), &redactor).message.is_none());
+    }
 }

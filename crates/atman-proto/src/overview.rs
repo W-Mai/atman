@@ -51,6 +51,10 @@ pub struct OverviewMcpServer {
     pub transport: OverviewMcpTransport,
     pub state: OverviewMcpState,
     pub tool_count: Option<usize>,
+    /// Why the server is not connected. Present only for the error, disconnected and timeout
+    /// states, with credentials hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<OverviewText>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

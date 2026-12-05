@@ -82,7 +82,7 @@ pub(crate) fn device_snapshot(
     project_queue(state, request, true)
 }
 
-fn loaded_context(state: &DaemonState, target: &FlowAddress) -> Option<Arc<Session>> {
+pub(super) fn loaded_context(state: &DaemonState, target: &FlowAddress) -> Option<Arc<Session>> {
     let flow = core_address(target.clone());
     state
         .session_service
