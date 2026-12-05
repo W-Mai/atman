@@ -28,6 +28,19 @@ export function saveShortcut(form: HTMLFormElement): { destroy(): void } {
   return { destroy: () => form.removeEventListener("keydown", run) };
 }
 
+/**
+ * Asks a guarded page to run `then` after the unsaved-edit check. Returns true when the page held `then`
+ * back to ask the user (it runs later if the user chooses Save or Discard), and false when there was
+ * nothing to lose and the page did not ask, in which case `then` is not run and the caller proceeds itself.
+ */
+export function heldBack(leave: (then: () => void) => void, then: () => void): boolean {
+  let now = true;
+  let immediate = false;
+  leave(() => { if (now) immediate = true; else then(); });
+  now = false;
+  return !immediate;
+}
+
 /** The three answers of the leave review, with the key that picks each one. */
 export const leaveKeys = { s: "save", d: "discard", Escape: "cancel" } as const;
 export type LeaveChoice = (typeof leaveKeys)[keyof typeof leaveKeys];

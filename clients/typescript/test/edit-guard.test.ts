@@ -36,3 +36,24 @@ test("Ctrl or Cmd+S submits the form once and nothing else does", () => {
   expect(saveKey(key({ ctrlKey: true, shiftKey: true }), form)).toBe(false);
   expect([submits, prevented]).toEqual([2, 2]);
 });
+
+test("switching away is held back only while a guarded page has unsaved edits", async () => {
+  const { heldBack } = await import("../web/edit-guard.ts");
+  // A clean page lets the caller proceed by itself: `then` is not run and nothing is held back.
+  let ran = 0;
+  expect(heldBack(then => then(), () => { ran++; })).toBe(false);
+  expect(ran).toBe(0);
+  // A dirty page keeps `then`; it runs once when the user picks Save or Discard, never before.
+  let held: (() => void) | undefined;
+  let repeated = 0;
+  expect(heldBack(then => { held = then; }, () => { repeated++; })).toBe(true);
+  expect(repeated).toBe(0);
+  held!();
+  expect(repeated).toBe(1);
+  // The window really uses it for Session clicks and for unloading the page.
+  const { readFileSync } = await import("node:fs");
+  const panels = readFileSync(new URL("../web/OperatorPanels.svelte", import.meta.url), "utf8");
+  expect(panels).toContain('document.addEventListener("click", switchAway, true)');
+  expect(panels).toContain("onbeforeunload={unloading}");
+  expect(panels).toContain(".session-row:not([aria-current=\"true\"])");
+});

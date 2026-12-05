@@ -61,7 +61,7 @@
   import AnswerText from "./AnswerText.svelte";
   import WorkMark from "./WorkMark.svelte";
   import LeaveReview from "./LeaveReview.svelte";
-  import { saveShortcut } from "./edit-guard.ts";
+  import { heldBack, saveShortcut } from "./edit-guard.ts";
   let { target }: { target: OperatorPanelsTarget } = $props();
   const names = new Names(untrack(() => target.directory));
   provideNames(names);
@@ -76,6 +76,26 @@
     else then();
   }
   function close() { leave(() => dialog.close()); }
+
+  // The window is not modal, so the rail stays clickable: choosing another Session (or disconnecting) closes
+  // this conversation and its panels. Ask first, then repeat the click. Closing the tab asks through the browser.
+  let replaying = false;
+  function switchAway(event: MouseEvent) {
+    if (replaying || !dialog?.open || !(event.target instanceof Element)) return;
+    const link = event.target.closest<HTMLElement>('.session-row:not([aria-current="true"]), [aria-label="Disconnect"]');
+    if (!link || dialog.contains(link)) return;
+    const repeat = () => { replaying = true; try { link.click(); } finally { replaying = false; } };
+    if (!heldBack(leave, repeat)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  function unloading(event: BeforeUnloadEvent) {
+    if (dialog?.open && heldBack(leave, () => {})) event.preventDefault();
+  }
+  $effect(() => {
+    document.addEventListener("click", switchAway, true);
+    return () => document.removeEventListener("click", switchAway, true);
+  });
   async function leaveSave() {
     const then = leaving;
     leaving = undefined;
@@ -252,7 +272,7 @@
 {#if target.mcp}<button type="button" class="command-action" data-command="mcp" onclick={e => open("mcp", e.currentTarget)}>MCP servers</button>{/if}
 {#if target.history}<button type="button" class="nav-action" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}>⌕</button>{/if}
 {#if target.goals}<button type="button" class="nav-action" data-command="goal" data-flow={target.flow.address.session_id + "/" + target.flow.address.instance_id} title="Manage goal (Ctrl Y)" aria-label="Manage goal" onclick={e => open("goal", e.currentTarget)}>◎</button>{/if}
-<svelte:window onkeydown={outsideEscape} />
+<svelte:window onkeydown={outsideEscape} onbeforeunload={unloading} />
 <dialog class="panel-window" bind:this={dialog} aria-label={titles[mode]} onkeydown={windowKeys} oncancel={event => {event.preventDefault(); close();}}
   onclose={() => { if (dialog.open) return; visible = false; cancel(); dock(false); if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({preventScroll:true}); }}>
   <header><strong>{titles[mode]}</strong><span class="close-hint" aria-hidden="true">Esc</span><button type="button" class="icon" aria-label="Close" title="Close (Esc)" onclick={close}>×</button></header>
