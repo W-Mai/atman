@@ -59,7 +59,7 @@
   /* Session bar in the left rail. One token per state so a state colour changes in one place. */
   --session-running: var(--accent);
   --session-waiting: var(--warn);
-  --session-completed: var(--success);
+  --session-completed: var(--project-completion);
   --session-cancelled: var(--warn);
   --session-failed: var(--danger);
   --session-open: color-mix(in srgb, var(--accent) 35%, var(--rail));

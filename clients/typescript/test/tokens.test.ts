@@ -43,3 +43,10 @@ for (const [name, tokens] of [["light", light], ["dark", dark]] as const) {
 test("the type scale has exactly four sizes", () => {
   expect([light.get("--fs-xs"), light.get("--fs"), light.get("--fs-m"), light.get("--fs-l")]).toEqual(["12px", "13px", "15px", "18px"]);
 });
+
+test("a completed session bar uses the terminal's completion colour, not the success green", () => {
+  // crates/atman-tui/src/project_sidebar.rs draws Completed with project_completed_fg.
+  expect(light.get("--session-completed")).toBe("var(--project-completion)");
+  expect(light.get("--project-completion")).toBe("#8f38b9");
+  expect(dark.get("--project-completion")).toBe("#cf8bff");
+});
