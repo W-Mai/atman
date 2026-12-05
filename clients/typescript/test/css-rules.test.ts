@@ -71,6 +71,8 @@ test("the composer frame takes the permission colour and everything shares the 9
   const frames: Record<string, string> = { cyan: "var(--accent)", green: "var(--success)", yellow: "var(--warn)", red: "var(--danger)" };
   for (const [name, value] of Object.entries(frames)) expect(composer).toContain(`.input-console[data-trust="${name}"] { --frame: ${value}; }`);
   expect(composer).toContain('.input-console[data-trust="orange"] { --frame: color-mix(in srgb, var(--warn) 65%, var(--danger)); }');
+  // The mode label next to the frame uses the frame's colour for the same mode.
+  expect(composer).toContain('.trust-mode[data-color="orange"] { color: color-mix(in srgb, var(--warn) 65%, var(--danger)); }');
   expect(read("web/shell.css")).toMatch(/\.transcript \{ max-inline-size: var\(--read-width\); \}/);
 });
 

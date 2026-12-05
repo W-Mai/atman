@@ -23,6 +23,12 @@ test("the style sheets use the same breakpoints as the script", () => {
     for (const match of css(file).matchAll(/@media \((?:min-)?width(?: < |: )(\d+)px\)/g)) widths.add(match[1]!);
   }
   expect([...widths].sort()).toEqual([String(railBreakpoint), String(panelBreakpoint)].sort());
+  // A breakpoint in rem would pass the check above unseen; the only one allowed is the narrow-phone tweak.
+  const rem = new Set<string>();
+  for (const file of ["app.css", "shell.css"]) {
+    for (const match of css(file).matchAll(/@media \((?:min-)?width(?: < |: )([\d.]+rem)\)/g)) rem.add(match[1]!);
+  }
+  expect([...rem]).toEqual(["29rem"]);
 });
 
 test("connection text maps to a tone and a text mark", () => {

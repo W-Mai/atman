@@ -915,8 +915,8 @@
 
   .trust-mode[data-color="cyan"] { color: var(--accent); }
   .trust-mode[data-color="green"] { color: var(--success, var(--fg)); }
-  .trust-mode[data-color="yellow"],
-  .trust-mode[data-color="orange"] { color: var(--warn, var(--fg)); }
+  .trust-mode[data-color="yellow"] { color: var(--warn, var(--fg)); }
+  .trust-mode[data-color="orange"] { color: color-mix(in srgb, var(--warn) 65%, var(--danger)); }
   .trust-mode[data-color="red"] { color: var(--danger); }
   .divider { color: var(--faint); }
 
