@@ -74,6 +74,7 @@ impl ToolDisplayMeta {
                 | "rule.fetch"
                 | "help.show"
                 | "anchor.read"
+                | "flow.spawn"
                 | "memory.spec.read"
                 | "output.read"
         )
@@ -3700,6 +3701,108 @@ mod tests {
                 "{n}"
             );
         }
+    }
+
+    #[test]
+    fn an_async_spawn_gets_a_static_card_without_the_token_or_receipts() {
+        let input = serde_json::json!({
+            "flow": "subagent.at@research",
+            "name": "Review parse.rs",
+            "spawn_token": "spawn_9c1e5b7a02d34f6e",
+            "arguments": {
+                "task": "Read parse.rs, then fetch https://x.test/a?token=URLSECRET1 and report",
+                "depth": 2,
+                "api_key": "KEYSECRET2",
+                "scope": {"read": ["a"], "write": []},
+                "paths": ["a", "b", "c"],
+            },
+            "scope": {"owner": {"session_id": "s", "instance_id": "i"}, "id": "019f2a7c-5b1e-7c00"},
+            "workspace": "auto",
+            "inherit_context": true,
+        });
+        let result = serde_json::json!({
+            "handle": "019f2a7c-5b1e-7c00-9a41-0d3e5f6a7b8c",
+            "address": {"session_id": "s", "instance_id": "i"},
+            "request_id": "r1", "acceptance": {"receipt": "RECEIPT3"},
+            "first_turn": "t1", "first_run": "u1",
+        });
+        let (glyph, heading, subject, _, right, rows) =
+            card_parts("flow.spawn", input.clone(), result.clone());
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), subject.as_str()),
+            ("◇", "spawned", "Review parse.rs")
+        );
+        assert_eq!(text_of(&right), "flow 019f2a7c");
+        let texts: Vec<String> = rows.iter().map(text_of).collect();
+        let joined = texts.join("\n");
+        for secret in [
+            "spawn_9c1e",
+            "URLSECRET1",
+            "KEYSECRET2",
+            "RECEIPT3",
+            "request_id",
+        ] {
+            assert!(!joined.contains(secret), "{secret} in\n{joined}");
+        }
+        assert_eq!(texts[0], "flow        subagent.at@research");
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("task") && t.contains("token=••••••••"))
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("depth") && t.ends_with("  2"))
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("api_key") && t.ends_with("••••••••"))
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("scope") && t.ends_with("{2 fields}"))
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("paths") && t.ends_with("[3 items]"))
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("task scope") && t.ends_with("019f2a7c"))
+        );
+        assert_eq!(
+            texts.last().unwrap().trim_start_matches("mode").trim(),
+            "async · workspace auto · inherits context"
+        );
+        // Live and restored are one function; widths hold with CJK text and a long name.
+        let meta = ToolDisplayMeta::from_tool_use("flow.spawn", &input, None);
+        let live = restore_tool_item(Some(&meta), &result.to_string(), false).expect("card");
+        let restored = restored_detail("flow.spawn", input.clone(), &result.to_string()).unwrap();
+        assert_eq!(format!("{live:?}"), format!("{:?}", *restored));
+        let wide = serde_json::json!({"flow": "x", "name": "审计上下文缓存审计上下文缓存审计",
+            "arguments": {"task": "这是一个很长的任务描述，需要换行显示，看看会怎样。".repeat(4)}});
+        assert_card_widths("flow.spawn", wide, result.clone());
+        assert_card_widths("flow.spawn", input, result.clone());
+        // A session saved before this card: no input is kept, and the card still names the child.
+        let (_, heading, subject, _, _, rows) = card_parts(
+            "flow.spawn",
+            serde_json::json!({}),
+            serde_json::json!({"handle": "h", "request_id": "r"}),
+        );
+        assert_eq!((heading.as_str(), subject.as_str()), ("spawned", ""));
+        assert_eq!(text_of(&rows[0]), "mode  async");
+        // A synchronous spawn keeps its answer card.
+        let (_, heading, ..) = card_parts(
+            "flow.spawn",
+            serde_json::json!({}),
+            serde_json::json!({"handle": "h", "request_id": "r", "output": "done"}),
+        );
+        assert_eq!(heading, "answer");
     }
 
     #[test]

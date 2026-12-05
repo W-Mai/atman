@@ -6,8 +6,8 @@
 //! work, and the card carries at most `BODY_LINES` rows.
 
 use super::{
-    BODY_LINES, Row, clean_text, plural, segment, size_label, summary_item, url_safe_text,
-    value_label,
+    BODY_LINES, Row, clean_text, is_secret_key, plural, segment, size_label, summary_item,
+    url_safe_text, value_label,
 };
 use crate::app::{OutputItem, SummaryTone};
 use serde_json::Value;
@@ -369,7 +369,7 @@ pub(in crate::history) fn json_text_card(
         "output.read" => output_read_card(input, parsed),
         "flow.output" => flow_output_card(parsed),
         "flow.result" => flow_result_card(parsed),
-        "flow.spawn" => spawn_answer_card(parsed),
+        "flow.spawn" => spawn_answer_card(parsed).or_else(|| spawned_card(input, parsed)),
         _ => None,
     }
 }
@@ -638,6 +638,87 @@ fn spawn_answer_card(parsed: &Value) -> Option<OutputItem> {
         short_handle(handle),
         SummaryTone::Accent,
         vec![meta(size_label(output.len()))],
+        rows,
+    ))
+}
+
+/// A value of the spawn arguments on one row. A credential is hidden, a nested value is counted,
+/// and a URL loses its credentials.
+fn spawn_value(key: &str, value: &Value) -> String {
+    match value {
+        _ if is_secret_key(key) => "••••••••".to_owned(),
+        // A task names URLs inside a sentence, so each word is checked on its own.
+        Value::String(text) => value_label(&Value::String(
+            text.split_whitespace()
+                .map(url_safe_text)
+                .collect::<Vec<_>>()
+                .join(" "),
+        )),
+        other => value_label(other),
+    }
+}
+
+/// An asynchronous spawn returns `{handle, address, request_id, acceptance, first_turn,
+/// first_run}`: the child runs on, so the card says what was started, from the call's input. The
+/// single-use `spawn_token`, the address and the receipts are never drawn.
+fn spawned_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
+    let handle = parsed.get("handle")?.as_str()?;
+    parsed.get("request_id")?;
+    let field = |key: &str| input.and_then(|input| input.get(key));
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let flow = input_text(input, "flow");
+    if !flow.is_empty() {
+        pairs.push(("flow".into(), flow.clone()));
+    }
+    if let Some(arguments) = field("arguments").and_then(Value::as_object) {
+        for (key, value) in arguments.iter().take(8) {
+            pairs.push((clean_text(key).replace('\n', " "), spawn_value(key, value)));
+        }
+        if arguments.len() > 8 {
+            pairs.push((String::new(), format!("… {} more", arguments.len() - 8)));
+        }
+    }
+    if let Some(scope) = field("scope")
+        .and_then(|scope| scope.get("id"))
+        .and_then(Value::as_str)
+    {
+        pairs.push((
+            "task scope".into(),
+            clean_text(scope).chars().take(8).collect::<String>(),
+        ));
+    }
+    let mut mode = vec!["async".to_owned()];
+    match field("workspace").and_then(Value::as_str) {
+        Some(policy) if policy != "none" => mode.push(format!("workspace {}", clean_text(policy))),
+        _ => {}
+    }
+    if field("inherit_context").and_then(Value::as_bool) == Some(true) {
+        mode.push("inherits context".to_owned());
+    }
+    pairs.push(("mode".into(), mode.join(" · ")));
+    let width = pairs
+        .iter()
+        .map(|(key, _)| key.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(4, 14);
+    let rows = pairs
+        .into_iter()
+        .map(|(key, value)| {
+            let key: String = key.chars().take(width).collect();
+            vec![
+                meta(format!("{key:<width$}  ")),
+                segment(value, SummaryTone::Value),
+            ]
+        })
+        .collect();
+    let name = input_text(input, "name");
+    Some(summary_item(
+        "◇",
+        "spawned",
+        if name.is_empty() { flow } else { name },
+        SummaryTone::Accent,
+        vec![meta(short_handle(handle))],
         rows,
     ))
 }
