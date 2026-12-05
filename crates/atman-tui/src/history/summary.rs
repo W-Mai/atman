@@ -29,6 +29,29 @@ pub(crate) fn clean_text(text: &str) -> String {
     out
 }
 
+/// True for a field name that carries a credential: `spawn_token`, `api_key`, `Authorization`,
+/// `password`. Separators and case are ignored. `max_tokens` is a count, not a secret, so a name
+/// matches `token` only when it ends with it. The cards show such a value as hidden.
+pub(crate) fn is_secret_key(key: &str) -> bool {
+    let key: String = key
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    key.ends_with("token")
+        || [
+            "secret",
+            "password",
+            "passwd",
+            "authorization",
+            "apikey",
+            "credential",
+            "cookie",
+        ]
+        .iter()
+        .any(|word| key.contains(word))
+}
+
 fn segment(text: impl Into<String>, tone: SummaryTone) -> SummarySegment {
     SummarySegment::new(text, tone)
 }

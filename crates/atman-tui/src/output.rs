@@ -19,6 +19,7 @@ mod disclosure;
 mod metrics;
 mod preparation;
 mod table;
+mod tool_input;
 mod workflow;
 
 pub(crate) use metrics::{MetricMotion, MetricSnapshot, patch as patch_metric_lines};
@@ -4209,80 +4210,82 @@ fn fallback_tool_call_intent(call: &ToolCallView) -> Option<String> {
     Some(label)
 }
 
-fn tool_input_body(call: &ToolCallView) -> Option<String> {
-    if let Some(body) = fs_tool_input_body(call) {
-        return Some(body);
+/// The input rows of a call, or `None` when there is nothing to show. A deferred call shows the
+/// called tool's own input.
+fn tool_input_rows(call: &ToolCallView) -> Option<Vec<tool_input::InputRow>> {
+    let (tool, input) = crate::history::presented_tool_use(&call.tool, &call.input);
+    let draft = call.draft_preview.arguments();
+    if let Some(rows) = fs_tool_input_rows(tool, input, draft) {
+        return Some(rows);
     }
-    let canonical = match &call.input {
-        serde_json::Value::Null => None,
-        serde_json::Value::Object(object) if object.is_empty() => None,
-        value => serde_json::to_string_pretty(value).ok(),
-    };
-    canonical.or_else(|| {
-        let draft = call.draft_preview.arguments().trim();
-        (!draft.is_empty()).then(|| draft.to_string())
-    })
+    match input {
+        serde_json::Value::Null => {}
+        serde_json::Value::Object(object) if object.is_empty() => {}
+        value => return Some(tool_input::json_rows(value)),
+    }
+    let draft = draft.trim();
+    (!draft.is_empty()).then(|| tool_input::draft_rows(draft))
 }
 
-fn tool_input_scalar(call: &ToolCallView, key: &str) -> Option<String> {
-    call.input
+fn tool_input_scalar(input: &serde_json::Value, draft: &str, key: &str) -> Option<String> {
+    input
         .get(key)
         .and_then(scalar_preview)
-        .or_else(|| decode_partial_json_string(call.draft_preview.arguments(), key))
+        .or_else(|| decode_partial_json_string(draft, key))
 }
 
-fn fs_tool_input_body(call: &ToolCallView) -> Option<String> {
-    let has_input = call
-        .input
-        .as_object()
-        .is_some_and(|object| !object.is_empty())
-        || !call.draft_preview.arguments().trim().is_empty();
+fn fs_tool_input_rows(
+    tool: &str,
+    input: &serde_json::Value,
+    draft: &str,
+) -> Option<Vec<tool_input::InputRow>> {
+    use tool_input::InputRow;
+    let has_input =
+        input.as_object().is_some_and(|object| !object.is_empty()) || !draft.trim().is_empty();
     if !has_input {
         return None;
     }
-    let path = || tool_input_scalar(call, "path").unwrap_or_else(|| ".".to_string());
-    match call.tool.as_str() {
+    let scalar = |key: &str| tool_input_scalar(input, draft, key);
+    let path = || scalar("path").unwrap_or_else(|| ".".to_string());
+    match tool {
         "fs.read" => {
-            let mut lines = vec![format!("file  {}", path())];
-            if let Some(anchor) = tool_input_scalar(call, "anchor") {
-                lines.push(format!("anchor  {anchor}"));
-            } else if let Some(offset) = tool_input_scalar(call, "offset") {
-                let range = tool_input_scalar(call, "limit")
+            let mut pairs = vec![("file", path())];
+            if let Some(anchor) = scalar("anchor") {
+                pairs.push(("anchor", anchor));
+            } else if let Some(offset) = scalar("offset") {
+                let range = scalar("limit")
                     .map(|limit| format!("{offset} + {limit} lines"))
                     .unwrap_or(offset);
-                lines.push(format!("range  {range}"));
+                pairs.push(("range", range));
             }
-            Some(lines.join("\n"))
+            Some(InputRow::fields(pairs))
         }
-        "fs.list" => Some(format!("directory  {}", path())),
+        "fs.list" => Some(InputRow::fields(vec![("directory", path())])),
         "fs.grep" => {
-            let mut lines = vec![format!(
-                "pattern  {}",
-                tool_input_scalar(call, "pattern").unwrap_or_default()
-            )];
-            lines.push(format!("root  {}", path()));
+            let mut rows = InputRow::fields(vec![
+                ("pattern", scalar("pattern").unwrap_or_default()),
+                ("root", path()),
+            ]);
             let options = [
-                ("context", tool_input_scalar(call, "context_lines")),
-                ("case-sensitive", tool_input_scalar(call, "case_sensitive")),
-                ("limit", tool_input_scalar(call, "limit")),
+                ("context", scalar("context_lines")),
+                ("case-sensitive", scalar("case_sensitive")),
+                ("limit", scalar("limit")),
             ]
             .into_iter()
             .filter_map(|(label, value)| value.map(|value| format!("{label} {value}")))
             .collect::<Vec<_>>();
             if !options.is_empty() {
-                lines.push(options.join(" · "));
+                rows.push(InputRow::plain(options.join(" · ")));
             }
-            Some(lines.join("\n"))
+            Some(rows)
         }
         _ => None,
     }
 }
 
-fn tool_input_visual_rows(body: &str, panel_width: u16) -> usize {
-    let target = panel_width.max(20) as usize;
-    body.lines()
-        .map(|line| crate::width::word_wrap(line, target.saturating_sub(4)).len())
-        .sum()
+/// Rows the input body takes at `panel_width`; the same layout draws it.
+fn tool_input_visual_rows(rows: &[tool_input::InputRow], panel_width: u16) -> usize {
+    tool_input::lines(rows, panel_width.max(20) as usize, Color::Reset).len()
 }
 
 pub(crate) fn set_detail_expanded(detail: &mut OutputItem, expanded: bool) {
@@ -4323,10 +4326,10 @@ pub(crate) fn set_detail_expanded(detail: &mut OutputItem, expanded: bool) {
 
 fn tool_disclosure_depth(call: &ToolCallView, panel_width: u16) -> ToolDisclosureDepth {
     let Some(detail) = call.detail.as_deref() else {
-        let Some(body) = tool_input_body(call) else {
+        let Some(rows) = tool_input_rows(call) else {
             return ToolDisclosureDepth::Summary;
         };
-        return if tool_input_visual_rows(&body, panel_width) > TOOL_INPUT_PREVIEW_ROWS {
+        return if tool_input_visual_rows(&rows, panel_width) > TOOL_INPUT_PREVIEW_ROWS {
             ToolDisclosureDepth::Full
         } else {
             ToolDisclosureDepth::Preview
@@ -4358,7 +4361,7 @@ fn tool_disclosure_depth(call: &ToolCallView, panel_width: u16) -> ToolDisclosur
 
 pub(crate) fn toggle_tool_call_content_disclosure(call: &ToolCallView) -> Disclosure {
     match call.disclosure {
-        Disclosure::Summary if call.detail.is_some() || tool_input_body(call).is_some() => {
+        Disclosure::Summary if call.detail.is_some() || tool_input_rows(call).is_some() => {
             Disclosure::Preview
         }
         _ => Disclosure::Summary,
@@ -4381,32 +4384,27 @@ pub(crate) fn toggle_tool_call_detail_disclosure(
 }
 
 fn render_tool_input_detail(
-    body: &str,
+    input: &[tool_input::InputRow],
     disclosure: Disclosure,
     width: usize,
     style: Style,
 ) -> Vec<Line<'static>> {
-    let target = width.saturating_sub(4).max(1);
-    let rows = body
-        .lines()
-        .flat_map(|line| crate::width::word_wrap(line, target))
-        .collect::<Vec<_>>();
+    let rows = tool_input::lines(input, width, style.bg.unwrap_or(Color::Reset));
     let visible = if disclosure == Disclosure::Full {
         rows.len()
     } else {
         rows.len().min(TOOL_INPUT_PREVIEW_ROWS)
     };
     let mut lines = vec![document_blank(width, style)];
-    for row in rows.iter().take(visible) {
-        lines.push(line_with_right_pad(DOCUMENT_PAD, row, width, style, style));
-    }
-    if visible < rows.len() {
+    let total = rows.len();
+    lines.extend(rows.into_iter().take(visible));
+    if visible < total {
         let hint = format!(
             "{DOCUMENT_PAD}▼{DOCUMENT_PAD}{} more lines — click to expand",
-            rows.len() - visible
+            total - visible
         );
         lines.push(line_with_right_pad("", &hint, width, style, style));
-    } else if disclosure == Disclosure::Full && rows.len() > TOOL_INPUT_PREVIEW_ROWS {
+    } else if disclosure == Disclosure::Full && total > TOOL_INPUT_PREVIEW_ROWS {
         lines.push(line_with_right_pad(
             "",
             &format!("{DOCUMENT_PAD}▲{DOCUMENT_PAD}click to collapse"),
@@ -4987,7 +4985,7 @@ fn render_tool_dispatch(
             let detail_style = Style::default()
                 .fg(t.subtle_fg.into())
                 .bg(t.work_detail_bg.into());
-            let Some(detail) = tool_input_body(call) else {
+            let Some(detail) = tool_input_rows(call) else {
                 continue;
             };
             let detail_start = lines.len() as u32;
@@ -15283,11 +15281,59 @@ mod tests {
             ended_at: None,
         };
 
-        let body = tool_input_body(&call).unwrap();
-        assert!(body.contains("pattern  render_.*"));
-        assert!(body.contains("root  src"));
+        let rows = tool_input_rows(&call).unwrap();
+        let body = tool_input::lines(&rows, 80, Color::Reset)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(body.contains("pattern  render_.*"), "{body}");
+        assert!(body.contains("root     src"), "{body}");
+        assert!(body.contains("context 2 · case-sensitive false · limit 20"));
         assert!(!body.contains('{'));
         assert!(!body.contains('"'));
+    }
+
+    #[test]
+    fn deferred_call_input_shows_the_target_tools_own_fields_without_hashes() {
+        let hash = "a1b2c3d4".repeat(8);
+        let call = ToolCallView {
+            id: "call-1".into(),
+            tool: "capability.call".into(),
+            intent: "Run the tests".into(),
+            input: serde_json::json!({
+                "ref": {"name": "bash.spawn", "version": hash, "fingerprint": hash},
+                "input": {"cmd": "cargo test", "spawn_token": "spawn_s3cr3t"}
+            }),
+            status: ToolCallStatus::Running,
+            disclosure: Disclosure::Preview,
+            detail: None,
+            draft_index: None,
+            draft_preview: Default::default(),
+            applied_edit: None,
+            started_at: Instant::now(),
+            ended_at: None,
+        };
+        for width in [60u16, 100] {
+            let ctx = RenderCtx {
+                panel_width: width,
+                ..RenderCtx::empty()
+            };
+            let (lines, _) = render_expanded_tool_dispatch(std::slice::from_ref(&call), &ctx, 0);
+            let rendered = flatten_lines(&lines);
+            assert!(
+                rendered.contains("cmd") && rendered.contains("cargo test"),
+                "{rendered}"
+            );
+            assert!(rendered.contains("hidden"), "{rendered}");
+            assert!(!rendered.contains("a1b2c3d4") && !rendered.contains("s3cr3t"));
+            assert!(!rendered.contains("fingerprint"));
+        }
     }
 
     #[test]
