@@ -1,5 +1,5 @@
 //! Table data for `flow.instances`, `flow.status`, `flow.sessions`, `flow.list`, `git.log`,
-//! `capability.search` and `capability.describe`.
+//! `capability.search`, `capability.describe` and the list-shaped results in `lists`.
 //!
 //! Each function reads a tool's JSON result and builds a width-free [`TableData`]; it runs when the
 //! result is installed (live) or in the artifact worker (restored history), never while drawing.
@@ -14,6 +14,8 @@ use crate::output::{Align, Cell, Column, Field, Row, Seg, Sizing, TableData, Ton
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 
+mod lists;
+
 /// The table for `tool`, or `None` when the tool has no table or the JSON has another shape.
 pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option<TableData> {
     match tool {
@@ -24,7 +26,7 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
         "git.log" => git_log(input, parsed),
         "capability.search" => capability_search(input, parsed),
         "capability.describe" => capability_describe(parsed),
-        _ => None,
+        _ => lists::parse(tool, input, parsed),
     }
 }
 

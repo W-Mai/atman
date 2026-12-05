@@ -65,7 +65,7 @@ fn segment(text: impl Into<String>, tone: SummaryTone) -> SummarySegment {
     SummarySegment::new(text, tone)
 }
 
-fn size_label(bytes: usize) -> String {
+pub(crate) fn size_label(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {

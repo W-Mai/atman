@@ -3032,6 +3032,99 @@ mod tests {
         ));
     }
 
+    /// The detail card a tool call gets when its transcript is restored.
+    fn restored_detail(
+        tool: &str,
+        input: serde_json::Value,
+        content: &str,
+    ) -> Option<std::sync::Arc<OutputItem>> {
+        let msgs = vec![
+            assistant(vec![MessagePart::ToolUse {
+                id: "t1".into(),
+                name: tool.into(),
+                input,
+                intent: None,
+            }]),
+            Message {
+                role: MessageRole::Tool,
+                parts: vec![MessagePart::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: content.into(),
+                    is_error: false,
+                }],
+                turn_id: TurnId::now(),
+                origin: atman_runtime::message::MessageOrigin::User,
+            },
+        ];
+        match flatten_messages(&msgs).as_slice() {
+            [OutputItem::ToolDispatch { calls }] => calls[0].detail.clone(),
+            other => panic!("unexpected items: {}", other.len()),
+        }
+    }
+
+    /// Each list-shaped tool gets the same table card live and after a restore.
+    #[test]
+    fn list_results_get_the_same_table_card_live_and_restored() {
+        let status = serde_json::json!({
+            "staged": [{"path": "src/a.rs", "status": "modified"}],
+            "unstaged": [], "untracked": ["notes.md"]});
+        let branches = serde_json::json!([
+            {"name": "main", "sha": "e4f5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d",
+             "current": true, "upstream": "origin/main"}]);
+        let remotes = serde_json::json!([
+            {"name": "origin", "url": "https://user:token123@example.com/r.git", "push_url": null}]);
+        let worktrees = serde_json::json!([
+            {"path": "/a/b", "head": "dc7866522ebc", "branch": "refs/heads/main",
+             "detached": false, "bare": false, "locked": null, "prunable": null}]);
+        let cases = [
+            ("git.status", serde_json::json!({}), status, "status"),
+            (
+                "git.branch.list",
+                serde_json::json!({}),
+                branches,
+                "branches",
+            ),
+            (
+                "git.tag.list",
+                serde_json::json!({}),
+                serde_json::json!(["v1.0"]),
+                "tags",
+            ),
+            ("git.remote.list", serde_json::json!({}), remotes, "remotes"),
+            (
+                "git.worktree.list",
+                serde_json::json!({}),
+                worktrees,
+                "worktrees",
+            ),
+        ];
+        for (tool, input, result, heading) in cases {
+            let content = result.to_string();
+            let meta = ToolDisplayMeta::from_tool_use(tool, &input, None);
+            let live = restore_tool_item(Some(&meta), &content, false).expect(tool);
+            let restored = restored_detail(tool, input, &content).expect(tool);
+            let (
+                OutputItem::FsDetail {
+                    view: FsDetail::Table { table: live, .. },
+                    ..
+                },
+                OutputItem::FsDetail {
+                    view:
+                        FsDetail::Table {
+                            table: restored, ..
+                        },
+                    ..
+                },
+            ) = (&live, &*restored)
+            else {
+                panic!("{tool}: both are tables");
+            };
+            assert_eq!(live, restored, "{tool}");
+            assert_eq!(restored.heading, heading, "{tool}");
+            assert!(!format!("{restored:?}").contains("token123"), "{tool}");
+        }
+    }
+
     #[test]
     fn assistant_text_becomes_markdown_item() {
         let msgs = vec![assistant(vec![MessagePart::Text {
