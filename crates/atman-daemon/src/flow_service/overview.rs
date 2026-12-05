@@ -218,17 +218,9 @@ fn project_mcp(
 /// with a login, a command line or a header. It is cleaned and masked by shape first, then by the
 /// Flow's value patterns, and only then cut, so a cut never leaves part of a secret.
 fn failure_message(message: &str, redactor: &Redactor) -> OverviewText {
-    // The work is bounded by the window, not by what the server wrote. Four times the shown length
-    // leaves room for the characters that cleaning and masking remove. A secret that the window
-    // cuts loses its value or its name with it, so nothing partial is shown.
-    // shortcut: control sequences and whitespace runs beyond the window are not counted, so a
-    // message that is mostly escape codes shows less text; raise the factor if that matters.
-    let message = message.trim_start();
-    let end = super::floor_char_boundary(message, MAX_TEXT_BYTES * 4);
-    let masked = atman_runtime::presentation::redact_line(&message[..end]);
-    let mut shown = clipped(&redactor.redact(&masked).0, MAX_TEXT_BYTES);
-    shown.truncated |= end < message.len();
-    shown
+    let (text, truncated) =
+        atman_runtime::presentation::masked_line(message, MAX_TEXT_BYTES, redactor);
+    OverviewText { text, truncated }
 }
 
 /// `with_reason` is false for a paired device: it learns the state, not the text.

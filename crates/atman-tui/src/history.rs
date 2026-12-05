@@ -32,16 +32,7 @@ pub(crate) fn presented_tool_use<'a>(
     name: &'a str,
     input: &'a serde_json::Value,
 ) -> (&'a str, &'a serde_json::Value) {
-    if name == "capability.call"
-        && let Some(target) = input
-            .pointer("/ref/name")
-            .and_then(serde_json::Value::as_str)
-        && let Some(arguments) = input.get("input").filter(|value| value.is_object())
-    {
-        (target, arguments)
-    } else {
-        (name, input)
-    }
+    atman_runtime::presentation::presented_tool_use(name, input)
 }
 
 impl ToolDisplayMeta {

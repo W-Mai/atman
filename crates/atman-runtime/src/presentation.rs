@@ -4,6 +4,8 @@
 //! Pure string code. Every value comes from a tool, a model or an MCP server, so text is stripped of
 //! control characters, and a value that can hold a credential is hidden or reduced before it is shown.
 
+use crate::redact::Redactor;
+
 /// What a hidden credential value is replaced with.
 pub const HIDDEN: &str = "••••••••";
 
@@ -199,6 +201,17 @@ pub fn safe_url(url: &str) -> String {
     out
 }
 
+/// An environment variable written in capitals, with a part that only means a credential:
+/// `DB_PASS`, `MYSQL_PWD`, `WIFI_PSK`, `STRIPE_KEY`. Used only for `NAME=value` in a command line,
+/// where a capitalised name is an assignment and hiding too much costs nothing.
+fn env_secret_name(key: &str) -> bool {
+    key.chars().any(|c| c.is_ascii_uppercase())
+        && !key.chars().any(|c| c.is_ascii_lowercase())
+        && key
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| matches!(part, "PASS" | "PWD" | "PASSWD" | "PSK" | "KEY"))
+}
+
 fn is_auth_scheme(word: &str) -> bool {
     word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
 }
@@ -235,9 +248,19 @@ pub fn redact_line(text: &str) -> String {
             out.push(word.to_owned());
             continue;
         }
+        // `curl -u name:secret`: the login is the whole next word.
+        if matches!(word, "-u" | "--user" | "--proxy-user")
+            && words
+                .get(index + 1)
+                .is_some_and(|next| next.contains(':') && !next.contains("://"))
+        {
+            hide_next = true;
+            out.push(word.to_owned());
+            continue;
+        }
         if let Some(at) = word.find(['=', ':']) {
             let (key, rest) = word.split_at(at);
-            if is_secret_key(key) {
+            if is_secret_key(key) || (rest.starts_with('=') && env_secret_name(key)) {
                 let value = &rest[1..];
                 if value.is_empty() || is_auth_scheme(value) {
                     hide_next = true;
@@ -266,6 +289,109 @@ pub fn redact_line(text: &str) -> String {
         });
     }
     out.join(" ")
+}
+
+fn floor_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// One line of text for a person: cleaned, masked by shape with `redact_line`, masked by the Flow's
+/// value patterns, and only then cut to `limit` bytes. The work is bounded by a window of four times
+/// `limit` taken from the raw text first, so the size of the input does not decide the cost. A
+/// secret that the window cuts loses its value or its name with it, so nothing partial is shown.
+/// The flag says that text was left out, by the window or by the cut.
+///
+/// shortcut: control sequences and blanks beyond the window are not counted, so a text that is
+/// mostly escape codes shows less; raise the factor if that matters.
+pub fn masked_line(text: &str, limit: usize, redactor: &Redactor) -> (String, bool) {
+    let text = text.trim_start();
+    let window = floor_boundary(text, limit.saturating_mul(4));
+    let masked = redact_line(&text[..window]);
+    let masked = redactor.redact(&masked).0;
+    let end = floor_boundary(&masked, limit);
+    (
+        masked[..end].to_owned(),
+        end < masked.len() || window < text.len(),
+    )
+}
+
+/// The call a tool use is about: a `capability.call` is shown as its target and that target's
+/// arguments, every other call as it is.
+pub fn presented_tool_use<'a>(
+    name: &'a str,
+    input: &'a serde_json::Value,
+) -> (&'a str, &'a serde_json::Value) {
+    if name == "capability.call"
+        && let Some(target) = input
+            .pointer("/ref/name")
+            .and_then(serde_json::Value::as_str)
+        && let Some(arguments) = input.get("input").filter(|value| value.is_object())
+    {
+        (target, arguments)
+    } else {
+        (name, input)
+    }
+}
+
+/// The only fields of a tool input that leave the process, by name. What a call is about: a file, a
+/// command, an address, a search. A field that carries a body (`content`, `new_str`, `text`), a
+/// secret (`token`, `env`) or anything else is not listed, so it never leaves, whatever its tool.
+const INPUT_FIELDS: &[&str] = &[
+    "path", "paths", "file", "target", "cmd", "command", "cwd", "url", "query", "pattern", "name",
+    "server", "tool", "handle",
+];
+/// A `paths` list shows at most this many entries.
+const INPUT_LIST_ENTRIES: usize = 8;
+/// Bytes of one field of the input view, after masking.
+pub const INPUT_FIELD_BYTES: usize = 512;
+/// Bytes of the whole input view once serialized. Over this the view is left out entirely, so a
+/// reader never gets half of a call.
+pub const INPUT_VIEW_BYTES: usize = 2048;
+
+/// The audited fields of a tool input, each one masked and bounded with `masked_line`, or `None`
+/// when the input has none or the result is over `INPUT_VIEW_BYTES`. An allow-list, not a filter:
+/// a name that is not in `INPUT_FIELDS` is dropped, a value that is not a string (or, for `paths`,
+/// a list of strings) is dropped, and a cut value ends in `…`.
+pub fn tool_input_view(
+    input: &serde_json::Value,
+    redactor: &Redactor,
+) -> Option<serde_json::Value> {
+    let object = input.as_object()?;
+    let show = |text: &str| {
+        let (mut shown, cut) = masked_line(text, INPUT_FIELD_BYTES, redactor);
+        if cut {
+            shown.push('…');
+        }
+        (!shown.is_empty() && shown != "…").then_some(shown)
+    };
+    let mut view = serde_json::Map::new();
+    for field in INPUT_FIELDS {
+        let value = match object.get(*field) {
+            Some(serde_json::Value::String(text)) => show(text).map(serde_json::Value::String),
+            Some(serde_json::Value::Array(items)) => {
+                let items: Vec<_> = items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(show)
+                    .take(INPUT_LIST_ENTRIES)
+                    .map(serde_json::Value::String)
+                    .collect();
+                (!items.is_empty()).then_some(serde_json::Value::Array(items))
+            }
+            _ => None,
+        };
+        if let Some(value) = value {
+            view.insert((*field).to_owned(), value);
+        }
+    }
+    let view = serde_json::Value::Object(view);
+    (view.as_object().is_some_and(|view| !view.is_empty())
+        && serde_json::to_vec(&view).is_ok_and(|bytes| bytes.len() <= INPUT_VIEW_BYTES))
+    .then_some(view)
 }
 
 /// Whitespace runs folded to one space, no leading or trailing space, and a `…` after `limit`
@@ -462,5 +588,157 @@ mod tests {
         ] {
             assert_eq!(redact_line(plain), plain, "{plain}");
         }
+    }
+
+    #[test]
+    fn redact_line_hides_capitalised_credential_assignments_and_a_curl_login() {
+        for (raw, shown) in [
+            (
+                "DB_PASS=hunter2 MYSQL_PWD=x cargo run",
+                "DB_PASS=•••••••• MYSQL_PWD=•••••••• cargo run",
+            ),
+            (
+                "WIFI_PSK=abc STRIPE_KEY=sk_x go",
+                "WIFI_PSK=•••••••• STRIPE_KEY=•••••••• go",
+            ),
+            (
+                "curl -u admin:s3cret https://h.test/x",
+                "curl -u •••••••• https://h.test/x",
+            ),
+            (
+                "curl --user admin:s3cret https://h.test/x",
+                "curl --user •••••••• https://h.test/x",
+            ),
+        ] {
+            assert_eq!(redact_line(raw), shown, "{raw}");
+        }
+        // A lower-case name, a name without a credential part and a flag without a login stay.
+        for plain in ["mypass=1 PATH=/bin KEYS=1 SPINNER=x", "ls -u", "id -u root"] {
+            assert_eq!(redact_line(plain), plain, "{plain}");
+        }
+        // shortcut: `-u` followed by `a:b` is taken for a login whatever the program is.
+        assert_eq!(redact_line("ssh -u host:22"), "ssh -u ••••••••");
+    }
+
+    fn hostile_redactor() -> Redactor {
+        Redactor::builtin()
+    }
+
+    #[test]
+    fn masked_line_hides_every_known_shape_then_cuts() {
+        let secret_shapes = [
+            ("API_KEY=sk_live_abcdef0123 make", "abcdef0123"),
+            ("DB_PASS=hunter2222 psql", "hunter2222"),
+            ("run --password hunter2222 next", "hunter2222"),
+            ("run --token=tok_0123456789 next", "tok_0123456789"),
+            ("run --api-key tok_0123456789 next", "tok_0123456789"),
+            (
+                "curl -H 'Authorization: Bearer abcdefgh01234567' x",
+                "abcdefgh01234567",
+            ),
+            ("curl -H 'X-Api-Key: shortval' x", "shortval"),
+            (
+                "git clone https://bob:ghp_Secret0123@git.test/r.git",
+                "ghp_Secret0123",
+            ),
+            (
+                "curl 'https://h.test/x?access_token=tok_0123456789&a=1'",
+                "tok_0123456789",
+            ),
+            ("curl -u admin:s3cretpass https://h.test", "s3cretpass"),
+            ("echo sk-abcdefghijklmnop1234567890", "abcdefghijklmnop"),
+        ];
+        for (raw, secret) in secret_shapes {
+            let (shown, _) = masked_line(raw, 512, &hostile_redactor());
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        let (shown, cut) = masked_line("  ls -la src", 512, &hostile_redactor());
+        assert_eq!((shown.as_str(), cut), ("ls -la src", false));
+        // The cut comes last: a value that sits across the cut is gone, not half shown.
+        let (shown, cut) = masked_line("PASS=abcdefghij tail", 8, &hostile_redactor());
+        assert!(cut && !shown.contains("abc"), "{shown}");
+    }
+
+    #[test]
+    fn masked_line_reads_only_a_window_of_a_huge_text() {
+        let huge = format!("{} DB_PASS=hunter2222", "a ".repeat(5_000_000));
+        let started = std::time::Instant::now();
+        let (shown, cut) = masked_line(&huge, 64, &hostile_redactor());
+        assert!(cut && shown.len() <= 64);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // A window and a cut never split a character.
+        let (shown, _) = masked_line(&"é".repeat(1000), 7, &hostile_redactor());
+        assert_eq!(shown, "ééé");
+    }
+
+    #[test]
+    fn tool_input_view_keeps_only_the_listed_fields_masked_and_bounded() {
+        let redactor = hostile_redactor();
+        let input = serde_json::json!({
+            "path": "src/main.rs",
+            "content": "fn main() { let key = \"sk-abcdefghijklmnop1234567890\"; }",
+            "new_str": "body text",
+            "old_str": "old body",
+            "token": "tok_0123456789",
+            "password": "hunter2222",
+            "env": {"API_KEY": "abc"},
+            "command": "DB_PASS=hunter2222 psql --password hunter2222 -h db",
+            "url": "https://bob:pw@h.test/x?access_token=tok_0123456789&a=1",
+            "query": "how to read",
+            "paths": ["a.rs", 7, "b.rs"],
+            "cwd": 5,
+            "name": "",
+        });
+        let view = tool_input_view(&input, &redactor).unwrap();
+        assert_eq!(
+            view,
+            serde_json::json!({
+                "path": "src/main.rs",
+                "paths": ["a.rs", "b.rs"],
+                "command": "DB_PASS=•••••••• psql --password •••••••• -h db",
+                "url": "https://h.test/x?access_token=••••••••&a=1",
+                "query": "how to read",
+            })
+        );
+        // Nothing that is not listed, however harmless it looks.
+        for dropped in [
+            "content", "new_str", "old_str", "token", "password", "env", "cwd", "name",
+        ] {
+            assert!(view.get(dropped).is_none(), "{dropped}");
+        }
+        // Only unlisted fields: nothing to show.
+        assert!(tool_input_view(&serde_json::json!({"content": "x"}), &redactor).is_none());
+        assert!(tool_input_view(&serde_json::json!("path"), &redactor).is_none());
+    }
+
+    #[test]
+    fn tool_input_view_cuts_a_long_value_and_drops_an_oversized_view() {
+        let redactor = hostile_redactor();
+        let long = "x".repeat(2000);
+        let view = tool_input_view(&serde_json::json!({"command": long}), &redactor).unwrap();
+        let shown = view["command"].as_str().unwrap();
+        assert!(shown.ends_with('…') && shown.len() <= INPUT_FIELD_BYTES + '…'.len_utf8());
+        // Eight entries of the longest field are over the whole-view limit: no half view.
+        let paths: Vec<_> = (0..12)
+            .map(|index| format!("{index}{}", "p".repeat(600)))
+            .collect();
+        let input = serde_json::json!({"paths": paths, "command": "c".repeat(600)});
+        assert!(tool_input_view(&input, &redactor).is_none());
+        // The list shows at most eight entries.
+        let paths: Vec<_> = (0..12).map(|index| format!("p{index}")).collect();
+        let view = tool_input_view(&serde_json::json!({"paths": paths}), &redactor).unwrap();
+        assert_eq!(view["paths"].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn a_capability_call_is_shown_as_its_target() {
+        let input = serde_json::json!({"ref": {"name": "fs.read"}, "input": {"path": "a"}});
+        let (tool, arguments) = presented_tool_use("capability.call", &input);
+        assert_eq!(
+            (tool, arguments),
+            ("fs.read", &serde_json::json!({"path": "a"}))
+        );
+        let (tool, arguments) = presented_tool_use("fs.read", &input);
+        assert_eq!((tool, arguments), ("fs.read", &input));
     }
 }
