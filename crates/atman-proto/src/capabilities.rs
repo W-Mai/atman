@@ -9,6 +9,9 @@ pub const PROTOCOL_REVISION: u32 = 1;
 pub const SCHEMA_REVISION: u32 = 1;
 pub const CAPABILITY_MISMATCH: i32 = -32001;
 pub const AUTHORED_IMAGE_OFFSETS: &str = "authored_image_offsets";
+/// `flow.conversation` accepts `include_tool_input` and then sends the audited fields of each tool
+/// call input (operator tokens only).
+pub const TOOL_INPUT: &str = "tool_input";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]

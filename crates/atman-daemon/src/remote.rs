@@ -603,6 +603,18 @@ fn permits(scope: Scope, method: Method) -> bool {
     ) || device_rpc::required_scope(method).is_some_and(|required| scope.allows(required))
 }
 
+/// A device is told only about what it may use: the audited tool input is not advertised to it.
+fn without_operator_features(
+    mut response: atman_proto::capabilities::CapabilitiesResponse,
+) -> atman_proto::capabilities::CapabilitiesResponse {
+    for capability in response.methods.values_mut() {
+        capability
+            .features
+            .retain(|feature| feature != atman_proto::capabilities::TOOL_INPUT);
+    }
+    response
+}
+
 /// A paired device reads the conversation of its own Session. Work details need their scope. The
 /// audited input of a tool call (`include_tool_input`) is for operator tokens only: no scope grants it.
 fn conversation_in_scope(scope: Scope, target: &ReadConversationRequest) -> bool {
@@ -690,6 +702,7 @@ async fn rpc(
     match method {
         Method::Capabilities => {
             let response = crate::capabilities::query_scoped(&state.daemon, params, allow)
+                .map(without_operator_features)
                 .and_then(|response| {
                     serde_json::to_value(response)
                         .map_err(|_| JsonRpcError::internal("encode capabilities"))
@@ -887,6 +900,29 @@ mod tests {
             "session_id": session, "permission": "send_and_approve", "work_details": work_details,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_device_is_not_told_that_tool_input_exists_and_operators_are() {
+        let all = |method: Method| (method.name().to_owned(), method.capability());
+        let response = atman_proto::capabilities::CapabilitiesResponse {
+            protocol_revision: 1,
+            schema_revision: 1,
+            host_generation: String::new(),
+            methods: [Method::FlowConversation, Method::FlowSubmit]
+                .map(all)
+                .into(),
+        };
+        let tool_input = atman_proto::capabilities::TOOL_INPUT.to_owned();
+        assert!(
+            response.methods["flow.conversation"]
+                .features
+                .contains(&tool_input)
+        );
+        let device = without_operator_features(response);
+        assert!(device.methods["flow.conversation"].features.is_empty());
+        // Features that are not operator-only stay.
+        assert!(!device.methods["flow.submit"].features.is_empty());
     }
 
     #[test]
