@@ -292,6 +292,8 @@ pub fn redact_line(text: &str) -> String {
     let mut out = Vec::with_capacity(words.len());
     let mut hide_next = false;
     let mut scheme_next = false;
+    // The hidden word follows a plain `word:` (not a header name or a JSON key).
+    let mut prose_key = false;
     // The quote that closes a hidden value with blanks in it: the words up to it are dropped.
     let mut quote: Option<char> = None;
     for (index, &word) in words.iter().enumerate() {
@@ -305,12 +307,19 @@ pub fn redact_line(text: &str) -> String {
             // The separator of `password = x` and the scheme of `Bearer x` are not the value.
             if matches!(word, "=" | ":") || is_auth_scheme(word) {
                 out.push(word.to_owned());
-            } else {
+                continue;
+            }
+            // `Fix auth: login redirect` is a sentence: a short lower-case word is no value.
+            hide_next = false;
+            let prose = std::mem::take(&mut prose_key)
+                && word.len() < 8
+                && word.bytes().all(|b| b.is_ascii_lowercase());
+            if !prose {
                 quote = open_quote(word);
                 hide_next = word.ends_with(';') && quote.is_none();
                 out.push(HIDDEN.to_owned());
+                continue;
             }
-            continue;
         }
         // A scheme word in prose ("Basic usage") hides only a long word: a short one is no token.
         if std::mem::take(&mut scheme_next) && word.chars().count() >= 8 {
@@ -369,6 +378,12 @@ pub fn redact_line(text: &str) -> String {
                 let value = &rest[1..];
                 if value.is_empty() || is_auth_scheme(value) {
                     hide_next = true;
+                    prose_key = value.is_empty()
+                        && rest == ":"
+                        && key.bytes().all(|b| b.is_ascii_alphabetic())
+                        && !["authorization", "cookie"]
+                            .iter()
+                            .any(|name| key.eq_ignore_ascii_case(name));
                     out.push(word.to_owned());
                 } else {
                     quote = open_quote(value);
@@ -847,6 +862,37 @@ mod tests {
             (r#"--password "v" next"#, "--password •••••••• next"),
             // Never closed: the rest is gone, not shown.
             ("--password 'a b v", "--password ••••••••"),
+        ] {
+            assert_eq!(redact_line(raw), shown, "{raw}");
+        }
+    }
+
+    #[test]
+    fn redact_line_keeps_a_short_plain_word_after_a_colon_name_in_a_sentence() {
+        for plain in [
+            "Fix auth: login redirect",
+            "Reset the password: click the link",
+            "token: expired now",
+            "Password: please wait",
+        ] {
+            assert_eq!(redact_line(plain), plain, "{plain}");
+        }
+        // A value shape, a header name, a JSON key and `key=value` are still hidden.
+        for (raw, shown) in [
+            ("set password: hunter2 now", "set password: •••••••• now"),
+            ("Password: abcdefgh now", "Password: •••••••• now"),
+            ("auth: \"a b c\" now", "auth: •••••••• now"),
+            ("Cookie: abc now", "Cookie: •••••••• now"),
+            ("Authorization: abc now", "Authorization: •••••••• now"),
+            ("X-Api-Key: abc now", "X-Api-Key: •••••••• now"),
+            ("{\"token\": abc}", "{\"token\": ••••••••"),
+            ("auth=login redirect", "auth=•••••••• redirect"),
+            ("token:abc now", "token:•••••••• now"),
+            ("password = abc now", "password = •••••••• now"),
+            (
+                "auth: login --password 'a b'",
+                "auth: login --password ••••••••",
+            ),
         ] {
             assert_eq!(redact_line(raw), shown, "{raw}");
         }
