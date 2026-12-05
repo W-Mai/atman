@@ -53,5 +53,13 @@ export function timerRows(timers: readonly TimerView[], now: number): readonly T
   });
 }
 
+/**
+ * What to say after a cancellation was acknowledged and the list was read again. A timer that fired
+ * a moment before the request is cancelled in no sense: the daemon acknowledges it, the row says fired.
+ */
+export function cancelNotice(timers: readonly TimerView[], id: string): string {
+  return timers.find(timer => timer.id === id)?.status === "fired" ? "Already fired." : "Cancellation acknowledged.";
+}
+
 /** True while any timer counts down: only then does the page need a clock tick. */
 export const counting = (timers: readonly TimerView[]): boolean => timers.some(timer => timer.status === "scheduled");

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { counting, countdown, timerRows } from "../web/timer-rows.ts";
+import { cancelNotice, counting, countdown, timerRows } from "../web/timer-rows.ts";
 import type { TimerView } from "../web/timer-rows.ts";
 import { HIDDEN } from "../web/tool-safe.ts";
 
@@ -34,6 +34,19 @@ test("rows carry a symbol, a word and the countdown only for a scheduled timer",
   expect(rows[2]!.when).toBe("");
   expect(counting(timers)).toBe(true);
   expect(counting(timers.slice(1))).toBe(false);
+});
+
+test("after a cancellation the notice says so only when the timer did not fire first", () => {
+  const timers: TimerView[] = [
+    { id: "1", status: "fired", scheduled_at: at(-10), due_at: at(-1), ended_at: at(-1), label: "a" },
+    { id: "2", status: "cancelled", scheduled_at: at(-10), due_at: at(50), label: "b" },
+    { id: "3", status: "scheduled", scheduled_at: at(-10), due_at: at(50), label: "c" },
+  ];
+  expect(cancelNotice(timers, "1")).toBe("Already fired.");
+  expect(cancelNotice(timers, "2")).toBe("Cancellation acknowledged.");
+  expect(cancelNotice(timers, "3")).toBe("Cancellation acknowledged.");
+  expect(cancelNotice(timers, "gone")).toBe("Cancellation acknowledged.");
+  expect(read("TimerList.svelte")).toContain("cancelNotice(page?.timers ?? [], id)");
 });
 
 test("the timers panel is shown with the watchers, asks twice before cancelling, and only when the daemon offers it", () => {

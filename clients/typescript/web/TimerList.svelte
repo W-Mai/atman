@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
-  import { counting, timerRows } from "./timer-rows.ts";
+  import { cancelNotice, counting, timerRows } from "./timer-rows.ts";
 
   let { flow, current, cancelSupported }: { flow: FlowClient; current: () => boolean; cancelSupported: boolean } = $props();
   let page = $state.raw<Dtos["FlowTimersPage"]>();
@@ -40,6 +40,7 @@
       confirm = undefined;
       notice = "Cancellation acknowledged.";
       await read();
+      if (current() && !disposed) notice = cancelNotice(page?.timers ?? [], id);
     } catch (error) {
       if (!disposed && current()) problem = error instanceof Error ? error.message : "Could not cancel the timer.";
     } finally { cancelling = undefined; }
