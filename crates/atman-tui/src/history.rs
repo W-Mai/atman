@@ -65,6 +65,8 @@ impl ToolDisplayMeta {
                 | "fs.grep"
                 | "git.log"
                 | "capability.search"
+                | "web.search"
+                | "flow.search"
                 | "web.fetch"
                 | "form.ask"
         )
@@ -3096,6 +3098,32 @@ mod tests {
                 serde_json::json!({}),
                 worktrees,
                 "worktrees",
+            ),
+            (
+                "web.search",
+                serde_json::json!({"query": "tokio"}),
+                serde_json::json!([{"title": "Tokio", "url": "https://tokio.rs/", "snippet": "rt"}]),
+                "web search",
+            ),
+            (
+                "flow.search",
+                serde_json::json!({"query": "research"}),
+                serde_json::json!({"items": [{"ref": "subagent.at@research", "summary": "s",
+                    "scope": "user", "source_path": "/h/s.at"}], "next_cursor": null, "total": 1}),
+                "flow search",
+            ),
+            (
+                "mcp.status",
+                serde_json::json!({}),
+                serde_json::json!([{"name": "docs", "state": "connected", "tool_count": 2, "message": null}]),
+                "mcp servers",
+            ),
+            (
+                "mcp.tools",
+                serde_json::json!({}),
+                serde_json::json!({"tools": [{"name": "mcp.docs.page", "server": "docs"}],
+                    "next_cursor": null, "total": 1}),
+                "mcp tools",
             ),
         ];
         for (tool, input, result, heading) in cases {
