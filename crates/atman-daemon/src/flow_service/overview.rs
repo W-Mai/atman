@@ -181,6 +181,12 @@ fn project_context(snapshot: &ContextSnapshot) -> Option<OverviewContext> {
 }
 
 /// The Flow's configured redactor, or the built-in one when the Flow is not loaded.
+///
+/// shortcut: a closed Flow is masked with the built-in patterns only. The configured patterns come
+/// from the Session's own config source (`build_redactor` reads that config file and compiles its
+/// regexes), which needs an async catalog lookup and a file read per request; this function is
+/// synchronous and runs on every conversation, timer, overview and MCP read. Upgrade it by caching a
+/// redactor per Session when a configured pattern must also cover closed Flows.
 pub(super) fn flow_redactor(state: &DaemonState, flow: &FlowAddress) -> Arc<Redactor> {
     static BUILTIN: OnceLock<Arc<Redactor>> = OnceLock::new();
     super::approvals::loaded_context(state, flow)

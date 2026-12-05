@@ -323,6 +323,10 @@ async fn read_preview(
 
 /// Model output is text a person did not write: masked by shape and by the built-in value
 /// patterns, then the last `PREVIEW_CHARS` characters, which is where the latest words are.
+///
+/// shortcut: only the built-in patterns. These Sessions are closed, so there is no loaded Flow to
+/// take a configured redactor from (see `overview::flow_redactor`); upgrade with a per-Session
+/// redactor cache if configured patterns must cover the sidebar tail.
 fn shown_preview(text: &str) -> String {
     static BUILTIN: std::sync::OnceLock<atman_runtime::redact::Redactor> =
         std::sync::OnceLock::new();
