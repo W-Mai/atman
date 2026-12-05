@@ -50,9 +50,29 @@ test("a waiting form or compact review moves to the wide block, and the rail kee
   const bench = readFileSync(new URL("../web/Workbench.svelte", import.meta.url), "utf8");
   expect(bench).toContain("{#if interactions && !interactions.attention}");
   expect(bench).toContain("<InteractionPanel wide view={interactions}");
-  expect(bench).toContain("{#if approvals?.review || interactions?.attention}");
+  expect(bench).toContain("{#if approvals?.review || interactions?.attention || (approvals && decisionFeedback(approvals))}");
   const panel = readFileSync(new URL("../web/InteractionPanel.svelte", import.meta.url), "utf8");
   // Both blocks listen for a and d; the compact review claims its own presses first.
   expect(panel).toContain("event.stopPropagation();");
   expect(panel).toContain('if (event.key !== "a" && event.key !== "d") return;');
+});
+
+test("the receipt beside the dock says what became of the decision, in the same words as the rail", async () => {
+  const { decisionFeedback } = await import("../web/approval-review.ts");
+  const view = (over: object) => ({ sending: false, checking: false, pending: false, notice: undefined, ...over }) as never;
+  expect(decisionFeedback(view({}))).toBeUndefined();
+  expect(decisionFeedback(view({ sending: true }))).toBe("Sending decision…");
+  expect(decisionFeedback(view({ checking: true, pending: true }))).toBe("Checking decision…");
+  expect(decisionFeedback(view({ pending: true }))).toBe("Decision unconfirmed.");
+  expect(decisionFeedback(view({ notice: { state: "settled", receipt: { action: "allow_once" } } }))).toBe("Approval recorded · Call may now execute");
+  expect(decisionFeedback(view({ notice: { state: "settled", receipt: { action: "deny" } } }))).toBe("Denial recorded");
+  expect(decisionFeedback(view({ notice: { state: "unknown" } }))).toBe("Decision unconfirmed. Review the current queue.");
+  expect(decisionFeedback(view({ notice: { state: "not_sent" } }))).toBe("Decision wasn’t sent.");
+  const { readFileSync } = await import("node:fs");
+  const read = (name: string) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
+  // The dock shows the receipt when the review is gone, and the rail section uses the same function.
+  expect(read("Workbench.svelte")).toContain("(approvals && decisionFeedback(approvals))");
+  expect(read("Workbench.svelte")).toContain("<ApprovalReceipt view={approvals}");
+  expect(read("ApprovalActivity.svelte")).toContain("decisionFeedback(view)");
+  expect(read("ApprovalReceipt.svelte")).toContain("Check receipt");
 });

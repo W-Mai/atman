@@ -1,7 +1,8 @@
 <script lang="ts">
-  import type { ApprovalAction, ApprovalSelection, PendingApproval } from "../src/approvals.ts";
+  import type { ApprovalSelection, PendingApproval } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
   import { reviewTrigger } from "./approval-focus.ts";
+  import { decisionFeedback } from "./approval-review.ts";
 
   let { view, refresh, review, check, dismissPending }: {
     view: ApprovalView;
@@ -11,25 +12,11 @@
     dismissPending: (view: ApprovalView) => void;
   } = $props();
 
-  const results: Readonly<Record<ApprovalAction, string>> = {
-    allow_once: "Approval recorded · Call may now execute",
-    allow_tool: "Same-tool approval recorded · Current run only",
-    allow_path: "Same-path approval recorded · Current run only",
-    deny: "Denial recorded",
-    cancel_request: "Approval request cancelled",
-  };
   const label = (row: PendingApproval) => row.review.intent || row.tool || "Tool call";
   let requests = $derived(view.snapshot?.requests ?? []);
   let groups = $derived(view.snapshot?.groups ?? []);
   let selected = $derived(view.review);
-  let feedback = $derived(view.sending ? "Sending decision…"
-    : view.checking ? "Checking decision…"
-    : view.pending ? "Decision unconfirmed."
-    : view.notice?.state === "settled" ? results[view.notice.receipt.action]
-    : view.notice?.state === "unknown" ? "Decision unconfirmed. Review the current queue."
-    : view.notice?.state === "not_sent" ? "Decision wasn’t sent."
-    : view.notice?.state === "capacity" ? "Check earlier decisions before sending another."
-    : undefined);
+  let feedback = $derived(decisionFeedback(view));
   let failure = $derived(view.failed ? "Can’t read approvals."
     : view.snapshot?.state === "capacity" ? "This queue exceeds the Web review limit."
     : view.snapshot?.state === "unavailable" ? "The Flow owner is unavailable."

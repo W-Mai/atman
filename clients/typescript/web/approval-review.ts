@@ -1,4 +1,5 @@
-import type { ApprovalSelection, ApprovalSnapshot, PendingApproval } from "../src/approvals.ts";
+import type { ApprovalAction, ApprovalSelection, ApprovalSnapshot, PendingApproval } from "../src/approvals.ts";
+import type { ApprovalView } from "./approval-activity.ts";
 
 /** Direct keys of the approval review: a allow, d deny, n next queued request, Esc cancel the request. */
 export type ReviewKey = "allow" | "deny" | "next" | "cancel";
@@ -53,3 +54,28 @@ export function scopeTabs(single: PendingApproval | undefined, widen: boolean): 
 
 /** Text tab as drawn in the terminal UI: "[x] Current call". */
 export const tabText = (label: string, on: boolean) => (on ? "[x] " : "[ ] ") + label;
+
+const receiptText: Readonly<Record<ApprovalAction, string>> = {
+  allow_once: "Approval recorded · Call may now execute",
+  allow_tool: "Same-tool approval recorded · Current run only",
+  allow_path: "Same-path approval recorded · Current run only",
+  deny: "Denial recorded",
+  cancel_request: "Approval request cancelled",
+};
+
+/**
+ * The line that says what became of the last decision. One function feeds the rail section and the
+ * receipt beside the dock, so the two always agree.
+ */
+export function decisionFeedback(view: Pick<ApprovalView, "sending" | "checking" | "pending" | "notice">): string | undefined {
+  if (view.sending) return "Sending decision…";
+  if (view.checking) return "Checking decision…";
+  if (view.pending) return "Decision unconfirmed.";
+  switch (view.notice?.state) {
+    case "settled": return receiptText[view.notice.receipt.action];
+    case "unknown": return "Decision unconfirmed. Review the current queue.";
+    case "not_sent": return "Decision wasn’t sent.";
+    case "capacity": return "Check earlier decisions before sending another.";
+    default: return undefined;
+  }
+}

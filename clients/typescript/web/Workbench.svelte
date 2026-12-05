@@ -15,6 +15,8 @@
   import ExecutionPanel from "./ExecutionPanel.svelte";
   import ApprovalActivity from "./ApprovalActivity.svelte";
   import ApprovalReview from "./ApprovalReview.svelte";
+  import ApprovalReceipt from "./ApprovalReceipt.svelte";
+  import { decisionFeedback } from "./approval-review.ts";
   import TerminalPanel from "./TerminalPanel.svelte";
   import type { FlowClient } from "../src/index.ts";
   import WorkUsage from "./WorkUsage.svelte";
@@ -360,10 +362,12 @@
       {#if hubConnection || mapOpen}<FlowHub bind:this={hub} connection={hubConnection} {map} pending={mapBlocked} open={mapOpen} />{/if}
     </div>
     <div class="flow-window-layer" hidden={mapOpen} inert={mapOpen}></div>
-    {#if approvals?.review || interactions?.attention}
+    {#if approvals?.review || interactions?.attention || (approvals && decisionFeedback(approvals))}
       <div class="approval-dock">
         {#if approvals?.review}
           {#key approvals.key}<ApprovalReview view={approvals} review={reviewApproval} dismiss={dismissApproval} issue={issueApproval} />{/key}
+        {:else if approvals}
+          {#key approvals.key}<ApprovalReceipt view={approvals} check={checkApproval} dismissPending={dismissPendingApproval} />{/key}
         {/if}
         {#if interactions?.attention}
           {#key interactions.key}
