@@ -814,7 +814,13 @@ impl InstanceDocument {
                 if document.get(*index).is_none() {
                     continue;
                 }
-                let failed = *is_error || crate::app::tool_result_failed(&meta.name, content);
+                let failed = crate::history::result_failed(
+                    &meta.name,
+                    content,
+                    *is_error,
+                    sources.output,
+                    sources.materialized,
+                );
                 let mut detail = if let Some(prepared) = sources.materialized {
                     prepared
                         .detail(record, tool_use_id)

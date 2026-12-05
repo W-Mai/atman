@@ -1139,13 +1139,15 @@ pub(crate) fn flatten_message_with_sources(
                     if !finish_restored_call(
                         out.as_mut_slice(),
                         tool_use_id,
-                        *is_error
-                            || crate::app::tool_result_failed(
-                                tool_map
-                                    .get(tool_use_id)
-                                    .map_or("", |meta| meta.name.as_str()),
-                                content,
-                            ),
+                        result_failed(
+                            tool_map
+                                .get(tool_use_id)
+                                .map_or("", |meta| meta.name.as_str()),
+                            content,
+                            *is_error,
+                            output_store,
+                            materialized,
+                        ),
                         &mut detail,
                     ) && let Some(item) = detail
                     {
@@ -1461,6 +1463,45 @@ pub(crate) fn restore_tool_item_with_output_store(
     output_store: Option<&atman_runtime::tools::tool_output::OutputStore>,
 ) -> Option<OutputItem> {
     restore_tool_item_with_sources(tool_meta, content, is_error, output_store, None)
+}
+
+/// The output store of a live result. A result over the size limit is a reference to a file of the
+/// session; it is captured into a memory-only store so the card and the failure mark read the full
+/// text, as they do after reopening. Any other result keeps the plain session store.
+pub(crate) fn live_output_store(
+    session_dir: &str,
+    content: &str,
+) -> Option<atman_runtime::tools::tool_output::OutputStore> {
+    if session_dir.is_empty() {
+        return None;
+    }
+    let store = atman_runtime::tools::tool_output::OutputStore::at(session_dir);
+    let captured = store.snapshot_references([content]);
+    Some(if captured.has_retained_outputs() {
+        captured
+    } else {
+        store
+    })
+}
+
+/// The failure mark of a tool result, read from the resolved content: a result over the size
+/// limit is stored as an output reference, and the card path already resolves it, so the row must
+/// too. One helper for the live, restored and native paths.
+pub(crate) fn result_failed(
+    tool: &str,
+    content: &str,
+    is_error: bool,
+    output_store: Option<&atman_runtime::tools::tool_output::OutputStore>,
+    materialized: Option<&MaterializedTools>,
+) -> bool {
+    if is_error {
+        return true;
+    }
+    let output_store = materialized
+        .map(|sources| &sources.outputs)
+        .or(output_store);
+    let retained = output_store.and_then(|store| store.retained_content(content));
+    crate::app::tool_result_failed(tool, retained.as_deref().unwrap_or(content))
 }
 
 pub(crate) fn restore_tool_item_with_sources(

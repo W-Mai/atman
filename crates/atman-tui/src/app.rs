@@ -4106,10 +4106,14 @@ impl AppState {
                 && meta
                     .as_ref()
                     .is_some_and(|meta| tool_result_reports_running(&meta.name, content));
-            let failed = *is_error
-                || tool_result_failed(meta.as_ref().map_or("", |meta| meta.name.as_str()), content);
-            let output_store = (!self.session_dir.is_empty())
-                .then(|| atman_runtime::tools::tool_output::OutputStore::at(&self.session_dir));
+            let output_store = crate::history::live_output_store(&self.session_dir, content);
+            let failed = crate::history::result_failed(
+                meta.as_ref().map_or("", |meta| meta.name.as_str()),
+                content,
+                *is_error,
+                output_store.as_ref(),
+                None,
+            );
             let mut restored = crate::history::restore_tool_item_with_output_store(
                 meta.as_ref(),
                 content,
@@ -4505,13 +4509,17 @@ impl AppState {
                     } = part
                     {
                         // Same rule as the rebuild path, which counts rows with the error status.
-                        let failed = *is_error
-                            || tool_result_failed(
-                                self.tool_display_meta(tool_use_id)
-                                    .as_ref()
-                                    .map_or("", |meta| meta.name.as_str()),
-                                content,
-                            );
+                        let output_store =
+                            crate::history::live_output_store(&self.session_dir, content);
+                        let failed = crate::history::result_failed(
+                            self.tool_display_meta(tool_use_id)
+                                .as_ref()
+                                .map_or("", |meta| meta.name.as_str()),
+                            content,
+                            *is_error,
+                            output_store.as_ref(),
+                            None,
+                        );
                         self.session_activity.observe_result(tool_use_id, failed);
                         self.turn_activity.observe_result(tool_use_id, failed);
                     }
@@ -6345,7 +6353,25 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let (live_text, reopened_text) = (drawn(&live), drawn(&reopened));
+        // Each state measures its own elapsed time, so only the digits of `Nms` differ.
+        let steady = |text: String| {
+            let mut out = String::with_capacity(text.len());
+            let mut digits = String::new();
+            for c in text.chars() {
+                if c.is_ascii_digit() {
+                    digits.push(c);
+                    continue;
+                }
+                if !digits.is_empty() && c == 'm' {
+                    digits = "0".into();
+                }
+                out.push_str(&std::mem::take(&mut digits));
+                out.push(c);
+            }
+            out.push_str(&digits);
+            out
+        };
+        let (live_text, reopened_text) = (steady(drawn(&live)), steady(drawn(&reopened)));
         assert_eq!(live_text, reopened_text);
         assert!(
             live_text.contains("message") && live_text.contains("fix the build"),
@@ -6356,6 +6382,80 @@ mod tests {
             "{live_text}"
         );
         assert!(live_text.contains("commit_id"), "{live_text}");
+    }
+
+    #[test]
+    fn oversized_results_mark_the_row_failed_live_and_after_reopening() {
+        use atman_runtime::message::{MessageOrigin, MessagePart, MessageRole};
+        use atman_runtime::tools::tool_output::{OutputStore, truncate_tool_result_content};
+        let page = "x".repeat(30_000);
+        for (tool, full, heading) in [
+            (
+                "web.fetch",
+                serde_json::json!({"status": 404, "body": page, "truncated": false, "content_type": "text/html"}),
+                "fetch 404",
+            ),
+            (
+                "git.push",
+                serde_json::json!({"ok": false, "remote": "origin", "branch": "main", "force_with_lease": false, "output": page}),
+                "push failed",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = OutputStore::at(dir.path());
+            let content = truncate_tool_result_content(&full.to_string(), tool, Some(&store));
+            assert!(
+                serde_json::from_str::<serde_json::Value>(&content).is_err(),
+                "{tool}: the stored result is a reference, not JSON"
+            );
+            let turn_id = atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now();
+            let assistant = Message {
+                role: MessageRole::Assistant,
+                parts: vec![MessagePart::ToolUse {
+                    id: "t1".into(),
+                    name: tool.into(),
+                    input: serde_json::json!({"url": "https://x.test/a"}),
+                    intent: None,
+                }],
+                turn_id: turn_id.clone(),
+                origin: MessageOrigin::User,
+            };
+            let result_content = content.clone();
+            let result = Message {
+                role: MessageRole::Tool,
+                parts: vec![MessagePart::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content,
+                    is_error: false,
+                }],
+                turn_id,
+                origin: MessageOrigin::User,
+            };
+            let mut live = AppState::new("s".into(), None)
+                .with_session_dir(dir.path().to_string_lossy().into_owned());
+            live.apply_stream_frame(StreamFrame::AssistantMsg {
+                flow_run_id: None,
+                message: assistant.clone(),
+            });
+            live.apply_stream_frame(StreamFrame::ToolResultMsg {
+                flow_run_id: None,
+                message: result.clone(),
+            });
+            let captured = store.snapshot_references([result_content.as_str()]);
+            let reopened = AppState::new("s".into(), None).with_initial_items(
+                crate::history::flatten_messages_with_output_store(
+                    &[assistant, result],
+                    Some(&captured),
+                ),
+            );
+            let expected = (ToolCallStatus::Error, Some(heading.to_owned()));
+            let view = |app: &AppState| {
+                call_status_and_card(&app.items.iter().cloned().collect::<Vec<_>>())
+            };
+            assert_eq!(view(&live), expected, "{tool} live");
+            assert_eq!(view(&reopened), expected, "{tool} reopened");
+            assert_eq!(live.session_activity.failed_calls, 1, "{tool} live count");
+        }
     }
 
     fn completed_tool_call(id: impl Into<String>) -> ToolCallView {
