@@ -6274,6 +6274,90 @@ mod tests {
         }
     }
 
+    #[test]
+    fn input_rows_above_a_result_card_look_the_same_live_and_after_reopening() {
+        use atman_runtime::message::{MessageOrigin, MessagePart, MessageRole};
+        let turn_id = atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now();
+        let assistant = Message {
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::ToolUse {
+                id: "t1".into(),
+                name: "git.commit".into(),
+                input: serde_json::json!({"message": "fix the build", "api_key": "sk-live"}),
+                intent: None,
+            }],
+            turn_id: turn_id.clone(),
+            origin: MessageOrigin::User,
+        };
+        let result = Message {
+            role: MessageRole::Tool,
+            parts: vec![MessagePart::ToolResult {
+                tool_use_id: "t1".into(),
+                content: r#"{"commit_id":"c0ffee1","files":2}"#.into(),
+                is_error: false,
+            }],
+            turn_id,
+            origin: MessageOrigin::User,
+        };
+        let mut live = AppState::new("s".into(), None);
+        live.apply_stream_frame(StreamFrame::AssistantMsg {
+            flow_run_id: None,
+            message: assistant.clone(),
+        });
+        live.apply_stream_frame(StreamFrame::ToolResultMsg {
+            flow_run_id: None,
+            message: result.clone(),
+        });
+        let reopened = AppState::new("s".into(), None)
+            .with_initial_items(crate::history::flatten_messages(&[assistant, result]));
+        let drawn = |app: &AppState| {
+            let mut item = app
+                .items
+                .iter()
+                .find(|item| matches!(item, OutputItem::ToolDispatch { .. }))
+                .cloned()
+                .expect("tool row");
+            if let OutputItem::ToolDispatch { calls } = &mut item {
+                calls[0].disclosure = Disclosure::Preview;
+            }
+            let ctx = crate::output::RenderCtx {
+                panel_width: 60,
+                ..crate::output::RenderCtx::empty()
+            };
+            let mut expanded = std::collections::HashSet::new();
+            expanded.insert(format!(
+                "{}{}",
+                crate::output::WORKING_GROUP_REGION_PREFIX,
+                "t1"
+            ));
+            let ctx = crate::output::RenderCtx {
+                expanded_tools: &expanded,
+                ..ctx
+            };
+            crate::output::render_item(&item, &ctx)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let (live_text, reopened_text) = (drawn(&live), drawn(&reopened));
+        assert_eq!(live_text, reopened_text);
+        assert!(
+            live_text.contains("message") && live_text.contains("fix the build"),
+            "{live_text}"
+        );
+        assert!(
+            live_text.contains("hidden") && !live_text.contains("sk-live"),
+            "{live_text}"
+        );
+        assert!(live_text.contains("commit_id"), "{live_text}");
+    }
+
     fn completed_tool_call(id: impl Into<String>) -> ToolCallView {
         let now = Instant::now();
         ToolCallView {

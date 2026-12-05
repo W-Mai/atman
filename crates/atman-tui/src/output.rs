@@ -4337,6 +4337,19 @@ pub(crate) fn set_detail_expanded(detail: &mut OutputItem, expanded: bool) {
     }
 }
 
+/// True for the plain result cards (`FsDetail::Summary`), which show a result only: the input
+/// rows are drawn above them. Cards that already carry their input (file content, tables with a
+/// query header, terminals, diffs) are left alone.
+fn card_keeps_input(detail: &OutputItem) -> bool {
+    matches!(
+        detail,
+        OutputItem::FsDetail {
+            view: FsDetail::Summary { .. },
+            ..
+        }
+    )
+}
+
 fn tool_disclosure_depth(call: &ToolCallView, panel_width: u16) -> ToolDisclosureDepth {
     let Some(detail) = call.detail.as_deref() else {
         let Some(rows) = tool_input_rows(call) else {
@@ -4350,7 +4363,11 @@ fn tool_disclosure_depth(call: &ToolCallView, panel_width: u16) -> ToolDisclosur
     };
 
     if let OutputItem::FsDetail { view, .. } = detail {
-        return if fs_detail_needs_full(view, panel_width.saturating_sub(4)) {
+        let input_is_long = card_keeps_input(detail)
+            && tool_input_rows(call).is_some_and(|rows| {
+                tool_input_visual_rows(&rows, panel_width) > TOOL_INPUT_PREVIEW_ROWS
+            });
+        return if input_is_long || fs_detail_needs_full(view, panel_width.saturating_sub(4)) {
             ToolDisclosureDepth::Full
         } else {
             ToolDisclosureDepth::Preview
@@ -5020,6 +5037,10 @@ fn render_tool_dispatch(
             continue;
         };
 
+        // A result card does not replace what was asked: the input rows stay above it.
+        let input_above = card_keeps_input(detail)
+            .then(|| tool_input_rows(call))
+            .flatten();
         let mut detail = detail.clone();
         let expanded = call.disclosure == Disclosure::Full;
         set_detail_expanded(&mut detail, expanded);
@@ -5052,6 +5073,16 @@ fn render_tool_dispatch(
         let nested_bg: Color = t.work_output_bg.into();
         let code_bg: Color = t.code_bg.into();
         let detail_start = lines.len() as u32;
+        if let Some(rows) = &input_above {
+            lines.extend(render_tool_input_detail(
+                rows,
+                call.disclosure,
+                width,
+                Style::default()
+                    .fg(t.subtle_fg.into())
+                    .bg(t.work_detail_bg.into()),
+            ));
+        }
         if detail_has_inline_fullscreen && detail_lines.len() > 1 {
             regions.push(NodeRegion {
                 panel_item_index: item_index,
@@ -15464,6 +15495,64 @@ mod tests {
             "{drawn}"
         );
         assert!(!drawn.contains("a1b2"), "{drawn}");
+    }
+
+    #[test]
+    fn result_card_keeps_the_input_rows_above_it() {
+        let input = serde_json::json!({"message": "fix the build", "spawn_token": "tok_s3cr3t"});
+        let meta = crate::history::ToolDisplayMeta::from_tool_use("git.commit", &input, None);
+        let mut call = call_of("git.commit", input);
+        call.disclosure = Disclosure::Preview;
+        call.detail = crate::history::restore_tool_item_with_output_store(
+            Some(&meta),
+            r#"{"commit_id":"c0ffee1","files":2}"#,
+            false,
+            None,
+        )
+        .map(std::sync::Arc::new);
+        assert!(call.detail.is_some());
+        for width in [40u16, 60, 100] {
+            let ctx = RenderCtx {
+                panel_width: width,
+                ..RenderCtx::empty()
+            };
+            let (lines, regions) =
+                render_expanded_tool_dispatch(std::slice::from_ref(&call), &ctx, 0);
+            let text = flatten_lines(&lines);
+            let at = |needle: &str| {
+                text.find(needle)
+                    .unwrap_or_else(|| panic!("{needle}: {text}"))
+            };
+            assert!(
+                at("message") < at("result") && at("fix the build") < at("commit_id"),
+                "{text}"
+            );
+            assert!(
+                text.contains("hidden") && !text.contains("s3cr3t"),
+                "{text}"
+            );
+            for line in &lines {
+                let used = crate::width::spans_width(line.spans.iter());
+                assert!(used == 0 || used == usize::from(width), "{used} at {width}");
+            }
+            // The detail region covers the input rows too, so a click on them still folds.
+            let detail = regions
+                .iter()
+                .find(|region| region.path_key.starts_with(TOOL_DETAIL_REGION_PREFIX))
+                .expect("detail region");
+            assert_eq!(detail.end_row as usize, lines.len(), "{width}");
+        }
+        // Cards that already carry their input do not repeat it: a file read shows the file.
+        assert!(!card_keeps_input(&OutputItem::FsDetail {
+            view: FsDetail::Read {
+                path: "a.rs".into(),
+                content: String::new(),
+                start_line: 1,
+                total_lines: None,
+                truncated: false,
+            },
+            expanded: false,
+        }));
     }
 
     #[test]
