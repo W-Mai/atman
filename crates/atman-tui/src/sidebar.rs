@@ -1786,7 +1786,9 @@ fn shorten_model(model: &str, max_w: usize) -> String {
     if crate::width::width(model) <= max_w {
         return model.to_owned();
     }
+    // A trailing `/` leaves no name: keep the full model rather than draw nothing.
     let name = model.rsplit_once('/').map_or(model, |(_, name)| name);
+    let name = if name.is_empty() { model } else { name };
     crate::width::truncate(name, max_w)
 }
 
@@ -1823,9 +1825,24 @@ fn window_parts(ctx: &ContextSnapshot, max_w: usize) -> Vec<Part> {
         (" ".to_owned(), Tone::Value),
     ];
     let bar_w = parts_width(&with_bar);
-    // The percent outranks the bar: drop the bar when both do not fit.
-    if parts_width(&parts) + bar_w + crate::width::width(&percent) <= max_w {
+    let percent_w = crate::width::width(&percent);
+    // The percent is the last thing to go: drop the bar first, then ` / budget`, then
+    // shorten the token count; the percent itself is never cut.
+    if parts_width(&parts) + bar_w + percent_w <= max_w {
         parts.extend(with_bar);
+    } else if parts_width(&parts) + percent_w > max_w {
+        let tokens_w = max_w.saturating_sub(percent_w + 1);
+        parts = if tokens_w == 0 {
+            Vec::new()
+        } else {
+            vec![
+                (
+                    crate::width::truncate(&format_count(ctx.window_tokens), tokens_w),
+                    Tone::Value,
+                ),
+                (" ".to_owned(), Tone::Value),
+            ]
+        };
     }
     parts.push((percent, tone));
     parts
@@ -1836,13 +1853,15 @@ fn cache_parts(read: u64, write: u64, tokens_in: u64, max_w: usize) -> Vec<Part>
     if read == 0 && write == 0 {
         return vec![("—".to_owned(), Tone::Dim)];
     }
-    let hit_rate = if tokens_in > 0 {
-        (read as f64 / tokens_in as f64 * 100.0) as u64
+    // Without input tokens the rate is unknown, so it is not coloured as a bad one.
+    let (hit_rate, rate_tone) = if tokens_in > 0 {
+        let rate = (read as f64 / tokens_in as f64 * 100.0) as u64;
+        (rate, cache_tone(rate))
     } else {
-        0
+        (0, Tone::Dim)
     };
     let mut parts = vec![
-        (format!("{hit_rate}%"), cache_tone(hit_rate)),
+        (format!("{hit_rate}%"), rate_tone),
         (" · ".to_owned(), Tone::Dim),
         ("read ".to_owned(), Tone::Dim),
         (format_count(read), Tone::Value),
@@ -2146,6 +2165,18 @@ mod tests {
         }
     }
 
+    fn normal_context() -> ContextSnapshot {
+        ContextSnapshot {
+            model: "vendor/model-x".into(),
+            window_tokens: 470_000,
+            window_budget: 1_020_000,
+            tokens_in: 100_000_000,
+            cache_read: 98_000_000,
+            cache_write: 12_000_000,
+            ..ContextSnapshot::default()
+        }
+    }
+
     /// Sidebar width -> value cells, the way `render_lower_content` derives them.
     fn value_w(sidebar_w: usize) -> usize {
         (sidebar_w - 4 - 2) - CONTEXT_VALUE_COL
@@ -2174,15 +2205,44 @@ mod tests {
                 );
             }
         }
+        // The percent survives every width: it ends the window row and starts the cache row.
+        for sidebar_w in [40, 34, 28] {
+            for ctx in [worst_case_context(), normal_context()] {
+                let rows = context_rows(&ctx, 3, value_w(sidebar_w));
+                let text = |key: &str| rows.iter().find(|row| row.key == key).unwrap().value();
+                let window = text("window");
+                assert!(window.ends_with('%'), "{sidebar_w}: {window}");
+                assert!(!window.contains('…'), "{sidebar_w}: {window}");
+                let cache = text("cache");
+                let digits = cache.split('%').next().unwrap();
+                assert!(
+                    cache.contains('%')
+                        && !digits.is_empty()
+                        && digits.chars().all(|c| c.is_ascii_digit()),
+                    "{sidebar_w}: {cache}"
+                );
+            }
+        }
         let rows = context_rows(&worst_case_context(), 3, value_w(40));
         let text = |key: &str| rows.iter().find(|row| row.key == key).unwrap().value();
         assert_eq!(text("window"), "1.02M / 1.02M 100%");
-        assert!(
-            text("cache").starts_with("93% · read 1.50G"),
-            "{}",
-            text("cache")
-        );
         assert_eq!(text("cache"), "93% · read 1.50G");
+    }
+
+    #[test]
+    fn window_row_drops_budget_before_the_percent_at_28_columns() {
+        let row = |ctx: &ContextSnapshot, w: usize| {
+            window_parts(ctx, w)
+                .iter()
+                .map(|p| p.0.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(row(&worst_case_context(), value_w(28)), "1.02M 100%");
+        assert_eq!(row(&normal_context(), value_w(28)), "470K 46%");
+        assert_eq!(row(&normal_context(), value_w(34)), "470K / 1.02M 46%");
+        // Below that the token count shrinks; the percent stays whole.
+        assert_eq!(row(&worst_case_context(), 7), "1… 100%");
+        assert_eq!(row(&worst_case_context(), 4), "100%");
     }
 
     #[test]
@@ -2207,6 +2267,44 @@ mod tests {
             "2.00M / 1.02M ▰▰▰▰▰▰ 100%+"
         );
         assert_eq!(parts.last().unwrap().1, Tone::Bad);
+    }
+
+    #[test]
+    fn window_tone_boundaries_and_plain_branches() {
+        assert_eq!(window_tone(79.0), Tone::Ok);
+        assert_eq!(window_tone(80.0), Tone::Warn);
+        assert_eq!(window_tone(94.0), Tone::Warn);
+        assert_eq!(window_tone(95.0), Tone::Bad);
+        let text = |ctx: &ContextSnapshot| {
+            window_parts(ctx, 24)
+                .iter()
+                .map(|p| p.0.as_str())
+                .collect::<String>()
+        };
+        let mut ctx = ContextSnapshot::default();
+        assert_eq!(text(&ctx), "—");
+        ctx.window_tokens = 470_000;
+        assert_eq!(text(&ctx), "470K");
+        // The row's last part carries the tone at the 79/80/94/95 percent cut-offs.
+        ctx.window_budget = 100;
+        for (tokens, tone) in [
+            (79, Tone::Ok),
+            (80, Tone::Warn),
+            (94, Tone::Warn),
+            (95, Tone::Bad),
+        ] {
+            ctx.window_tokens = tokens;
+            assert_eq!(window_parts(&ctx, 40).last().unwrap().1, tone, "{tokens}");
+        }
+    }
+
+    #[test]
+    fn unknown_cache_rate_is_dim_and_empty_model_name_is_kept() {
+        let parts = cache_parts(5, 0, 0, 40);
+        assert_eq!(parts[0], ("0%".to_owned(), Tone::Dim));
+        assert_eq!(cache_parts(5, 0, 10, 40)[0].1, Tone::Bad);
+        assert_eq!(shorten_model("vendor/", 4), "ven…");
+        assert_eq!(shorten_model("vendor/", 20), "vendor/");
     }
 
     #[test]
@@ -2242,8 +2340,23 @@ mod tests {
 
     #[test]
     fn context_selection_copies_exactly_the_drawn_value() {
+        assert_copy_matches_drawn(&worst_case_context(), 40);
+        // Truncated rows at 28 columns: the `…` is drawn, selected and copied.
+        let narrow = worst_case_context();
+        let rows = context_rows(&narrow, 3, value_w(28));
+        assert!(rows.iter().any(|row| row.value().contains('…')));
+        assert_copy_matches_drawn(&narrow, 28);
+        // Wide characters (CJK, emoji), truncated and whole.
+        let mut wide = worst_case_context();
+        wide.model = "vendor/模型名称很长的推理模型🙂".into();
+        assert_copy_matches_drawn(&wide, 28);
+        wide.model = "模型🙂".into();
+        assert_copy_matches_drawn(&wide, 40);
+    }
+
+    fn assert_copy_matches_drawn(ctx: &ContextSnapshot, sidebar_w: usize) {
         let area = Rect::new(2, 10, 36, 20);
-        let rows = context_rows(&worst_case_context(), 3, value_w(40));
+        let rows = context_rows(ctx, 3, value_w(sidebar_w));
         let atoms = context_atoms(&rows, area);
         let surface = crate::sidebar_selection::SidebarSurface::context(
             rows.iter()
