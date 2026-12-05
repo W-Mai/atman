@@ -30,6 +30,8 @@
   min-inline-size: 0;
   background: var(--bg);
 }
+/* With the rail collapsed to one narrow column the brand takes the room it needs instead of overflowing it. */
+.shell.projects-collapsed .topbar { grid-template-columns: auto minmax(0, 1fr) auto; }
 .brand, .connection { display: flex; align-items: center; white-space: nowrap; }
 .brand { align-self: stretch; gap: 1ch; padding-inline: 1ch 2ch; background: var(--rail); }
 .brand-chip { background: var(--accent); color: var(--on-accent); padding-inline: 1ch; font-weight: 700; line-height: 24px; }

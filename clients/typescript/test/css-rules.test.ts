@@ -19,3 +19,9 @@ test("a waiting session bar is amber over the whole row and marks the second lin
   expect(mark).toMatch(/inset-block-start: 24px/);
   expect(mark).toMatch(/line-height: 18px/);
 });
+
+test("the header grid gives the brand its own width when the rail is collapsed", () => {
+  const css = read("web/shell.css");
+  expect(css).toMatch(/\.shell\.projects-collapsed \.topbar \{ grid-template-columns: auto minmax\(0, 1fr\) auto; \}/);
+  expect(read("web/app.css")).toMatch(/\.shell\.projects-collapsed \{\s*--projects-width: 2\.85rem/);
+});
