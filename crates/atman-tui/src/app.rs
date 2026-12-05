@@ -90,6 +90,11 @@ pub(crate) fn tool_result_failed(tool: &str, content: &str) -> bool {
                 Some("timed_out" | "failed")
             ) || int("exit_code").is_some_and(|c| c != 0)
         }
+        // A chunk read of a process that failed or timed out: its card's status word is red.
+        "bash.output" => matches!(
+            value.get("status").and_then(|v| v.as_str()),
+            Some("timed_out" | "failed")
+        ),
         "test.run" => int("exit").is_some_and(|c| c != 0) || flag("timed_out") == Some(true),
         "git.push" => flag("ok") == Some(false),
         "flow.check" => flag("valid") == Some(false),
@@ -6041,9 +6046,15 @@ mod tests {
             ),
             (
                 "bash.output",
-                r#"{"isError":true,"content":[],"status":"failed"}"#,
+                r#"{"isError":true,"content":[],"status":"exited"}"#,
                 false,
             ),
+            // A chunk read: only a failed or timed-out process turns the row red.
+            ("bash.output", r#"{"chunk":"x","status":"failed"}"#, true),
+            ("bash.output", r#"{"chunk":"","status":"timed_out"}"#, true),
+            ("bash.output", r#"{"chunk":"x","status":"running"}"#, false),
+            ("bash.output", r#"{"chunk":"x","status":"exited"}"#, false),
+            ("bash.output", r#"{"chunk":"x","status":"killed"}"#, false),
             // Bash, with the shapes bash_bg.rs produces.
             (
                 "bash.spawn",
@@ -6252,6 +6263,36 @@ mod tests {
                 r#"{"completion":{"outcome":"completed","result":{"kind":"returned","value":{"type":"string","value":"ok"}}}}"#,
                 ToolCallStatus::Ok,
                 "result",
+            ),
+            // A chunk read of a process that failed or timed out has a red status word, so the
+            // row is red too. A running or exited one stays green.
+            (
+                "bash.output",
+                serde_json::json!({"handle": "b1"}),
+                r#"{"handle":"b1","status":"failed","exit_code":null,"error":"spawn failed","chunk":"[err] boom\n","cursor":0,"next_cursor":12,"truncated":false,"done":true}"#,
+                ToolCallStatus::Error,
+                "output",
+            ),
+            (
+                "bash.output",
+                serde_json::json!({"handle": "b1"}),
+                r#"{"handle":"b1","status":"timed_out","exit_code":null,"error":null,"chunk":"","cursor":0,"next_cursor":0,"truncated":false,"done":true}"#,
+                ToolCallStatus::Error,
+                "output",
+            ),
+            (
+                "bash.output",
+                serde_json::json!({"handle": "b1"}),
+                r#"{"handle":"b1","status":"running","exit_code":null,"error":null,"chunk":"[out] hi\n","cursor":0,"next_cursor":9,"truncated":false,"done":false}"#,
+                ToolCallStatus::Ok,
+                "output",
+            ),
+            (
+                "bash.output",
+                serde_json::json!({"handle": "b1"}),
+                r#"{"handle":"b1","status":"exited","exit_code":0,"error":null,"chunk":"[out] hi\n","cursor":0,"next_cursor":9,"truncated":false,"done":true}"#,
+                ToolCallStatus::Ok,
+                "output",
             ),
             (
                 "git.push",
