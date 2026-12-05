@@ -626,17 +626,29 @@ fn inspector(
     match state.section {
         Section::Arguments => {
             let args = match &node.kind {
-                WorkflowNodeKind::ToolCall { args_preview, .. } => Some(args_preview.as_str()),
+                WorkflowNodeKind::ToolCall { args_preview, .. } => Some(
+                    tool_input::recorded_args_lines(args_preview, surface.width as usize),
+                ),
                 WorkflowNodeKind::Stmt {
                     node_kind: atman_runtime::nodegraph::NodeKind::When { condition_preview },
-                } => Some(condition_preview.as_str()),
+                } => Some(Err(condition_preview.clone())),
                 _ => None,
             };
-            text(
-                surface,
-                "Recorded arguments",
-                args.filter(|value| !value.is_empty()).unwrap_or("—"),
-            );
+            match args {
+                // New logs record JSON: the same key/value rows as the tool input card.
+                Some(Ok(lines)) => {
+                    surface.line(vec![Span::styled(
+                        " Recorded arguments",
+                        Style::default().fg(crate::theme::theme().work_meta_fg.into()),
+                    )]);
+                    surface.line(Vec::new());
+                    for line in lines {
+                        surface.line(line.spans);
+                    }
+                }
+                Some(Err(args)) if !args.is_empty() => text(surface, "Recorded arguments", &args),
+                _ => text(surface, "Recorded arguments", "—"),
+            }
         }
         Section::Result => text(
             surface,
@@ -1318,6 +1330,76 @@ mod tests {
                         rows[index("terminal leaf")].chars().nth(iteration),
                         Some(' ')
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inspector_arguments_are_rows_for_json_and_unchanged_text_for_old_logs() {
+        let run = "00000000-0000-7000-8000-000000000001";
+        let call = "00000000-0000-7000-8000-000000000002";
+        let id = format!("tool:{run}:{call}");
+        let json = r#"{"cmd":"cargo test -p atman-tui","password":"hunter2-secret","env":{"token":"tok-987654"}}"#;
+        let debug = r#"Struct([("cmd", Str("cargo test -p atman-tui"))])"#;
+        for (args, rows) in [(json, true), (debug, false)] {
+            for width in [24u16, 35, 100] {
+                let mut graph = WorkflowProjection::new(atman_rt::TurnId::now());
+                graph.apply_stream_frame(&atman_runtime::stream::StreamFrame::FlowStart {
+                    run_id: run.into(),
+                    flow_name: "agent".into(),
+                    parent_run_id: None,
+                    parent_node_id: None,
+                });
+                graph.apply_stream_frame(&atman_runtime::stream::StreamFrame::FlowNodeStart {
+                    run_id: run.into(),
+                    node_id: "statement".into(),
+                    parent_node_id: None,
+                    kind: atman_runtime::nodegraph::NodeKind::ToolCall {
+                        path: "bash.spawn".into(),
+                    },
+                    label: "run".into(),
+                });
+                graph.apply_stream_frame(&atman_runtime::stream::StreamFrame::ToolNode {
+                    run_id: run.into(),
+                    parent_node_id: "statement".into(),
+                    tool_use_id: call.into(),
+                    tool: "bash.spawn".into(),
+                    args_preview: args.into(),
+                    call_intent: None,
+                });
+                let state = Presentation {
+                    selected: Some(id.clone()),
+                    section: Section::Arguments,
+                    ..Default::default()
+                };
+                let mut view = Surface::new(width);
+                inspector(&mut view, &graph, &state, true);
+                let text = view
+                    .lines
+                    .iter()
+                    .map(|line| {
+                        line.spans
+                            .iter()
+                            .map(|span| span.content.as_ref())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>();
+                assert!(
+                    view.lines
+                        .iter()
+                        .all(|line| crate::width::spans_width(line.spans.iter()) <= width as usize),
+                    "width {width}"
+                );
+                let joined = text.join("\n");
+                assert!(joined.contains("Recorded arguments"));
+                if rows {
+                    assert!(joined.contains("cmd"), "{joined}");
+                    assert!(joined.contains("••••••••"), "{joined}");
+                    assert!(!joined.contains("hunter2") && !joined.contains("tok-987654"));
+                    assert!(!joined.contains(r#"{"cmd""#));
+                } else if width == 100 {
+                    assert!(joined.contains("Struct([(\"cmd\""), "{joined}");
                 }
             }
         }

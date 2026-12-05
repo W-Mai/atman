@@ -125,6 +125,52 @@ pub(super) fn json_rows(root: &Value) -> Vec<InputRow> {
     rows
 }
 
+/// The arguments a workflow node recorded, when they are a non-empty JSON object. Older logs hold
+/// Rust Debug text instead, which is not parsed. The text is at most a few thousand characters.
+pub(super) fn recorded_args(args_preview: &str) -> Option<serde_json::Map<String, Value>> {
+    let text = args_preview.trim_start();
+    if !text.starts_with('{') {
+        return None;
+    }
+    match serde_json::from_str(text) {
+        Ok(Value::Object(fields)) if !fields.is_empty() => Some(fields),
+        _ => None,
+    }
+}
+
+/// Recorded arguments as plain text for a section with no card layout: the key/value rows of the
+/// tool input for JSON, the recorded text as it is for older logs. A JSON text that was cut at the
+/// size limit and names a credential is not shown.
+pub(super) fn recorded_args_text(args_preview: &str, width: usize) -> String {
+    if let Some(fields) = recorded_args(args_preview) {
+        let mut rows = Vec::new();
+        push_object(&mut rows, &fields, 0);
+        return layout(&rows, width)
+            .into_iter()
+            .map(|row| format!("{}{}{}", " ".repeat(row.indent), row.lead, row.text))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    if args_preview.trim_start().starts_with('{') && draft_names_secret(args_preview) {
+        return "arguments hidden".into();
+    }
+    args_preview.to_owned()
+}
+
+/// Recorded arguments as card lines for JSON; otherwise the text to show (see
+/// `recorded_args_text`).
+pub(super) fn recorded_args_lines(
+    args_preview: &str,
+    width: usize,
+) -> Result<Vec<Line<'static>>, String> {
+    let Some(fields) = recorded_args(args_preview) else {
+        return Err(recorded_args_text(args_preview, width));
+    };
+    let mut rows = Vec::new();
+    push_object(&mut rows, &fields, 0);
+    Ok(lines(&rows, width, Color::Reset))
+}
+
 /// Rows for arguments that are still streaming. The text may name a credential before the object
 /// is complete, so it is not drawn then.
 pub(super) fn draft_rows(draft: &str) -> Vec<InputRow> {
@@ -418,6 +464,24 @@ pub(super) fn lines(rows: &[InputRow], width: usize, bg: Color) -> Vec<Line<'sta
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn recorded_args_read_json_and_leave_old_debug_text_alone() {
+        let json = r#"{"path":"a.rs","api_key":"sk-live-1"}"#;
+        let text = recorded_args_text(json, 60);
+        assert!(text.contains("path") && text.contains("a.rs") && text.contains(HIDDEN));
+        assert!(!text.contains("sk-live-1") && !text.contains('{'));
+        let debug = r#"Struct([("path", Str("a.rs"))])"#;
+        assert_eq!(recorded_args_text(debug, 60), debug);
+        assert!(recorded_args(debug).is_none());
+        // Text cut at the size limit: shown as it is unless it names a credential.
+        assert_eq!(recorded_args_text(r#"{"path":"a.r"#, 60), r#"{"path":"a.r"#);
+        assert_eq!(
+            recorded_args_text(r#"{"token":"abc","path":"a.r"#, 60),
+            "arguments hidden"
+        );
+        assert!(recorded_args("{}").is_none());
+    }
 
     fn text(line: &Line<'_>) -> String {
         line.spans

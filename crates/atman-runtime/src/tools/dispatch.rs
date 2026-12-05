@@ -980,6 +980,46 @@ fn value_struct_string(value: &Value, field: &str) -> Option<String> {
     }
 }
 
+const ARGS_PREVIEW_CHARS: usize = 4000;
+
+/// Compact JSON of a call's arguments, kept under `ARGS_PREVIEW_CHARS`. Long string values are
+/// shortened (1000, then 200, then 40 characters) so the text stays parseable. Readers must also
+/// accept the Rust Debug text that older logs and values that cannot be serialised carry.
+// shortcut: an object whose structure alone exceeds the limit is cut as text and no longer parses;
+// upgrade when a call that big shows up.
+fn args_preview_text(input: &Value) -> String {
+    let Ok(mut json) = input.to_json() else {
+        return format!("{input:?}")
+            .chars()
+            .take(ARGS_PREVIEW_CHARS)
+            .collect();
+    };
+    let mut text = json.to_string();
+    for cap in [1000, 200, 40] {
+        if text.chars().count() <= ARGS_PREVIEW_CHARS {
+            return text;
+        }
+        shorten_json_strings(&mut json, cap);
+        text = json.to_string();
+    }
+    text.chars().take(ARGS_PREVIEW_CHARS).collect()
+}
+
+fn shorten_json_strings(value: &mut serde_json::Value, cap: usize) {
+    match value {
+        serde_json::Value::String(text) if text.chars().count() > cap => {
+            *text = text.chars().take(cap).chain(['…']).collect();
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| shorten_json_strings(item, cap)),
+        serde_json::Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|item| shorten_json_strings(item, cap)),
+        _ => {}
+    }
+}
+
 fn emit_tool_node(
     ctx: &ToolCtx,
     id: &str,
@@ -990,10 +1030,7 @@ fn emit_tool_node(
     let (Some(run_id), Some(parent_node)) = (&ctx.flow_run_id, &ctx.current_node_id) else {
         return;
     };
-    let args_preview = format!("{:?}", input)
-        .chars()
-        .take(4000)
-        .collect::<String>();
+    let args_preview = args_preview_text(input);
     if let Some(sink) = &ctx.events {
         sink.emit(crate::event::Event::ToolNode {
             run_id: run_id.clone(),
@@ -1166,6 +1203,26 @@ mod tests {
             .with_anchors(None, Some(run_id), None);
         ctx.flow_identity = Some(identity);
         ctx
+    }
+
+    #[test]
+    fn args_preview_is_json_and_stays_parseable_when_long() {
+        let input = Value::Struct(vec![
+            ("cmd".into(), Value::Str("cargo test".into())),
+            ("block".into(), Value::Bool(true)),
+        ]);
+        let text = args_preview_text(&input);
+        assert_eq!(text, r#"{"cmd":"cargo test","block":true}"#);
+
+        let long = Value::Struct(vec![
+            ("path".into(), Value::Str("a.rs".into())),
+            ("content".into(), Value::Str("x".repeat(100_000))),
+        ]);
+        let text = args_preview_text(&long);
+        assert!(text.chars().count() <= ARGS_PREVIEW_CHARS);
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["path"], "a.rs");
+        assert!(parsed["content"].as_str().unwrap().ends_with('…'));
     }
 
     struct PermitProbeTool;
@@ -1705,6 +1762,11 @@ mod tests {
         assert!(sink.snapshot().iter().any(|event| matches!(event,
             crate::event::Event::ToolNode { tool_use_id, tool_name, .. }
                 if tool_use_id == "proxy" && tool_name == "mcp.docs.mutate"
+        )));
+        // The recorded arguments are JSON, not Rust Debug text.
+        assert!(sink.snapshot().iter().any(|event| matches!(event,
+            crate::event::Event::ToolNode { tool_use_id, args_preview, .. }
+                if tool_use_id == "direct" && args_preview == r#"{"value":7}"#
         )));
         let results = dispatch_prepared(prepared, &ctx).await;
         for (index, id) in ["direct", "proxy", "missing", "forbidden"]

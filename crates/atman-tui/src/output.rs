@@ -4088,31 +4088,40 @@ fn decode_partial_json_string(raw: &str, key: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-fn tool_input_summary(call: &ToolCallView) -> Option<String> {
-    let (tool, input) = crate::history::presented_tool_use(&call.tool, &call.input);
-    if let Some(object) = input.as_object() {
-        for field in preferred_tool_input_fields(tool) {
-            if let Some(value) = object.get(*field).and_then(scalar_preview) {
-                return Some(value);
-            }
-        }
-        let mut scalar_fields = object
-            .iter()
-            .filter(|(key, _)| !crate::history::summary::is_secret_key(key))
-            .filter_map(|(key, value)| scalar_preview(value).map(|value| (key, value)))
-            .collect::<Vec<_>>();
-        scalar_fields.sort_by_key(|(key, _)| *key);
-        if let Some((_, value)) = scalar_fields.into_iter().next() {
+/// The one value that says what a call is about: a preferred field, else the first plain value by
+/// key. A credential field is never taken.
+fn object_input_summary(
+    tool: &str,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    for field in preferred_tool_input_fields(tool) {
+        if let Some(value) = object.get(*field).and_then(scalar_preview) {
             return Some(value);
         }
-        // `capability.describe` carries only a reference; its name is the useful part.
-        if let Some(name) = object
-            .get("ref")
-            .and_then(|r| r.get("name"))
-            .and_then(|n| n.as_str())
-        {
-            return Some(name.to_owned());
-        }
+    }
+    let mut scalar_fields = object
+        .iter()
+        .filter(|(key, _)| !crate::history::summary::is_secret_key(key))
+        .filter_map(|(key, value)| scalar_preview(value).map(|value| (key, value)))
+        .collect::<Vec<_>>();
+    scalar_fields.sort_by_key(|(key, _)| *key);
+    if let Some((_, value)) = scalar_fields.into_iter().next() {
+        return Some(value);
+    }
+    // `capability.describe` carries only a reference; its name is the useful part.
+    object
+        .get("ref")
+        .and_then(|r| r.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_owned)
+}
+
+fn tool_input_summary(call: &ToolCallView) -> Option<String> {
+    let (tool, input) = crate::history::presented_tool_use(&call.tool, &call.input);
+    if let Some(object) = input.as_object()
+        && let Some(summary) = object_input_summary(tool, object)
+    {
+        return Some(summary);
     }
     let draft = call.draft_preview.arguments();
     if tool_input::draft_names_secret(draft) {
@@ -8375,7 +8384,11 @@ fn collect_boxed_details(
             ..
         } => {
             if !args_preview.is_empty() {
-                push_detail_section(out, "args", args_preview);
+                push_detail_section(
+                    out,
+                    "args",
+                    &tool_input::recorded_args_text(args_preview, 100),
+                );
             }
             if let Some(r) = result_preview {
                 push_detail_section(out, "result", r);
@@ -8620,6 +8633,34 @@ fn append_workflow_node(
     }
 }
 
+/// What a workflow node label shows of the recorded arguments. New logs hold JSON, so the label
+/// takes the one value that names the call. Older logs hold Rust Debug text, shown as it is.
+fn workflow_args_label(tool: &str, args_preview: &str) -> String {
+    let text = args_preview.trim_start();
+    if !text.starts_with('{') {
+        return args_preview.to_owned();
+    }
+    let summary = if let Some(fields) = tool_input::recorded_args(text) {
+        object_input_summary(tool, &fields)
+    } else if tool_input::draft_names_secret(text) {
+        // Cut off at the size limit, so it does not parse; it may still hold a credential.
+        None
+    } else {
+        preferred_tool_input_fields(tool)
+            .iter()
+            .find_map(|field| decode_partial_json_string(text, field))
+            .map(|value| crate::history::summary::url_safe_text(&value))
+    };
+    summary
+        .map(|value| {
+            crate::history::summary::clean_text(&value)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+}
+
 fn workflow_tool_label(
     tool: &str,
     args_preview: &str,
@@ -8630,7 +8671,8 @@ fn workflow_tool_label(
     if let Some(call_intent) = call_intent {
         return format!("{} · {tool}", call_intent.as_str());
     }
-    let short_args = crate::width::truncate(args_preview, args_width);
+    let args = workflow_args_label(tool, args_preview);
+    let short_args = crate::width::truncate(&args, args_width);
     if short_args.is_empty() {
         if show_empty_args {
             format!("{tool}()")
@@ -8659,7 +8701,7 @@ fn append_expanded_details(
     } = &node.kind
     {
         if !args_preview.is_empty() {
-            sections.push(("args", args_preview.clone()));
+            sections.push(("args", tool_input::recorded_args_text(args_preview, 100)));
         }
         if let Some(r) = result_preview.as_deref()
             && !r.is_empty()
@@ -13944,6 +13986,94 @@ mod tests {
         let rendered = flatten_lines(&lines);
         assert!(rendered.contains("Inspect active processes · bash.spawn"));
         assert!(!rendered.contains("secret command arguments"));
+    }
+
+    fn args_graph(tool: &str, args: &str) -> atman_runtime::workflow::WorkflowGraph {
+        let mut node = make_tool_node("tool-1", tool, Some(chrono::Utc::now()));
+        if let atman_runtime::workflow::WorkflowNodeKind::ToolCall { args_preview, .. } =
+            &mut node.kind
+        {
+            *args_preview = args.into();
+        }
+        atman_runtime::workflow::WorkflowGraph {
+            turn_id: atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now(),
+            root: vec![node],
+            permission_requests: Default::default(),
+            permission_groups: Default::default(),
+            resolved_permission_groups: Default::default(),
+        }
+    }
+
+    const DEBUG_ARGS: &str =
+        r#"Struct([("cmd", Str("cargo test -p atman-tui")), ("cwd", Host(Path("/work")))])"#;
+    const JSON_ARGS: &str = r#"{"cmd":"cargo test -p atman-tui","cwd":"/work","api_key":"sk-live-123456","env":{"token":"tok-987654"}}"#;
+
+    #[test]
+    fn workflow_label_reads_json_arguments_and_keeps_debug_text_of_old_logs() {
+        assert_eq!(
+            workflow_tool_label("bash.spawn", JSON_ARGS, None, 30, false),
+            "bash.spawn(cargo test -p atman-tui)"
+        );
+        let label = workflow_tool_label("bash.spawn", DEBUG_ARGS, None, 30, false);
+        assert!(label.starts_with("bash.spawn(Struct([("), "{label}");
+        // A newline in a value does not break the label, and a credential is never the label.
+        assert_eq!(
+            workflow_tool_label(
+                "x.y",
+                r#"{"api_key":"sk-live-1","note":"a\nb"}"#,
+                None,
+                30,
+                false
+            ),
+            "x.y(a b)"
+        );
+        assert_eq!(
+            workflow_tool_label("x.y", r#"{"password":"hunter2"}"#, None, 30, false),
+            "x.y"
+        );
+        // A JSON text cut at the size limit does not parse; its credentials stay out of the label.
+        let cut = r#"{"token":"abcdef-secret","path":"a.rs","content":"xxxxxxxx"#;
+        assert_eq!(
+            workflow_tool_label("fs.write", cut, None, 30, false),
+            "fs.write"
+        );
+        let cut = r#"{"path":"a.rs","content":"xxxxxxxx"#;
+        assert_eq!(
+            workflow_tool_label("fs.write", cut, None, 30, false),
+            "fs.write(a.rs)"
+        );
+    }
+
+    #[test]
+    fn workflow_details_draw_json_arguments_as_rows_and_old_debug_text_as_it_was() {
+        for full in [false, true] {
+            for (args, rows) in [(JSON_ARGS, true), (DEBUG_ARGS, false)] {
+                let graph = args_graph("bash.spawn", args);
+                let (_, regions) = render_workflow_panel_with_regions(
+                    &graph,
+                    &std::collections::HashSet::new(),
+                    full,
+                    false,
+                    0,
+                    60,
+                    30,
+                );
+                let hit = regions.iter().find(|r| r.path_key == "0").unwrap();
+                let opened = std::collections::HashSet::from([hit.path_key.clone()]);
+                let (lines, _) =
+                    render_workflow_panel_with_regions(&graph, &opened, full, false, 0, 60, 30);
+                let text = flatten_lines(&lines);
+                assert!(text.contains("args:"), "full={full}\n{text}");
+                if rows {
+                    assert!(text.contains("cmd") && text.contains("cargo test -p atman-tui"));
+                    assert!(text.contains("••••••••"), "{text}");
+                    assert!(!text.contains("sk-live-123456") && !text.contains("tok-987654"));
+                    assert!(!text.contains(r#"{"cmd""#), "{text}");
+                } else {
+                    assert!(text.contains("Struct([("), "{text}");
+                }
+            }
+        }
     }
 
     #[test]
