@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { connectionTone, mediaPanelDocked, mediaPanelTabs, mediaRailDrawer } from "./shell-layout.ts";
+  import { goalLine as goalLineText } from "./goal-line.ts";
   import FormulaSettings from "./FormulaSettings.svelte";
   import CommandMenu from "./CommandMenu.svelte";
   import { usable, type CommandId } from "./command-menu.ts";
@@ -54,7 +55,7 @@
   let focusRail: FocusRail | undefined = $state();
   let overview = $state.raw<OverviewView | undefined>();
   // One line of the goal for the header; empty until the Overview has read it.
-  let goalLine = $derived((overview?.snapshot?.goal?.objective.text ?? "").replace(/s+/g, " ").trim());
+  let goalLine = $derived(goalLineText(overview?.snapshot?.goal?.objective.text));
   let overviewActions: Parameters<WorkbenchElements["bindOverviewActions"]>[0] | undefined;
   function showOverview(visible: boolean) { overviewActions?.visible(visible); }
   function refreshOverview() { overviewActions?.refresh(); }
