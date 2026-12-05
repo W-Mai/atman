@@ -860,6 +860,11 @@ mod tests {
             ),
             (r#"x=1,password="a b v" next"#, "x=1,password=•••••••• next"),
             (r#"--password "v" next"#, "--password •••••••• next"),
+            // A quoted cookie value that ends a word with `;` does not hide what follows the quote.
+            (
+                "COOKIE='a=b; c=d' https://h.test/x",
+                "COOKIE=•••••••• https://h.test/x",
+            ),
             // Never closed: the rest is gone, not shown.
             ("--password 'a b v", "--password ••••••••"),
         ] {
@@ -887,6 +892,8 @@ mod tests {
             ("X-Api-Key: abc now", "X-Api-Key: •••••••• now"),
             ("{\"token\": abc}", "{\"token\": ••••••••"),
             ("auth=login redirect", "auth=•••••••• redirect"),
+            ("password= abc now", "password= •••••••• now"),
+            ("auth: ABCDEF now", "auth: •••••••• now"),
             ("token:abc now", "token:•••••••• now"),
             ("password = abc now", "password = •••••••• now"),
             (
@@ -1102,7 +1109,14 @@ mod tests {
                 assert!(cut && !shown.contains(fragment), "{kept} {token}: {shown}");
             }
         }
-        // No blank at all: the last 24 bytes of the window go, and the limit still applies.
+        // A window that ends exactly before a blank cut no word: the last one stays.
+        let raw = format!("{}{}a tail", "a       ".repeat(31), " ".repeat(7));
+        assert_eq!(raw.as_bytes()[256], b' ');
+        let (shown, cut) = masked_line(&raw, 64, &redactor);
+        assert!(cut && shown == vec!["a"; 32].join(" "), "{shown}");
+        // No blank at all: the last 24 bytes of the window go, and the limit still applies. With a
+        // limit under 8 they take the whole window.
+        assert_eq!(masked_line(&"a".repeat(100), 4, &redactor).0, "");
         let (shown, cut) = masked_line(&"a".repeat(3000), 512, &redactor);
         assert!(cut && shown.len() == 512);
         assert_eq!(masked_line(&"a".repeat(100), 8, &redactor).0, "a".repeat(8));
