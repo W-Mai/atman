@@ -92,6 +92,11 @@ pub(crate) fn tool_result_failed(tool: &str, content: &str) -> bool {
         }
         "test.run" => int("exit").is_some_and(|c| c != 0) || flag("timed_out") == Some(true),
         "git.push" => flag("ok") == Some(false),
+        "flow.check" => flag("valid") == Some(false),
+        // The tool returns an HTTP error status as data, not as a tool error.
+        "web.fetch" => int("status").is_some_and(|status| status >= 400),
+        // `hunk.apply` with skipped hunks is not a failure: the caller chose them.
+        // `form.ask` cancelled is not either: the user declined.
         _ => false,
     }
 }
@@ -480,6 +485,8 @@ pub enum SummaryTone {
     Meta,
     Accent,
     Success,
+    /// Something needs a look but nothing failed, such as skipped hunks.
+    Warn,
     Error,
 }
 
@@ -6075,6 +6082,32 @@ mod tests {
             ("git.push", r#"{"ok":true}"#, false),
             ("git.status", r#"{"ok":false}"#, false),
             ("test.run", "not json", false),
+            // flow.check reports invalid flows as data.
+            (
+                "flow.check",
+                r#"{"valid":false,"errors":[],"warnings":[]}"#,
+                true,
+            ),
+            (
+                "flow.check",
+                r#"{"valid":true,"errors":[],"warnings":[{}]}"#,
+                false,
+            ),
+            ("flow.lint", r#"{"valid":false}"#, false),
+            // web.fetch reports the HTTP status as data; 3xx and 2xx are not failures.
+            ("web.fetch", r#"{"status":404,"body":"nope"}"#, true),
+            ("web.fetch", r#"{"status":503,"body":""}"#, true),
+            ("web.fetch", r#"{"status":400,"body":""}"#, true),
+            ("web.fetch", r#"{"status":399,"body":""}"#, false),
+            ("web.fetch", r#"{"status":200,"body":"ok"}"#, false),
+            ("web.search", r#"{"status":404}"#, false),
+            // Skipped hunks and a cancelled form are warnings or answers, not failures.
+            (
+                "hunk.apply",
+                r#"{"status":"applied","applied_hunks":[1],"skipped_hunks":[2],"total_hunks":2}"#,
+                false,
+            ),
+            ("form.ask", r#"{"kind":"cancelled"}"#, false),
         ] {
             assert_eq!(
                 tool_result_failed(tool, content),
@@ -6128,6 +6161,117 @@ mod tests {
             .with_initial_items(crate::history::flatten_messages(&[assistant, result]));
         assert_eq!(live.session_activity.failed_calls, 1);
         assert_eq!(reopened.session_activity.failed_calls, 1);
+    }
+
+    /// The call row status and the card heading of the only tool call in `items`.
+    fn call_status_and_card(items: &[OutputItem]) -> (ToolCallStatus, Option<String>) {
+        let call = items
+            .iter()
+            .find_map(|item| match item {
+                OutputItem::ToolDispatch { calls } => calls.first(),
+                _ => None,
+            })
+            .expect("a tool call row");
+        let heading = call.detail.as_deref().and_then(|detail| match detail {
+            OutputItem::FsDetail {
+                view: FsDetail::Summary { heading, .. },
+                ..
+            } => Some(heading.clone()),
+            _ => None,
+        });
+        (call.status, heading)
+    }
+
+    #[test]
+    fn failure_marks_and_cards_agree_live_and_after_reopening() {
+        use atman_runtime::message::{MessageOrigin, MessagePart, MessageRole};
+        for (tool, input, content, status, heading) in [
+            (
+                "flow.check",
+                serde_json::json!({"flow": "a"}),
+                r#"{"valid":false,"errors":[{"kind":"validate","flow":"a","message":"bad"}],"warnings":[]}"#,
+                ToolCallStatus::Error,
+                "flow invalid",
+            ),
+            (
+                "flow.check",
+                serde_json::json!({"flow": "a"}),
+                r#"{"valid":true,"errors":[],"warnings":[]}"#,
+                ToolCallStatus::Ok,
+                "flow valid",
+            ),
+            (
+                "web.fetch",
+                serde_json::json!({"url": "https://x.test/a"}),
+                r#"{"status":404,"body":"not found","truncated":false,"content_type":"text/html"}"#,
+                ToolCallStatus::Error,
+                "fetch 404",
+            ),
+            (
+                "git.push",
+                serde_json::json!({}),
+                r#"{"ok":false,"remote":"origin","branch":"main","force_with_lease":false,"output":"error: failed to push"}"#,
+                ToolCallStatus::Error,
+                "push failed",
+            ),
+            // Skipped hunks warn, a cancelled form is an answer: both keep the green row.
+            (
+                "hunk.apply",
+                serde_json::json!({}),
+                r#"{"status":"applied","path":"a.rs","applied_hunks":[1],"skipped_hunks":[2],"total_hunks":2}"#,
+                ToolCallStatus::Ok,
+                "applied",
+            ),
+            (
+                "form.ask",
+                serde_json::json!({"prompt": "Go on?"}),
+                r#"{"kind":"cancelled"}"#,
+                ToolCallStatus::Ok,
+                "cancelled",
+            ),
+        ] {
+            let turn_id = atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now();
+            let assistant = Message {
+                role: MessageRole::Assistant,
+                parts: vec![MessagePart::ToolUse {
+                    id: "t1".into(),
+                    name: tool.into(),
+                    input,
+                    intent: None,
+                }],
+                turn_id: turn_id.clone(),
+                origin: MessageOrigin::User,
+            };
+            let result = Message {
+                role: MessageRole::Tool,
+                parts: vec![MessagePart::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: content.into(),
+                    is_error: false,
+                }],
+                turn_id,
+                origin: MessageOrigin::User,
+            };
+            let mut live = AppState::new("s".into(), None);
+            live.apply_stream_frame(StreamFrame::AssistantMsg {
+                flow_run_id: None,
+                message: assistant.clone(),
+            });
+            live.apply_stream_frame(StreamFrame::ToolResultMsg {
+                flow_run_id: None,
+                message: result.clone(),
+            });
+            let reopened = AppState::new("s".into(), None)
+                .with_initial_items(crate::history::flatten_messages(&[assistant, result]));
+            let live_view = call_status_and_card(&live.items.iter().cloned().collect::<Vec<_>>());
+            let reopened_view =
+                call_status_and_card(&reopened.items.iter().cloned().collect::<Vec<_>>());
+            assert_eq!(live_view, reopened_view, "{tool}");
+            assert_eq!(live_view, (status, Some(heading.to_owned())), "{tool}");
+            let failed = usize::from(status == ToolCallStatus::Error);
+            assert_eq!(live.session_activity.failed_calls, failed, "{tool}");
+            assert_eq!(reopened.session_activity.failed_calls, failed, "{tool}");
+        }
     }
 
     fn completed_tool_call(id: impl Into<String>) -> ToolCallView {

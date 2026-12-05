@@ -60,7 +60,13 @@ impl ToolDisplayMeta {
         };
         let input = matches!(
             name,
-            "fs.read" | "fs.list" | "fs.grep" | "git.log" | "capability.search"
+            "fs.read"
+                | "fs.list"
+                | "fs.grep"
+                | "git.log"
+                | "capability.search"
+                | "web.fetch"
+                | "form.ask"
         )
         .then(|| input.clone());
         Self {
@@ -1520,6 +1526,15 @@ pub(crate) fn restore_tool_item_with_sources(
     {
         return Some(card);
     }
+    if !is_error
+        && let Some(card) = summary::result_card(
+            tool_name,
+            tool_meta.and_then(|meta| meta.input.as_ref()),
+            &parsed,
+        )
+    {
+        return Some(card);
+    }
     if matches!(tool_name, "bash.spawn" | "bash.status") {
         let handle = parsed
             .get("handle")
@@ -2410,6 +2425,303 @@ mod tests {
                     .to_owned()
             })
             .collect()
+    }
+
+    type Segments = Vec<(String, crate::app::SummaryTone)>;
+
+    /// Glyph, heading, subject, header tone, right segments and rows of a result card.
+    fn card_parts(
+        tool: &str,
+        input: serde_json::Value,
+        result: serde_json::Value,
+    ) -> (
+        String,
+        String,
+        String,
+        crate::app::SummaryTone,
+        Segments,
+        Vec<Segments>,
+    ) {
+        let meta = ToolDisplayMeta::from_tool_use(tool, &input, None);
+        let Some(OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    glyph,
+                    heading,
+                    subject,
+                    tone,
+                    right,
+                    rows,
+                },
+            ..
+        }) = restore_tool_item(Some(&meta), &result.to_string(), false)
+        else {
+            panic!("{tool} should have a summary card");
+        };
+        let parts = |row: &[crate::app::SummarySegment]| -> Segments {
+            row.iter().map(|s| (s.text.clone(), s.tone)).collect()
+        };
+        (
+            glyph.to_owned(),
+            heading,
+            subject,
+            tone,
+            parts(&right),
+            rows.iter().map(|row| parts(row)).collect(),
+        )
+    }
+
+    fn text_of(row: &Segments) -> String {
+        row.iter().map(|(text, _)| text.as_str()).collect()
+    }
+
+    /// Every line of the card at the widths the TUI is checked at is exactly that wide.
+    fn assert_card_widths(tool: &str, input: serde_json::Value, result: serde_json::Value) {
+        let meta = ToolDisplayMeta::from_tool_use(tool, &input, None);
+        let item = restore_tool_item(Some(&meta), &result.to_string(), false).expect(tool);
+        for width in [40u16, 60, 100] {
+            for expanded in [false, true] {
+                let mut card = item.clone();
+                crate::output::set_detail_expanded(&mut card, expanded);
+                let ctx = crate::output::RenderCtx {
+                    panel_width: width,
+                    ..crate::output::RenderCtx::empty()
+                };
+                for line in crate::output::render_item(&card, &ctx) {
+                    let used = crate::width::spans_width(line.spans.iter());
+                    assert!(
+                        used == 0 || used == usize::from(width),
+                        "{tool} {used} at {width}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn git_push_card_colours_error_and_hint_lines_and_fails_only_when_not_ok() {
+        use crate::app::SummaryTone::{Error, Meta, Success, Value, Warn};
+        let output = "To github.com:x/y.git\n ! [rejected]        main -> main (fetch first)\n\
+                      error: failed to push some refs\nhint: Updates were rejected\n\n";
+        let result = serde_json::json!({
+            "ok": false, "remote": "origin", "branch": "main",
+            "force_with_lease": true, "output": output,
+        });
+        let (glyph, heading, subject, tone, right, rows) =
+            card_parts("git.push", serde_json::json!({}), result.clone());
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), subject.as_str()),
+            ("✗", "push failed", "origin/main")
+        );
+        assert_eq!(tone, Error);
+        assert_eq!(right, [("force-with-lease".to_owned(), Warn)]);
+        let tones: Vec<_> = rows.iter().map(|row| row[0].1).collect();
+        assert_eq!(tones, [Value, Error, Error, Meta], "{rows:?}");
+        // A good push is a green, dim transcript; an empty one says so.
+        let ok = serde_json::json!({"ok": true, "remote": "origin", "branch": "main",
+            "force_with_lease": false, "output": "To x\n   a..b  main -> main"});
+        let (glyph, heading, _, tone, right, rows) =
+            card_parts("git.push", serde_json::json!({}), ok);
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("✓", "pushed", Success)
+        );
+        assert!(right.is_empty());
+        assert!(rows.iter().all(|row| row[0].1 == Meta));
+        let quiet =
+            serde_json::json!({"ok": true, "remote": "origin", "branch": "main", "output": ""});
+        let (.., rows) = card_parts("git.push", serde_json::json!({}), quiet);
+        assert_eq!(text_of(&rows[0]), "(no output)");
+        assert_card_widths("git.push", serde_json::json!({}), result);
+        assert_card_widths(
+            "git.push",
+            serde_json::json!({}),
+            serde_json::json!({"ok": false, "remote": "远程", "branch": "主分支",
+                "output": "error: 推送失败，远程拒绝了这次更新，请先拉取。 hint: 提示".repeat(3)}),
+        );
+    }
+
+    #[test]
+    fn flow_check_card_lists_errors_then_warnings() {
+        use crate::app::SummaryTone::{Error, Meta, Success, Warn};
+        let result = serde_json::json!({
+            "valid": false,
+            "errors": [{"kind": "validate", "flow": "build", "message": "a.at: unknown tool"}],
+            "warnings": [{"kind": "unused", "flow": "build", "message": "a.at: unused value"}],
+        });
+        let (glyph, heading, _, tone, right, rows) = card_parts(
+            "flow.check",
+            serde_json::json!({"flow": "build"}),
+            result.clone(),
+        );
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("✗", "flow invalid", Error)
+        );
+        assert_eq!(text_of(&right), "1 error · 1 warning");
+        assert_eq!(
+            rows.iter().map(text_of).collect::<Vec<_>>(),
+            [
+                "✗  a.at: unknown tool",
+                "   validate · build",
+                "⚠  a.at: unused value",
+                "   unused · build"
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row[0].1).collect::<Vec<_>>(),
+            [Error, Meta, Warn, Meta]
+        );
+        // Valid flows keep the green mark and still list their warnings.
+        let valid = serde_json::json!({"valid": true, "errors": [], "warnings": []});
+        let (glyph, heading, _, tone, _, rows) =
+            card_parts("flow.check", serde_json::json!({}), valid);
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("✓", "flow valid", Success)
+        );
+        assert_eq!(text_of(&rows[0]), "no errors or warnings");
+        assert_card_widths("flow.check", serde_json::json!({}), result);
+        assert_card_widths(
+            "flow.check",
+            serde_json::json!({}),
+            serde_json::json!({"valid": false, "errors": [{"kind": "类型", "flow": "流程",
+                "message": "路径/文件.at: 未知的工具名称，请检查拼写。".repeat(3)}], "warnings": []}),
+        );
+    }
+
+    #[test]
+    fn web_fetch_card_appears_only_for_http_errors() {
+        use crate::app::SummaryTone::{Error, Meta};
+        let input = serde_json::json!({"url": "https://x.test/missing"});
+        let missing = serde_json::json!({
+            "status": 404, "body": "Not Found\nTry the index.", "truncated": true,
+            "content_type": "text/html",
+        });
+        let (glyph, heading, subject, tone, right, rows) =
+            card_parts("web.fetch", input.clone(), missing.clone());
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), subject.as_str(), tone),
+            ("✗", "fetch 404", "https://x.test/missing", Error)
+        );
+        assert_eq!(text_of(&right), "text/html · truncated");
+        assert_eq!(
+            rows.iter().map(text_of).collect::<Vec<_>>(),
+            ["Not Found", "Try the index."]
+        );
+        let empty = serde_json::json!({"status": 500, "body": ""});
+        let (.., rows) = card_parts("web.fetch", input.clone(), empty);
+        assert_eq!(
+            (text_of(&rows[0]), rows[0][0].1),
+            ("(empty body)".to_owned(), Meta)
+        );
+        // 399 and below keep the generic card, whose heading is `result`.
+        let fine = serde_json::json!({"status": 200, "body": "ok"});
+        let (_, heading, ..) = card_parts("web.fetch", input.clone(), fine);
+        assert_eq!(heading, "result");
+        assert_card_widths("web.fetch", input.clone(), missing);
+        assert_card_widths(
+            "web.fetch",
+            input,
+            serde_json::json!({"status": 403, "body": "禁止访问：没有权限读取这个页面，请登录后再试。".repeat(4)}),
+        );
+    }
+
+    #[test]
+    fn hunk_apply_skipped_hunks_warn_and_never_fail() {
+        use crate::app::SummaryTone::{Success, Warn};
+        let apply = |applied: &[u32], skipped: &[u32]| {
+            serde_json::json!({"status": "applied", "path": "src/a.rs", "applied_hunks": applied,
+                "skipped_hunks": skipped, "total_hunks": applied.len() + skipped.len()})
+        };
+        let (glyph, heading, subject, tone, right, rows) = card_parts(
+            "hunk.apply",
+            serde_json::json!({}),
+            apply(&[1, 2, 3], &[4, 5]),
+        );
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), subject.as_str()),
+            ("⚠", "applied", "src/a.rs")
+        );
+        assert_eq!(tone, Warn);
+        assert_eq!(text_of(&right), "3 of 5 hunks");
+        assert_eq!(
+            rows.iter().map(text_of).collect::<Vec<_>>(),
+            ["applied  1, 2, 3", "skipped  4, 5"]
+        );
+        assert_eq!((rows[0][1].1, rows[1][1].1), (Success, Warn));
+        let (glyph, heading, _, tone, ..) =
+            card_parts("hunk.apply", serde_json::json!({}), apply(&[1, 2], &[]));
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("✓", "applied", Success)
+        );
+        let (glyph, heading, _, tone, right, _) =
+            card_parts("hunk.apply", serde_json::json!({}), apply(&[], &[1, 2]));
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("⚠", "nothing applied", Warn)
+        );
+        assert_eq!(text_of(&right), "0 of 2 hunks");
+        // Skipped hunks never turn the call row red.
+        assert!(!crate::app::tool_result_failed(
+            "hunk.apply",
+            &apply(&[], &[1]).to_string()
+        ));
+        assert_card_widths(
+            "hunk.apply",
+            serde_json::json!({}),
+            apply(&[1, 2, 3], &[4, 5]),
+        );
+    }
+
+    #[test]
+    fn form_ask_card_shows_the_answer_or_the_cancel() {
+        use crate::app::SummaryTone::{Accent, Warn};
+        let single = serde_json::json!({"prompt": "Deploy now?"});
+        let (glyph, heading, _, tone, _, rows) = card_parts(
+            "form.ask",
+            single.clone(),
+            serde_json::json!({"kind": "confirmed", "value": true}),
+        );
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("◇", "answered", Accent)
+        );
+        assert_eq!(
+            rows.iter().map(text_of).collect::<Vec<_>>(),
+            ["Deploy now?", "→  yes"]
+        );
+        let (glyph, heading, _, tone, _, rows) =
+            card_parts("form.ask", single, serde_json::json!({"kind": "cancelled"}));
+        assert_eq!(
+            (glyph.as_str(), heading.as_str(), tone),
+            ("⊘", "cancelled", Warn)
+        );
+        assert_eq!(rows[1][1], ("cancelled".to_owned(), Warn));
+        // A composite form pairs each prompt with its answer by position.
+        let questions = serde_json::json!({"questions": [
+            {"id": "a", "kind": "select", "prompt": "Which env?"},
+            {"id": "b", "kind": "text", "prompt": "Why?"},
+        ]});
+        let composite = serde_json::json!({"kind": "submitted", "answers": [
+            {"kind": "selected", "index": 1, "label": "staging"},
+            {"kind": "text_entered", "text": "测试一下"},
+        ]});
+        let (_, heading, .., rows) = card_parts("form.ask", questions.clone(), composite.clone());
+        assert_eq!(heading, "answered");
+        assert_eq!(
+            rows.iter().map(text_of).collect::<Vec<_>>(),
+            ["Which env?", "→  staging", "Why?", "→  测试一下"]
+        );
+        // No input to pair with: the answer stands alone.
+        let (.., rows) = card_parts(
+            "form.ask",
+            serde_json::json!({}),
+            serde_json::json!({"kind": "multi_selected", "indices": [0, 1], "labels": ["a", "b"]}),
+        );
+        assert_eq!(rows.iter().map(text_of).collect::<Vec<_>>(), ["→  a, b"]);
+        assert_card_widths("form.ask", questions, composite);
     }
 
     #[test]

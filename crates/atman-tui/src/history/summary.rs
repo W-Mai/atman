@@ -373,6 +373,350 @@ pub(super) fn generic_card(tool: &str, parsed: &Value) -> Option<OutputItem> {
     })
 }
 
+/// Lines kept of a long text body (push output, fetched page).
+const BODY_LINES: usize = 200;
+
+fn summary_item(
+    glyph: &'static str,
+    heading: impl Into<String>,
+    subject: String,
+    tone: SummaryTone,
+    right: Vec<SummarySegment>,
+    rows: Vec<Row>,
+) -> OutputItem {
+    OutputItem::FsDetail {
+        view: FsDetail::Summary {
+            glyph,
+            heading: heading.into(),
+            subject,
+            tone,
+            right,
+            rows,
+        },
+        expanded: false,
+    }
+}
+
+/// A card for results that report a failure, a warning or an answer inside a successful call:
+/// `git.push`, `flow.check`, a failing `web.fetch`, `hunk.apply` and `form.ask`. `None` for any
+/// other tool, or a result of another shape. Which results count as failed for the call row is
+/// decided by `crate::app::tool_result_failed`, not here.
+pub(super) fn result_card(tool: &str, input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
+    match tool {
+        "git.push" => git_push_card(parsed),
+        "flow.check" => flow_check_card(parsed),
+        "web.fetch" => web_fetch_failed_card(input, parsed),
+        "hunk.apply" => hunk_apply_card(parsed),
+        "form.ask" => form_ask_card(input, parsed),
+        _ => None,
+    }
+}
+
+/// The line tone of git's push output: `error:`/`fatal:`/rejected refs are errors, `hint:` is dim.
+fn push_line_tone(line: &str) -> SummaryTone {
+    let line = line.trim_start();
+    if line.starts_with("error:") || line.starts_with("fatal:") || line.contains("[rejected]") {
+        SummaryTone::Error
+    } else if line.starts_with("hint:") || line.starts_with("remote:") {
+        SummaryTone::Meta
+    } else {
+        SummaryTone::Value
+    }
+}
+
+fn git_push_card(parsed: &Value) -> Option<OutputItem> {
+    let ok = parsed.get("ok").and_then(Value::as_bool)?;
+    let text = |key: &str| clean_text(parsed.get(key).and_then(Value::as_str).unwrap_or(""));
+    let (remote, branch) = (text("remote"), text("branch"));
+    let subject = match (remote.is_empty(), branch.is_empty()) {
+        (false, false) => format!("{remote}/{branch}"),
+        (false, true) => remote,
+        (true, _) => branch,
+    };
+    let output = text("output");
+    let mut rows: Vec<Row> = output
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .take(BODY_LINES)
+        .map(|line| {
+            let tone = if ok {
+                SummaryTone::Meta
+            } else {
+                push_line_tone(line)
+            };
+            vec![segment(line, tone)]
+        })
+        .collect();
+    if rows.is_empty() {
+        rows.push(vec![segment("(no output)", SummaryTone::Meta)]);
+    }
+    let right = if parsed.get("force_with_lease").and_then(Value::as_bool) == Some(true) {
+        vec![segment("force-with-lease", SummaryTone::Warn)]
+    } else {
+        Vec::new()
+    };
+    Some(if ok {
+        summary_item("✓", "pushed", subject, SummaryTone::Success, right, rows)
+    } else {
+        summary_item("✗", "push failed", subject, SummaryTone::Error, right, rows)
+    })
+}
+
+fn flow_check_card(parsed: &Value) -> Option<OutputItem> {
+    let valid = parsed.get("valid").and_then(Value::as_bool)?;
+    let list = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
+    let (errors, warnings) = (list("errors"), list("warnings"));
+    let mut rows: Vec<Row> = Vec::new();
+    for (items, mark, tone) in [
+        (errors, "✗  ", SummaryTone::Error),
+        (warnings, "⚠  ", SummaryTone::Warn),
+    ] {
+        for item in items.iter().take(BODY_LINES / 2) {
+            let field = |key: &str| clean_text(item.get(key).and_then(Value::as_str).unwrap_or(""));
+            rows.push(vec![
+                segment(mark, tone),
+                segment(field("message").replace('\n', " "), tone),
+            ]);
+            let (kind, flow) = (field("kind"), field("flow"));
+            let place = [kind, flow]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if !place.is_empty() {
+                rows.push(vec![segment(format!("   {place}"), SummaryTone::Meta)]);
+            }
+        }
+    }
+    if rows.is_empty() {
+        rows.push(vec![segment("no errors or warnings", SummaryTone::Meta)]);
+    }
+    let count = |n: usize, one: &str, many: &str, tone: SummaryTone| {
+        if n == 0 {
+            segment(plural(n, one, many), SummaryTone::Meta)
+        } else {
+            segment(plural(n, one, many), tone)
+        }
+    };
+    let right = vec![
+        count(errors.len(), "error", "errors", SummaryTone::Error),
+        segment(" · ", SummaryTone::Meta),
+        count(warnings.len(), "warning", "warnings", SummaryTone::Warn),
+    ];
+    Some(if valid {
+        summary_item(
+            "✓",
+            "flow valid",
+            String::new(),
+            SummaryTone::Success,
+            right,
+            rows,
+        )
+    } else {
+        summary_item(
+            "✗",
+            "flow invalid",
+            String::new(),
+            SummaryTone::Error,
+            right,
+            rows,
+        )
+    })
+}
+
+/// A card for a fetch that came back with an HTTP error status; the body usually says why.
+/// Successful fetches keep the generic card.
+fn web_fetch_failed_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
+    let status = parsed.get("status").and_then(Value::as_i64)?;
+    if status < 400 {
+        return None;
+    }
+    let url = input
+        .and_then(|input| input.get("url"))
+        .and_then(Value::as_str)
+        .map(clean_text)
+        .unwrap_or_default();
+    let mut right = Vec::new();
+    if let Some(kind) = parsed.get("content_type").and_then(Value::as_str) {
+        right.push(segment(clean_text(kind), SummaryTone::Meta));
+    }
+    if parsed.get("truncated").and_then(Value::as_bool) == Some(true) {
+        right.push(segment(" · truncated", SummaryTone::Meta));
+    }
+    let body = clean_text(parsed.get("body").and_then(Value::as_str).unwrap_or(""));
+    let mut rows: Vec<Row> = body
+        .lines()
+        .map(str::trim_end)
+        .take(BODY_LINES)
+        .map(|line| vec![segment(line, SummaryTone::Value)])
+        .collect();
+    if rows.iter().all(|row| row[0].text.is_empty()) {
+        rows = vec![vec![segment("(empty body)", SummaryTone::Meta)]];
+    }
+    Some(summary_item(
+        "✗",
+        format!("fetch {status}"),
+        url,
+        SummaryTone::Error,
+        right,
+        rows,
+    ))
+}
+
+/// Hunk ids as `1, 2, 3`, cut after a few.
+fn hunk_ids(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().map(|id| id.to_string()).collect())
+        .unwrap_or_default()
+}
+
+fn hunk_apply_card(parsed: &Value) -> Option<OutputItem> {
+    parsed.get("applied_hunks")?.as_array()?;
+    let applied = hunk_ids(parsed.get("applied_hunks"));
+    let skipped = hunk_ids(parsed.get("skipped_hunks"));
+    let total = parsed
+        .get("total_hunks")
+        .and_then(Value::as_u64)
+        .map_or(applied.len() + skipped.len(), |total| total as usize);
+    let path = parsed
+        .get("path")
+        .and_then(Value::as_str)
+        .map(clean_text)
+        .unwrap_or_default();
+    let list = |ids: &[String]| {
+        let mut text = ids.iter().take(12).cloned().collect::<Vec<_>>().join(", ");
+        if ids.len() > 12 {
+            text.push_str(&format!(", … +{}", ids.len() - 12));
+        }
+        text
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    if !applied.is_empty() {
+        rows.push(vec![
+            segment("applied  ", SummaryTone::Meta),
+            segment(list(&applied), SummaryTone::Success),
+        ]);
+    }
+    if !skipped.is_empty() {
+        rows.push(vec![
+            segment("skipped  ", SummaryTone::Meta),
+            segment(list(&skipped), SummaryTone::Warn),
+        ]);
+    }
+    let right = vec![segment(
+        format!("{} of {}", applied.len(), plural(total, "hunk", "hunks")),
+        SummaryTone::Meta,
+    )];
+    Some(if applied.is_empty() {
+        summary_item("⚠", "nothing applied", path, SummaryTone::Warn, right, rows)
+    } else if skipped.is_empty() {
+        summary_item("✓", "applied", path, SummaryTone::Success, right, rows)
+    } else {
+        summary_item("⚠", "applied", path, SummaryTone::Warn, right, rows)
+    })
+}
+
+/// The text of one `form.ask` answer, and whether the user cancelled it.
+fn form_answer(answer: &Value) -> (String, bool) {
+    let text = |key: &str| clean_text(answer.get(key).and_then(Value::as_str).unwrap_or(""));
+    match answer.get("kind").and_then(Value::as_str) {
+        Some("confirmed") => (
+            if answer.get("value").and_then(Value::as_bool) == Some(true) {
+                "yes".into()
+            } else {
+                "no".into()
+            },
+            false,
+        ),
+        Some("selected") => (text("label"), false),
+        Some("multi_selected") => (
+            answer
+                .get("labels")
+                .and_then(Value::as_array)
+                .map(|labels| {
+                    labels
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(clean_text)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default(),
+            false,
+        ),
+        Some("text_entered") => (text("text"), false),
+        _ => ("cancelled".into(), true),
+    }
+}
+
+/// The answer to `form.ask`. Prompts come from the call input by position (`questions`, or the
+/// single `prompt`); an answer without a known prompt is shown alone.
+fn form_ask_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
+    let kind = parsed.get("kind").and_then(Value::as_str)?;
+    let answers: Vec<&Value> = if kind == "submitted" {
+        parsed.get("answers")?.as_array()?.iter().collect()
+    } else {
+        vec![parsed]
+    };
+    let prompts: Vec<String> = match input.and_then(|input| input.get("questions")) {
+        Some(Value::Array(questions)) => questions
+            .iter()
+            .map(|q| clean_text(q.get("prompt").and_then(Value::as_str).unwrap_or("")))
+            .collect(),
+        _ => vec![clean_text(
+            input
+                .and_then(|input| input.get("prompt"))
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )],
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    let mut cancelled = 0;
+    for (index, answer) in answers.iter().enumerate().take(BODY_LINES / 2) {
+        let (text, was_cancelled) = form_answer(answer);
+        cancelled += usize::from(was_cancelled);
+        if let Some(prompt) = prompts.get(index).filter(|prompt| !prompt.is_empty()) {
+            rows.push(vec![segment(prompt.replace('\n', " "), SummaryTone::Meta)]);
+        }
+        let tone = if was_cancelled {
+            SummaryTone::Warn
+        } else {
+            SummaryTone::Value
+        };
+        rows.push(vec![
+            segment("→  ", SummaryTone::Meta),
+            segment(text.replace('\n', " "), tone),
+        ]);
+    }
+    Some(if !answers.is_empty() && cancelled == answers.len() {
+        summary_item(
+            "⊘",
+            "cancelled",
+            String::new(),
+            SummaryTone::Warn,
+            Vec::new(),
+            rows,
+        )
+    } else {
+        summary_item(
+            "◇",
+            "answered",
+            String::new(),
+            SummaryTone::Accent,
+            Vec::new(),
+            rows,
+        )
+    })
+}
+
 fn duration_label(ms: i64) -> String {
     if ms < 1000 {
         format!("{ms}ms")

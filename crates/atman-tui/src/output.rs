@@ -5479,6 +5479,7 @@ fn summary_style(tone: crate::app::SummaryTone, bold: bool, background: Color) -
         SummaryTone::Meta => t.meta_fg,
         SummaryTone::Accent => t.accent,
         SummaryTone::Success => t.success,
+        SummaryTone::Warn => t.warn,
         SummaryTone::Error => t.error,
     };
     let style = Style::default().fg(color.into()).bg(background);
