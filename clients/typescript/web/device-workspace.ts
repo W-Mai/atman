@@ -1032,7 +1032,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       connectionState.textContent = input || current.approvals || current.interactions || (current.execution && canControl)
         ? "Connected" : "Read only";
       const row = action("", "session-row", () => { if (narrow.matches) drawer(false); showConversationTarget(content); });
-      row.append(node("span", "session-marker"), node("span", "session-title", title));
+      const marker = node("span", "session-marker");
+      marker.dataset.bar = "current";
+      row.append(marker, node("span", "session-title", title));
       row.setAttribute("aria-current", "true");
       sessions.replaceChildren(...(open.project ? [node("p", "sidebar-message", open.project)] : []), row);
       if (!native || !active) feedback();

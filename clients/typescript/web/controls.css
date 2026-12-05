@@ -95,10 +95,10 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outlin
 }
 
 /* Fold marker: + closed, − open. Components with their own marker are excluded. */
-details:not(.thinking, .tool-group, .overview-section, .todo) > summary { list-style: none; cursor: pointer; }
-details:not(.thinking, .tool-group, .overview-section, .todo) > summary::-webkit-details-marker { display: none; }
-details:not(.thinking, .tool-group, .overview-section, .todo) > summary::before { content: "+"; display: inline-block; inline-size: 2ch; color: var(--muted); }
-details[open]:not(.thinking, .tool-group, .overview-section, .todo) > summary::before { content: "−"; }
+details:not(.thinking, .tool-group, .overview-section, .todo, .project-group) > summary { list-style: none; cursor: pointer; }
+details:not(.thinking, .tool-group, .overview-section, .todo, .project-group) > summary::-webkit-details-marker { display: none; }
+details:not(.thinking, .tool-group, .overview-section, .todo, .project-group) > summary::before { content: "+"; display: inline-block; inline-size: 2ch; color: var(--muted); }
+details[open]:not(.thinking, .tool-group, .overview-section, .todo, .project-group) > summary::before { content: "−"; }
 details > summary:hover { background: var(--hover); }
 
 /* Text-only helper classes used by the shell. */

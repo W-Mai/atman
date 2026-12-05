@@ -313,14 +313,14 @@
   </header>
 
   <nav bind:this={sidebar} class="sidebar" id="session-sidebar" aria-label="Projects" tabindex="-1">
-    <div class="sidebar-tools">
+    <div class="rail-head">
       <h2 class="sidebar-title">Projects</h2>
-      <button bind:this={newProjectButton} data-command="new-project" type="button" class="icon" aria-label="New Project" title="New Project" aria-haspopup="dialog" hidden>
-        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 4v10M4 9h10"/></svg>
-      </button>
-      <button bind:this={refreshButton} type="button" class="icon" aria-label="Refresh Projects and Sessions" title="Refresh Projects and Sessions">
-        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 8a5.5 5.5 0 1 0-.75 4m.75-8v4h-4"/></svg>
-      </button>
+      <button type="button" class="icon rail-collapse" aria-label="Hide Projects" title="Hide Projects"
+        onclick={() => { sidebarToggle.click(); sidebarToggle.focus(); }}>‹</button>
+    </div>
+    <div class="sidebar-tools">
+      <button bind:this={newProjectButton} data-command="new-project" type="button" class="icon" aria-label="New Project" title="New Project" aria-haspopup="dialog" hidden>+</button>
+      <button bind:this={refreshButton} type="button" class="icon" aria-label="Refresh Projects and Sessions" title="Refresh Projects and Sessions">↻</button>
     </div>
     <div class="project-search">
       <span aria-hidden="true">⌕</span>

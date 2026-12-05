@@ -1,0 +1,125 @@
+/*
+ * Left rail: projects and sessions, laid out like the terminal project sidebar
+ * (crates/atman-tui/src/project_sidebar.rs). Flat blocks on shades of --rail, no outlines.
+ * The session bar is half a character cell wide and colours follow SessionMarker.
+ */
+.sidebar { padding: 0; border-inline-end: 0; background: var(--rail); }
+
+.rail-head { display: flex; align-items: center; justify-content: space-between; min-block-size: var(--row-h); padding-inline: 2ch 0; }
+.rail-head .rail-collapse { min-inline-size: var(--row-h); min-block-size: var(--row-h); color: var(--muted); }
+.sidebar-title { font-size: var(--fs); font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--fg); }
+
+/* One row of equal-width glyph actions, like the three cells under the terminal header. */
+.sidebar-tools { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 0; }
+.sidebar-tools button.icon { inline-size: auto; block-size: auto; min-block-size: var(--row-h); color: var(--muted); font-size: var(--fs-m); }
+.sidebar-tools button.icon[hidden] { display: none; }
+
+.project-search { display: flex; align-items: center; gap: 1ch; margin: 0; padding: 0 2ch; min-block-size: var(--row-h); background: var(--surface); color: var(--muted); }
+.project-search:has(input[hidden]) { display: none; }
+.project-search kbd { flex: none; font: var(--fs-xs) var(--atman-mono); color: var(--faint); }
+.session-search { min-inline-size: 0; border: 0; padding: 0; background: transparent; }
+.session-search:focus-visible { outline: 0; }
+.project-search:focus-within { box-shadow: none; outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.session-list { padding: 0; }
+
+/* Band headers: PINNED PROJECTS. */
+.rail-band { display: flex; align-items: center; min-block-size: var(--row-h); padding-inline: 2ch; background: var(--band); color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.05em; }
+.project-tree > .rail-band:not(:first-child) { margin-block-start: 12px; }
+
+/* Project row: name, grey path, count and a +/− fold marker on the right. */
+.project-group + .project-group, .project-entry + .project-entry { margin-top: 0; }
+.project-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 1ch;
+  min-block-size: var(--session-row-h);
+  padding: 4px 2ch;
+  list-style: none;
+  cursor: pointer;
+}
+.project-summary::-webkit-details-marker { display: none; }
+.project-summary:hover { background: var(--hover); }
+.project-summary.with-project-actions { padding-inline-end: 6ch; }
+.with-project-pin > .project-summary.with-project-actions { padding-inline-end: 12ch; }
+.project-name { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--project-title); font-weight: 600; }
+.project-name .session-meta { display: block; font-weight: 400; }
+.project-count { color: var(--project-meta); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.project-chevron { order: 3; inline-size: 2ch; text-align: center; color: var(--project-meta); }
+.project-chevron::before { content: "+"; }
+.project-group[open] > .project-summary .project-chevron::before { content: "−"; }
+.project-summary.contains-current .project-chevron { color: var(--accent); }
+.project-rows { margin: 0; padding: 0; border: 0; }
+.project-session-controls { padding-inline: 2ch; }
+.project-session-sort, .project-session-more { border: 0; background: var(--band); }
+
+/* Session row: the bar, the title, the latest output and the age. */
+.project-session-actions { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-block: 1px; }
+.session-row {
+  --bar-bg: var(--surface);
+  position: relative;
+  inline-size: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 1ch;
+  min-block-size: var(--session-row-h);
+  margin: 1px 0;
+  padding: 4px 1ch 4px 3ch;
+  border: 0;
+  text-align: start;
+  background: var(--surface);
+  color: var(--project-session);
+}
+.project-session-actions > .session-row { margin: 0; }
+.project-session-actions:hover > .session-row, .session-row:hover { --bar-bg: var(--hover); background: var(--hover); }
+.session-row[aria-current="true"] { --bar-bg: var(--row-selected); background: var(--row-selected); color: var(--fg); }
+.session-title { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+.session-preview, .session-meta { display: block; margin: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-xs); line-height: 18px; color: var(--project-meta); }
+.session-preview:empty { display: none; }
+.session-age { align-self: start; padding-block-start: 6px; color: var(--project-meta); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+
+/* Half a cell wide, full row height. */
+.session-marker { position: absolute; inset-block: 0; inset-inline-start: 0; inline-size: 0.5ch; background: transparent; pointer-events: none; }
+.session-marker[data-bar="open"] { background: var(--session-open); }
+.session-marker[data-bar="current"] { background: var(--accent); }
+.session-marker[data-bar="completed"] { background: var(--session-completed); }
+.session-marker[data-bar="cancelled"] { background: var(--session-cancelled); }
+.session-marker[data-bar="failed"] { background: var(--session-failed); }
+.session-marker[data-bar="waiting"] { background: linear-gradient(to bottom, var(--session-waiting) 50%, transparent 50%); }
+.session-marker[data-bar="waiting"]::after {
+  content: "?";
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  inline-size: 1ch;
+  line-height: 28px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--session-waiting);
+}
+/* Running: a glow moves up and down over a dim bar, one cycle every 1.8 s (the terminal's running_highlight). */
+@property --glow { syntax: "<number>"; inherits: false; initial-value: 0.5; }
+.session-marker[data-bar="running"] {
+  background: var(--session-running);
+  background: linear-gradient(to bottom,
+    color-mix(in srgb, var(--bar-bg) calc(var(--glow) * 68%), var(--session-running)) 0%,
+    var(--session-running) calc(var(--glow) * 100%),
+    color-mix(in srgb, var(--bar-bg) calc((1 - var(--glow)) * 68%), var(--session-running)) 100%);
+  animation: session-glow 900ms ease-in-out infinite alternate;
+}
+@keyframes session-glow { from { --glow: 0; } to { --glow: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .session-marker[data-bar="running"] { background: var(--session-running); animation: none; }
+}
+
+/* Row actions: open in window, manage, close. They replace the age on hover or focus. */
+.session-actions { display: flex; }
+.session-panel-launch { min-block-size: var(--session-row-h); min-inline-size: 4ch; padding-inline: 1ch; background: transparent; color: var(--muted); }
+.session-panel-launch[aria-busy="true"] { color: var(--accent); }
+@media (hover: hover) {
+  .project-session-actions { grid-template-columns: minmax(0, 1fr); }
+  .project-session-actions > .session-actions { position: absolute; inset-block: 0; inset-inline-end: 0; background: var(--hover); }
+  .project-session-actions:hover .session-age, .project-session-actions:focus-within .session-age { visibility: hidden; }
+}

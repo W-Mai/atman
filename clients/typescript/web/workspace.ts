@@ -1,3 +1,4 @@
+import { ageLabel, barHint, sessionBar } from "./session-state.ts";
 import { collectCommands, usable } from "./command-menu.ts";
 import { confirmQuestionBring, includesReceipt } from "./conversation-target.ts";
 import {
@@ -348,7 +349,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     focusConversation: () => content.focus({ preventScroll: true }),
   } });
   forkStatusButton.addEventListener("click", () => fork.show(forkStatusButton), { signal: lifetime.signal });
-  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean};
+  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean; updated_at?: string | null};
   type OpenSession = Pick<Dtos["SessionView"], "session_id" | "project_root" | "title">;
   const mainSessions = new Map<string, OpenSession>();
   const panelSessions = new Map<string, OpenSession>();
@@ -705,17 +706,16 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   function paintProjectPreview(row: HTMLButtonElement, id: string): void {
     const preview = row.querySelector<HTMLElement>(".session-preview");
-    if (!preview) return;
     const { text, activity, unread } = projectPreviews.view(id);
-    if (preview.textContent !== text) preview.textContent = text;
+    if (preview && preview.textContent !== text) preview.textContent = text;
     row.dataset.activity = activity;
     row.dataset.unread = unread ?? "";
-    const outcome = activity === "waiting" ? "Waiting for your answer" : activity === "running" ? "Running" : unread && {
-      completed: "Completed · unread", cancelled: "Cancelled · unread",
-      failed: "Failed · unread", host_lost: "Interrupted · unread",
-    }[unread];
-    const description = [outcome, text].filter(Boolean).join(" · ");
-    row.title = [row.getAttribute("aria-label"), description].filter(Boolean).join(" · ");
+    const bar = sessionBar({ activity, unread, current: row.getAttribute("aria-current") === "true", open: row.classList.contains("session-open") });
+    const marker = row.querySelector<HTMLElement>(".session-marker");
+    if (marker) marker.dataset.bar = bar;
+    const hint = barHint(bar);
+    row.title = [row.getAttribute("aria-label"), hint].filter(Boolean).join(" · ");
+    const description = [hint?.replace(/ · Enter to .*$/, ""), text].filter(Boolean).join(" · ");
     if (description) row.setAttribute("aria-description", description);
     else row.removeAttribute("aria-description");
   }
@@ -765,9 +765,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     }
     const marker = element("span", "session-marker");
     marker.setAttribute("aria-hidden", "true");
+    const age = ageLabel(row.updated_at, Date.now());
     node.append(marker, copy);
-    paintProjectPreview(node, row.id);
+    if (age) node.append(element("span", "session-age", age));
     node.classList.toggle("session-open", opened);
+    paintProjectPreview(node, row.id);
     if (pickForDeletion) {
       node.disabled = !editable || (!legacy && !canDeleteSession(row.id, opened));
       node.setAttribute("aria-haspopup","dialog");
@@ -829,6 +831,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         sessions: (page?.rows ?? group.preview).map((row): SessionRow => ({
           id: row.id, title: row.title, project_root: root || null,
           cleanupPending: !!row.cleanup_pending, status: row.available ? "idle" : "unavailable", ...(row.kind === "native" ? { persistent: {} } : {}),
+          ...(row.updated_at ? { updated_at: row.updated_at } : {}),
         })),
       });
     }
@@ -892,9 +895,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     opened?: ReadonlyMap<string, OpenSession>,
   ): HTMLElement {
     const tree = element("div", "project-tree");
-    const labels = new Map<string, number>();
-    for (const { label } of projects) labels.set(label, (labels.get(label) ?? 0) + 1);
+    // A band names the pinned run; with nothing pinned the list stays unlabelled.
+    const anyPinned = projects.some((project) => project.pinned);
+    let band: boolean | undefined;
     for (const project of projects) {
+      if (anyPinned && band !== project.pinned) {
+        band = project.pinned;
+        tree.append(element("div", "rail-band", project.pinned ? "Pinned projects" : "Other projects"));
+      }
       const group = element("details", "project-group");
       const summary = element("summary", "project-summary");
       summary.title = project.root || project.label;
@@ -902,8 +910,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const marker = element("span", "project-chevron");
       marker.setAttribute("aria-hidden", "true");
       const name = element("span", "project-name", project.label);
-      if ((labels.get(project.label) ?? 0) > 1 && project.root)
-        name.append(element("span", "session-meta", project.root));
+      if (project.root) name.append(element("span", "session-meta", project.root));
       summary.append(
         marker,
         name,
