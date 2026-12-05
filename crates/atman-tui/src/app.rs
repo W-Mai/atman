@@ -93,6 +93,13 @@ pub(crate) fn tool_result_failed(tool: &str, content: &str) -> bool {
         "test.run" => int("exit").is_some_and(|c| c != 0) || flag("timed_out") == Some(true),
         "git.push" => flag("ok") == Some(false),
         "flow.check" => flag("valid") == Some(false),
+        // The child's turn failed. The call itself worked, but its card is red, so the row agrees.
+        "flow.result" => {
+            value
+                .pointer("/completion/result/kind")
+                .and_then(|v| v.as_str())
+                == Some("failed")
+        }
         // The tool returns an HTTP error status as data, not as a tool error.
         "web.fetch" => int("status").is_some_and(|status| status >= 400),
         // `hunk.apply` with skipped hunks is not a failure: the caller chose them.
@@ -6102,6 +6109,23 @@ mod tests {
                 false,
             ),
             ("flow.lint", r#"{"valid":false}"#, false),
+            // A child whose turn failed: the result is data, the row agrees with the red card.
+            (
+                "flow.result",
+                r#"{"completion":{"outcome":"failed","result":{"kind":"failed","value":{"ToolFailed":"x"}}}}"#,
+                true,
+            ),
+            (
+                "flow.result",
+                r#"{"completion":{"outcome":"completed","result":{"kind":"returned","value":{"type":"string","value":"ok"}}}}"#,
+                false,
+            ),
+            ("flow.result", r#"{"completion":null}"#, false),
+            (
+                "flow.output",
+                r#"{"completion":{"result":{"kind":"failed"}}}"#,
+                false,
+            ),
             // web.fetch reports the HTTP status as data; 3xx and 2xx are not failures.
             ("web.fetch", r#"{"status":404,"body":"nope"}"#, true),
             ("web.fetch", r#"{"status":503,"body":""}"#, true),
@@ -6214,6 +6238,20 @@ mod tests {
                 r#"{"status":404,"body":"not found","truncated":false,"content_type":"text/html"}"#,
                 ToolCallStatus::Error,
                 "fetch 404",
+            ),
+            (
+                "flow.result",
+                serde_json::json!({"handle": "h"}),
+                r#"{"completion":{"outcome":"failed","lease":{"flow":"abcdefgh1234"},"result":{"kind":"failed","value":{"ToolFailed":"x"}}}}"#,
+                ToolCallStatus::Error,
+                "failed",
+            ),
+            (
+                "flow.result",
+                serde_json::json!({"handle": "h"}),
+                r#"{"completion":{"outcome":"completed","result":{"kind":"returned","value":{"type":"string","value":"ok"}}}}"#,
+                ToolCallStatus::Ok,
+                "result",
             ),
             (
                 "git.push",
