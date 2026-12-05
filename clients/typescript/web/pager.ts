@@ -8,6 +8,11 @@ export type PageRange = {
   text: string;
 };
 
+/** Which footer buttons are off. Offset 0 is a real previous page, so test for `undefined`, not for falsy. */
+export function pagerDisabled(range: Pick<PageRange, "prev" | "next">, busy: boolean): { prev: boolean; next: boolean } {
+  return { prev: busy || range.prev === undefined, next: busy || range.next === undefined };
+}
+
 export function pageRange(offset: number, count: number, total: number, size: number): PageRange {
   const from = Math.min(total, offset + 1);
   return {
