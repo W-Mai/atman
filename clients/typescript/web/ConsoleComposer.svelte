@@ -520,7 +520,7 @@
     {#if view.attachmentsMemoryOnly}<span class="attachment-state" role="status">Draft with attachments is only available in this tab</span>{/if}
   </div>
 {/if}
-<form class="input-console" data-binding={binding}
+<form class="input-console" data-binding={binding} data-trust={trust?.color}
   onpointerdowncapture={() => { returnToEditor = document.activeElement === editor; }} onsubmit={(event) => {
   event.preventDefault();
   if (current(event) && view.canSend && !readingImages) {
@@ -709,7 +709,7 @@
   .quote-attachment { display: inline-flex; gap: 1px; }
   dialog textarea { inline-size: 100%; resize: vertical; }
   .approval-strip { margin-block-end: .45rem; }
-  .approval-strip .approval-link { border: 1px solid var(--line); color: var(--warn, var(--accent)); }
+  .approval-strip .approval-link { background: var(--band); color: var(--warn); }
   .approval-count { margin-inline-start: .25em; color: var(--muted); }
 
   .attachment-strip {
@@ -738,7 +738,7 @@
 
   .attachment span:last-child { color: var(--accent); }
   .attachment-state { padding-inline: .45rem; }
-  .attachment-strip .attachment { border: 1px solid var(--line); }
+  .attachment-strip .attachment { background: var(--band); }
   .input-console,
   .approval-strip,
   .attachment-strip,
@@ -748,16 +748,25 @@
     font-family: var(--atman-mono);
   }
 
+  /* The thin frame takes the colour of the permission mode, as in the terminal (Trust display colour). */
   .input-console {
+    --frame: var(--console-border);
     position: relative;
     anchor-name: --active-console;
-    border: 1px solid var(--console-border);
+    border: 1px solid var(--frame);
     background: var(--bg);
     padding: .85rem 2ch .95rem;
   }
+  .input-console[data-trust="cyan"] { --frame: var(--accent); }
+  .input-console[data-trust="green"] { --frame: var(--success); }
+  .input-console[data-trust="yellow"] { --frame: var(--warn); }
+  .input-console[data-trust="orange"] { --frame: color-mix(in srgb, var(--warn) 65%, var(--danger)); }
+  .input-console[data-trust="red"] { --frame: var(--danger); }
 
+  /* Focus doubles the frame line instead of changing its colour. */
   .input-console:focus-within {
-    border-color: var(--accent);
+    outline: 1px solid var(--frame);
+    outline-offset: -3px;
   }
 
   .console-target {
