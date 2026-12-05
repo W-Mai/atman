@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import type { ApprovalAction, ApprovalSelection } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
-  import { nextSelection, queueItems, queuePosition, reviewKey, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
+  import { escapeLabel, escapeTitle, nextSelection, queueItems, queuePosition, reviewKey, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
   import { reviewTrigger } from "./approval-focus.ts";
 
   /** The approval review at reading width: the whole request, scope as text tabs, direct keys for the decision. */
@@ -102,7 +102,8 @@
       <button type="button" class="primary" aria-keyshortcuts="a" aria-disabled={!canAllow} onclick={allow}>[a] {allowAction === "allow_once" ? "Allow once"
         : allowAction === "allow_tool" ? "Allow same tool" : "Allow same path"}</button>
       <button type="button" class="danger" aria-keyshortcuts="d" aria-disabled={!view.canDecide} onclick={() => decide("deny")}>[d] Deny</button>
-      <button type="button" aria-keyshortcuts="Escape" aria-disabled={!view.canDecide} onclick={() => decide("cancel_request")}>[Esc] Cancel request</button>
+      <button type="button" aria-keyshortcuts="Escape" aria-disabled={!view.canDecide} title={escapeTitle}
+        onclick={() => decide("cancel_request")}>[Esc] {escapeLabel}</button>
     </div>
   </section>
 {/if}

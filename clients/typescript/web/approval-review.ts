@@ -18,6 +18,10 @@ export function reviewKey(event: KeyLike, context: { inside: boolean; editable: 
   return event.key === "a" ? "allow" : event.key === "d" ? "deny" : event.key === "n" ? "next" : undefined;
 }
 
+/** Esc in the review does what it does in the terminal approval bar: deny all and cancel the request. */
+export const escapeLabel = "Deny all + cancel request";
+export const escapeTitle = "Esc inside this block denies every request shown here and cancels the request, as in the terminal. Use × Hide to close without deciding.";
+
 /** Groups first, then single requests: the order of the queue list. */
 export function queueItems(snapshot: Pick<ApprovalSnapshot, "groups" | "requests"> | undefined): ApprovalSelection[] {
   if (!snapshot) return [];

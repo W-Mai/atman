@@ -76,3 +76,17 @@ test("the receipt beside the dock says what became of the decision, in the same 
   expect(read("ApprovalActivity.svelte")).toContain("decisionFeedback(view)");
   expect(read("ApprovalReceipt.svelte")).toContain("Check receipt");
 });
+
+test("Esc is deny all + cancel request, named in the block, and only counts from inside it", async () => {
+  const { escapeLabel } = await import("../web/approval-review.ts");
+  const { readFileSync } = await import("node:fs");
+  const block = readFileSync(new URL("../web/ApprovalReview.svelte", import.meta.url), "utf8");
+  expect(escapeLabel).toBe("Deny all + cancel request");
+  expect(block).toContain("[Esc] {escapeLabel}");
+  // The key handler decides "inside" from the focused element, so Esc elsewhere on the page never reaches a request.
+  expect(block).toContain("inside: !!target && !!root?.contains(target)");
+  expect(reviewKey(key("Escape"), { inside: false, editable: false })).toBeUndefined();
+  expect(reviewKey(key("Escape"), { inside: true, editable: true })).toBe("cancel");
+  expect(reviewKey(key("Escape", { shiftKey: true }), review)).toBeUndefined();
+  expect(reviewKey(key("Escape", { isComposing: true }), review)).toBeUndefined();
+});
