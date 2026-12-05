@@ -144,7 +144,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     review: (view, selection) => approvals.review(view, selection),
     dismiss: (view) => approvals.dismiss(view),
     issue: (view, action) => approvals.issue(view, action),
-    denyAll: (view) => approvals.denyAll(view),
+    denyAll: (view, stopTurn) => approvals.denyAll(view, stopTurn),
     check: (view) => approvals.check(view),
     dismissPending: (view) => approvals.dismissPending(view),
   });

@@ -78,20 +78,21 @@ test("the receipt beside the dock says what became of the decision, in the same 
 });
 
 test("Esc is named for what it does: deny all pending, then stop the turn; a paired device keeps cancel request", async () => {
-  const { escapeAction, escapeLabel, escapePlan, escapeTitle, scopedEscapeLabel, scopedEscapeTitle } = await import("../web/approval-review.ts");
+  const { escapeAction, escapeLabel, escapeTitle, scopedEscapeLabel, scopedEscapeTitle } = await import("../web/approval-review.ts");
   const { readFileSync } = await import("node:fs");
   const read = (name: string) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
   const block = read("ApprovalReview.svelte");
   const bench = read("Workbench.svelte");
   const wire = readFileSync(new URL("../src/approvals.ts", import.meta.url), "utf8");
-  // The label names exactly the two steps `escapeAll` runs, in this order.
-  expect(escapePlan).toEqual(["deny_all", "cancel_turn"]);
+  // The label names the two steps `denyAll` runs, in this order.
   expect(escapeLabel).toBe("Deny all, stop turn");
   expect(escapeLabel.toLowerCase().indexOf("deny")).toBeLessThan(escapeLabel.toLowerCase().indexOf("stop"));
   expect(escapeTitle).toMatch(/denies every pending request.*then stops the current turn/);
   const run = bench.slice(bench.indexOf("function escapeApproval"), bench.indexOf("function checkApproval"));
-  expect(run).toContain("denyAll: async () => approvalActions ? approvalActions.denyAll(view) : false");
+  expect(run).toContain("approvalActions?.denyAll(view, () => {");
   expect(run).toContain('issue(current, "cancel_turn")');
+  // The stop is only asked for when the activity view may control the turn and the owner allows `cancel_turn`.
+  expect(run).toContain("!current?.canControl || !current.observed?.allowed_actions.includes(\"cancel_turn\")");
   expect(run.indexOf("denyAll")).toBeLessThan(run.indexOf("cancel_turn"));
   expect(bench).toContain("escape={escapeApproval}");
   // The block shows the label for an operator and the old one for a paired device, and Esc and the button share one path.

@@ -20,11 +20,10 @@ export function reviewKey(event: KeyLike, context: { inside: boolean; editable: 
 }
 
 /**
- * What Esc and its button do, as the terminal does: deny every pending request in the queue, then stop the
- * current turn. The protocol has no single action for that, so the web sends the calls one after the other:
- * the label names exactly these two steps, in this order, and `escapeAll` runs exactly them.
+ * What Esc and its button do, as the terminal does: deny the requests that were in the queue when Esc was
+ * pressed, then stop the current turn. The protocol has no single action for that, so the web sends the calls
+ * one after the other, and the turn is stopped even when a denial failed or the queue could not be read.
  */
-export const escapePlan = ["deny_all", "cancel_turn"] as const;
 export const escapeLabel = "Deny all, stop turn";
 export const escapeTitle = "Esc inside this block denies every pending request in the queue, then stops the current turn, as in the terminal. [d] Deny decides only the request shown; × Hide closes without deciding.";
 
@@ -36,23 +35,37 @@ export const escapeAction = "cancel_request" as const;
 export const scopedEscapeLabel = "Cancel request";
 export const scopedEscapeTitle = "Esc inside this block cancels the request shown here. It is not a denial: use [d] Deny for that, or × Hide to close without deciding.";
 
-/** The group or request to deny next: groups first, then requests that are in no group. `undefined` when the queue is empty. */
-export function nextDenial(snapshot: Pick<ApprovalSnapshot, "state" | "groups" | "requests"> | undefined): ApprovalSelection | undefined {
+/**
+ * The group or request to deny next, among the requests that were queued when Esc was pressed (`allowed`):
+ * a group whose members are all allowed first, then an allowed request that is in no group. A selection that
+ * was `tried` is not offered again. `undefined` when there is nothing left to try. A request that arrived
+ * after Esc is never in `allowed`, and a group that holds one is left alone.
+ */
+export function nextDenial(snapshot: Pick<ApprovalSnapshot, "state" | "groups" | "requests"> | undefined,
+  allowed: ReadonlySet<string>, tried: ReadonlySet<string>): ApprovalSelection | undefined {
   if (snapshot?.state !== "ready") return undefined;
-  const group = snapshot.groups[0];
-  if (group) return { kind: "group", id: group.id };
+  for (const group of snapshot.groups) {
+    const selection: ApprovalSelection = { kind: "group", id: group.id };
+    if (!tried.has(JSON.stringify(selection)) && group.members.every((id) => allowed.has(id))) return selection;
+  }
   const grouped = new Set(snapshot.groups.flatMap(({ members }) => members));
-  const request = snapshot.requests.find(({ id }) => !grouped.has(id));
-  return request ? { kind: "requests", ids: [request.id] } : undefined;
+  for (const { id } of snapshot.requests) {
+    const selection: ApprovalSelection = { kind: "requests", ids: [id] };
+    if (!grouped.has(id) && allowed.has(id) && !tried.has(JSON.stringify(selection))) return selection;
+  }
+  return undefined;
 }
 
-/**
- * Esc in the review: deny everything pending, and only when the queue is empty stop the turn. If a denial
- * fails the turn keeps running, so the person can look at what is left.
- */
-export async function escapeAll(steps: { denyAll: () => Promise<boolean>; stopTurn: () => boolean }): Promise<"stopped" | "denied" | "unfinished"> {
-  if (!(await steps.denyAll())) return "unfinished";
-  return steps.stopTurn() ? "stopped" : "denied";
+/** What Esc did: requests denied, requests of the queue at Esc that are still pending, and what went wrong. */
+export type EscapeOutcome = Readonly<{ denied: number; left: number; unread: boolean; failed: boolean; stopped: boolean }>;
+
+/** The line that tells the person what Esc did, so a partial denial or a turn that kept running is never silent. */
+export function escapeMessage(outcome: EscapeOutcome): string {
+  const parts = [`${outcome.denied} ${outcome.denied === 1 ? "request" : "requests"} denied`];
+  if (outcome.left > 0) parts.push(`${outcome.left} left pending`);
+  if (outcome.unread) parts.push("queue unreadable");
+  if (outcome.failed) parts.push("a decision failed");
+  return `${parts.join(", ")}. ${outcome.stopped ? "Stop requested." : "Turn not stopped: not available here."}`;
 }
 
 const text = (value: unknown, max = 300): string | undefined =>
@@ -158,6 +171,7 @@ export function decisionFeedback(view: Pick<ApprovalView, "sending" | "checking"
     case "unknown": return "Decision unconfirmed. Review the current queue.";
     case "not_sent": return "Decision wasn’t sent.";
     case "capacity": return "Check earlier decisions before sending another.";
+    case "escaped": return view.notice.message;
     default: return undefined;
   }
 }

@@ -9,13 +9,14 @@ import type {
   ScopedApprovalCommand,
 } from "../src/approvals.ts";
 import { maxPendingApprovals, type ApprovalReceipts } from "./approval-receipts.ts";
-import { nextDenial } from "./approval-review.ts";
+import { escapeMessage, nextDenial, type EscapeOutcome } from "./approval-review.ts";
 
 type Flow = Pick<FlowClient, "address" | "approvals">;
 export type ApprovalTarget = Readonly<{ flow: Flow; label: string }>;
 type Notice =
   | { readonly state: "settled"; readonly receipt: ApprovalAcknowledgement }
-  | { readonly state: "unknown" | "not_sent" | "capacity" };
+  | { readonly state: "unknown" | "not_sent" | "capacity" }
+  | { readonly state: "escaped"; readonly message: string };
 type Seal = Readonly<{
   selection: ApprovalSelection;
   revisionKey: string;
@@ -204,15 +205,17 @@ export class ApprovalActivity {
   }
 
   /**
-   * The first half of Esc in the review: deny every pending request and group, one decision at a time. Each
-   * decision is read against a fresh queue, so a request that changed meanwhile is decided as it now is. Only an
-   * operator token can do this; a paired device's scoped grant decides single calls. Resolves `true` when the
-   * queue is empty at the end and nothing failed, which is when the turn may be stopped.
+   * Esc in the review, as the terminal does it: deny the groups and requests that were queued when Esc was
+   * pressed, one decision at a time, then call `stopTurn` whatever happened to the denials. Each decision is read
+   * against a fresh queue, so a request that changed meanwhile is decided as it now is; a request that arrived
+   * after Esc is not denied. Only an operator token can do this; a paired device's scoped grant decides single
+   * calls. The notice says how many were denied, how many are left, and whether the stop was sent. Resolves
+   * `undefined` when nothing was done (a view that is out of date, a scoped grant, a connection that was replaced).
    */
-  async denyAll(view: ApprovalView): Promise<boolean> {
+  async denyAll(view: ApprovalView, stopTurn: () => boolean): Promise<EscapeOutcome | undefined> {
     const target = this.#target;
     const connection = this.#connection;
-    if (view !== this.#view || !target || !connection || this.#receipts || !view.canDecide || this.#operations.size >= maxPendingApprovals) return false;
+    if (view !== this.#view || !target || !connection || this.#receipts || !view.canDecide || this.#operations.size >= maxPendingApprovals) return undefined;
     const key = keyOf(target.flow);
     this.#read?.abort();
     this.#read = undefined;
@@ -222,31 +225,48 @@ export class ApprovalActivity {
     this.#notices.delete(key);
     this.#show();
     const current = () => this.#connection === connection && !connection.signal.aborted;
-    let emptied = false;
+    // The queue the person was looking at: only these are denied. `left` shrinks as they are gone from the queue.
+    const left = new Set(view.snapshot?.state === "ready" ? view.snapshot.requests.map(({ id }) => id) : []);
+    const issued = new Set<string>();
+    const tried = new Set<string>();
+    let denied = 0;
+    let unread = false;
+    let failed = false;
+    let outcome: EscapeOutcome | undefined;
     try {
       const options = { signal: connection.signal };
-      let receipt: ApprovalAcknowledgement | undefined;
-      let last: string | undefined;
       for (let step = 0; step < maxDenials; step++) {
         const snapshot = await target.flow.approvals.observe(options);
-        const selection = nextDenial(snapshot);
-        if (!selection) { emptied = snapshot.state === "ready"; break; }
-        const id = JSON.stringify(selection);
-        if (id === last) break; // the owner kept what was denied: stop instead of looping
-        last = id;
-        receipt = await target.flow.approvals.resolve(snapshot, selection, "deny", options);
+        if (snapshot.state !== "ready") { unread = true; break; }
+        const present = new Set(snapshot.requests.map(({ id }) => id));
+        for (const id of [...left]) {
+          if (present.has(id)) continue;
+          left.delete(id);
+          if (issued.has(id)) denied++;
+        }
+        const selection = nextDenial(snapshot, left, tried);
+        if (!selection) break;
+        tried.add(JSON.stringify(selection)); // the owner may keep what was denied: do not offer it again
+        const ids = selection.kind === "group" ? snapshot.groups.find(({ id }) => id === selection.id)?.members ?? [] : selection.ids;
+        for (const id of ids) issued.add(id);
+        await target.flow.approvals.resolve(snapshot, selection, "deny", options);
       }
-      if (current() && receipt) this.#notice(key, { state: "settled", receipt });
-    } catch (error) {
-      emptied = false;
-      if (current()) this.#notice(key, { state: error instanceof ClientError && error.outcome === "not_sent" ? "not_sent" : "unknown" });
+    } catch {
+      failed = true;
+    }
+    try {
+      // The stop is the point of Esc: it goes out after a failed denial or an unreadable queue too.
+      if (current()) {
+        outcome = { denied, left: left.size, unread, failed, stopped: stopTurn() };
+        this.#notice(key, { state: "escaped", message: escapeMessage(outcome) });
+      }
     } finally {
       if (current()) {
         this.#operations.delete(key);
         if (this.#target && keyOf(this.#target.flow) === key) this.refresh();
       }
     }
-    return emptied && current();
+    return outcome;
   }
 
   check(view: ApprovalView): void {
