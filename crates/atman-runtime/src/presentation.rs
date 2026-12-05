@@ -99,17 +99,22 @@ fn percent_decoded(key: &str) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(&out).into_owned().into()
 }
 
+/// A name without separators or case, percent-escapes read: `Api%5FKey` is `apikey`.
+fn plain_name(key: &str) -> String {
+    percent_decoded(key)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// True for a field name that carries a credential: `spawn_token`, `api_key`, `private_key`,
 /// `Authorization`, `password`. Separators and case are ignored. `max_tokens` is a count, not a
 /// secret, so a name matches `token` only when it ends with it; `auth` and `pwd` match only as the
 /// whole name. A plain `key` is a memory or map key, not a credential, so it stays visible. The
 /// cards show such a value as hidden.
 pub fn is_secret_key(key: &str) -> bool {
-    let key: String = percent_decoded(key)
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
+    let key = plain_name(key);
     key.ends_with("token")
         || matches!(key.as_str(), "auth" | "pwd" | "otp" | "pin")
         || [
@@ -147,14 +152,9 @@ pub fn url_safe_text(text: &str) -> String {
 /// A key of a URL parameter whose value is a credential. Besides the usual credential names it
 /// takes the ones that only mean something in a URL: signatures, `code`, `key` and `sas`.
 fn url_secret_key(key: &str) -> bool {
-    let plain: String = percent_decoded(key)
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
     is_secret_key(key)
         || matches!(
-            plain.as_str(),
+            plain_name(key).as_str(),
             "sig" | "signature" | "xamzsignature" | "code" | "key" | "sas"
         )
 }
@@ -232,6 +232,12 @@ fn later_secret_value(word: &str, first: usize) -> Option<usize> {
     None
 }
 
+/// The quote that a value opens and does not close in the same word: `"a` of `"a b"`.
+fn open_quote(value: &str) -> Option<char> {
+    let mark = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    (!value[1..].contains(mark)).then_some(mark)
+}
+
 fn is_auth_scheme(word: &str) -> bool {
     word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
 }
@@ -247,13 +253,22 @@ pub fn redact_line(text: &str) -> String {
     let mut out = Vec::with_capacity(words.len());
     let mut hide_next = false;
     let mut scheme_next = false;
+    // The quote that closes a hidden value with blanks in it: the words up to it are dropped.
+    let mut quote: Option<char> = None;
     for (index, &word) in words.iter().enumerate() {
+        if let Some(mark) = quote {
+            if word.contains(mark) {
+                quote = None;
+            }
+            continue;
+        }
         if hide_next {
             // The separator of `password = x` and the scheme of `Bearer x` are not the value.
             if matches!(word, "=" | ":") || is_auth_scheme(word) {
                 out.push(word.to_owned());
             } else {
                 hide_next = word.ends_with(';');
+                quote = open_quote(word);
                 out.push(HIDDEN.to_owned());
             }
             continue;
@@ -287,6 +302,7 @@ pub fn redact_line(text: &str) -> String {
                     out.push(word.to_owned());
                 } else {
                     hide_next = value.ends_with(';');
+                    quote = open_quote(value);
                     out.push(format!("{key}{}{HIDDEN}", &rest[..1]));
                 }
                 continue;
@@ -295,6 +311,7 @@ pub fn redact_line(text: &str) -> String {
             if !word.contains("://")
                 && let Some(end) = later_secret_value(word, at)
             {
+                quote = open_quote(&word[end..]);
                 out.push(format!("{}{HIDDEN}", &word[..end]));
                 continue;
             }
@@ -730,6 +747,26 @@ mod tests {
             "100%zz=1 50%=2",
         ] {
             assert_eq!(redact_line(plain), plain, "{plain}");
+        }
+    }
+
+    #[test]
+    fn redact_line_hides_a_quoted_value_up_to_its_closing_quote() {
+        for (raw, shown) in [
+            (r#"PASSWORD="a b v" next"#, "PASSWORD=•••••••• next"),
+            ("--password 'a b v' next", "--password •••••••• next"),
+            ("TOKEN='abc def v' next", "TOKEN=•••••••• next"),
+            (r#"password = "a b v" next"#, "password = •••••••• next"),
+            (
+                r#"{"password": "a b v", "n": 1}"#,
+                r#"{"password": •••••••• "n": 1}"#,
+            ),
+            (r#"x=1,password="a b v" next"#, "x=1,password=•••••••• next"),
+            (r#"--password "v" next"#, "--password •••••••• next"),
+            // Never closed: the rest is gone, not shown.
+            ("--password 'a b v", "--password ••••••••"),
+        ] {
+            assert_eq!(redact_line(raw), shown, "{raw}");
         }
     }
 
