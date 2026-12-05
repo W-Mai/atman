@@ -5,6 +5,7 @@ use atman_runtime::flow_store::{
     timer::{TimerRecord, TimerStatus},
     watch_view::{WatchRecord, WatchRegistration},
 };
+use atman_runtime::presentation::one_line;
 use chrono::{DateTime, Local, Utc};
 use uuid::Uuid;
 
@@ -155,26 +156,6 @@ fn content_text(content: &serde_json::Value) -> String {
         serde_json::Value::String(text) => text.clone(),
         other => other.to_string(),
     }
-}
-
-fn one_line(text: &str, limit: usize) -> String {
-    let mut line = String::new();
-    let mut space = false;
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            space = !line.is_empty();
-            continue;
-        }
-        if std::mem::take(&mut space) {
-            line.push(' ');
-        }
-        line.push(ch);
-        if line.chars().count() >= limit {
-            line.push('…');
-            break;
-        }
-    }
-    line
 }
 
 /// `format_elapsed` never truncates and has no hours, so countdowns use their own fixed-shape text.

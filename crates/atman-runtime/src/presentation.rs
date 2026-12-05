@@ -1,0 +1,301 @@
+//! Text rules shared by every surface that shows tool output, tool input or timer text to a person:
+//! the terminal UI and the daemon.
+//!
+//! Pure string code. Every value comes from a tool, a model or an MCP server, so text is stripped of
+//! control characters, and a value that can hold a credential is hidden or reduced before it is shown.
+
+/// What a hidden credential value is replaced with.
+pub const HIDDEN: &str = "••••••••";
+
+/// Keeps newlines and tabs and drops every other control character and terminal escape sequence:
+/// `ESC [ ... final byte` and the one-character `U+009B` form, string sequences with their payload
+/// (`ESC ]` title and link, `ESC P`, `ESC _`, `ESC ^`, `ESC X` and the `U+009D` form, up to BEL or
+/// a string terminator), and `ESC` plus one other character. A bare carriage return starts the line
+/// again, so a progress bar keeps its last state. Bidirectional overrides and isolates are dropped,
+/// because they reorder what the reader sees.
+pub fn clean_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut line_start = 0;
+    let mut restart = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => skip_csi(&mut chars),
+                Some(']' | 'P' | '_' | '^' | 'X') => skip_string(&mut chars),
+                _ => {}
+            },
+            '\u{9b}' => skip_csi(&mut chars),
+            '\u{9d}' | '\u{90}' | '\u{9f}' | '\u{9e}' | '\u{98}' => skip_string(&mut chars),
+            '\r' => restart = chars.peek() != Some(&'\n'),
+            '\n' => {
+                restart = false;
+                out.push(c);
+                line_start = out.len();
+            }
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
+            c if c.is_control() && c != '\t' => {}
+            c => {
+                if restart {
+                    out.truncate(line_start);
+                    restart = false;
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// The rest of a `CSI` sequence: up to and including its final byte.
+fn skip_csi(chars: &mut impl Iterator<Item = char>) {
+    for next in chars {
+        if ('\u{40}'..='\u{7e}').contains(&next) {
+            break;
+        }
+    }
+}
+
+/// The rest of a string sequence: up to and including `BEL`, `U+009C` or `ESC \`.
+fn skip_string(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) {
+    while let Some(next) = chars.next() {
+        match next {
+            '\u{7}' | '\u{9c}' => break,
+            '\u{1b}' if chars.peek() == Some(&'\\') => {
+                chars.next();
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// True for a field name that carries a credential: `spawn_token`, `api_key`, `private_key`,
+/// `Authorization`, `password`. Separators and case are ignored. `max_tokens` is a count, not a
+/// secret, so a name matches `token` only when it ends with it; `auth` and `pwd` match only as the
+/// whole name. A plain `key` is a memory or map key, not a credential, so it stays visible. The
+/// cards show such a value as hidden.
+pub fn is_secret_key(key: &str) -> bool {
+    let key: String = key
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    key.ends_with("token")
+        || matches!(key.as_str(), "auth" | "pwd" | "otp" | "pin")
+        || [
+            "secret",
+            "password",
+            "passwd",
+            "passphrase",
+            "authorization",
+            "apikey",
+            "privatekey",
+            "sshkey",
+            "accesskey",
+            "credential",
+            "cookie",
+            "bearer",
+            "sessionid",
+            "jwt",
+        ]
+        .iter()
+        .any(|word| key.contains(word))
+}
+
+/// A value that is one whole URL, without its login and without the value of a secret query
+/// parameter. Any other text is returned as it is.
+pub fn url_safe_text(text: &str) -> String {
+    // A fetch tool trims the URL it is given, so a space or newline around it must not hide it.
+    let url = text.trim();
+    if url.contains("://") && !url.contains(char::is_whitespace) {
+        safe_url(url)
+    } else {
+        text.to_owned()
+    }
+}
+
+/// A key of a URL parameter whose value is a credential. Besides the usual credential names it
+/// takes the ones that only mean something in a URL: signatures, `code`, `key` and `sas`.
+fn url_secret_key(key: &str) -> bool {
+    let plain: String = key
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    is_secret_key(key)
+        || matches!(
+            plain.as_str(),
+            "sig" | "signature" | "xamzsignature" | "code" | "key" | "sas"
+        )
+}
+
+/// `a=b&c=d` with the value of every secret key hidden.
+fn hide_pairs(pairs: &str) -> String {
+    pairs
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((key, _)) if url_secret_key(key) => format!("{key}={HIDDEN}"),
+            _ => pair.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// A URL without its login and without the value of any secret query or fragment parameter.
+pub fn safe_url(url: &str) -> String {
+    let url = clean_text(url).replace(['\n', '\t'], " ");
+    let (url, fragment) = match url.split_once('#') {
+        Some((url, fragment)) => (url, Some(hide_pairs(fragment))),
+        None => (url.as_str(), None),
+    };
+    let (head, query) = match url.split_once('?') {
+        Some((head, query)) => (head, Some(query)),
+        None => (url, None),
+    };
+    let head = match head.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            format!("{scheme}://{host}{path}")
+        }
+        None => head.to_owned(),
+    };
+    let mut out = match query {
+        Some(query) => format!("{head}?{}", hide_pairs(query)),
+        None => head,
+    };
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(&fragment);
+    }
+    out
+}
+
+/// Whitespace runs folded to one space, no leading or trailing space, and a `…` after `limit`
+/// characters.
+pub fn one_line(text: &str, limit: usize) -> String {
+    let mut line = String::new();
+    let mut space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            space = !line.is_empty();
+            continue;
+        }
+        if std::mem::take(&mut space) {
+            line.push(' ');
+        }
+        line.push(ch);
+        if line.chars().count() >= limit {
+            line.push('…');
+            break;
+        }
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_cleaning_drops_string_sequences_with_payload_progress_bars_and_bidi_overrides() {
+        for (raw, clean) in [
+            ("a\u{1b}]0;window title\u{7}b", "ab"),
+            (
+                "a\u{1b}]8;;http://evil.test\u{1b}\\link\u{1b}]8;;\u{1b}\\b",
+                "alinkb",
+            ),
+            ("a\u{9d}0;title\u{9c}b", "ab"),
+            ("a\u{9b}31mb", "ab"),
+            ("a\u{1b}[31mb\u{1b}[0m", "ab"),
+            ("a\u{1b}Pdcs payload\u{1b}\\b", "ab"),
+            ("50%\r100%", "100%"),
+            ("a\r\nb\r\n", "a\nb\n"),
+            ("done\r", "done"),
+            ("x\n10%\r50%\r100%\ny", "x\n100%\ny"),
+            ("gnp\u{202e}fdp.exe\u{2066}", "gnpfdp.exe"),
+            ("tab\there", "tab\there"),
+        ] {
+            assert_eq!(clean_text(raw), clean, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn credential_names_are_hidden_and_counts_stay_visible() {
+        for name in [
+            "accessToken",
+            "spawn_token",
+            "private_key",
+            "privateKey",
+            "AWS_ACCESS_KEY_ID",
+            "passphrase",
+            "Bearer",
+            "session_id",
+            "jwt",
+            "auth",
+            "pwd",
+            "ssh_key",
+            "sshKey",
+            "otp",
+            "pin",
+            "Authorization",
+        ] {
+            assert!(is_secret_key(name), "{name}");
+        }
+        for name in [
+            "max_tokens",
+            "key",
+            "author",
+            "authority",
+            "pwd_len",
+            "keys",
+            "monkey",
+            "pinned",
+            "footprint",
+            "spinner",
+            "options",
+        ] {
+            assert!(!is_secret_key(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn urls_lose_their_login_and_secret_parameters() {
+        for (raw, safe) in [
+            (
+                "https://builder:ghp_SECRETvalue@github.com/org/repo.git",
+                "https://github.com/org/repo.git",
+            ),
+            (
+                "https://example.com/r.git?access_token=abc123&ref=main",
+                "https://example.com/r.git?access_token=••••••••&ref=main",
+            ),
+            (
+                "https://x.test/a?page=2&sig=zzz#access_token=t&section=3",
+                "https://x.test/a?page=2&sig=••••••••#access_token=••••••••&section=3",
+            ),
+            (
+                "https://x.test/a?page=2#section-3",
+                "https://x.test/a?page=2#section-3",
+            ),
+        ] {
+            assert_eq!(url_safe_text(raw), safe, "{raw}");
+        }
+        // Text that is not one whole URL is returned as it is.
+        assert_eq!(
+            url_safe_text("see https://u:p@h.test/x"),
+            "see https://u:p@h.test/x"
+        );
+        assert_eq!(url_safe_text("plain"), "plain");
+    }
+
+    #[test]
+    fn one_line_folds_whitespace_and_cuts_at_the_limit() {
+        assert_eq!(one_line("  a \n\t b  c ", 40), "a b c");
+        assert_eq!(one_line("abcdef", 3), "abc…");
+        assert_eq!(one_line("abc", 3), "abc…");
+        assert_eq!(one_line("ab", 3), "ab");
+        assert_eq!(one_line("   ", 3), "");
+    }
+}

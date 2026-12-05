@@ -1508,7 +1508,10 @@ pub(crate) fn result_failed(
         .map(|sources| &sources.outputs)
         .or(output_store);
     let retained = output_store.and_then(|store| store.retained_content(content));
-    crate::app::tool_result_failed(tool, retained.as_deref().unwrap_or(content))
+    atman_runtime::tools::result_shape::tool_result_failed(
+        tool,
+        retained.as_deref().unwrap_or(content),
+    )
 }
 
 pub(crate) fn restore_tool_item_with_sources(
@@ -1569,7 +1572,7 @@ pub(crate) fn restore_tool_item_with_sources(
         return Some(table::item(table));
     }
     if tool_name.starts_with("mcp.") {
-        if crate::app::tool_result_failed(tool_name, content) {
+        if atman_runtime::tools::result_shape::tool_result_failed(tool_name, content) {
             let message = summary::mcp_text(&parsed);
             let message = if message.is_empty() {
                 "The MCP tool reported an error".to_owned()
@@ -2755,7 +2758,7 @@ mod tests {
         );
         assert_eq!(text_of(&right), "0 of 2 hunks");
         // Skipped hunks never turn the call row red.
-        assert!(!crate::app::tool_result_failed(
+        assert!(!atman_runtime::tools::result_shape::tool_result_failed(
             "hunk.apply",
             &apply(&[], &[1]).to_string()
         ));
@@ -3658,30 +3661,6 @@ mod tests {
             subject("https://x.test/a?page=2#section-3"),
             "https://x.test/a?page=2#section-3"
         );
-    }
-
-    #[test]
-    fn text_cleaning_drops_string_sequences_with_payload_progress_bars_and_bidi_overrides() {
-        use crate::history::summary::clean_text;
-        for (raw, clean) in [
-            ("a\u{1b}]0;window title\u{7}b", "ab"),
-            (
-                "a\u{1b}]8;;http://evil.test\u{1b}\\link\u{1b}]8;;\u{1b}\\b",
-                "alinkb",
-            ),
-            ("a\u{9d}0;title\u{9c}b", "ab"),
-            ("a\u{9b}31mb", "ab"),
-            ("a\u{1b}[31mb\u{1b}[0m", "ab"),
-            ("a\u{1b}Pdcs payload\u{1b}\\b", "ab"),
-            ("50%\r100%", "100%"),
-            ("a\r\nb\r\n", "a\nb\n"),
-            ("done\r", "done"),
-            ("x\n10%\r50%\r100%\ny", "x\n100%\ny"),
-            ("gnp\u{202e}fdp.exe\u{2066}", "gnpfdp.exe"),
-            ("tab\there", "tab\there"),
-        ] {
-            assert_eq!(clean_text(raw), clean, "{raw:?}");
-        }
     }
 
     #[test]

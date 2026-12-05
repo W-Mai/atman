@@ -15,7 +15,6 @@ use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 
 mod lists;
-pub(crate) use lists::safe_url;
 
 /// The table for `tool`, or `None` when the tool has no table or the JSON has another shape.
 pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option<TableData> {

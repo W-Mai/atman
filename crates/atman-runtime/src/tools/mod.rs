@@ -36,6 +36,7 @@ pub mod memory_stubs;
 pub mod permission;
 pub mod plan;
 pub mod preview;
+pub mod result_shape;
 pub mod session;
 pub mod sleep;
 pub mod stdlib;

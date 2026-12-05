@@ -8,8 +8,7 @@
 
 use super::*;
 use crate::history::summary::{is_secret_key, size_label};
-
-const HIDDEN: &str = "••••••••";
+use atman_runtime::presentation::{HIDDEN, safe_url};
 
 pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option<TableData> {
     match tool {
@@ -33,63 +32,6 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
         "git.worktree.list" => git_worktrees(parsed),
         _ => None,
     }
-}
-
-/// A key of a URL parameter whose value is a credential. Besides the usual credential names it
-/// takes the ones that only mean something in a URL: signatures, `code`, `key` and `sas`.
-fn url_secret_key(key: &str) -> bool {
-    let plain: String = key
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    is_secret_key(key)
-        || matches!(
-            plain.as_str(),
-            "sig" | "signature" | "xamzsignature" | "code" | "key" | "sas"
-        )
-}
-
-/// `a=b&c=d` with the value of every secret key hidden.
-fn hide_pairs(pairs: &str) -> String {
-    pairs
-        .split('&')
-        .map(|pair| match pair.split_once('=') {
-            Some((key, _)) if url_secret_key(key) => format!("{key}={HIDDEN}"),
-            _ => pair.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-/// A URL without its login and without the value of any secret query or fragment parameter.
-pub(crate) fn safe_url(url: &str) -> String {
-    let url = one_line(url);
-    let (url, fragment) = match url.split_once('#') {
-        Some((url, fragment)) => (url, Some(hide_pairs(fragment))),
-        None => (url.as_str(), None),
-    };
-    let (head, query) = match url.split_once('?') {
-        Some((head, query)) => (head, Some(query)),
-        None => (url, None),
-    };
-    let head = match head.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            let host = authority.rsplit('@').next().unwrap_or(authority);
-            format!("{scheme}://{host}{path}")
-        }
-        None => head.to_owned(),
-    };
-    let mut out = match query {
-        Some(query) => format!("{head}?{}", hide_pairs(query)),
-        None => head,
-    };
-    if let Some(fragment) = fragment {
-        out.push('#');
-        out.push_str(&fragment);
-    }
-    out
 }
 
 /// One clean segment; no text gives an empty cell, so a column with no text anywhere is left out.
