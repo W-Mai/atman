@@ -18,9 +18,14 @@ export function reviewKey(event: KeyLike, context: { inside: boolean; editable: 
   return event.key === "a" ? "allow" : event.key === "d" ? "deny" : event.key === "n" ? "next" : undefined;
 }
 
-/** Esc in the review does what it does in the terminal approval bar: deny all and cancel the request. */
-export const escapeLabel = "Deny all + cancel request";
-export const escapeTitle = "Esc inside this block denies every request shown here and cancels the request, as in the terminal. Use × Hide to close without deciding.";
+/**
+ * What Esc and its button send: `cancel_request`, which goes out as `defer` and is receipted as cancelled.
+ * The terminal's Esc is "deny all + cancel flow"; the protocol has no single action for that yet, so the
+ * label says only what is sent. Deny is the separate [d] key.
+ */
+export const escapeAction = "cancel_request" as const;
+export const escapeLabel = "Cancel request";
+export const escapeTitle = "Esc inside this block cancels the request shown here. It is not a denial: use [d] Deny for that, or × Hide to close without deciding.";
 
 /** Groups first, then single requests: the order of the queue list. */
 export function queueItems(snapshot: Pick<ApprovalSnapshot, "groups" | "requests"> | undefined): ApprovalSelection[] {

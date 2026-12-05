@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import type { ApprovalAction, ApprovalSelection } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
-  import { escapeLabel, escapeTitle, nextSelection, queueItems, queuePosition, reviewKey, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
+  import { escapeAction, escapeLabel, escapeTitle, nextSelection, queueItems, queuePosition, reviewKey, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
   import { reviewTrigger } from "./approval-focus.ts";
 
   /** The approval review at reading width: the whole request, scope as text tabs, direct keys for the decision. */
@@ -33,10 +33,10 @@
   let heading = $state<HTMLElement>();
 
   function allow() { if (canAllow) issue(view, allowAction); }
-  function decide(action: "deny" | "cancel_request") { if (view.canDecide) issue(view, action); }
+  function decide(action: "deny" | typeof escapeAction) { if (view.canDecide) issue(view, action); }
   function next() { if (following) { scope = undefined; review(view, following); } }
   function run(key: ReviewKey) {
-    if (key === "allow") allow(); else if (key === "deny") decide("deny"); else if (key === "cancel") decide("cancel_request"); else next();
+    if (key === "allow") allow(); else if (key === "deny") decide("deny"); else if (key === "cancel") decide(escapeAction); else next();
   }
   function keys(event: KeyboardEvent) {
     if (!selected || event.defaultPrevented || document.querySelector("dialog:modal")) return;
@@ -103,7 +103,7 @@
         : allowAction === "allow_tool" ? "Allow same tool" : "Allow same path"}</button>
       <button type="button" class="danger" aria-keyshortcuts="d" aria-disabled={!view.canDecide} onclick={() => decide("deny")}>[d] Deny</button>
       <button type="button" aria-keyshortcuts="Escape" aria-disabled={!view.canDecide} title={escapeTitle}
-        onclick={() => decide("cancel_request")}>[Esc] {escapeLabel}</button>
+        onclick={() => decide(escapeAction)}>[Esc] {escapeLabel}</button>
     </div>
   </section>
 {/if}

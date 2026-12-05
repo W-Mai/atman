@@ -77,12 +77,21 @@ test("the receipt beside the dock says what became of the decision, in the same 
   expect(read("ApprovalReceipt.svelte")).toContain("Check receipt");
 });
 
-test("Esc is deny all + cancel request, named in the block, and only counts from inside it", async () => {
-  const { escapeLabel } = await import("../web/approval-review.ts");
+test("Esc is named for what it sends (cancel request, sent as defer), and only counts from inside the block", async () => {
+  const { escapeAction, escapeLabel, escapeTitle } = await import("../web/approval-review.ts");
   const { readFileSync } = await import("node:fs");
   const block = readFileSync(new URL("../web/ApprovalReview.svelte", import.meta.url), "utf8");
-  expect(escapeLabel).toBe("Deny all + cancel request");
+  const wire = readFileSync(new URL("../src/approvals.ts", import.meta.url), "utf8");
+  // Label, key and button share one action; the client sends that action as `defer`, never as a denial.
+  expect(escapeAction).toBe("cancel_request");
+  expect(wire).toContain('cancel_request: "defer"');
+  expect(wire).toContain('cancel_request: "cancelled"');
+  expect(escapeLabel).toBe("Cancel request");
+  expect(`${escapeLabel} ${escapeTitle}`).not.toMatch(/deny all|denies/i);
   expect(block).toContain("[Esc] {escapeLabel}");
+  expect(block).toContain("onclick={() => decide(escapeAction)}");
+  expect(block).toContain('key === "cancel") decide(escapeAction)');
+  expect(block).not.toContain('decide("cancel_request")');
   // The key handler decides "inside" from the focused element, so Esc elsewhere on the page never reaches a request.
   expect(block).toContain("inside: !!target && !!root?.contains(target)");
   expect(reviewKey(key("Escape"), { inside: false, editable: false })).toBeUndefined();
