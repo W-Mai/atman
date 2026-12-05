@@ -58,8 +58,36 @@ const meta = (text: string) => seg(text, "meta");
 const isObject = (value: unknown): value is Json => value !== null && typeof value === "object" && !Array.isArray(value);
 const str = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-const chars = (text: string) => Array.from(text).length;
-const take = (text: string, count: number) => Array.from(text).slice(0, count).join("");
+/**
+ * Terminal cells of one character, as the terminal UI counts with display width: East Asian wide and
+ * fullwidth characters and emoji take 2, combining marks and zero-width characters 0.
+ * shortcut: a range table for the common blocks, not the full Unicode width data; upgrade if a script is wrong.
+ */
+const WIDE: readonly (readonly [number, number])[] = [
+  [0x1100, 0x115f], [0x2e80, 0x303e], [0x3041, 0x33ff], [0x3400, 0x4dbf], [0x4e00, 0xa4cf], [0xa960, 0xa97f],
+  [0xac00, 0xd7a3], [0xf900, 0xfaff], [0xfe30, 0xfe6f], [0xff00, 0xff60], [0xffe0, 0xffe6],
+  [0x1f300, 0x1f64f], [0x1f900, 0x1f9ff], [0x20000, 0x3fffd],
+];
+const ZERO = /^[\p{Mn}\p{Me}\p{Cf}]$/u;
+function cellsOf(char: string): number {
+  const code = char.codePointAt(0)!;
+  if (code < 0x300) return 1;
+  if (ZERO.test(char)) return 0;
+  return WIDE.some(([from, to]) => code >= from && code <= to) ? 2 : 1;
+}
+/** Display width in cells. */
+export const chars = (text: string) => { let sum = 0; for (const char of text) sum += cellsOf(char); return sum; };
+/** The longest start of `text` that fits in `count` cells. */
+export function take(text: string, count: number): string {
+  let used = 0, out = "";
+  for (const char of text) {
+    const width = cellsOf(char);
+    if (used + width > count) break;
+    used += width; out += char;
+  }
+  return out;
+}
+const pad = (text: string, width: number) => text + " ".repeat(Math.max(0, width - chars(text)));
 const squash = (text: string) => oneLine(text).split(/\s+/).filter(Boolean).join(" ");
 const oneLine = (text: string) => cleanText(text).replace(/[\n\t]/g, " ");
 
@@ -281,7 +309,9 @@ function bashOutputCard(parsed: Json): Card | undefined {
   const right: Seg[] = status ? [seg(status, status === "running" ? "accent" : status === "failed" || status === "timed_out" ? "error" : "meta")] : [];
   if (typeof parsed.cursor === "number" && typeof parsed.next_cursor === "number") right.push(meta(` · bytes ${parsed.cursor}–${parsed.next_cursor}`));
   if (parsed.eof === true) right.push(meta(" · end")); else if (parsed.eof === false) right.push(seg(" · more", "warn"));
-  return summary("◇", "output", cleanText(str(parsed.handle) ?? ""), "accent", right, rows);
+  // The same rule as the row: a failed or timed-out command reddens the whole card, not only its status word.
+  const bad = status === "failed" || status === "timed_out";
+  return summary(bad ? "✗" : "◇", "output", cleanText(str(parsed.handle) ?? ""), bad ? "error" : "accent", right, rows);
 }
 
 /** `bash.spawn` and `bash.status`: the end of a command with its output. */
@@ -357,7 +387,7 @@ function mcpCard(tool: string, parsed: Json): Card | undefined {
     rows.push([meta("▤  "), meta(`structured · ${plural(Object.keys(structured).length, "field", "fields")}`)]);
     const entries = Object.entries(structured);
     const width = Math.min(16, Math.max(0, ...entries.map(([key]) => chars(key))));
-    for (const [key, value] of entries) rows.push([meta(`   ${take(cleanText(key), width).padEnd(width)}  `), seg(isSecretKey(key) ? HIDDEN : valueLabel(value), "value")]);
+    for (const [key, value] of entries) rows.push([meta(`   ${pad(take(cleanText(key), width), width)}  `), seg(isSecretKey(key) ? HIDDEN : valueLabel(value), "value")]);
   } else if (structured !== undefined) rows.push([meta("▤  "), meta(`structured · ${valueLabel(structured)}`)]);
   return summary("◇", "result", "", "accent", [meta(tool)], rows);
 }
@@ -371,7 +401,7 @@ function genericCard(tool: string, parsed: unknown): Card | undefined {
     const labels = entries.map(([key]) => cleanText(key).replace(/\n/g, " "));
     const width = Math.min(16, Math.max(0, ...labels.map(chars)));
     entries.slice(0, GENERIC_ROWS).forEach(([key, value], at) => {
-      const row: Row = [meta(`${take(labels[at]!, width).padEnd(width)}  `)];
+      const row: Row = [meta(`${pad(take(labels[at]!, width), width)}  `)];
       if (isSecretKey(key)) row.push(seg(HIDDEN, "value"), meta("  hidden"));
       else row.push(seg(inlineLabel(value), "value"));
       rows.push(row);

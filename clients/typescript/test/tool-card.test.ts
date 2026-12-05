@@ -141,3 +141,28 @@ test("a result without a call is recognised by an unmistakable shape only", () =
   expect(inferTool([{ name: "n" }], "")).toBeUndefined();
   expect(buildCard(undefined, ok({ ok: false, output: "no" }))).toMatchObject({ heading: "push failed" });
 });
+
+test("a failed or timed-out bash.output reddens the card like its row", () => {
+  for (const status of ["failed", "timed_out"]) {
+    const card = buildCard("bash.output", ok({ handle: "h", status, chunk: "x", eof: true }));
+    expect(card.failed).toBe(true);
+    expect(card.kind === "summary" && card.tone).toBe("error");
+  }
+  expect(buildCard("bash.output", ok({ handle: "h", status: "running", chunk: "x", eof: false })).failed).toBe(false);
+});
+
+test("widths and cuts count display cells, so a wide character takes two", async () => {
+  const { chars, take } = await import("../web/tool-card.ts");
+  expect(chars("abc")).toBe(3);
+  expect(chars("提交信息")).toBe(8);
+  expect(chars("e\u0301")).toBe(1);
+  expect(chars("ｆｕｌｌ")).toBe(8);
+  expect(take("提交信息", 5)).toBe("提交");
+  expect(take("a提交", 2)).toBe("a");
+  expect(take("abc", 10)).toBe("abc");
+  const commits = { commits: [{ sha: "abcdef1234", message: "修复登录页面的错误并添加测试", author: "a <b>", date: "1700000000", stats: { insertions: 1, deletions: 2, files: 1 } }] };
+  const card = buildCard("git.log", ok(commits));
+  if (card.kind !== "table") throw new Error("expected a table");
+  const message = pickColumns(card.columns, card.rows, 200).find(c => card.columns[c.index]!.label === "message");
+  expect(message!.width).toBeGreaterThan(14);
+});
