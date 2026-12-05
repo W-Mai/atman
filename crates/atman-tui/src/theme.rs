@@ -266,7 +266,7 @@ impl Theme {
                 ThemeColor(Color::Rgb(135, 68, 194)),
             ],
             success: ThemeColor(Color::Rgb(0, 128, 0)),
-            warn: ThemeColor(Color::Rgb(180, 130, 0)),
+            warn: ThemeColor(Color::Rgb(140, 95, 0)),
             error: ThemeColor(Color::Rgb(180, 0, 0)),
             highlight_bg: ThemeColor(Color::Rgb(200, 220, 240)),
             border: ThemeColor(Color::Rgb(180, 180, 180)),
@@ -530,6 +530,34 @@ mod tests {
                     "project foregrounds must use neutral grays"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn warn_text_is_readable_on_the_card_backgrounds_of_the_light_theme() {
+        // WCAG contrast ratio of two colours.
+        let ratio = |a: ThemeColor, b: ThemeColor| {
+            let channel = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let luminance = |c: ThemeColor| {
+                let (r, g, b) = c.rgb();
+                0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+            };
+            let (hi, lo) = (
+                luminance(a).max(luminance(b)),
+                luminance(a).min(luminance(b)),
+            );
+            (hi + 0.05) / (lo + 0.05)
+        };
+        let light = Theme::light();
+        for background in [light.work_detail_bg, light.code_bg, light.work_output_bg] {
+            assert!(ratio(light.warn, background) >= 4.0, "{background:?}");
         }
     }
 
