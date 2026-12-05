@@ -57,11 +57,23 @@ async fn snapshot_view(state: &DaemonState, request: FlowRequest, device: bool) 
 }
 
 pub(crate) fn resources(state: &DaemonState, request: FlowRequest) -> Result<Value> {
+    resources_view(state, request, false)
+}
+
+/// The same view for a paired device, without the reason an MCP server is down.
+pub(crate) fn device_resources(state: &DaemonState, request: FlowRequest) -> Result<Value> {
+    resources_view(state, request, true)
+}
+
+fn resources_view(state: &DaemonState, request: FlowRequest, device: bool) -> Result<Value> {
     let address = super::core_address(request.flow.clone());
     let redactor = flow_redactor(state, &request.flow);
     let (context, mcp) = catalog(state)
         .flow_context(&address, |snapshot| {
-            (project_context(snapshot), project_mcp(snapshot, &redactor))
+            (
+                project_context(snapshot),
+                project_mcp(snapshot, &redactor, device),
+            )
         })?
         .unwrap_or_default();
     Ok(serde_json::to_value(FlowOverviewResourcesResponse {
@@ -180,7 +192,11 @@ pub(super) fn flow_redactor(state: &DaemonState, flow: &FlowAddress) -> Arc<Reda
         })
 }
 
-fn project_mcp(snapshot: &ContextSnapshot, redactor: &Redactor) -> Option<OverviewMcp> {
+fn project_mcp(
+    snapshot: &ContextSnapshot,
+    redactor: &Redactor,
+    device: bool,
+) -> Option<OverviewMcp> {
     let total = snapshot.mcp_servers.len();
     (total > 0).then(|| OverviewMcp {
         connected: snapshot
@@ -193,7 +209,7 @@ fn project_mcp(snapshot: &ContextSnapshot, redactor: &Redactor) -> Option<Overvi
             .mcp_servers
             .iter()
             .take(MAX_ITEMS)
-            .map(|server| mcp_server(server, redactor))
+            .map(|server| mcp_server(server, redactor, !device))
             .collect(),
     })
 }
@@ -206,11 +222,14 @@ fn failure_message(message: &str, redactor: &Redactor) -> OverviewText {
     clipped(&redactor.redact(&masked).0, MAX_TEXT_BYTES)
 }
 
+/// `with_reason` is false for a paired device: it learns the state, not the text.
 pub(super) fn mcp_server(
     server: &atman_runtime::mcp::McpServerStatus,
     redactor: &Redactor,
+    with_reason: bool,
 ) -> OverviewMcpServer {
     use OverviewMcpState::*;
+    let reason = |text: &str| with_reason.then(|| failure_message(text, redactor));
     let mut message = None;
     let (state, tool_count) = match &server.state {
         McpServerState::Disabled => (Disabled, None),
@@ -218,15 +237,15 @@ pub(super) fn mcp_server(
         McpServerState::Connecting => (Connecting, None),
         McpServerState::Connected { tool_count, .. } => (Connected, Some(*tool_count)),
         McpServerState::Error { message: text } => {
-            message = Some(failure_message(text, redactor));
+            message = reason(text);
             (Error, None)
         }
         McpServerState::Disconnected { message: text } => {
-            message = Some(failure_message(text, redactor));
+            message = reason(text);
             (Disconnected, None)
         }
         McpServerState::Timeout { message: text } => {
-            message = Some(failure_message(text, redactor));
+            message = reason(text);
             (Timeout, None)
         }
     };
@@ -405,7 +424,7 @@ mod tests {
                 message: hostile.into(),
             },
         ] {
-            let view = mcp_server(&server(state), &redactor);
+            let view = mcp_server(&server(state), &redactor, true);
             let message = view.message.unwrap();
             assert!(
                 message
@@ -436,11 +455,19 @@ mod tests {
                 tools: Vec::new(),
             },
         ] {
-            assert!(mcp_server(&server(state), &redactor).message.is_none());
+            assert!(
+                mcp_server(&server(state), &redactor, true)
+                    .message
+                    .is_none()
+            );
         }
         // The cut comes after masking: a secret that straddles the limit is hidden, not split.
         let long = format!("{} API_KEY=SECRETSECRET", "x".repeat(MAX_TEXT_BYTES - 6));
-        let view = mcp_server(&server(McpServerState::Error { message: long }), &redactor);
+        let view = mcp_server(
+            &server(McpServerState::Error { message: long }),
+            &redactor,
+            true,
+        );
         let message = view.message.unwrap();
         assert!(message.truncated && message.text.len() <= MAX_TEXT_BYTES);
         assert!(!message.text.contains("SECRET"), "{}", message.text);
@@ -448,6 +475,34 @@ mod tests {
         let blank = McpServerState::Error {
             message: " \n ".into(),
         };
-        assert!(mcp_server(&server(blank), &redactor).message.is_none());
+        assert!(
+            mcp_server(&server(blank), &redactor, true)
+                .message
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_paired_device_gets_the_state_of_a_failed_server_but_not_the_reason() {
+        let redactor = Redactor::builtin();
+        let snapshot = ContextSnapshot {
+            mcp_servers: vec![server(McpServerState::Error {
+                message: "spawn failed".into(),
+            })],
+            ..ContextSnapshot::default()
+        };
+        let operator = project_mcp(&snapshot, &redactor, false).unwrap();
+        assert_eq!(
+            operator.servers[0].message.as_ref().unwrap().text,
+            "spawn failed"
+        );
+        let device = project_mcp(&snapshot, &redactor, true).unwrap();
+        assert_eq!(device.servers[0].state, OverviewMcpState::Error);
+        assert!(device.servers[0].message.is_none());
+        assert!(
+            !serde_json::to_string(&device)
+                .unwrap()
+                .contains("spawn failed")
+        );
     }
 }

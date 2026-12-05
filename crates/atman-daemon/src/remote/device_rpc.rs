@@ -447,7 +447,7 @@ async fn route(
                 })
         }
         DeviceRequest::Overview(request) => {
-            let result = overview::resources(&state, request);
+            let result = overview::device_resources(&state, request);
             check(authority, data, session, required).await?;
             result.map_err(|_| JsonRpcError::application("device overview is unavailable"))
         }

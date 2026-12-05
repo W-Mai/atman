@@ -61,7 +61,7 @@ pub(super) async fn browse(
                 .borrow()
                 .iter()
                 .filter(|s| matches(&s.name) && admitted())
-                .map(|server| overview::mcp_server(server, &redactor))
+                .map(|server| overview::mcp_server(server, &redactor, true))
                 .collect();
             McpBrowseRows::Servers { servers }
         }
