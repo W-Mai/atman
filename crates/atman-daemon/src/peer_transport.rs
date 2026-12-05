@@ -693,18 +693,19 @@ impl PeerTransport {
     ) -> io::Result<Option<SessionHandoffReceipt>> {
         self.load_recovery().await?;
         self.settle_superseded_siblings(session).await?;
-        let pending = self
-            .recovery
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|record| {
-                record.binding.session == session
-                    && record.phase >= Phase::Releasing
-                    && record.phase < Phase::Completed
-            })
-            .max_by_key(|record| record.binding.request)
-            .cloned();
+        let pending = recovery_leaf(
+            self.recovery
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|record| {
+                    record.binding.session == session
+                        && record.phase >= Phase::Releasing
+                        && record.phase < Phase::Completed
+                })
+                .cloned()
+                .collect(),
+        );
         if let Some(record) = pending {
             let registrations = self.records().await?;
             let source_live = record.binding.source == self.identity
@@ -1605,19 +1606,20 @@ impl PeerTransport {
         destination: PeerIdentity,
         cancel: CancellationToken,
     ) -> io::Result<SessionHandoffReceipt> {
-        let previous = self
-            .recovery
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|record| {
-                record.binding.session == session
-                    && record.binding.source == source
-                    && record.phase >= Phase::Releasing
-                    && record.phase < Phase::Completed
-            })
-            .max_by_key(|record| record.binding.request)
-            .cloned();
+        let previous = recovery_leaf(
+            self.recovery
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|record| {
+                    record.binding.session == session
+                        && record.binding.source == source
+                        && record.phase >= Phase::Releasing
+                        && record.phase < Phase::Completed
+                })
+                .cloned()
+                .collect(),
+        );
         if let Some(previous) = previous {
             if previous.binding.destination != destination {
                 if !self.records().await?.iter().any(|record| {
@@ -1974,7 +1976,23 @@ impl PeerTransport {
     }
 }
 
+/// The newest unfinished record of a recovery chain (original <- replacement <- replacement ...): the one no other candidate supersedes.
+/// Request ids are not time ordered (replacement ids are hashes), so the id only breaks ties between unrelated chains.
+fn recovery_leaf(records: Vec<HandoffRecord>) -> Option<HandoffRecord> {
+    records
+        .iter()
+        .filter(|record| {
+            !records
+                .iter()
+                .any(|other| other.supersedes == Some(record.binding.request))
+        })
+        .max_by_key(|record| record.binding.request)
+        .cloned()
+}
+
 /// One destination recovers one original handoff under one replacement id, so concurrent recoverers converge on one record.
+/// The hash omits session and source on purpose: the original request id is already unique to them.
+/// Replacement ids are therefore not time ordered; pick the newest record with `recovery_leaf`, never by id.
 fn recovery_request(original: Uuid, destination: &PeerIdentity) -> Uuid {
     let mut identity = blake3::Hasher::new();
     identity.update(b"atman.handoff.recovery\0");
@@ -3910,6 +3928,198 @@ mod tests {
         // Nothing may stay pinned for the test host's shutdown.
         for request in [first, second] {
             peer.pending_handoffs.lock().unwrap().remove(&request);
+        }
+        server.shutdown().await.unwrap();
+        host.shutdown().await.unwrap();
+    }
+
+    fn dead_identity(base: &PeerIdentity) -> PeerIdentity {
+        PeerIdentity {
+            runtime_generation: Uuid::now_v7(),
+            transport_generation: Uuid::now_v7().to_string(),
+            ..base.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unsettled_sibling_that_differs_from_the_winner_in_one_field_stays_releasing() {
+        #[derive(Clone, Copy, Debug)]
+        enum Difference {
+            Nothing,
+            Destination,
+            Source,
+            Session,
+            Supersedes,
+            WinnerWithoutReceipt,
+        }
+        for (difference, settled) in [
+            // Control row: the fixture itself must be settleable, or the other rows prove nothing.
+            (Difference::Nothing, true),
+            (Difference::Destination, false),
+            (Difference::Source, false),
+            (Difference::Session, false),
+            (Difference::Supersedes, false),
+            (Difference::WinnerWithoutReceipt, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let session = Uuid::now_v7();
+            let (destination, host, server) = recovering_host(root.path()).await;
+            let peer = destination.peer_transport.get().unwrap();
+            let data = root.path().canonicalize().unwrap();
+            let source = dead_identity(&peer.identity);
+            let (original, other, winner, sibling) = (
+                Uuid::now_v7(),
+                Uuid::now_v7(),
+                Uuid::now_v7(),
+                Uuid::now_v7(),
+            );
+            let binding = |request| HandoffBinding {
+                request,
+                session,
+                source: source.clone(),
+                destination: peer.identity.clone(),
+            };
+            let receipt = SessionHandoffReceipt {
+                request_id: winner,
+                source_generation: source.runtime_generation,
+                session_id: session,
+                catalog: atman_runtime::event_log::journal::CommitReceipt {
+                    journal_id: session,
+                    sequence: 1,
+                    digest: "0".repeat(64),
+                },
+                flows: Vec::new(),
+            };
+            let record = |binding, phase, receipt, supersedes, replacement| HandoffRecord {
+                revision: REVISION,
+                binding,
+                phase,
+                receipt,
+                supersedes,
+                replacement,
+            };
+            let mut sibling_binding = binding(sibling);
+            let mut sibling_supersedes = original;
+            let mut winner_receipt = Some(receipt);
+            match difference {
+                Difference::Nothing => {}
+                Difference::Destination => {
+                    sibling_binding.destination = dead_identity(&peer.identity)
+                }
+                Difference::Source => sibling_binding.source = dead_identity(&peer.identity),
+                Difference::Session => sibling_binding.session = Uuid::now_v7(),
+                Difference::Supersedes => sibling_supersedes = other,
+                Difference::WinnerWithoutReceipt => winner_receipt = None,
+            }
+            let sibling_session = sibling_binding.session;
+            let mut records = vec![
+                record(
+                    binding(original),
+                    Phase::Completed,
+                    None,
+                    None,
+                    Some(winner),
+                ),
+                record(
+                    binding(winner),
+                    Phase::Completed,
+                    winner_receipt,
+                    Some(original),
+                    None,
+                ),
+                record(
+                    sibling_binding,
+                    Phase::Releasing,
+                    None,
+                    Some(sibling_supersedes),
+                    None,
+                ),
+            ];
+            // Another completed original that also names the winner, so the sibling is a candidate that only the compared field excludes.
+            records.insert(
+                0,
+                record(binding(other), Phase::Completed, None, None, Some(winner)),
+            );
+            for record in records {
+                peer_handoff_store::update(data.clone(), record)
+                    .await
+                    .unwrap();
+            }
+            peer.load_recovery().await.unwrap();
+            // The Session filter compares against the sibling's own Session, so a different Session is also asked about directly.
+            peer.settle_superseded_siblings(sibling_session)
+                .await
+                .unwrap();
+            let stored = stored(root.path()).await;
+            let sibling = stored
+                .iter()
+                .find(|record| record.binding.request == sibling)
+                .unwrap();
+            if settled {
+                assert_eq!(sibling.phase, Phase::Completed, "{difference:?}");
+                assert_eq!(sibling.replacement, Some(winner), "{difference:?}");
+            } else {
+                assert_eq!(sibling.phase, Phase::Releasing, "{difference:?}");
+                assert_eq!(sibling.replacement, None, "{difference:?}");
+            }
+            for record in &stored {
+                peer.pending_handoffs
+                    .lock()
+                    .unwrap()
+                    .remove(&record.binding.request);
+            }
+            server.shutdown().await.unwrap();
+            host.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_continues_from_the_chain_leaf_when_an_older_record_has_the_larger_id() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Uuid::now_v7();
+        let (destination, host, server) = recovering_host(root.path()).await;
+        let peer = destination.peer_transport.get().unwrap();
+        let data = root.path().canonicalize().unwrap();
+        let source = dead_identity(&peer.identity);
+        // Recovery ids are hashes, so an older record may sort after a newer one.
+        let (a, b) = (Uuid::now_v7(), Uuid::now_v7());
+        let (first, second) = (a.max(b), a.min(b));
+        for (request, supersedes) in [(first, None), (second, Some(first))] {
+            peer_handoff_store::update(
+                data.clone(),
+                HandoffRecord {
+                    revision: REVISION,
+                    binding: HandoffBinding {
+                        request,
+                        session,
+                        source: source.clone(),
+                        destination: dead_identity(&peer.identity),
+                    },
+                    phase: Phase::Releasing,
+                    receipt: None,
+                    supersedes,
+                    replacement: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // The Session has no journal here, so the install fails; the replacement record is persisted before that.
+        let _ = peer
+            .claim_owned(&destination, session, CancellationToken::new(), true)
+            .await;
+        let records = stored(root.path()).await;
+        let created: Vec<_> = records
+            .iter()
+            .filter(|record| record.binding.destination == peer.identity)
+            .collect();
+        assert_eq!(created.len(), 1, "{records:#?}");
+        assert_eq!(created[0].supersedes, Some(second), "{records:#?}");
+        for record in &records {
+            peer.pending_handoffs
+                .lock()
+                .unwrap()
+                .remove(&record.binding.request);
         }
         server.shutdown().await.unwrap();
         host.shutdown().await.unwrap();
