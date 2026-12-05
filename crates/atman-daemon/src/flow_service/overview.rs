@@ -26,7 +26,7 @@ const MAX_TEXT_BYTES: usize = 512;
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_ITEMS: usize = 24;
 
-pub(super) fn catalog(state: &DaemonState) -> SessionCatalog {
+pub(crate) fn catalog(state: &DaemonState) -> SessionCatalog {
     SessionCatalog::new(
         state
             .session_service

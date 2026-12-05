@@ -93,6 +93,12 @@ pub struct ProjectSessionEntry {
     pub available: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cleanup_pending: bool,
+    /// The end of the latest output of the Session's default Flow, masked, at most 512 characters.
+    /// Only the Sessions in a project's `preview` list carry it, and only once it has been read:
+    /// a first request may leave it out and a later one fills it. Operator tokens only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 512)]
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]

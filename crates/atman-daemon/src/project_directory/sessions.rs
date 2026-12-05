@@ -13,6 +13,7 @@ use atman_runtime::project_catalog::{
     ProjectCatalogStore,
     sessions::{DirectorySession, DirectorySessionKind, SessionDirectoryCache},
 };
+use futures::StreamExt;
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -25,10 +26,22 @@ const SNAPSHOT_REUSE: Duration = Duration::from_secs(2);
 const PROJECT_PREVIEW: usize = 5;
 const TITLE_CHARS: usize = 512;
 
+/// Characters of the latest output a Session row shows.
+const PREVIEW_CHARS: usize = 512;
+/// Time one directory request spends reading previews that are not known yet. What is not read in
+/// time is read by a later request, so a cold start fills in over a few requests.
+const PREVIEW_BUDGET: Duration = Duration::from_millis(400);
+const PREVIEW_PARALLEL: usize = 4;
+const PREVIEW_CACHE: usize = 1024;
+
+/// A Session and the time its activity was last recorded: a new commit changes the key.
+type PreviewKey = (Uuid, Option<chrono::DateTime<chrono::Utc>>);
+
 pub(crate) struct SessionDirectory {
     storage: SessionDirectoryCache,
     published: Mutex<Option<Published>>,
     refresh: tokio::sync::Mutex<()>,
+    previews: Mutex<HashMap<PreviewKey, Option<String>>>,
 }
 
 struct Published {
@@ -55,6 +68,53 @@ impl SessionDirectory {
             storage: SessionDirectoryCache::new(data),
             published: Default::default(),
             refresh: Default::default(),
+            previews: Default::default(),
+        }
+    }
+
+    /// Fills `preview` of every available native Session from what is already known, and returns the
+    /// rows (index and key) that still have to be read.
+    fn known_previews(&self, rows: &mut [&mut ProjectSessionEntry]) -> Vec<(usize, PreviewKey)> {
+        let known = self.previews.lock().unwrap();
+        let mut missing = Vec::new();
+        for (index, row) in rows.iter_mut().enumerate() {
+            if row.kind != ProjectSessionKind::Native || !row.available {
+                continue;
+            }
+            let key = (row.id.0, row.updated_at);
+            match known.get(&key) {
+                Some(preview) => row.preview.clone_from(preview),
+                None => missing.push((index, key)),
+            }
+        }
+        missing
+    }
+
+    /// Reads the previews that are not known, a few at a time, for at most `PREVIEW_BUDGET`.
+    async fn read_previews(&self, state: &DaemonState, rows: &mut [&mut ProjectSessionEntry]) {
+        let missing = self.known_previews(rows);
+        if missing.is_empty() {
+            return;
+        }
+        let catalog = crate::flow_service::overview::catalog(state);
+        let deadline = tokio::time::Instant::now() + PREVIEW_BUDGET;
+        let mut reads = futures::stream::iter(missing)
+            .map(|(index, key)| {
+                let catalog = &catalog;
+                async move { (index, key, read_preview(catalog, key.0).await) }
+            })
+            .buffer_unordered(PREVIEW_PARALLEL);
+        while let Ok(Some((index, key, read))) =
+            tokio::time::timeout_at(deadline, reads.next()).await
+        {
+            // A session that cannot be read now is tried again by the next request.
+            let Ok(preview) = read else { continue };
+            let mut known = self.previews.lock().unwrap();
+            if known.len() >= PREVIEW_CACHE {
+                known.clear();
+            }
+            known.insert(key, preview.clone());
+            rows[index].preview = preview;
         }
     }
 
@@ -175,8 +235,11 @@ pub(crate) async fn read_directory(
             });
             let total = groups.len();
             check_offset(offset, total)?;
-            let projects = pack(groups.into_iter().skip(offset).take(limit).map(
-                |(root, group, mut rows)| {
+            let mut projects: Vec<_> = groups
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|(root, group, mut rows)| {
                     sort(&mut rows, request.sort);
                     ProjectDirectoryGroup {
                         project_root: root.clone(),
@@ -185,8 +248,19 @@ pub(crate) async fn read_directory(
                         session_count: rows.len() as u32,
                         preview: rows.into_iter().take(PROJECT_PREVIEW).cloned().collect(),
                     }
-                },
-            ))?;
+                })
+                .collect();
+            // Only the Sessions a project row lists get a preview, and only from what is read now
+            // or was read before: the snapshot itself never holds one.
+            let mut listed: Vec<_> = projects
+                .iter_mut()
+                .flat_map(|group| group.preview.iter_mut())
+                .collect();
+            state
+                .project_sessions
+                .read_previews(state, &mut listed)
+                .await;
+            let projects = pack(projects.into_iter())?;
             let count = projects.len();
             (ProjectDirectoryRows::Projects { projects }, total, count)
         }
@@ -224,6 +298,39 @@ pub(crate) async fn read_directory(
             revision,
         },
     })
+}
+
+/// The latest output of a Session's default Flow, read without opening an execution owner.
+/// `Ok(None)` means the Session has none yet.
+async fn read_preview(
+    catalog: &atman_runtime::flow_runtime::catalog::SessionCatalog,
+    id: Uuid,
+) -> io::Result<Option<String>> {
+    let overview = catalog.overview(id).await?;
+    let Some(instance_id) = overview.summary.default_flow else {
+        return Ok(None);
+    };
+    let flow = atman_runtime::flow_store::FlowRef {
+        session_id: id.into(),
+        instance_id,
+    };
+    let observed = catalog.describe_flow(&flow, |_| Ok(())).await?;
+    Ok(observed
+        .preview
+        .map(|text| shown_preview(&text))
+        .filter(|text| !text.is_empty()))
+}
+
+/// Model output is text a person did not write: masked by shape and by the built-in value
+/// patterns, then the last `PREVIEW_CHARS` characters, which is where the latest words are.
+fn shown_preview(text: &str) -> String {
+    static BUILTIN: std::sync::OnceLock<atman_runtime::redact::Redactor> =
+        std::sync::OnceLock::new();
+    let redactor = BUILTIN.get_or_init(atman_runtime::redact::Redactor::builtin);
+    // The recorded preview is already short; the window only bounds work on a longer one.
+    let (masked, _) = atman_runtime::presentation::masked_line(text, PREVIEW_CHARS * 8, redactor);
+    let skip = masked.chars().count().saturating_sub(PREVIEW_CHARS);
+    masked.chars().skip(skip).collect()
 }
 
 fn group(
@@ -273,6 +380,7 @@ fn group(
             updated_at: row.updated_at,
             available: row.available,
             cleanup_pending: row.cleanup_pending,
+            preview: None,
         });
     }
     groups
@@ -363,4 +471,80 @@ fn read_error(error: io::Error) -> JsonRpcError {
         }
         _ => "Session directory is unavailable",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn entry(
+        id: u128,
+        kind: ProjectSessionKind,
+        available: bool,
+        seconds: i64,
+    ) -> ProjectSessionEntry {
+        ProjectSessionEntry {
+            id: SessionId(Uuid::from_u128(id)),
+            kind,
+            title: format!("s{id}"),
+            updated_at: chrono::Utc.timestamp_opt(seconds, 0).single(),
+            available,
+            cleanup_pending: false,
+            preview: None,
+        }
+    }
+
+    #[test]
+    fn a_preview_is_masked_and_keeps_the_end_of_the_text() {
+        let text = format!(
+            "{} deploy with API_KEY=abc123 and sk-abcdefghijklmnop1234567890 now",
+            "word ".repeat(400)
+        );
+        let shown = shown_preview(&text);
+        assert!(shown.chars().count() <= PREVIEW_CHARS);
+        assert!(shown.ends_with(" now"), "{shown}");
+        for secret in ["abc123", "abcdefghijklmnop"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains(&format!("API_KEY={}", atman_runtime::presentation::HIDDEN)));
+        assert_eq!(shown_preview("  short   text "), "short text");
+    }
+
+    #[test]
+    fn known_previews_fill_native_available_rows_and_report_the_rest() {
+        let directory = SessionDirectory::new(std::env::temp_dir());
+        let mut rows = vec![
+            entry(1, ProjectSessionKind::Native, true, 100),
+            entry(2, ProjectSessionKind::Native, true, 100),
+            entry(3, ProjectSessionKind::Legacy, true, 100),
+            entry(4, ProjectSessionKind::Native, false, 100),
+            entry(5, ProjectSessionKind::Native, true, 100),
+        ];
+        {
+            let mut known = directory.previews.lock().unwrap();
+            known.insert((rows[0].id.0, rows[0].updated_at), Some("tail one".into()));
+            // Known to have no output yet: nothing to read, nothing to show.
+            known.insert((rows[1].id.0, rows[1].updated_at), None);
+            // The same Session with another activity time is another key.
+            known.insert(
+                (rows[4].id.0, chrono::Utc.timestamp_opt(99, 0).single()),
+                Some("old".into()),
+            );
+        }
+        let mut listed: Vec<_> = rows.iter_mut().collect();
+        let missing = directory.known_previews(&mut listed);
+        assert_eq!(
+            missing.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            vec![4]
+        );
+        assert_eq!(rows[0].preview.as_deref(), Some("tail one"));
+        assert!(rows[1..].iter().all(|row| row.preview.is_none()));
+    }
+
+    #[test]
+    fn a_row_without_a_preview_has_no_preview_field() {
+        let wire = serde_json::to_value(entry(1, ProjectSessionKind::Native, true, 1)).unwrap();
+        assert!(wire.get("preview").is_none());
+    }
 }
