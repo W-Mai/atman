@@ -4,6 +4,7 @@
 
   import McpSettings from "./McpSettings.svelte";
   import { safeText } from "./tool-safe.ts";
+  import { parameterRows } from "./mcp-params.ts";
   let configuring = $state(false);
   let settings = $state<McpSettings>();
   /** Closing the window or switching tab asks first when the configuration form has unsaved edits. */
@@ -99,7 +100,24 @@
 {:else if page?.rows.kind === "entries"}
   <div class="rows" aria-label={labels[listing]}>
     {#each page.rows.entries as item}
-      <article><strong>{item.name}</strong>{#if item.detail}<small>{item.detail}</small>{/if}{#if item.description}<p>{item.description}</p>{/if}</article>
+      {@const params = parameterRows(item.input_schema)}
+      <article>
+        <strong>{item.name}{#if item.read_only} <small class="hint" title="The server says this tool only reads">[read-only]</small>{/if}{#if item.destructive} <small class="hint destructive" title="The server says this tool can destroy data">[destructive]</small>{/if}</strong>
+        {#if item.detail}<small>{item.detail}</small>{/if}{#if item.description}<p>{item.description}</p>{/if}
+        {#if params.length}
+          <details class="params">
+            <summary>Parameters <small>{params.length}</small></summary>
+            <table aria-label="Parameters of {item.name}">
+              <thead><tr><th scope="col">name</th><th scope="col">type</th><th scope="col">req</th><th scope="col">note</th></tr></thead>
+              <tbody>
+                {#each params as row}
+                  <tr><th scope="row">{row.name}</th><td>{row.type}</td><td title={row.required ? "required" : "optional"}>{row.required ? "[x]" : "[ ]"}</td><td>{row.note}</td></tr>
+                {/each}
+              </tbody>
+            </table>
+          </details>
+        {/if}
+      </article>
     {:else}<p>No matching {listing}.</p>{/each}
   </div>
 {/if}
@@ -118,5 +136,12 @@
   .rows button, article { width: 100%; display: grid; text-align: start; border: 0; padding: .35lh 1ch; overflow-wrap: anywhere; }
   small { color: var(--work-meta); }
   small.reason { color: var(--danger); }
+  small.hint { color: var(--faint); }
+  small.hint.destructive { color: var(--danger); }
+  .params table { border-collapse: collapse; inline-size: 100%; font-size: var(--fs-xs); }
+  .params th, .params td { text-align: start; padding: 0 1ch; font-weight: normal; vertical-align: baseline; }
+  .params thead th { color: var(--faint); }
+  .params tbody th { color: var(--fg); overflow-wrap: anywhere; }
+  .params td { overflow-wrap: anywhere; }
   button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 </style>

@@ -23,6 +23,7 @@
   import { maxWorkOverrides, type WorkOverrides } from "./conversation-reading.ts";
   import { callStatus, resultFailure } from "./tool-status.ts";
   import { redact } from "./tool-safe.ts";
+  import { inputRows } from "./tool-input.ts";
   import { collectProblems, isNextKey, nextKeyContext, problemKey, stepProblem, type Filter } from "./tool-problems.ts";
 
   type View = {
@@ -289,8 +290,8 @@
   }
 
   type ToolCall = Extract<Part, {kind: "tool_call"}>;
-  // The only call input the daemon sends is its name, intent and action label. They are model-written text, so
-  // credentials in them are hidden like in a result.
+  // A call carries its name, intent and action label, and for an operator the audited input fields (`inputRows`).
+  // They are model-written text, so credentials in them are hidden like in a result.
   const intent = (call: ToolCall) => redact(call.intent && call.intent !== call.name ? call.intent : call.action_label || call.name);
   const action = (call: ToolCall) => call.action_label && call.action_label !== call.intent && call.action_label !== call.name ? redact(call.action_label) : "";
   function toolHeader(parts: readonly Part[], results?: ReadonlyMap<string, ToolResultLink | undefined>) {
@@ -385,7 +386,8 @@
                 <span class="tool-state" data-tone={status.tone}>
                   <span aria-hidden="true">{status.glyph}</span> {status.word}
                 </span>
-                <span class="tool-info"><strong>{part.name}</strong>{#if intent(part) !== part.name}<span>{intent(part)}</span>{/if}{#if action(part)}<span class="tool-action">{action(part)}</span>{/if}</span>
+                <span class="tool-info"><strong>{part.name}</strong>{#if intent(part) !== part.name}<span>{intent(part)}</span>{/if}{#if action(part)}<span class="tool-action">{action(part)}</span>{/if}
+                  {#each inputRows(part.name, part.input) as row}<span class="tool-input"><span class="tool-input-label">{row.label}</span> <code>{row.value}</code></span>{/each}</span>
                 {#if result && (result.part.preview || view.artifacts?.targets.has(result.part))}
                   <button class="tool-output-link" type="button" title="Go to recorded output" aria-label={"Go to output for " + part.name}
                     onclick={() => openToolOutput(result)}>↳</button>
@@ -750,6 +752,9 @@
   .tool-member { display: flex; align-items: baseline; gap: 1ch; padding: .3lh 2ch; min-block-size: var(--row-h); }
   .tool-info { display: flex; align-items: baseline; flex: 1; flex-wrap: wrap; gap: 0 2ch; min-width: 0; overflow-wrap: anywhere; }
   .tool-action { color: var(--faint); }
+  .tool-input { flex-basis: 100%; min-width: 0; font-size: var(--fs-xs); color: var(--muted); }
+  .tool-input code { font: inherit; color: var(--fg); white-space: pre-wrap; }
+  .tool-input-label { color: var(--faint); display: inline-block; min-inline-size: 8ch; }
   .tool-output-link { background: transparent; border: 0; padding: 0 1ch; color: var(--accent); cursor: pointer; }
   .tool-output-link:is(:hover,:focus-visible) { background: var(--work-hover); }
   .tool-approval {

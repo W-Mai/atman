@@ -200,6 +200,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let recordedText = false;
   let historicalRecordedText = false;
   let workDiffsSupported = false;
+  let toolInputSupported = false;
   let workLogsSupported = false;
   let workUsageSupported = false;
   let knowledgeSupported = false;
@@ -1646,7 +1647,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const [{ result: view }, { result }] = await Promise.all([
       session.open({ signal }),
       flow.conversation({
-        ...(draftsSupported || artifactsSupported || imagesSupported || workUsageSupported || workWorkflowSupported ? { include_source_parts: true } : {}),
+        ...(draftsSupported || artifactsSupported || imagesSupported || workUsageSupported || workWorkflowSupported || toolInputSupported ? { include_source_parts: true } : {}),
+        ...(toolInputSupported ? { include_tool_input: true } : {}),
         ...(workDiffsSupported ? { include_work_diffs: true } : {}),
         ...(workLogsSupported ? { include_work_logs: true } : {}),
       }, { signal }),
@@ -1882,7 +1884,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (existingRead && !existing) throw new Error("The saved Flow is still opening.");
     const firstPage = async () => {
       const { result } = await flow.conversation({
-        ...(draftsSupported || artifactsSupported || imagesSupported || workUsageSupported || workWorkflowSupported ? { include_source_parts: true } : {}),
+        ...(draftsSupported || artifactsSupported || imagesSupported || workUsageSupported || workWorkflowSupported || toolInputSupported ? { include_source_parts: true } : {}),
+        ...(toolInputSupported ? { include_tool_input: true } : {}),
         ...(workDiffsSupported ? { include_work_diffs: true } : {}),
         ...(workLogsSupported ? { include_work_logs: true } : {}),
       }, { signal });
@@ -1995,6 +1998,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       artifacts: artifactsSupported,
       images: imagesSupported, messagePages: messagePagesSupported, recordedText,
       workDiffs: workDiffsSupported,
+      toolInput: toolInputSupported,
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
@@ -2308,6 +2312,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       messagePagesSupported = recordedText || (conversationSupported && available("flow.conversation_message"));
       imagesSupported = conversationSupported && available("flow.conversation_image");
       workDiffsSupported = conversationSupported && available("flow.conversation_diff");
+      toolInputSupported = conversationSupported && !!negotiated.methods["flow.conversation"]?.features?.includes("tool_input");
       workLogsSupported = conversationSupported && available("flow.conversation_log");
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
       knowledgeSupported = available("flow.knowledge");

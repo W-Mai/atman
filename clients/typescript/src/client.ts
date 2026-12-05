@@ -41,6 +41,8 @@ export interface CapabilityCatalog extends ContractRevision {
     readonly revision: number;
     readonly request_schema?: string;
     readonly response_schema?: string;
+    /** Optional abilities of the method, named by the daemon (for example \`tool_input\` on \`flow.conversation\`). */
+    readonly features?: ReadonlyArray<string>;
   }>>;
 }
 
@@ -103,12 +105,17 @@ function decodeCapabilities(value: unknown): CapabilityCatalog {
     revision: number;
     request_schema?: string;
     response_schema?: string;
+    features?: ReadonlyArray<string>;
   }>;
   for (const [name, raw] of Object.entries(object(source.methods))) {
     const entry = object(raw);
-    const method: { revision: number; request_schema?: string; response_schema?: string } = {
+    const method: { revision: number; request_schema?: string; response_schema?: string; features?: ReadonlyArray<string> } = {
       revision: revision(entry.revision),
     };
+    if (Array.isArray(entry.features)) {
+      const features = entry.features.filter((feature): feature is string => typeof feature === "string").slice(0, 16);
+      if (features.length > 0) method.features = Object.freeze(features);
+    }
     for (const field of ["request_schema", "response_schema"] as const) {
       if (entry[field] !== undefined) {
         if (typeof entry[field] !== "string") {

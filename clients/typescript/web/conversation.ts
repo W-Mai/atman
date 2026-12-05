@@ -142,6 +142,8 @@ type ConversationOptions = {
   workLogs?: boolean;
   workUsage?: boolean;
   workWorkflow?: boolean;
+  /** The daemon sends the audited input fields of each tool call (operator tokens only). */
+  toolInput?: boolean;
   operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "providers" | "providerLogin" | "providerAccount" | "providerTest" | "definitions" | "modelTest" | "storage" | "workspace" | "worktrees" | "changeWorktree" | "inboxHistory" | "links" | "management" | "directory" | "watchers" | "cancelWatcher" | "saveWatcher" | "flowAt" | "navigateTo" | "suggest" | "goalReceipts" | "refreshed">;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
@@ -1086,7 +1088,8 @@ export function showConversation(
   async function readConversation(cursor?: Dtos["ConversationBefore"] | null, signal = closed) {
     const request = {
       ...(cursor == null ? {} : { before: cursor }),
-      ...(live || options.artifacts || options.recordedText || options.images || options.workUsage || options.workWorkflow ? { include_source_parts: true } : {}),
+      ...(live || options.artifacts || options.recordedText || options.images || options.workUsage || options.workWorkflow || options.toolInput ? { include_source_parts: true } : {}),
+      ...(options.toolInput ? { include_tool_input: true } : {}),
       ...(options.workDiffs ? { include_work_diffs: true } : {}),
       ...(options.workLogs ? { include_work_logs: true } : {}),
     };
