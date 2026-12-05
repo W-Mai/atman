@@ -2494,102 +2494,475 @@ fn print_cost_summary(header: &str, summary: &CostSummary) {
 }
 
 const MONITOR_HTML: &str = r##"<!doctype html>
-<html><head><meta charset="utf-8"><title>atman monitor</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>atman monitor</title>
 <style>
-body{font:14px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:0;padding:16px;background:#0e1116;color:#e6edf3}
-h1{margin:0 0 16px;font-size:16px;color:#7ee787}
-.row{display:flex;gap:16px}
-.pane{flex:1;background:#151b23;border:1px solid #30363d;border-radius:6px;padding:12px;overflow:auto;max-height:80vh}
-.sess{padding:6px 8px;border-radius:4px;cursor:pointer;font-family:monospace;font-size:12px;color:#7d8590}
-.sess:hover{background:#1f2530}
-.sess.active{background:#1f2f4a;color:#79c0ff}
-pre{white-space:pre-wrap;word-break:break-all;margin:0;font-family:'SF Mono',Menlo,monospace;font-size:11px}
-.event{padding:6px 8px;margin-bottom:4px;border-radius:4px;background:#1c2430;border-left:3px solid #30363d}
-.event.flow_start{border-left-color:#7ee787}
-.event.flow_end{border-left-color:#79c0ff}
-.event.llm_call{border-left-color:#f0883e}
-.event.user_msg{border-left-color:#d2a8ff}
-.event.assistant_msg{border-left-color:#7ee787}
-.event.error{border-left-color:#f85149}
-.type{color:#79c0ff;font-weight:600}
-.ts{color:#6e7681;font-size:10px}
-.pill{display:inline-block;margin-left:8px;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;vertical-align:middle}
-.pill.hidden{display:none}
-.pill.connecting{background:#5a4a1a;color:#f0c674}
-.pill.connected{background:#1a4a2a;color:#7ee787}
-.pill.disconnected{background:#4a1a1a;color:#f85149}
+/* Terminal theme tokens. tb/tf page; wb band; wd selected band; wo code well; wh hover; wt soft text; wa strong text; wm muted; wl line; ti bright; mf faint; nwb/neb warn/error band. */
+:root{--tb:#0c0c0c;--tf:#ccc;--wb:#101318;--wd:#171a20;--wo:#14171c;--wh:#222730;--wt:#8a909a;--wa:#d4d8e0;--wm:#6a707a;--wl:#3a404a;--ti:#e5e5e5;--mf:#7f7f7f;--ac:#00cdcd;--ok:#00cd00;--wn:#cdcd00;--er:#cd0000;--nwb:#261e10;--neb:#281416}
+@media (prefers-color-scheme:light){:root{--tb:#fafafa;--tf:#202020;--wb:#f1f3f5;--wd:#e1e3e7;--wo:#f0f1f2;--wh:#d9e2e7;--wt:#4e545e;--wa:#1c1e22;--wm:#707680;--wl:#aeb4be;--ti:#1e1e1e;--mf:#8c8c8c;--ac:#0078a0;--ok:#008000;--wn:#b48200;--er:#b40000;--nwb:#f8ecd2;--neb:#fadcdc}}
+*{box-sizing:border-box;border-radius:0;box-shadow:none}
+html,body{margin:0;height:100%}
+body{font:13px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--tb);color:var(--tf)}
+button{font:inherit;color:inherit;background:transparent;border:0;padding:0;cursor:pointer;text-align:left}
+:focus-visible{outline:1px solid var(--ac);outline-offset:-1px}
+sup{font-size:10px;line-height:0;color:var(--wn);margin-left:2px}
+.mf,dt,.m{color:var(--mf);font-weight:400}
+.app{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;background:var(--tb);color:var(--tf)}
+.top{display:flex;align-items:center;gap:2ch;padding:0 1ch;height:40px;flex:none;background:var(--wb)}
+.tt{color:var(--wt)}
+.st{margin-left:auto;font-weight:700;white-space:nowrap}
+.st.live{color:var(--ok)}.st.retry,.st.connecting{color:var(--wn)}.st.closed{color:var(--er)}.st.file{color:var(--wt)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.bn{display:flex;flex-wrap:wrap;align-items:center;gap:0 2ch;padding:0 1ch;min-height:40px;flex:none;color:var(--wn);background:var(--nwb)}
+.bn.err{color:var(--er);background:var(--neb)}
+.bn span{color:var(--wm);flex-basis:100%;padding-left:2ch;order:3}
+.bn .bt{margin-left:auto;order:2}
+.bt{padding:0 1ch;color:var(--ti)}
+.bt:hover,.fb:hover,.ss:hover{background:var(--wh)}
+.bd{display:flex;flex:1;min-height:0}
+.rail{width:26ch;flex:none;padding:20px 1ch 0;overflow:auto}
+.sh{display:flex;justify-content:space-between;gap:1ch;color:var(--ac);font-weight:700;white-space:pre}
+.sh span:first-child{overflow:hidden}
+.ss{display:block;width:100%;min-height:40px;padding:0 1ch;margin:0 0 1px;background:var(--wb);border-left:2px solid transparent}
+.ss[aria-current=true]{background:var(--wd);border-left-color:var(--ac)}
+.ss b{display:block;font-weight:400;color:var(--wa);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ss small{display:flex;flex-wrap:wrap;gap:0 1ch;font-size:13px;color:var(--wm)}
+.ss .e{color:var(--er);font-weight:700}
+.sel{display:none;margin:20px 1ch 0;height:40px;padding:0 1ch;border:1px solid var(--wl);background:var(--wb);color:var(--tf);font:inherit}
+.main{flex:1;min-width:0;display:flex;flex-direction:column;gap:20px;padding:20px 1ch 0 2ch}
+.sum{flex:none}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1ch}
+.tile{background:var(--wb);padding:0 1ch;min-width:0;color:var(--wm);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tile b{color:var(--ti);margin-right:1ch}
+.tile i{font-style:normal;color:var(--er)}
+.tile span{display:block}
+.g{display:flex;flex-wrap:wrap;gap:0 1ch;align-items:baseline;margin-top:10px;color:var(--wt)}
+.bar{color:var(--ac);letter-spacing:0;white-space:nowrap}
+.bar s{text-decoration:none;color:var(--wl)}
+.g.w .bar,.g.w b{color:var(--wn)}.g.c .bar,.g.c b{color:var(--er)}
+.g b{font-weight:400}
+.g .bt{margin-left:auto}
+.brk{display:flex;flex-wrap:wrap;gap:0 2ch;color:var(--wm)}
+.blk{white-space:pre;overflow:hidden;color:var(--wm)}
+.k1{color:var(--ac)}.k2{color:var(--ok)}.k3{color:var(--wn)}
+.flt{flex:1;min-height:0;display:flex;flex-direction:column}
+.fl{display:flex;flex-wrap:wrap;align-items:center}
+.fb{padding:0 1ch;color:var(--mf)}
+.fb[aria-pressed=true]{color:var(--ti);font-weight:700;text-decoration:underline;text-underline-offset:4px}
+.fb.p{color:var(--er)}
+.tl{flex:1;min-height:0;overflow:auto;padding:0 1ch;border-left:1px dashed var(--wl)}
+.tn{display:flex;align-items:center;gap:1ch;margin:20px 0 0;color:var(--wt);font-weight:700}
+.tn:first-child{margin-top:0}
+.tn::after{content:"";flex:1;border-top:1px dashed var(--wl)}
+.tn.ok,.tn.er{margin:0;font-weight:400}.tn.ok{color:var(--ok)}.tn.er{color:var(--er)}
+.tn.ok::after,.tn.er::after{display:none}
+.more{display:block;width:100%;min-height:40px;padding:0 1ch;color:var(--wt)}
+.more:hover{background:var(--wh)}
+.ev{display:grid;grid-template-columns:4ch minmax(0,1fr) auto;gap:0 1ch;width:100%;min-height:40px;padding:0 1ch;margin:0 0 1px;background:var(--wb);align-items:center}
+.ev.er{background:var(--neb)}.ev.wn{background:var(--nwb)}
+.ev:hover{background:var(--wh)}
+.ev[aria-expanded=true]{background:var(--wd)}
+.ev.dim .nm{font-weight:400;color:var(--wt)}
+.l1,.l2{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nm{font-weight:700;color:var(--wa)}
+.ar{color:var(--wm);margin-left:1ch}
+.l2{color:var(--wt)}.l2.er{color:var(--er)}.l2.wn{color:var(--wn)}
+.rt{display:flex;flex-direction:column;align-items:flex-end;color:var(--wm)}
+.ic{white-space:pre;font-weight:700;color:var(--mf)}
+.ic.ok{color:var(--ok)}.ic.er{color:var(--er)}.ic.so,.ic.wn{color:var(--wn)}.ic.ru{color:var(--ac)}.ic.in{color:var(--wt)}
+.b{font-weight:700;color:var(--mf)}
+.b.er{color:var(--er)}.b.so{color:var(--wn);text-decoration:underline dashed;text-underline-offset:4px}.b.wn{color:var(--wn)}
+.det{width:42ch;flex:none;border-left:1px dashed var(--wl);background:var(--wd);padding:20px 1ch 0;overflow:auto;display:flex;flex-direction:column;gap:20px}
+.det[hidden]{display:none}
+.dtl{margin:0 0 1px 2ch;padding:0 1ch 20px;background:var(--wd);border-left:1px dashed var(--wl);display:flex;flex-direction:column;gap:10px}
+.dh{display:flex;align-items:center;gap:1ch;min-height:20px}
+.dh h2{margin:0;font:inherit;font-weight:700;color:var(--wa);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 2ch;margin:0}
+dd{margin:0;overflow-wrap:anywhere;color:var(--wa)}
+.nt{color:var(--wn);border-left:1px dashed var(--wn);padding-left:1ch}
+.empty{margin:0;padding:0 1ch;color:var(--mf)}
+pre{margin:0;padding:10px 1ch;background:var(--wo);font:12px/20px ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto;color:var(--wt)}
+code{background:var(--wo);padding:0 1ch}
+@media(max-width:760px){
+.rail{display:none}.sel{display:block}
+.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+.main{overflow:auto;padding-left:1ch}
+.flt{flex:none}
+.tl{flex:none;min-height:280px;overflow:visible}
+.rt .t,.mx,.tt+.mf,.md{display:none}
+.det{display:none}
+}
 </style></head><body>
-<h1>atman monitor · <span id="hint">select a session</span> <small id="mode" style="color:#6e7681;font-weight:400;font-size:12px"></small><span id="ssePill" class="pill hidden"></span></h1>
-<div class="row">
-  <div class="pane" style="flex:0 0 260px" id="sessions"><em>loading sessions…</em></div>
-  <div class="pane" id="events"><em>← pick a session on the left</em></div>
+<div class="app" id="app">
+<header class="top" id="top"></header>
+<div id="bn"></div>
+<select class="sel" id="sel" aria-label="Session"></select>
+<div class="bd">
+<nav class="rail" id="rail" aria-label="Sessions"></nav>
+<main class="main" id="main">
+<section class="sum" id="sum" aria-label="Usage"></section>
+<section class="flt"><div id="evh"></div><div class="fl" id="fl" role="group" aria-label="Filter events"></div><div class="tl" id="tl" tabindex="0" aria-label="Events"></div></section>
+</main>
+<aside class="det" id="det" aria-label="Event details"></aside>
+</div>
 </div>
 <script>
-const params = new URLSearchParams(location.search);
-const daemonBase = params.get('daemon') || '';
-const daemonToken = params.get('token') || '';
-const useSse = daemonBase.length > 0;
-document.getElementById('mode').textContent = useSse ? '· sse mode via ' + daemonBase : '· file-tail mode (poll 5s)';
-let activeSse = null;
-let sessionIndex = new Map();
-let selectionVersion = 0;
+const params=new URLSearchParams(location.search);
+const daemonBase=params.get('daemon')||'';
+const daemonToken=params.get('token')||'';
+const useSse=daemonBase.length>0;
+const $=id=>document.getElementById(id);
+const NARROW=matchMedia('(max-width: 760px)');
+let activeSse=null,selectionVersion=0,rpcId=0,ctxTimer=null,paintQueued=false;
+const ST={sessions:[],sessErr:null,sid:null,instance:null,m:newModel(),f:'all',sel:null,bd:false,conn:null,tries:0,ctx:null,limit:400,fk:null,stick:true};
+const LAST={};
 
-async function fetchJson(url){const r=await fetch(url);if(!r.ok)throw new Error(r.status);return r.json();}
-function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
-function eventBlock(e){const type=e.type||e.update?.type||'flow_update';return `<div class="event ${esc(type)}"><span class="type">${esc(type)}</span> <span class="ts">${esc(e.ts||'')}</span><pre>${esc(JSON.stringify(e,null,2))}</pre></div>`;}
-function setSseState(state){
-  const pill=document.getElementById('ssePill');
-  if(!state){pill.className='pill hidden';pill.textContent='';return;}
-  const label={connecting:'SSE: connecting…',connected:'SSE: live',disconnected:'SSE: reconnecting…'}[state]||state;
-  pill.className='pill '+state;pill.textContent=label;
+/* ---------- helpers ---------- */
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+const short=(s,n)=>(s=String(s==null?'':s)).length>n?s.slice(0,n-1)+'…':s;
+const hms=i=>i?String(i).slice(11,19):'';
+const ms=(a,b)=>a&&b?new Date(b)-new Date(a):null;
+const fmtMs=n=>n==null||isNaN(n)?'':n<1000?n+' ms':(n/1000).toFixed(n<10000?1:0)+' s';
+const fmtN=n=>n>=10000?(n/1000).toFixed(1)+'k':String(n|0);
+const sup=n=>`<sup>${n}</sup>`;
+const pct=(a,b)=>b>0?Math.round(a/b*100):0;
+async function fetchJson(url){const r=await fetch(url);if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}
+async function rpc(method,p){
+  const r=await fetch(daemonBase+'/rpc',{method:'POST',headers:{'Content-Type':'application/json',...(daemonToken?{'Authorization':'Bearer '+daemonToken}:{})},body:JSON.stringify({jsonrpc:'2.0',id:++rpcId,method,params:p})});
+  let o;try{o=await r.json();}catch(_){o={};}
+  if(!r.ok||o.error)throw new Error((o.error&&o.error.message)||'HTTP '+r.status);
+  return o.result;
+}
+/* Write html only when it changed, so hover, selects and scroll survive the 5 s session poll. */
+function setHtml(id,h){if(LAST[id]===h)return;LAST[id]=h;$(id).innerHTML=h;}
+
+/* ---------- data model ---------- */
+function newModel(){return{rows:[],tools:new Map(),turns:[],turn:null,calls:[],seen:new Set(),last:0};}
+/* Heuristic (client side): the runtime reports the call as ok, so a failure is guessed from ok:false, is_error or a non-zero exit_code in the result JSON. */
+function inferSoft(c){
+  let o;try{o=JSON.parse(c);}catch(_){return null;}
+  return!o||typeof o!=='object'?null:o.ok===false?'ok:false':o.is_error===true?'is_error:true':o.exit_code?'exit '+o.exit_code:null;
+}
+function useTurn(m,t){if(t&&t!==m.turn){m.turn=t;if(!m.turns.includes(t))m.turns.push(t);}}
+function addRow(m,r){r.id=m.rows.length;r.turn=m.turn;m.rows.push(r);return r;}
+function miscRow(m,name,raw,seq,ts){return addRow(m,{kind:'misc',cat:'other',name:String(name||'event'),raw,seq,ts});}
+function toolRow(m,id,seq){let t=m.tools.get(id);if(!t){t=addRow(m,{kind:'tool',cat:'tool',tid:id,name:'?',args:'',seq});m.tools.set(id,t);}return t;}
+function setResult(m,id,content,isErr,ts){
+  const t=toolRow(m,id);
+  t.result=typeof content==='string'?content:JSON.stringify(content);
+  t.isErr=!!isErr;t.t1=ts||t.t1;t.soft=t.isErr?null:inferSoft(t.result);
+}
+function toolStatus(t){
+  if(t.denied!=null)return'denied';
+  if(t.isErr)return'error';
+  if(t.result!==undefined)return t.soft?'soft':'ok';
+  return t.waiting?'waiting':'running';
+}
+function messageParts(m,msg,seq,ts){
+  const role=msg&&msg.role,kind={user:'user',assistant:'asst',system:'sys'}[role];
+  for(const p of(msg&&msg.parts)||[]){
+    if((p.type==='text'||p.type==='peer_input')&&kind)addRow(m,{kind,cat:'msg',seq,ts,text:p.text,raw:msg});
+    else if(p.type==='tool_use'){const t=toolRow(m,p.id,seq);t.name=p.name;t.input=p.input;t.intent=t.intent||p.intent;}
+    else if(p.type==='tool_result')setResult(m,p.tool_use_id,p.content,p.is_error,ts);
+  }
+}
+function handleEvent(m,a,ts,seq){
+  const t=a&&a.type;
+  if(t==='llm_call'){
+    const bad=!!(a.status&&a.status.kind==='errored');
+    m.calls.push({usage:a.usage||{},wall:a.wallclock_ms||0,bad});
+    addRow(m,{kind:'llm',cat:'llm',ts,seq,bad,a});
+  }else if(t==='tool_node'){const r=toolRow(m,a.tool_use_id,seq);Object.assign(r,{name:a.tool_name,args:a.args_preview,intent:a.call_intent,t0:ts});}
+  else if(t==='tool_result_msg'){messageParts(m,a.message,seq,ts);}
+  else if(t==='tool_pending_approval'){const r=toolRow(m,a.tool_use_id,seq);Object.assign(r,{name:a.tool_name,args:a.args_preview,waiting:1,level:a.level,preview:a.preview,t0:r.t0||ts});}
+  else if(t==='tool_approved'){const r=toolRow(m,a.tool_use_id,seq);r.waiting=0;r.decidedBy=a.decided_by;}
+  else if(t==='tool_denied'){const r=toolRow(m,a.tool_use_id,seq);r.waiting=0;r.denied=a.reason||'';}
+  else miscRow(m,t,a,seq,ts);
+}
+function turnEnd(m,lease,finished,seq,raw){
+  useTurn(m,lease&&lease.turn);
+  const oc=raw.outcome,how=oc&&typeof oc==='object'?(oc.interrupted||'interrupted'):String(oc||'completed');
+  const failed=!!(raw.result&&raw.result.kind==='failed');
+  addRow(m,{kind:'end',cat:'turn',ts:finished,seq,bad:how!=='completed'||failed,how:failed&&how==='completed'?'failed':how});
+}
+function processFact(m,f,seq){
+  const d=f&&f.data;
+  if(!f||typeof f.type!=='string')return miscRow(m,'event',f,seq);
+  if(f.type==='transition'&&d&&d.type==='turn_started')useTurn(m,d.data&&d.data.turn);
+  else if(f.type==='input_committed'){
+    useTurn(m,d.lease&&d.lease.turn);
+    const c=d.content||{};
+    if(c.messages&&c.messages.length)for(const mm of c.messages)messageParts(m,mm,seq);
+    else miscRow(m,'input_committed',f,seq);
+  }else if(f.type==='message_published'){
+    useTurn(m,d.lease&&d.lease.turn);messageParts(m,d.message,seq);
+  }else if(f.type==='execution_events'){
+    for(const e of d){if(e.scope&&e.scope.kind==='invocation'&&e.scope.owner)useTurn(m,e.scope.owner.turn);handleEvent(m,e.event,e.timestamp,seq);}
+  }else if(f.type==='turn_completed')turnEnd(m,d.lease,d.finished_at,seq,d);
+  else miscRow(m,f.type+(d&&d.type?':'+d.type:''),f,seq);
+}
+function processLegacy(m,e){
+  const t=e.type,ts=e.ts,seq=e.seq;
+  if(t==='turn_start')useTurn(m,e.turn_id);
+  else if(t==='turn_end'){useTurn(m,e.turn_id);addRow(m,{kind:'end',cat:'turn',ts,seq,bad:false,how:'completed'});}
+  else if(t==='user_msg'||t==='assistant_msg'||t==='system_msg'){useTurn(m,e.turn_id);messageParts(m,e.message,seq,ts);}
+  else if(t==='error')addRow(m,{kind:'misc',cat:'other',name:'error',raw:e,seq,ts,bad:true});
+  else if(/^(llm_call|tool_node|tool_result_msg|tool_pending_approval|tool_approved|tool_denied)$/.test(t)){useTurn(m,e.turn_id);handleEvent(m,e,ts,seq);}
+  else miscRow(m,t,e,seq,ts);
+}
+/* Three input shapes: SSE flow_update batch {receipt,facts}, file-mode line {flow,cursor,update}, and legacy events.jsonl lines. */
+function ingest(m,raw){
+  if(!raw||typeof raw!=='object')return false;
+  let facts=null,seq=0,rc=null;
+  if(Array.isArray(raw.facts)&&raw.receipt){facts=raw.facts;rc=raw.receipt;}
+  else if(raw.update&&raw.cursor){facts=[raw.update];rc=raw.cursor;}
+  if(facts){
+    seq=rc.sequence|0;
+    const key=(rc.journal_id||'')+':'+seq;
+    if(m.seen.has(key))return false;
+    m.seen.add(key);m.last=Math.max(m.last,seq);
+    for(const f of facts)processFact(m,f,seq);
+  }else processLegacy(m,raw);
+  return true;
+}
+function hasLlm(raw){return JSON.stringify(raw).includes('"llm_call"');}
+
+/* ---------- derived views ---------- */
+const sev=r=>r.kind==='tool'?({error:'er',denied:'er',soft:'er',waiting:'wn'}[r.st]||''):r.bad?'er':'';
+function prepare(m){for(const r of m.rows)if(r.kind==='tool')r.st=toolStatus(r);}
+function usageOf(m){
+  const t={calls:0,bad:0,input:0,cached:0,cw:0,out:0,wall:0};
+  for(const c of m.calls){
+    t.calls++;t.wall+=c.wall||0;
+    if(c.bad){t.bad++;continue;}
+    const x=c.usage;t.input+=x.input|0;t.cached+=x.cached_input|0;t.cw+=x.cache_write|0;t.out+=x.output|0;
+  }
+  t.prompt=t.input+t.cached+t.cw;return t;
+}
+const rowsFor=(m,f)=>m.rows.filter(r=>f==='prob'?!!sev(r):f==='all'?r.cat!=='other':r.cat===f);
+
+/* ---------- html builders ---------- */
+const KS={ok:['ok','ok','[x]'],error:['er','error','[ ]'],soft:['so','failed','[ ]'],waiting:['wn','approval','Ⅱ'],running:['ru','running','◐'],denied:['er','denied','[ ]']};
+const sh=(a,b)=>`<div class="sh"><span>◇  ${esc(a)}</span><span class="m">${esc(b||'')}</span></div>`;
+const gl=(c,g,n)=>`<span class="ic ${c}" role="img" aria-label="${esc(n)}">${g}</span>`;
+const bdg=k=>k==='ok'||k==='running'?'':`<span class="b ${KS[k][0]}">${KS[k][1]}</span>`;
+function softText(r){let o={};try{o=JSON.parse(r.result);}catch(_){}return o.output||o.error||o.message||r.soft;}
+function rowHtml(r,nw){
+  const sv=sev(r),open=ST.sel===r.id,t=hms(r.ts||r.t0)||'#'+r.seq;
+  let ic,l1,l2='',rt='',cls=sv+(r.kind==='llm'||r.kind==='asst'||r.kind==='misc'?' dim':'');
+  if(r.kind==='tool'){
+    const k=r.st,dur=fmtMs(ms(r.t0,r.t1)),a=r.args||JSON.stringify(r.input||{});
+    ic=gl(KS[k][0],KS[k][2],KS[k][1]);
+    l1=`<span class="nm">${esc(r.name)}</span><span class="ar">${esc(short(a,200))}</span>`;
+    l2=k==='error'?`<span class="l2 er">${esc(short(r.result,300))}</span>`
+      :k==='denied'?`<span class="l2 er">${esc(short(r.denied||'denied',300))}</span>`
+      :k==='soft'?`<span class="l2 wn">${esc(short(softText(r),300))}</span>`
+      :k==='waiting'?`<span class="l2">Waiting for approval${r.preview?' · '+esc(short(r.preview,200)):''}</span>`
+      :`<span class="l2">${esc([r.intent,dur].filter(Boolean).join(' · '))}</span>`;
+    rt=bdg(k);
+  }else if(r.kind==='llm'){
+    const x=r.a.usage||{};
+    ic=r.bad?gl('er','[ ]','error'):gl('in','◇','LLM call');
+    l1=`<span class="nm">LLM call</span><span class="ar">${esc(r.a.model)}</span>`;
+    l2=r.bad?`<span class="l2 er">${esc(short(r.a.status.message,300))}</span>`
+      :`<span class="l2">in ${fmtN(x.input|0)} · cached ${fmtN(x.cached_input|0)} · out ${fmtN(x.output|0)} · ${esc(fmtMs(r.a.wallclock_ms))}</span>`;
+    rt=r.bad?'<span class="b er">error</span>':'';
+  }else if(r.kind==='misc'){
+    ic=r.bad?gl('er','[ ]','error'):gl('in','·','event');
+    l1=`<span class="nm">${esc(r.name)}</span>`;
+    if(r.bad)l2=`<span class="l2 er">${esc(short(r.raw&&r.raw.message,300))}</span>`;
+  }else{
+    ic=r.kind==='user'?gl('in','›','user'):r.kind==='sys'?gl('in','#','system'):gl('in','◆','assistant');
+    l1=`<span class="nm">${r.kind==='user'?'You':r.kind==='sys'?'System':'Assistant'}</span><span class="ar">${esc(short(r.text,300))}</span>`;
+  }
+  const R=`<button class="ev ${cls}" data-r="${r.id}" aria-expanded="${open}">${ic}<span><span class="l1">${l1}</span>${l2}</span><span class="rt">${rt}<span class="t">${esc(t)}</span></span></button>`;
+  return R+(open&&nw?`<div class="dtl">${detail(r)}</div>`:'');
+}
+function detail(r){
+  let nm,b='',dl,note='',raw;
+  if(r.kind==='tool'){
+    const k=r.st,bb=KS[k];nm=r.name;b=`${gl(bb[0],bb[2],bb[1])}<span class="b ${bb[0]}">${bb[1]}</span>`;
+    dl=[['Time',(hms(r.t0)||'#'+r.seq)+(r.t1?' → '+hms(r.t1):'')],['Duration',fmtMs(ms(r.t0,r.t1))||'—'],['Call id',r.tid],['Intent',r.intent||'—']];
+    if(r.level)dl.push(['Level',r.level]);
+    if(r.decidedBy)dl.push(['Approved by',r.decidedBy]);
+    if(k==='soft')note=`<div class="nt">The runtime says it finished. The result has <code>${esc(r.soft)}</code>, so this page marks it failed. <span class="mf">(client heuristic)</span></div>`;
+    if(k==='waiting')note='<div class="nt">Waiting for a person to approve it.</div>';
+    if(k==='denied')note=`<div class="nt">Denied: ${esc(r.denied||'no reason given')}</div>`;
+    let o=r.result;try{o=JSON.parse(o);}catch(_){}
+    raw={call:{id:r.tid,name:r.name,args:r.args||r.input,intent:r.intent},result:o};
+  }else if(r.kind==='llm'){
+    nm='LLM call';b=r.bad?gl('er','[ ]','error')+'<span class="b er">error</span>':gl('ok','[x]','ok');
+    const a=r.a;
+    dl=[['Time',hms(r.ts)||'#'+r.seq],['Model',a.model],['Wall',fmtMs(a.wallclock_ms)],['First token',a.ttft_ms!=null?a.ttft_ms+' ms':'—']];raw=a;
+  }else if(r.kind==='misc'){nm=r.name;dl=[['Time',hms(r.ts)||'#'+r.seq]];raw=r.raw;}
+  else{nm=r.kind==='user'?'You':r.kind==='sys'?'System':'Assistant';dl=[['Journal','#'+r.seq]];raw={text:r.text};}
+  return `<div class="dh"><h2>⣿  ${esc(nm)}</h2>${b}<button class="bt" data-x aria-label="Close details">[ × ]</button></div><dl>${dl.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>${note}<div class="mf">Raw JSON</div><pre>${esc(short(JSON.stringify(raw,null,2),20000))}</pre>`;
+}
+function turnLabel(m,t){const i=m.turns.indexOf(t);return t==null||i<0?'Earlier':'Turn '+(i+1);}
+function tlHtml(m,nw){
+  const all=rowsFor(m,ST.f),rs=all.length>ST.limit?all.slice(all.length-ST.limit):all;
+  let h='',last;
+  if(rs.length<all.length)h+=`<button class="more" data-more>[ ${all.length-rs.length} earlier rows · show 200 more ]</button>`;
+  for(const r of rs){
+    if(r.kind==='end'){h+=`<div class="tn ${r.bad?'er':'ok'}">${r.bad?gl('er','[ ]','error'):gl('ok','[x]','ok')} turn ${esc(r.how)}${r.ts?' · '+esc(hms(r.ts)):''}</div>`;continue;}
+    if(r.turn!==last){last=r.turn;h+=`<div class="tn">⣿ ${turnLabel(m,r.turn)}</div>`;}
+    h+=rowHtml(r,nw);
+  }
+  if(h)return h;
+  if(!m.rows.length)return `<p class="empty">${ST.sid?(ST.conn&&ST.conn.k==='connecting'?'Connecting…':(!useSse&&ST.loaded===false)?'Loading…':useSse?'No events yet.':'Empty session.'):'← Pick a session.'}</p>`;
+  return '<p class="empty">Nothing here.</p>';
+}
+function bar(p,n){const f=Math.max(p>0?1:0,Math.min(n,Math.round(p*n)));return `<span class="bar" aria-hidden="true">${'▰'.repeat(f)}<s>${'▱'.repeat(n-f)}</s></span>`;}
+function gauge(nw){
+  const c=ST.ctx,bd=`<button class="bt" data-bd aria-expanded="${!!ST.bd}">[ Breakdown ${ST.bd?'▴':'▾'} ]</button>`;
+  if(!c)return `<div class="g"><span class="mf" title="${useSse?'The daemon reports no context window for this session.':'Needs a daemon connection (?daemon=…).'}">Context n/a</span>${bd}</div>`;
+  const p=c.used/c.budget,k=p>=.95?'c':p>=.8?'w':'',n=Math.round(p*100);
+  return `<div class="g ${k}" role="meter" aria-label="Context window" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${n}"><span>Context</span>${bar(Math.min(p,1),nw?12:24)}<b>${n}%</b><span>${k==='w'?'⚠ near limit':k?'⚠ almost full':''}</span><span class="mf mx">${fmtN(c.used)} / ${fmtN(c.budget)}</span>${bd}</div>`;
+}
+function sumHtml(m,nw){
+  const t=usageOf(m);
+  const tiles=[['Calls',t.calls,t.bad?`<i>[ ] ${t.bad} failed</i>`:''],['Prompt in',fmtN(t.prompt),fmtN(t.input)+' new'],['Output',fmtN(t.out),fmtMs(t.wall)],['Cache reuse',pct(t.cached,t.prompt)+'%',fmtN(t.cached)+' read']]
+    .map(([a,v,x])=>`<div class="tile"><span>${a}</span><b>${v}</b>${x}</div>`).join('');
+  const cell=(n,c)=>`<span class="${c}">${'█'.repeat(Math.round(n*36/100))}</span>`;
+  const bd=ST.bd?`<div class="brk"><span><span class="k1">█</span> new ${pct(t.input,t.prompt)}%</span><span><span class="k2">█</span> cache read ${pct(t.cached,t.prompt)}%</span><span><span class="k3">█</span> cache write ${pct(t.cw,t.prompt)}%</span><span>cost —</span></div><div class="blk" role="img" aria-label="Prompt split">${cell(pct(t.input,t.prompt),'k1')}${cell(pct(t.cached,t.prompt),'k2')}${cell(pct(t.cw,t.prompt),'k3')}</div>`:'';
+  return `${sh('Usage',t.calls+' calls · '+t.bad+' failed')}<div class="tiles">${tiles}</div>${gauge(nw)}${bd}`;
+}
+function filterHtml(m){
+  const np=m.rows.filter(r=>sev(r)==='er').length,nwn=m.rows.filter(r=>sev(r)==='wn').length;
+  return [['all','All',rowsFor(m,'all').length],['tool','Tools',rowsFor(m,'tool').length],['llm','LLM',rowsFor(m,'llm').length],['other','Other',rowsFor(m,'other').length],['prob','Problems',np+nwn]]
+    .map(([k,l,n],i)=>`${i?'<span class="mf">·</span>':''}<button class="fb${k==='prob'&&np?' p':''}" data-f="${k}" aria-pressed="${ST.f===k}">${l} ${n}</button>`).join('');
+}
+function sessTitle(s){return typeof s.title==='string'&&s.title?s.title:s.id;}
+function railHtml(m){
+  if(ST.sessErr)return sh('Sessions','')+`<p class="empty">Cannot load sessions (${esc(ST.sessErr)}).</p>`;
+  if(!ST.loadedSessions)return sh('Sessions','')+'<p class="empty">Loading sessions…</p>';
+  if(!ST.sessions.length)return sh('Sessions',0)+'<p class="empty">No sessions.</p>';
+  const nerr=m.rows.filter(r=>sev(r)==='er').length;
+  return sh('Sessions',ST.sessions.length)+ST.sessions.map(s=>{
+    const cur=s.id===ST.sid;
+    return `<button class="ss" data-s="${esc(s.id)}" aria-current="${cur}"><b title="${esc(s.id)}">${esc(sessTitle(s))}</b><small><span>${esc(String(s.id).slice(0,8))}</span><span>${esc(s.event_count)} events</span><span>${esc(String(s.first_ts||'').slice(11,16))}</span>${s.error?`<span class="e">[ ] error</span>`:cur&&nerr?`<span class="e">[ ] ${nerr}</span>`:''}</small></button>`;
+  }).join('');
+}
+function topHtml(){
+  const c=ST.conn,P=useSse?(c?c.k:'idle'):'file';
+  const label=!useSse?'○ file tail':P==='live'?'<span data-sp>◐</span> live':P==='connecting'?'<span data-sp>◐</span> connecting':P==='retry'?'<span data-sp>◐</span> reconnecting · try '+c.n:P==='closed'?'⊘ closed':'○ idle';
+  return `<b class="tt">⣿  atman monitor</b><span class="mf">${esc(ST.sid?String(ST.sid).slice(0,8):'no session')}</span><span class="mf md">${useSse?'sse via '+esc(daemonBase):'file-tail mode · poll 5s'}</span><span class="st ${P}" role="status">${label}</span>`;
+}
+function bannerHtml(){
+  const c=ST.conn;if(!useSse||!c)return '';
+  if(c.k==='retry')return `<div class="bn" role="alert"><b>⚠  Connection lost</b><span>Showing events up to #${ST.m.last}. The browser retries.</span></div>`;
+  if(c.k==='closed')return `<div class="bn err" role="alert"><b>⊘  ${esc(c.msg||'The server closed the stream')}</b><button class="bt" data-re>[ Reconnect ]</button><span>${c.msg?'':'The browser gave up and will not retry. '}Showing events up to #${ST.m.last}.</span></div>`;
+  return '';
+}
+function selHtml(){
+  return (ST.sid?'':'<option value="">Pick a session</option>')+ST.sessions.map(s=>`<option value="${esc(s.id)}"${s.id===ST.sid?' selected':''}>${esc(String(s.id).slice(0,8))} · ${esc(short(sessTitle(s),26))}</option>`).join('');
 }
 
+/* ---------- paint ---------- */
+function paint(){
+  paintQueued=false;
+  const nw=NARROW.matches,m=ST.m;prepare(m);
+  const tl=$('tl'),sc=nw?$('main'):tl;
+  const stick=ST.stick;
+  const act=document.activeElement,key=ST.fk||(act&&act.dataset&&(act.dataset.r!=null?'[data-r="'+act.dataset.r+'"]':act.dataset.f?'[data-f="'+act.dataset.f+'"]':act.dataset.s?'[data-s="'+CSS.escape(act.dataset.s)+'"]':act.hasAttribute('data-bd')?'[data-bd]':act.hasAttribute('data-more')?'[data-more]':null));
+  const sel=ST.sel!=null?m.rows[ST.sel]:null;
+  const ytl=tl.scrollTop,ymain=$('main').scrollTop;
+  setHtml('top',topHtml());setHtml('bn',bannerHtml());setHtml('rail',railHtml(m));setHtml('sel',selHtml());
+  setHtml('sum',sumHtml(m,nw));
+  setHtml('evh',sh('Events',rowsFor(m,ST.f).length+' rows'));setHtml('fl',filterHtml(m));
+  setHtml('tl',tlHtml(m,nw));
+  setHtml('det',sel&&!nw?sh('Details','#'+sel.seq)+detail(sel):'');
+  $('det').style.display=sel&&!nw?'':'none';
+  if(stick){sc.scrollTop=sc.scrollHeight;}else{tl.scrollTop=ytl;$('main').scrollTop=ymain;}
+  if(key){const n=document.querySelector(key);if(n&&n!==document.activeElement)n.focus({preventScroll:true});}
+  if(ST.fk){ST.fk=null;const d=document.querySelector('.dtl');if(d)d.scrollIntoView({block:'nearest'});}
+}
+function schedule(){if(paintQueued)return;paintQueued=true;requestAnimationFrame(paint);}
+NARROW.addEventListener('change',()=>{for(const k in LAST)delete LAST[k];schedule();});
+
+/* ---------- connection ---------- */
+function resetSession(sid,instance){
+  ST.sid=sid;ST.instance=instance||null;ST.m=newModel();ST.sel=null;ST.f='all';ST.bd=false;ST.conn=null;ST.tries=0;ST.ctx=null;ST.limit=400;ST.stick=true;ST.loaded=false;
+}
+function refreshCtx(sid,instance,selection){
+  clearTimeout(ctxTimer);
+  ctxTimer=setTimeout(async()=>{
+    try{
+      const r=await rpc('flow.overview_resources',{flow:{session_id:sid,instance_id:instance}});
+      if(selection!==selectionVersion)return;
+      const c=r&&r.context;
+      ST.ctx=c&&c.window_budget?{used:c.window_tokens||0,budget:c.window_budget}:null;
+    }catch(_){if(selection!==selectionVersion)return;ST.ctx=null;}
+    schedule();
+  },800);
+}
 async function loadSessions(){
-  const list=await fetchJson('/api/sessions');
-  sessionIndex=new Map(list.map(s=>[s.id,s]));
-  const el=document.getElementById('sessions');
-  if(!list.length){el.innerHTML='<em>no sessions</em>';return;}
-  el.innerHTML=list.map(s=>`<div class="sess" data-id="${esc(s.id)}">${esc(s.id)}<br><span class="ts">${s.event_count} events · ${esc(s.first_ts||'?')}</span></div>`).join('');
-  el.querySelectorAll('.sess').forEach(node=>node.onclick=()=>loadEvents(node.dataset.id));
+  try{
+    const list=await fetchJson('/api/sessions');
+    ST.sessions=list;ST.sessErr=null;
+  }catch(e){ST.sessErr=e.message;}
+  ST.loadedSessions=true;schedule();
 }
 async function loadEvents(sid){
   const selection=++selectionVersion;
-  document.getElementById('hint').textContent=sid;
-  document.querySelectorAll('.sess').forEach(n=>n.classList.toggle('active',n.dataset.id===sid));
-  const box=document.getElementById('events');
   if(activeSse){activeSse.close();activeSse=null;}
+  const info=ST.sessions.find(s=>s.id===sid);
+  const instance=info&&info.instance_id;
+  resetSession(sid,instance);schedule();
   if(useSse){
-    const instance=sessionIndex.get(sid)?.instance_id;
     if(instance){
-      const response=await fetch(daemonBase+'/rpc',{method:'POST',headers:{'Content-Type':'application/json',...(daemonToken?{'Authorization':'Bearer '+daemonToken}:{})},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'session.open',params:{session_id:sid}})});
-      const opened=await response.json();
+      ST.conn={k:'connecting'};schedule();
+      try{await rpc('session.open',{session_id:sid});}
+      catch(e){if(selection!==selectionVersion)return;ST.conn={k:'closed',msg:'Cannot open session: '+e.message};schedule();return;}
       if(selection!==selectionVersion)return;
-      if(!response.ok||opened.error){box.textContent=opened.error?.message||'Cannot open session';return;}
     }
-    const url = daemonBase + '/events?session_id=' + encodeURIComponent(sid) + (instance?'&instance_id='+encodeURIComponent(instance):'') + (daemonToken?'&token='+encodeURIComponent(daemonToken):'');
-    box.innerHTML='<em>connecting sse…</em>';
-    setSseState('connecting');
-    const es = new EventSource(url);
-    activeSse = es;
-    let first = true;
-    es.onopen = () => { setSseState('connected'); };
-    es.addEventListener(instance?'flow_update':'event', ev => {
-      try {
-        const e = JSON.parse(ev.data);
-        if(first){box.innerHTML='';first=false;}
-        box.insertAdjacentHTML('beforeend', eventBlock(e));
-        box.scrollTop = box.scrollHeight;
-      }catch(_){}
-    });
-    es.onerror = () => { setSseState('disconnected'); };
-  } else {
-    setSseState(null);
-    const ev = await fetchJson('/api/sessions/'+encodeURIComponent(sid)+'/events');
-    if(selection!==selectionVersion)return;
-    if(!ev.length){box.innerHTML='<em>empty session</em>';return;}
-    box.innerHTML=ev.map(eventBlock).join('');
+    connect(sid,instance,selection);
+  }else{
+    try{
+      const ev=await fetchJson('/api/sessions/'+encodeURIComponent(sid)+'/events');
+      if(selection!==selectionVersion)return;
+      for(const e of ev)ingest(ST.m,e);
+    }catch(e){if(selection!==selectionVersion)return;ingest(ST.m,{type:'error',message:'Cannot load events: '+e.message});}
+    ST.loaded=true;schedule();
   }
 }
+function connect(sid,instance,selection){
+  const url=daemonBase+'/events?session_id='+encodeURIComponent(sid)+(instance?'&instance_id='+encodeURIComponent(instance):'')+(daemonToken?'&token='+encodeURIComponent(daemonToken):'');
+  ST.conn={k:'connecting'};schedule();
+  const es=new EventSource(url);activeSse=es;
+  es.onopen=()=>{if(activeSse!==es)return;ST.conn={k:'live'};ST.tries=0;schedule();};
+  es.addEventListener(instance?'flow_update':'event',ev=>{
+    if(activeSse!==es)return;
+    let e;try{e=JSON.parse(ev.data);}catch(_){return;}
+    if(ingest(ST.m,e)&&instance&&hasLlm(e))refreshCtx(sid,instance,selection);
+    schedule();
+  });
+  /* EventSource retries by itself (readyState CONNECTING). CLOSED means the server refused or ended it for good. */
+  es.onerror=()=>{
+    if(activeSse!==es)return;
+    if(es.readyState===EventSource.CLOSED)ST.conn={k:'closed'};
+    else{ST.tries++;ST.conn={k:'retry',n:ST.tries};}
+    schedule();
+  };
+  if(instance)refreshCtx(sid,instance,selection);
+}
+
+/* ---------- input ---------- */
+const closeDetail=()=>{ST.fk='[data-r="'+ST.sel+'"]';ST.sel=null;schedule();};
+document.addEventListener('click',e=>{
+  const t=e.target,r=t.closest('[data-r]'),f=t.closest('[data-f]'),s=t.closest('[data-s]');
+  if(r){const i=+r.dataset.r;ST.stick=false;ST.sel=ST.sel===i?null:i;ST.fk='[data-r="'+i+'"]';schedule();}
+  else if(f){ST.f=f.dataset.f;ST.sel=null;ST.limit=400;ST.stick=true;ST.fk='[data-f="'+ST.f+'"]';schedule();}
+  else if(t.closest('[data-bd]')){ST.bd=!ST.bd;ST.fk='[data-bd]';schedule();}
+  else if(t.closest('[data-x]'))closeDetail();
+  else if(t.closest('[data-more]')){ST.limit+=200;ST.stick=false;ST.fk='[data-more]';schedule();}
+  else if(t.closest('[data-re]')){if(ST.sid)loadEvents(ST.sid);}
+  else if(s)loadEvents(s.dataset.s);
+});
+$('sel').addEventListener('change',e=>{if(e.target.value)loadEvents(e.target.value);});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&ST.sel!=null){e.preventDefault();closeDetail();}});
+for(const id of['tl','main'])$(id).addEventListener('scroll',()=>{const t=NARROW.matches?$('main'):$('tl');ST.stick=t.scrollHeight-t.scrollTop-t.clientHeight<40;});
+if(!matchMedia('(prefers-reduced-motion: reduce)').matches){let q=0;setInterval(()=>{q=(q+1)%4;document.querySelectorAll('[data-sp]').forEach(n=>n.textContent='◐◓◑◒'[q]);},400);}
+paint();
 loadSessions();
 setInterval(loadSessions,5000);
 </script></body></html>
@@ -6049,5 +6422,179 @@ mod tests {
     #[test]
     fn auto_snapshot_defaults_to_false_without_env_or_config() {
         assert!(!select_auto_snapshot(None, None));
+    }
+}
+
+#[cfg(test)]
+mod monitor_page_tests {
+    use super::MONITOR_HTML;
+
+    /// Row-building and rendering checks run in node against a stub DOM; skipped when node is absent.
+    const HARNESS: &str = r####"// Runs the monitor page script against stub DOM and sample events. argv[2] = script path.
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const script = fs.readFileSync(process.argv[2], 'utf8');
+const els = {};
+const el = id => els[id] || (els[id] = { id, innerHTML: '', style: {}, dataset: {}, scrollTop: 0, scrollHeight: 0, clientHeight: 0, addEventListener() {}, focus() {}, value: '' });
+let raf = [];
+const ctx = {
+  console, setTimeout, clearTimeout, setInterval: () => 0, URLSearchParams,
+  location: { search: process.env.MONITOR_QUERY || '' },
+  document: { getElementById: el, activeElement: null, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
+  matchMedia: q => ({ matches: q.includes('max-width') ? process.env.MONITOR_NARROW === '1' : false, addEventListener() {} }),
+  requestAnimationFrame: f => { raf.push(f); return 1; },
+  CSS: { escape: s => s },
+  EventSource: class { constructor(u) { this.url = u; this.readyState = 0; ctx.__es = this; } addEventListener(n, f) { (this.l = this.l || {})[n] = f; } close() { this.readyState = 2; } },
+  fetch: async () => ({ ok: true, json: async () => [] }),
+};
+ctx.EventSource.CLOSED = 2;
+ctx.window = ctx; ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(script + '\n;globalThis.__t={ST,ingest,paint,newModel,prepare,usageOf,rowsFor,loadEvents,connect,LAST,esc};', ctx);
+const T = ctx.__t;
+const U = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
+const S = U(1), F = U(2), J = U(3);
+const lease = n => ({ flow: { session_id: S, instance_id: F }, turn: U(100 + n), run: U(200 + n), epoch: n });
+let Q = 0, E = 0;
+const batch = (...facts) => ({ receipt: { journal_id: J, sequence: ++Q, digest: 'ab' }, facts });
+const msg = (n, role, parts) => ({ role, parts, turn_id: U(100 + n) });
+const exe = (n, ts, event) => ({ type: 'execution_events', data: [{ scope: { kind: 'invocation', owner: lease(n) }, sequence: ++E, timestamp: '2026-12-04T' + ts + 'Z', event }] });
+const pub = (n, role, parts) => ({ type: 'message_published', data: { id: U(900 + Q), lease: lease(n), run: U(200 + n), context_run: null, message: msg(n, role, parts) } });
+const text = t => ({ type: 'text', text: t });
+const use = (id, name, input, intent) => ({ type: 'tool_use', id, name, input, intent });
+const res = (id, content, e) => ({ type: 'tool_result', tool_use_id: id, content, ...(e && { is_error: true }) });
+const usage = (i, c, o, w) => ({ input: i, cached_input: c, output: o, cache_write: w, reasoning_tokens: 0 });
+const llm = (n, ts, o) => exe(n, ts, Object.assign({ type: 'llm_call', model: 'vendor/reasoning-model', provider: 'p', usage: usage(0, 0, 0, 0), wallclock_ms: 0, ttft_ms: null, status: { kind: 'ok' } }, o));
+const node = (n, ts, id, name, args) => exe(n, ts, { type: 'tool_node', run_id: U(200 + n), parent_node_id: 'x', tool_use_id: id, tool_name: name, args_preview: args });
+const PUSH = JSON.stringify({ ok: false, output: 'rejected: non-fast-forward' });
+const B = [
+  batch({ type: 'transition', data: { type: 'turn_started', data: { turn: U(101), run: U(201) } } }),
+  batch({ type: 'input_committed', data: { lease: lease(1), message_ids: [], content: { target: 'invocation_input', command: null, arguments: {}, invocation: {}, messages: [msg(1, 'user', [text('<img src=x onerror=alert(1)> push it')])] } } }),
+  batch(llm(1, '14:02:15.210', { usage: usage(2310, 18400, 412, 0), wallclock_ms: 5120 })),
+  batch(pub(1, 'assistant', [text('reading'), use('c2', 'fs.read', { path: 'a.rs' }, 'Read test')])),
+  batch(node(1, '14:02:15.400', 'c2', 'fs.read', '{"path":"a.rs"}')),
+  batch(pub(1, 'tool', [res('c2', 'No such file', 1)])),
+  batch(llm(1, '14:02:21.500', { status: { kind: 'errored', message: 'upstream 529' }, wallclock_ms: 2300 })),
+  batch(node(1, '14:02:35.900', 'c3', 'git.push', '{}')),
+  batch(pub(1, 'tool', [res('c3', PUSH)])),
+  batch({ type: 'turn_completed', data: { lease: lease(1), finished_at: '2026-12-04T14:02:43Z', outcome: 'completed', result: { kind: 'returned', value: {} } } }),
+  batch({ type: 'transition', data: { type: 'turn_started', data: { turn: U(102), run: U(202) } } }),
+  batch(exe(2, '14:05:22.100', { type: 'tool_pending_approval', run_id: U(202), tool_use_id: 'c9', tool_name: 'bash.spawn', args_preview: '{"cmd":"x"}', level: 'exec', preview: 'cargo build' })),
+  batch({ type: 'goal_updated', data: { whatever: 1 } }),
+];
+const m = T.newModel();
+for (const b of B) assert(T.ingest(m, b));
+assert(!T.ingest(m, B[0]), 'duplicate receipt is dropped');
+T.prepare(m);
+const tools = m.rows.filter(r => r.kind === 'tool');
+assert.strictEqual(tools.length, 3, 'call and result merge into one row each');
+assert.strictEqual(tools.map(r => r.st).join(), 'error,soft,waiting');
+assert.strictEqual(tools[1].soft, 'ok:false');
+assert.strictEqual(m.turns.length, 2);
+assert.strictEqual(m.rows.filter(r => r.kind === 'end').length, 1);
+assert.strictEqual(T.rowsFor(m, 'prob').length, 4, 'error tool, soft tool, bad llm, waiting');
+assert.strictEqual(T.rowsFor(m, 'other').length, 1);
+const u = T.usageOf(m);
+assert.strictEqual(u.calls, 2); assert.strictEqual(u.bad, 1); assert.strictEqual(u.prompt, 20710); assert.strictEqual(u.out, 412);
+// legacy and file-mode shapes
+const lm = T.newModel();
+T.ingest(lm, { type: 'flow_start', run_id: 'r1', flow_name: 'demo', ts: '2026-07-03T00:00:00Z', seq: 1 });
+T.ingest(lm, { type: 'error', message: 'boom' });
+T.ingest(lm, { flow: F, cursor: { journal_id: J, sequence: 7, digest: 'x' }, update: { type: 'turn_completed', data: { lease: lease(3), finished_at: '2026-12-04T14:02:43Z', outcome: { interrupted: 'cancelled' }, result: { kind: 'unobserved', value: 'completed' } } } });
+assert.strictEqual(lm.rows.length, 3);
+assert.strictEqual(lm.rows[2].bad, true); assert.strictEqual(lm.rows[2].how, 'cancelled');
+// paint: wide
+T.ST.m = m; T.ST.sid = S; T.ST.sessions = [{ id: S, title: 'My <b>title</b>', event_count: 13, first_ts: null, instance_id: F }]; T.ST.loadedSessions = true;
+T.ST.ctx = { used: 28200, budget: 32768 }; T.ST.bd = true; T.ST.conn = { k: 'live' };
+T.paint();
+let html = els.tl.innerHTML;
+assert(!/<img/.test(html + els.rail.innerHTML + els.top.innerHTML), 'untrusted text is escaped');
+assert(html.includes('&lt;img'));
+assert(html.includes('class="b so">failed') && html.includes('data-r='));
+assert(els.sum.innerHTML.includes('role="meter"') && els.sum.innerHTML.includes('86%') && els.sum.innerHTML.includes('class="g w"'));
+assert(els.sum.innerHTML.includes('Breakdown'));
+assert(els.fl.innerHTML.includes('Problems 4'));
+assert(els.rail.innerHTML.includes('My &lt;b&gt;title'));
+// detail (wide) via selection
+T.ST.sel = tools[1].id; T.paint();
+if (process.env.MONITOR_NARROW === '1') assert(els.tl.innerHTML.includes('class="dtl"') && els.tl.innerHTML.includes('client heuristic') && els.det.innerHTML === '');
+else assert(els.det.innerHTML.includes('client heuristic') && els.det.style.display === '');
+// no ctx
+T.ST.ctx = null; T.paint(); assert(els.sum.innerHTML.includes('Context n/a'));
+// connection states
+T.ST.conn = { k: 'retry', n: 3 }; T.paint(); assert(els.bn.innerHTML.includes('Connection lost') && els.top.innerHTML.includes('reconnecting'));
+T.ST.conn = { k: 'closed' }; T.paint(); assert(els.bn.innerHTML.includes('data-re') && els.top.innerHTML.includes('closed'));
+// empty states
+T.ST.m = T.newModel(); T.ST.conn = { k: 'live' }; T.ST.sel = null; T.paint(); assert(els.tl.innerHTML.includes('No events yet') || els.tl.innerHTML.includes('Empty'));
+console.log('harness ok');
+"####;
+
+    fn script() -> &'static str {
+        let start = MONITOR_HTML.find("<script>").unwrap() + "<script>".len();
+        let end = MONITOR_HTML.rfind("</script>").unwrap();
+        &MONITOR_HTML[start..end]
+    }
+
+    #[test]
+    fn monitor_page_has_key_hooks() {
+        for hook in [
+            "prefers-color-scheme:light",
+            "prefers-reduced-motion",
+            "role=\"meter\"",
+            "aria-expanded",
+            "flow.overview_resources",
+            "EventSource.CLOSED",
+            "data-re",
+            "/api/sessions",
+            "'Authorization':'Bearer '",
+            "Heuristic (client side)",
+        ] {
+            assert!(MONITOR_HTML.contains(hook), "missing hook: {hook}");
+        }
+        assert!(
+            !MONITOR_HTML
+                .replace("border-radius:0", "")
+                .contains("border-radius")
+        );
+        assert!(
+            !MONITOR_HTML
+                .replace("box-shadow:none", "")
+                .contains("box-shadow")
+        );
+    }
+
+    #[test]
+    fn monitor_page_script_parses_and_builds_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("page.js");
+        let harness = dir.path().join("harness.js");
+        std::fs::write(&page, script()).unwrap();
+        std::fs::write(&harness, HARNESS).unwrap();
+        let Ok(check) = std::process::Command::new("node")
+            .arg("--check")
+            .arg(&page)
+            .output()
+        else {
+            eprintln!("node not found, skipping monitor script checks");
+            return;
+        };
+        assert!(
+            check.status.success(),
+            "{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+        for narrow in ["0", "1"] {
+            let run = std::process::Command::new("node")
+                .arg(&harness)
+                .arg(&page)
+                .env("MONITOR_QUERY", "?daemon=http://127.0.0.1:1&token=t")
+                .env("MONITOR_NARROW", narrow)
+                .output()
+                .unwrap();
+            assert!(
+                run.status.success(),
+                "narrow={narrow}: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
     }
 }
