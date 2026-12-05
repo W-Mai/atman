@@ -1,4 +1,5 @@
-//! Table data for `flow.instances`, `flow.status`, `flow.sessions`, `flow.list` and `git.log`.
+//! Table data for `flow.instances`, `flow.status`, `flow.sessions`, `flow.list`, `git.log`,
+//! `capability.search` and `capability.describe`.
 //!
 //! Each function reads a tool's JSON result and builds a width-free [`TableData`]; it runs when the
 //! result is installed (live) or in the artifact worker (restored history), never while drawing.
@@ -21,6 +22,8 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
         "flow.sessions" => sessions(parsed),
         "flow.list" => flow_files(parsed),
         "git.log" => git_log(input, parsed),
+        "capability.search" => capability_search(input, parsed),
+        "capability.describe" => capability_describe(parsed),
         _ => None,
     }
 }
@@ -258,6 +261,7 @@ fn instances(parsed: &Value) -> Option<TableData> {
             facts: Vec::new(),
             cursor,
             empty: "(no instances)",
+            hint: "ids and receipts",
         });
     }
     // In-process form: `truncated` counts the older instances left out of this page.
@@ -298,6 +302,7 @@ fn instances(parsed: &Value) -> Option<TableData> {
         facts: Vec::new(),
         cursor,
         empty: "(no instances)",
+        hint: "ids and receipts",
     })
 }
 
@@ -328,6 +333,7 @@ fn status(parsed: &Value) -> Option<TableData> {
             facts,
             cursor: None,
             empty: "",
+            hint: "ids and receipts",
         });
     }
     let goal = text(parsed, "goal")
@@ -355,6 +361,7 @@ fn status(parsed: &Value) -> Option<TableData> {
         facts,
         cursor: None,
         empty: "",
+        hint: "ids and receipts",
     })
 }
 
@@ -456,6 +463,7 @@ fn sessions(parsed: &Value) -> Option<TableData> {
         facts: Vec::new(),
         cursor,
         empty: "(no sessions)",
+        hint: "ids and receipts",
     })
 }
 
@@ -533,6 +541,7 @@ fn flow_files(parsed: &Value) -> Option<TableData> {
         facts: Vec::new(),
         cursor: None,
         empty: "(no flow files)",
+        hint: "ids and receipts",
     })
 }
 
@@ -613,6 +622,257 @@ fn git_log(input: Option<&Value>, parsed: &Value) -> Option<TableData> {
         facts: Vec::new(),
         cursor: None,
         empty: "(no commits)",
+        hint: "ids and receipts",
+    })
+}
+
+/// `text` as cells with every occurrence of a search term marked. Matching is case-insensitive on
+/// whole characters; a text whose lower case changes its length is left unmarked.
+fn marked(text: &str, terms: &[Vec<char>], tone: Tone) -> Cell {
+    let chars: Vec<char> = text.chars().collect();
+    let mut lower = Vec::with_capacity(chars.len());
+    for c in &chars {
+        let mut mapped = c.to_lowercase();
+        match (mapped.next(), mapped.next()) {
+            (Some(c), None) => lower.push(c),
+            _ => return vec![seg(text, tone)],
+        }
+    }
+    let mut hit = vec![false; chars.len()];
+    for term in terms.iter().filter(|term| !term.is_empty()) {
+        for start in 0..lower.len().saturating_sub(term.len() - 1) {
+            if lower[start..start + term.len()] == term[..] {
+                hit[start..start + term.len()].fill(true);
+            }
+        }
+    }
+    let mut cell: Cell = Vec::new();
+    let mut start = 0;
+    for end in 1..=chars.len() {
+        if end == chars.len() || hit[end] != hit[start] {
+            let mut piece = seg(chars[start..end].iter().collect::<String>(), tone);
+            if hit[start] {
+                piece.tone = Tone::Accent;
+                piece.bold = true;
+            }
+            cell.push(piece);
+            start = end;
+        }
+    }
+    cell
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// `capability.search`: the tools that matched, best first. The tool returns no match positions,
+/// so the words of the query are marked here the way the catalog matches them: case-insensitive,
+/// in the name or the summary. The `kind` of an entry is always `tool` and is not drawn.
+fn capability_search(input: Option<&Value>, parsed: &Value) -> Option<TableData> {
+    let entries = parsed.get("entries")?.as_array()?;
+    let query = input
+        .and_then(|input| input.get("query"))
+        .and_then(Value::as_str)
+        .map(one_line)
+        .map(|query| query.trim().to_owned())
+        .unwrap_or_default();
+    let mut terms: Vec<Vec<char>> = query
+        .to_lowercase()
+        .split_whitespace()
+        .map(|term| term.chars().collect())
+        .collect();
+    terms.sort();
+    terms.dedup();
+    let rows = entries
+        .iter()
+        .map(|entry| {
+            let name = one_line(text(entry, "name")?);
+            let summary = one_line(text(entry, "summary").unwrap_or(""));
+            let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+            let details = if summary.is_empty() {
+                Vec::new()
+            } else {
+                vec![Field::new("about", summary.clone())]
+            };
+            Some(Row {
+                cells: vec![
+                    marked(&name, &terms, Tone::Value),
+                    marked(&summary, &terms, Tone::Meta),
+                ],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let more = text(parsed, "next_cursor").is_some();
+    let count = rows.len();
+    let hits = format!(
+        "{}{}",
+        plural(count, "hit", "hits"),
+        if more { " · more" } else { "" }
+    );
+    let subject = if query.is_empty() {
+        "all tools".to_owned()
+    } else {
+        format!("\"{query}\"")
+    };
+    let short = (!query.is_empty()).then(|| format!("\"{}\"", crate::width::truncate(&query, 12)));
+    let mut headers = vec![(Some(subject), hits.clone())];
+    headers.extend(short.map(|short| (Some(short), hits.clone())));
+    headers.extend([(None, hits), (None, count.to_string())]);
+    Some(TableData {
+        heading: "search",
+        headers,
+        columns: vec![
+            column("name", Sizing::Fixed(30), Align::Left, 0),
+            flex("summary", 1, 16),
+        ],
+        rows,
+        facts: if more {
+            vec![Field::new("limit", format!("{count} reached, more tools match")).tone(Tone::Warn)]
+        } else {
+            Vec::new()
+        },
+        cursor: None,
+        empty: "(no tool matches — try one keyword)",
+        hint: "full descriptions",
+    })
+}
+
+/// The type of a JSON-schema property as a short word.
+fn schema_type(property: &Value) -> String {
+    match property.get("type") {
+        Some(Value::String(kind)) => one_line(kind),
+        Some(Value::Array(kinds)) => kinds
+            .iter()
+            .filter_map(Value::as_str)
+            .map(one_line)
+            .collect::<Vec<_>>()
+            .join("|"),
+        _ => ["enum", "oneOf", "anyOf", "allOf"]
+            .into_iter()
+            .find(|key| property.get(*key).is_some())
+            .unwrap_or("any")
+            .to_owned(),
+    }
+}
+
+/// `capability.describe`: the parameters of the described tool, required ones first. Only the
+/// schema's `properties` and `required` are read; `enum`, `default`, `minimum` and `maximum` go
+/// under the row.
+fn capability_describe(parsed: &Value) -> Option<TableData> {
+    let tool = parsed.get("tool")?;
+    let name = one_line(text(tool, "name")?);
+    let schema = tool.get("input_schema")?;
+    let properties = schema.get("properties").and_then(Value::as_object);
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut ordered: Vec<(&String, &Value)> = Vec::new();
+    if let Some(properties) = properties {
+        ordered.extend(
+            required
+                .iter()
+                .filter_map(|name| properties.get_key_value(*name)),
+        );
+        ordered.extend(
+            properties
+                .iter()
+                .filter(|(key, _)| !required.contains(&key.as_str())),
+        );
+    }
+    let required_count = ordered
+        .iter()
+        .filter(|(key, _)| required.contains(&key.as_str()))
+        .count();
+    let rows: Vec<Row> = ordered
+        .iter()
+        .map(|(key, property)| {
+            let is_required = required.contains(&key.as_str());
+            let description = one_line(text(property, "description").unwrap_or(""));
+            let first = description.split(". ").next().unwrap_or("").to_owned();
+            let mut details = Vec::new();
+            if !description.is_empty() && description != first {
+                details.push(Field::new("about", description));
+            }
+            if let Some(default) = property.get("default") {
+                let default = match default {
+                    Value::String(text) => one_line(text),
+                    other => one_line(&other.to_string()),
+                };
+                details.push(Field::new("default", default));
+            }
+            if let Some(options) = property.get("enum").and_then(Value::as_array) {
+                let options: Vec<String> = options
+                    .iter()
+                    .take(20)
+                    .map(|option| match option {
+                        Value::String(text) => one_line(text),
+                        other => one_line(&other.to_string()),
+                    })
+                    .collect();
+                details.push(Field::new("enum", options.join("|")));
+            }
+            let bound = |key: &str| property.get(key).filter(|v| v.is_number());
+            if bound("minimum").is_some() || bound("maximum").is_some() {
+                let show = |value: Option<&Value>| value.map_or(String::new(), Value::to_string);
+                details.push(Field::new(
+                    "range",
+                    format!("{}..{}", show(bound("minimum")), show(bound("maximum"))),
+                ));
+            }
+            let mut param = seg(one_line(key), Tone::Value);
+            param.bold = is_required;
+            Row {
+                cells: vec![
+                    vec![param],
+                    vec![seg(schema_type(property), Tone::Meta)],
+                    if is_required {
+                        vec![seg("●", Tone::Success)]
+                    } else {
+                        Vec::new()
+                    },
+                    vec![seg(first, Tone::Meta)],
+                ],
+                details,
+            }
+        })
+        .collect();
+    let count = rows.len();
+    let params = plural(count, "param", "params");
+    let first_line = text(tool, "description")
+        .and_then(|description| {
+            description
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+        })
+        .map(one_line);
+    Some(TableData {
+        heading: "schema",
+        headers: vec![
+            (
+                Some(name.clone()),
+                format!("{params} · {required_count} required"),
+            ),
+            (Some(name), params),
+            (None, count.to_string()),
+        ],
+        columns: vec![
+            column("param", Sizing::Fixed(18), Align::Left, 0),
+            column("type", Sizing::Fixed(12), Align::Left, 2),
+            column("req", Sizing::Fixed(3), Align::Left, 1),
+            flex("description", 1, 16),
+        ],
+        rows,
+        facts: first_line
+            .map(|line| vec![Field::new("about", line)])
+            .unwrap_or_default(),
+        cursor: None,
+        empty: "(no parameters)",
+        hint: "full descriptions",
     })
 }
 
@@ -811,6 +1071,192 @@ mod tests {
         let default_limit = parse("git.log", None, &log).unwrap();
         assert_eq!(default_limit.headers[0].1, "2 commits");
     }
+    fn catalog_entry(name: &str, summary: &str) -> Value {
+        let hash = "a1b2c3d4".repeat(8);
+        json!({"kind": "tool", "name": name, "summary": summary,
+               "ref": {"name": name, "version": hash, "fingerprint": hash}})
+    }
+
+    fn search_result(entries: &[(&str, &str)], more: bool) -> Value {
+        json!({
+            "entries": entries.iter().map(|(n, s)| catalog_entry(n, s)).collect::<Vec<_>>(),
+            "next_cursor": if more { json!("7c1e:3") } else { Value::Null },
+        })
+    }
+
+    fn marks(cell: &Cell) -> Vec<&str> {
+        cell.iter()
+            .filter(|seg| seg.tone == Tone::Accent && seg.bold)
+            .map(|seg| seg.text.as_str())
+            .collect()
+    }
+
+    fn body_widths(data: &TableData) {
+        for target in [60, 100] {
+            for expanded in [false, true] {
+                for line in data.body(target, ratatui::style::Color::Reset, expanded) {
+                    assert_eq!(crate::width::spans_width(line.spans.iter()), target);
+                }
+                let (left, right) = data.header(target, ratatui::style::Color::Reset);
+                let header = crate::width::spans_width(left.iter().chain(right.iter()));
+                assert!(header <= target - 4, "{header} at {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn capability_search_marks_the_query_words_and_has_no_kind_column() {
+        let result = search_result(
+            &[
+                (
+                    "term.capture",
+                    "Read the terminal screen.\nDefault is text.",
+                ),
+                ("bash.spawn", "Run a shell command"),
+                ("term.find", "Search the Terminal for text"),
+            ],
+            true,
+        );
+        let input = json!({"query": "  Terminal screen "});
+        let data = parse("capability.search", Some(&input), &result).expect("table");
+        assert_eq!(data.heading, "search");
+        assert_eq!(data.headers[0].0.as_deref(), Some("\"Terminal screen\""));
+        assert_eq!(data.headers[0].1, "3 hits · more");
+        let labels: Vec<_> = data.columns.iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["name", "summary"]);
+        // Case-insensitive, in the summary (newline collapsed) and in nothing else.
+        assert_eq!(marks(&data.rows[0].cells[1]), ["terminal", "screen"]);
+        assert_eq!(
+            cell_text(&data.rows[0].cells[1]),
+            "Read the terminal screen. Default is text."
+        );
+        assert_eq!(marks(&data.rows[2].cells[1]), ["Terminal"]);
+        assert!(marks(&data.rows[1].cells[0]).is_empty());
+        let name_hit = parse(
+            "capability.search",
+            Some(&json!({"query": "term"})),
+            &result,
+        )
+        .unwrap();
+        assert_eq!(marks(&name_hit.rows[0].cells[0]), ["term"]);
+        // The page is full: say so; the opaque cursor is not shown and refs never leak.
+        assert_eq!(data.facts[0].label, "limit");
+        assert_eq!(data.facts[0].value, "3 reached, more tools match");
+        assert!(data.cursor.is_none());
+        assert!(!format!("{data:?}").contains("a1b2c3d4"));
+        assert_eq!(data.hint, "full descriptions");
+        assert_eq!(data.rows[0].details[0].label, "about");
+        body_widths(&data);
+    }
+
+    #[test]
+    fn capability_search_reports_zero_hits_and_one_hit() {
+        let none = search_result(&[], false);
+        let data = parse(
+            "capability.search",
+            Some(&json!({"query": "bash.exec"})),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(data.headers[0].1, "0 hits");
+        assert_eq!(data.empty, "(no tool matches — try one keyword)");
+        assert!(data.facts.is_empty());
+        let lines = data.body(60, ratatui::style::Color::Reset, false);
+        assert_eq!(lines.len(), 1);
+        body_widths(&data);
+
+        let one = search_result(&[("bash.spawn", "Run a command")], false);
+        let data = parse("capability.search", None, &one).unwrap();
+        assert_eq!(data.headers[0].0.as_deref(), Some("all tools"));
+        assert_eq!(data.headers[0].1, "1 hit");
+        // The long query falls back to a short one, then to the count.
+        let long = json!({"query": "a very long query that cannot fit the header"});
+        let data = parse("capability.search", Some(&long), &one).unwrap();
+        assert!(
+            data.headers
+                .iter()
+                .any(|(s, _)| s.as_deref() == Some("\"a very long…\""))
+        );
+        // Other shapes keep the plain card.
+        assert!(parse("capability.search", None, &json!({"entries": "x"})).is_none());
+        assert!(
+            parse(
+                "capability.search",
+                None,
+                &json!({"entries": [{"summary": "s"}]})
+            )
+            .is_none()
+        );
+    }
+
+    fn bash_spawn_description() -> Value {
+        json!({
+            "kind": "tool",
+            "ref": {"name": "bash.spawn", "version": "v", "fingerprint": "f"},
+            "tool": {
+                "name": "bash.spawn",
+                "description": "Run a shell command.\n\nblock=false runs in the background.",
+                "input_schema": {
+                    "type": "object",
+                    "required": ["cmd"],
+                    "properties": {
+                        "block": {"type": "boolean", "default": false,
+                                  "description": "If true, wait for the process. Else return a handle."},
+                        "cmd": {"type": "string", "description": "Shell command line."},
+                        "mode": {"enum": ["fast", "slow"]},
+                        "timeout_ms": {"type": ["integer", "null"], "minimum": 0, "maximum": 60000}
+                    }
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn capability_describe_lists_required_parameters_first() {
+        let data = parse("capability.describe", None, &bash_spawn_description()).expect("table");
+        assert_eq!(data.heading, "schema");
+        assert_eq!(data.headers[0].0.as_deref(), Some("bash.spawn"));
+        assert_eq!(data.headers[0].1, "4 params · 1 required");
+        let params: Vec<String> = data.rows.iter().map(|r| cell_text(&r.cells[0])).collect();
+        assert_eq!(params, ["cmd", "block", "mode", "timeout_ms"]);
+        assert!(data.rows[0].cells[0][0].bold && !data.rows[1].cells[0][0].bold);
+        assert_eq!(cell_text(&data.rows[0].cells[2]), "●");
+        assert!(data.rows[1].cells[2].is_empty());
+        let types: Vec<String> = data.rows.iter().map(|r| cell_text(&r.cells[1])).collect();
+        assert_eq!(types, ["string", "boolean", "enum", "integer|null"]);
+        // The first sentence in the row; everything under it when expanded.
+        assert_eq!(
+            cell_text(&data.rows[1].cells[3]),
+            "If true, wait for the process"
+        );
+        let labels = |row: usize| -> Vec<(&str, &str)> {
+            data.rows[row]
+                .details
+                .iter()
+                .map(|f| (f.label, f.value.as_str()))
+                .collect()
+        };
+        assert_eq!(labels(1)[1], ("default", "false"));
+        assert_eq!(labels(2), [("enum", "fast|slow")]);
+        assert_eq!(labels(3), [("range", "0..60000")]);
+        assert_eq!(data.facts[0].value, "Run a shell command.");
+        // The seven character `default` label widens the detail column for the whole card.
+        let expanded = data.body(100, ratatui::style::Color::Reset, true);
+        let text: Vec<String> = expanded
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(
+            text.iter().any(|row| row.contains("  default false")),
+            "{text:#?}"
+        );
+        body_widths(&data);
+        let none = json!({"tool": {"name": "x", "input_schema": {"type": "object"}}});
+        let empty = parse("capability.describe", None, &none).unwrap();
+        assert!(empty.rows.is_empty() && empty.facts.is_empty());
+        assert!(parse("capability.describe", None, &json!({"tool": {}})).is_none());
+    }
+
     /// The five real tables, each with every column filled.
     fn real_tables() -> Vec<(&'static str, TableData)> {
         // (tool, table) in the order of `expected_columns`.

@@ -4104,6 +4104,14 @@ fn tool_input_summary(call: &ToolCallView) -> Option<String> {
         if let Some((_, value)) = scalar_fields.into_iter().next() {
             return Some(value);
         }
+        // `capability.describe` carries only a reference; its name is the useful part.
+        if let Some(name) = object
+            .get("ref")
+            .and_then(|r| r.get("name"))
+            .and_then(|n| n.as_str())
+        {
+            return Some(name.to_owned());
+        }
     }
     for field in preferred_tool_input_fields(tool) {
         if let Some(value) = decode_partial_json_string(call.draft_preview.arguments(), field) {
@@ -9746,6 +9754,7 @@ line2
             facts: Vec::new(),
             cursor: None,
             empty: "(no commits)",
+            hint: "ids and receipts",
         });
         let diff = Arc::new(OutputItem::DiffPreview {
             title: "git log HEAD".into(),
@@ -15334,6 +15343,25 @@ mod tests {
             assert!(!rendered.contains("a1b2c3d4") && !rendered.contains("s3cr3t"));
             assert!(!rendered.contains("fingerprint"));
         }
+    }
+
+    #[test]
+    fn describe_names_its_target_in_the_row_tail() {
+        let call = ToolCallView {
+            id: "d".into(),
+            tool: "capability.describe".into(),
+            intent: "describe".into(),
+            input: serde_json::json!({"ref": {"name": "bash.spawn", "version": "v", "fingerprint": "f"}}),
+            status: ToolCallStatus::Ok,
+            disclosure: Disclosure::Summary,
+            detail: None,
+            draft_index: None,
+            draft_preview: Default::default(),
+            applied_edit: None,
+            started_at: Instant::now(),
+            ended_at: Some(Instant::now()),
+        };
+        assert_eq!(tool_input_summary(&call).as_deref(), Some("bash.spawn"));
     }
 
     #[test]

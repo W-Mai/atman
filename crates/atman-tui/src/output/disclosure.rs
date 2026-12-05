@@ -272,6 +272,7 @@ mod tests {
             facts: Vec::new(),
             cursor: None,
             empty: "",
+            hint: "ids and receipts",
         };
         let call = ToolCallView {
             id: "call".into(),

@@ -58,8 +58,11 @@ impl ToolDisplayMeta {
                 .map(str::to_owned),
             _ => None,
         };
-        let input =
-            matches!(name, "fs.read" | "fs.list" | "fs.grep" | "git.log").then(|| input.clone());
+        let input = matches!(
+            name,
+            "fs.read" | "fs.list" | "fs.grep" | "git.log" | "capability.search"
+        )
+        .then(|| input.clone());
         Self {
             name: name.to_owned(),
             call_intent: intent.map(|intent| intent.as_str().to_owned()),
@@ -2413,6 +2416,85 @@ mod tests {
             restore("test.run", r#"{"exit":0,"timed_out":false}"#),
             ToolCallStatus::Ok
         );
+    }
+
+    #[test]
+    fn restored_capability_results_get_the_search_and_schema_cards() {
+        let restore = |tool: &str, input: serde_json::Value, content: &str| {
+            let msgs = vec![
+                assistant(vec![MessagePart::ToolUse {
+                    id: "t1".into(),
+                    name: tool.into(),
+                    input,
+                    intent: None,
+                }]),
+                Message {
+                    role: MessageRole::Tool,
+                    parts: vec![MessagePart::ToolResult {
+                        tool_use_id: "t1".into(),
+                        content: content.into(),
+                        is_error: false,
+                    }],
+                    turn_id: TurnId::now(),
+                    origin: atman_runtime::message::MessageOrigin::User,
+                },
+            ];
+            match flatten_messages(&msgs).as_slice() {
+                [OutputItem::ToolDispatch { calls }] => calls[0].detail.clone(),
+                other => panic!("unexpected items: {}", other.len()),
+            }
+        };
+        let hash = "a1b2c3d4".repeat(8);
+        let result = serde_json::json!({
+            "entries": [{"kind": "tool", "name": "bash.spawn", "summary": "Run a shell command",
+                         "ref": {"name": "bash.spawn", "version": hash, "fingerprint": hash}}],
+            "next_cursor": null,
+        });
+        // Live installs the same card from the same input and result.
+        let live_meta = ToolDisplayMeta::from_tool_use(
+            "capability.search",
+            &serde_json::json!({"query": "spawn"}),
+            None,
+        );
+        let live = restore_tool_item(Some(&live_meta), &result.to_string(), false).unwrap();
+        let restored = restore(
+            "capability.search",
+            serde_json::json!({"query": "spawn"}),
+            &result.to_string(),
+        )
+        .expect("search card");
+        let (
+            OutputItem::FsDetail {
+                view: FsDetail::Table { table: live, .. },
+                ..
+            },
+            OutputItem::FsDetail {
+                view: FsDetail::Table {
+                    table: restored, ..
+                },
+                ..
+            },
+        ) = (&live, &*restored)
+        else {
+            panic!("both are tables");
+        };
+        assert_eq!(live, restored);
+        assert_eq!(restored.headers[0].1, "1 hit");
+        assert_eq!(restored.rows.len(), 1);
+        let described = serde_json::json!({"kind": "tool", "ref": {}, "tool": {
+            "name": "bash.spawn", "description": "Run",
+            "input_schema": {"type": "object", "required": ["cmd"],
+                             "properties": {"cmd": {"type": "string"}}}}});
+        let card = restore(
+            "capability.describe",
+            serde_json::json!({"ref": {"name": "bash.spawn"}}),
+            &described.to_string(),
+        )
+        .expect("schema card");
+        assert!(matches!(
+            &*card,
+            OutputItem::FsDetail { view: FsDetail::Table { table, .. }, .. } if table.heading == "schema"
+        ));
     }
 
     #[test]

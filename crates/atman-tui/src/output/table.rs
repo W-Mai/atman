@@ -126,6 +126,8 @@ pub struct TableData {
     /// The cursor for the next page, shown only when expanded.
     pub cursor: Option<String>,
     pub empty: &'static str,
+    /// What expanding the card shows beyond the rows, in the collapsed fold hint.
+    pub hint: &'static str,
 }
 
 fn tone_color(tone: Tone) -> Color {
@@ -444,6 +446,15 @@ impl TableData {
             return vec![hint(self.empty.to_owned())];
         }
         let columns = pick_columns(self, body_width(target));
+        // A label wider than the usual column (`default`) widens the column for the whole card.
+        let detail_label = self
+            .rows
+            .iter()
+            .flat_map(|row| &row.details)
+            .map(|field| crate::width::width(field.label))
+            .max()
+            .filter(|width| *width > DETAIL_LABEL)
+            .map_or(DETAIL_LABEL, |width| width + 1);
         let mut lines = vec![table_line(
             self,
             &columns,
@@ -468,7 +479,7 @@ impl TableData {
                 lines.extend(field_lines(
                     &row.details,
                     DETAIL_INDENT,
-                    DETAIL_LABEL,
+                    detail_label,
                     usize::MAX,
                     target,
                     bg,
@@ -508,7 +519,8 @@ impl TableData {
             )));
         } else if self.needs_full() {
             lines.push(hint(format!(
-                "▼{DOCUMENT_PAD}ids and receipts — click to expand"
+                "▼{DOCUMENT_PAD}{} — click to expand",
+                self.hint
             )));
         }
         lines
@@ -559,6 +571,7 @@ mod tests {
             facts: Vec::new(),
             cursor: Some("next-page".into()),
             empty: "(nothing)",
+            hint: "ids and receipts",
         }
     }
 
