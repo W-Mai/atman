@@ -2671,7 +2671,7 @@ function handleEvent(m,a,ts,seq){
     const bad=!!(a.status&&a.status.kind==='errored');
     m.calls.push({usage:a.usage||{},wall:a.wallclock_ms||0,bad});
     addRow(m,{kind:'llm',cat:'llm',ts,seq,bad,a});
-  }else if(t==='tool_node'){const r=toolRow(m,a.tool_use_id,seq);Object.assign(r,{name:a.tool_name,args:a.args_preview,intent:a.call_intent,t0:ts});}
+  }else if(t==='tool_node'){const r=toolRow(m,a.tool_use_id,seq);Object.assign(r,{name:a.tool_name,args:a.args_preview,t0:ts});if(a.call_intent)r.intent=a.call_intent;}
   else if(t==='tool_result_msg'){messageParts(m,a.message,seq,ts);}
   else if(t==='tool_pending_approval'){const r=toolRow(m,a.tool_use_id,seq);Object.assign(r,{name:a.tool_name,args:a.args_preview,waiting:1,level:a.level,preview:a.preview,t0:r.t0||ts});}
   else if(t==='tool_approved'){const r=toolRow(m,a.tool_use_id,seq);r.waiting=0;r.decidedBy=a.decided_by;}
@@ -2713,13 +2713,18 @@ function processLegacy(m,e){
 function ingest(m,raw){
   if(!raw||typeof raw!=='object')return false;
   let facts=null,seq=0,rc=null;
-  if(Array.isArray(raw.facts)&&raw.receipt){facts=raw.facts;rc=raw.receipt;}
-  else if(raw.update&&raw.cursor){facts=[raw.update];rc=raw.cursor;}
-  if(facts){
-    seq=rc.sequence|0;
-    const key=(rc.journal_id||'')+':'+seq;
+  if(Array.isArray(raw.facts)&&raw.receipt){
+    facts=raw.facts;rc=raw.receipt;
+    /* Only SSE batches are deduplicated: a reconnect can replay one. */
+    const key=(rc.journal_id||'')+':'+(rc.sequence|0);
     if(m.seen.has(key))return false;
-    m.seen.add(key);m.last=Math.max(m.last,seq);
+    m.seen.add(key);
+  }else if(raw.update&&raw.cursor){
+    /* File-tail lines: every update of one commit carries the same cursor, so no dedup (the file is loaded once into a fresh model). */
+    facts=[raw.update];rc=raw.cursor;
+  }
+  if(facts){
+    seq=rc.sequence|0;m.last=Math.max(m.last,seq);
     for(const f of facts)processFact(m,f,seq);
   }else processLegacy(m,raw);
   return true;
@@ -2727,8 +2732,12 @@ function ingest(m,raw){
 function hasLlm(raw){return JSON.stringify(raw).includes('"llm_call"');}
 
 /* ---------- derived views ---------- */
-const sev=r=>r.kind==='tool'?({error:'er',denied:'er',soft:'er',waiting:'wn'}[r.st]||''):r.bad?'er':'';
-function prepare(m){for(const r of m.rows)if(r.kind==='tool')r.st=toolStatus(r);}
+const sev=r=>r.kind==='tool'?({error:'er',denied:'er',soft:'er',waiting:'wn',noresult:'wn'}[r.st]||''):r.bad?'er':'';
+function prepare(m){
+  const done=new Set();
+  for(const r of m.rows)if(r.kind==='end'&&r.turn)done.add(r.turn);
+  for(const r of m.rows)if(r.kind==='tool'){r.st=toolStatus(r);if(r.st==='running'&&r.turn&&done.has(r.turn))r.st='noresult';}
+}
 function usageOf(m){
   const t={calls:0,bad:0,input:0,cached:0,cw:0,out:0,wall:0};
   for(const c of m.calls){
@@ -2741,7 +2750,7 @@ function usageOf(m){
 const rowsFor=(m,f)=>m.rows.filter(r=>f==='prob'?!!sev(r):f==='all'?r.cat!=='other':r.cat===f);
 
 /* ---------- html builders ---------- */
-const KS={ok:['ok','ok','[x]'],error:['er','error','[ ]'],soft:['so','failed','[ ]'],waiting:['wn','approval','Ⅱ'],running:['ru','running','◐'],denied:['er','denied','[ ]']};
+const KS={ok:['ok','ok','[x]'],error:['er','error','[ ]'],soft:['so','failed','[ ]'],waiting:['wn','approval','Ⅱ'],running:['ru','running','◐'],denied:['er','denied','[ ]'],noresult:['wn','no result','[ ]']};
 const sh=(a,b)=>`<div class="sh"><span>◇  ${esc(a)}</span><span class="m">${esc(b||'')}</span></div>`;
 const gl=(c,g,n)=>`<span class="ic ${c}" role="img" aria-label="${esc(n)}">${g}</span>`;
 const bdg=k=>k==='ok'||k==='running'?'':`<span class="b ${KS[k][0]}">${KS[k][1]}</span>`;
@@ -2756,6 +2765,7 @@ function rowHtml(r,nw){
     l2=k==='error'?`<span class="l2 er">${esc(short(r.result,300))}</span>`
       :k==='denied'?`<span class="l2 er">${esc(short(r.denied||'denied',300))}</span>`
       :k==='soft'?`<span class="l2 wn">${esc(short(softText(r),300))}</span>`
+      :k==='noresult'?`<span class="l2 wn">The turn ended before this call returned a result.</span>`
       :k==='waiting'?`<span class="l2">Waiting for approval${r.preview?' · '+esc(short(r.preview,200)):''}</span>`
       :`<span class="l2">${esc([r.intent,dur].filter(Boolean).join(' · '))}</span>`;
     rt=bdg(k);
@@ -2786,6 +2796,7 @@ function detail(r){
     if(r.decidedBy)dl.push(['Approved by',r.decidedBy]);
     if(k==='soft')note=`<div class="nt">The runtime says it finished. The result has <code>${esc(r.soft)}</code>, so this page marks it failed. <span class="mf">(client heuristic)</span></div>`;
     if(k==='waiting')note='<div class="nt">Waiting for a person to approve it.</div>';
+    if(k==='noresult')note='<div class="nt">The turn ended before this call returned a result.</div>';
     if(k==='denied')note=`<div class="nt">Denied: ${esc(r.denied||'no reason given')}</div>`;
     let o=r.result;try{o=JSON.parse(o);}catch(_){}
     raw={call:{id:r.tid,name:r.name,args:r.args||r.input,intent:r.intent},result:o};
@@ -2865,13 +2876,14 @@ function paint(){
   const stick=ST.stick;
   const act=document.activeElement,key=ST.fk||(act&&act.dataset&&(act.dataset.r!=null?'[data-r="'+act.dataset.r+'"]':act.dataset.f?'[data-f="'+act.dataset.f+'"]':act.dataset.s?'[data-s="'+CSS.escape(act.dataset.s)+'"]':act.hasAttribute('data-bd')?'[data-bd]':act.hasAttribute('data-more')?'[data-more]':null));
   const sel=ST.sel!=null?m.rows[ST.sel]:null;
-  const ytl=tl.scrollTop,ymain=$('main').scrollTop;
+  const ytl=tl.scrollTop,ymain=$('main').scrollTop,yrail=$('rail').scrollTop;
   setHtml('top',topHtml());setHtml('bn',bannerHtml());setHtml('rail',railHtml(m));setHtml('sel',selHtml());
   setHtml('sum',sumHtml(m,nw));
   setHtml('evh',sh('Events',rowsFor(m,ST.f).length+' rows'));setHtml('fl',filterHtml(m));
   setHtml('tl',tlHtml(m,nw));
   setHtml('det',sel&&!nw?sh('Details','#'+sel.seq)+detail(sel):'');
   $('det').style.display=sel&&!nw?'':'none';
+  $('rail').scrollTop=yrail;
   if(stick){sc.scrollTop=sc.scrollHeight;}else{tl.scrollTop=ytl;$('main').scrollTop=ymain;}
   if(key){const n=document.querySelector(key);if(n&&n!==document.activeElement)n.focus({preventScroll:true});}
   if(ST.fk){ST.fk=null;const d=document.querySelector('.dtl');if(d)d.scrollIntoView({block:'nearest'});}
@@ -6434,12 +6446,14 @@ mod monitor_page_tests {
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const script = fs.readFileSync(process.argv[2], 'utf8');
 const els = {};
-const el = id => els[id] || (els[id] = { id, innerHTML: '', style: {}, dataset: {}, scrollTop: 0, scrollHeight: 0, clientHeight: 0, addEventListener() {}, focus() {}, value: '' });
+// Like a browser, writing innerHTML resets the scroll offset.
+const el = id => els[id] || (els[id] = { id, _h: '', get innerHTML() { return this._h; }, set innerHTML(v) { this._h = v; this.scrollTop = 0; }, style: {}, dataset: {}, scrollTop: 0, scrollHeight: 0, clientHeight: 0, addEventListener() {}, focus() {}, value: '' });
+const docL = {};
 let raf = [];
 const ctx = {
   console, setTimeout, clearTimeout, setInterval: () => 0, URLSearchParams,
   location: { search: process.env.MONITOR_QUERY || '' },
-  document: { getElementById: el, activeElement: null, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
+  document: { getElementById: el, activeElement: null, addEventListener(n, f) { (docL[n] = docL[n] || []).push(f); }, querySelector: () => null, querySelectorAll: () => [] },
   matchMedia: q => ({ matches: q.includes('max-width') ? process.env.MONITOR_NARROW === '1' : false, addEventListener() {} }),
   requestAnimationFrame: f => { raf.push(f); return 1; },
   CSS: { escape: s => s },
@@ -6525,6 +6539,98 @@ T.ST.conn = { k: 'retry', n: 3 }; T.paint(); assert(els.bn.innerHTML.includes('C
 T.ST.conn = { k: 'closed' }; T.paint(); assert(els.bn.innerHTML.includes('data-re') && els.top.innerHTML.includes('closed'));
 // empty states
 T.ST.m = T.newModel(); T.ST.conn = { k: 'live' }; T.ST.sel = null; T.paint(); assert(els.tl.innerHTML.includes('No events yet') || els.tl.innerHTML.includes('Empty'));
+// file-tail mode: every update of one commit carries the same cursor and none may be dropped
+const fm = T.newModel(), CUR = { journal_id: J, sequence: 9, digest: 'x' };
+const fl = u => ({ flow: F, cursor: CUR, update: u });
+assert(T.ingest(fm, fl({ type: 'input_committed', data: { lease: lease(1), message_ids: [], content: { target: 'invocation_input', messages: [msg(1, 'user', [text('hi')])] } } })));
+assert(T.ingest(fm, fl(pub(1, 'assistant', [text('hello')]))));
+assert(T.ingest(fm, fl({ type: 'turn_completed', data: { lease: lease(1), finished_at: '2026-12-04T14:02:43Z', outcome: 'completed', result: { kind: 'returned', value: {} } } })));
+assert.strictEqual(fm.rows.map(r => r.kind).join(), 'user,asst,end', 'three updates sharing one cursor all show');
+assert.strictEqual(fm.last, 9);
+// an SSE batch replayed after a reconnect is still dropped
+const sm = T.newModel(), sb = batch(pub(1, 'assistant', [text('once')]));
+assert(T.ingest(sm, sb)); assert(!T.ingest(sm, sb)); assert.strictEqual(sm.rows.length, 1);
+// tool_node without call_intent keeps the intent from tool_use; a real one replaces it
+const im = T.newModel();
+T.ingest(im, batch(pub(1, 'assistant', [use('i1', 'fs.read', {}, 'Read it')])));
+T.ingest(im, batch(node(1, '14:00:00.000', 'i1', 'fs.read', '{}')));
+assert.strictEqual(im.tools.get('i1').intent, 'Read it');
+T.ingest(im, batch(exe(1, '14:00:01.000', { type: 'tool_node', run_id: U(201), parent_node_id: 'x', tool_use_id: 'i1', tool_name: 'fs.read', args_preview: '{}', call_intent: 'Read again' })));
+assert.strictEqual(im.tools.get('i1').intent, 'Read again');
+// a call without a result is running while its turn is open and "no result" once the turn has ended
+const nm = T.newModel();
+T.ingest(nm, batch({ type: 'transition', data: { type: 'turn_started', data: { turn: U(101), run: U(201) } } }));
+T.ingest(nm, batch(pub(1, 'assistant', [use('n1', 'bash.run', {}), use('n2', 'fs.read', {})])));
+T.ingest(nm, batch(pub(1, 'tool', [res('n2', 'fine')])));
+T.ingest(nm, batch({ type: 'transition', data: { type: 'turn_started', data: { turn: U(102), run: U(202) } } }));
+T.ingest(nm, batch(pub(2, 'assistant', [use('n3', 'fs.read', {})])));
+T.prepare(nm);
+assert.strictEqual([...nm.tools.values()].map(r => r.st).join(), 'running,ok,running', 'open turns stay running');
+T.ingest(nm, batch({ type: 'turn_completed', data: { lease: lease(1), finished_at: '2026-12-04T14:02:43Z', outcome: { interrupted: 'cancelled' }, result: { kind: 'unobserved', value: 'cancelled' } } }));
+T.prepare(nm);
+assert.strictEqual([...nm.tools.values()].map(r => r.st).join(), 'noresult,ok,running');
+T.ST.m = nm; T.ST.f = 'all'; T.ST.sel = null; T.paint();
+assert(els.tl.innerHTML.includes('class="b wn">no result'), 'no result badge');
+assert(els.fl.innerHTML.includes('Problems 2'), 'no result and the cancelled turn count as problems');
+// the rail keeps its scroll offset when its html changes
+T.ST.m = m; T.ST.f = 'all'; T.paint();
+els.rail.scrollTop = 40;
+T.ST.sessions = [{ id: S, title: 'Renamed', event_count: 99, first_ts: null, instance_id: F }];
+T.paint();
+assert.strictEqual(els.rail.scrollTop, 40, 'rail scroll survives a re-render');
+// hostile text in every string field never reaches the page as markup
+const H = '"\'><img src=x onerror=alert(1)>';
+const hm = T.newModel();
+T.ingest(hm, batch({ type: 'transition', data: { type: 'turn_started', data: { turn: U(101), run: U(201) } } }));
+T.ingest(hm, batch({ type: 'input_committed', data: { lease: lease(1), message_ids: [], content: { target: 'invocation_input', messages: [msg(1, 'user', [text(H)])] } } }));
+T.ingest(hm, batch(pub(1, 'assistant', [text(H), use(H, H, { a: H }, H), use('h2', 'git.push', {}), use('h3', H, {}), use('h4', H, {})])));
+T.ingest(hm, batch(node(1, '14:00:00.000', H, H, H)));
+T.ingest(hm, batch(pub(1, 'tool', [res(H, H, 1), res('h2', JSON.stringify({ ok: false, output: H }))])));
+T.ingest(hm, batch(exe(1, '14:00:01.000', { type: 'tool_pending_approval', run_id: U(201), tool_use_id: 'h3', tool_name: H, args_preview: H, level: H, preview: H })));
+T.ingest(hm, batch(exe(1, '14:00:02.000', { type: 'tool_approved', run_id: U(201), tool_use_id: 'h3', decided_by: H })));
+T.ingest(hm, batch(exe(1, '14:00:03.000', { type: 'tool_denied', run_id: U(201), tool_use_id: 'h4', reason: H })));
+T.ingest(hm, batch(llm(1, '14:00:04.000', { model: H, status: { kind: 'errored', message: H } })));
+T.ingest(hm, batch({ type: H, data: { type: H, x: H } }));
+T.ingest(hm, { type: H, ts: H, seq: 1 });
+T.ingest(hm, { type: 'error', message: H });
+T.ingest(hm, batch({ type: 'turn_completed', data: { lease: lease(1), finished_at: H, outcome: { interrupted: H }, result: { kind: 'failed', value: H } } }));
+T.ST.m = hm; T.ST.sid = H; T.ST.instance = F;
+T.ST.sessions = [{ id: H, title: H, event_count: H, first_ts: H, instance_id: F, error: H }];
+T.ST.ctx = { used: 1, budget: 2 }; T.ST.bd = true;
+let swept = 0;
+for (const conn of [{ k: 'live' }, { k: 'retry', n: 2 }, { k: 'closed' }, { k: 'closed', msg: H }]) {
+  T.ST.conn = conn;
+  for (const f of ['all', 'tool', 'llm', 'other', 'prob']) {
+    T.ST.f = f;
+    for (const sel of [null, ...hm.rows.map(r => r.id)]) {
+      T.ST.sel = sel; T.paint();
+      const out = Object.values(els).map(e => e.innerHTML).join('\n');
+      assert(!/<img/.test(out), `raw tag: conn=${conn.k} f=${f} sel=${sel}`);
+      assert(!out.includes(H), `unescaped text: conn=${conn.k} f=${f} sel=${sel}`);
+      swept++;
+    }
+  }
+}
+assert(swept > 100);
+T.ST.f = 'all'; T.ST.sel = null; T.ST.conn = { k: 'live' }; T.paint();
+assert(els.tl.innerHTML.includes('&lt;img'), 'hostile text is shown as text');
+// connection banner wording
+T.ST.m = T.newModel(); T.ST.sid = S; T.ST.sessions = []; T.ST.loadedSessions = true;
+T.ST.conn = { k: 'closed' }; T.paint();
+assert(els.bn.innerHTML.includes('The server closed the stream') && els.bn.innerHTML.includes('The browser gave up and will not retry') && els.bn.innerHTML.includes('[ Reconnect ]'));
+assert(!els.bn.innerHTML.includes('Connection lost') && els.top.innerHTML.includes('closed'));
+T.ST.conn = { k: 'closed', msg: 'Cannot open session: nope' }; T.paint();
+assert(els.bn.innerHTML.includes('Cannot open session: nope') && !els.bn.innerHTML.includes('The browser gave up'));
+T.ST.conn = { k: 'retry', n: 2 }; T.paint();
+assert(els.bn.innerHTML.includes('Connection lost') && !els.bn.innerHTML.includes('data-re'));
+T.ST.conn = { k: 'live' }; T.paint(); assert.strictEqual(els.bn.innerHTML, '');
+// Escape closes the detail pane and nothing else does
+assert(docL.keydown && docL.keydown.length, 'keydown handler registered');
+const key = k => { let pd = false; for (const f of docL.keydown) f({ key: k, preventDefault() { pd = true; } }); return pd; };
+T.ST.m = m; T.ST.sel = 0;
+assert.strictEqual(key('a'), false); assert.strictEqual(T.ST.sel, 0);
+assert.strictEqual(key('Escape'), true); assert.strictEqual(T.ST.sel, null);
+assert.strictEqual(key('Escape'), false, 'Escape with no detail open is left to the browser');
 console.log('harness ok');
 "####;
 
