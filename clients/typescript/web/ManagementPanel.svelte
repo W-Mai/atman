@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import type { AtmanClient, Dtos } from "../src/index.ts";
   import WorkMark from "./WorkMark.svelte";
+  import LeaveReview from "./LeaveReview.svelte";
+  import { changed, saveShortcut, sorted } from "./edit-guard.ts";
 
   let { api, focus, current, navigateTo }: {
     api: AtmanClient;
@@ -40,6 +42,19 @@
   let list: AbortController | undefined;
   let prepared: { key: string; request: Dtos["SelectManagementRequest"] } | undefined;
   const available = () => !disposed && current();
+  let snapshot: unknown;
+  let leaving = $state<() => void>();
+  const fields = () => mode === "binding" ? { replacement: replacement.trim() }
+    : { sourceId, targetKind, targetSession: targetSession.trim(), targetFlow: targetFlow.trim(), actions: sorted(actions) };
+  /** Run `then` now, or after the user decides what to do with an unsaved grant or Session choice. */
+  export function leave(then: () => void) {
+    if (mode !== "list" && changed(snapshot, fields())) leaving = then; else then();
+  }
+  async function leaveSave() {
+    const then = leaving;
+    leaving = undefined;
+    if (await (mode === "binding" ? selectBinding() : saveGrant())) then?.();
+  }
 
   async function refresh() {
     if (!available() || busy) return;
@@ -80,8 +95,8 @@
     return { id: entry.id, instance_id: entry.grantee.instance_id, target: entry.target, actions: entry.actions };
   }
 
-  async function apply(session: string, grants: readonly Grant[]) {
-    if (!view || view.unavailable || busy || !available()) return;
+  async function apply(session: string, grants: readonly Grant[]): Promise<boolean> {
+    if (!view || view.unavailable || busy || !available()) return false;
     const expected = view.profile.cursor;
     const key = JSON.stringify([expected, session, grants]);
     if (prepared?.key !== key) prepared = {
@@ -91,25 +106,26 @@
     problem = notice = "";
     try {
       const outcome = await api.selectManagement(prepared.request);
-      if (!available()) return;
+      if (!available()) return false;
       view = outcome.current;
       prepared = undefined;
       mode = "list";
       revokeId = undefined;
       notice = outcome.current.profile.cursor.sequence === outcome.receipt.sequence
         ? "Profile updated." : "A newer Profile revision is now active.";
+      return true;
     } catch (error) {
       if (available()) problem = message(error);
+      return false;
     } finally {
       busy = false;
     }
   }
 
-  function selectBinding(event: SubmitEvent) {
-    event.preventDefault();
+  function selectBinding(): Promise<boolean> {
     const session = replacement.trim();
-    if (!session || session === binding?.session.id) return;
-    void apply(session, []);
+    if (!session || session === binding?.session.id) return Promise.resolve(false);
+    return apply(session, []);
   }
 
   function editBinding() {
@@ -117,6 +133,7 @@
     mode = "binding";
     prepared = undefined;
     problem = notice = "";
+    snapshot = fields(); leaving = undefined;
   }
 
   async function listFlows(before?: string) {
@@ -151,12 +168,12 @@
     prepared = undefined;
     mode = "grant";
     problem = notice = "";
+    snapshot = fields(); leaving = undefined;
     void listFlows();
   }
 
-  function saveGrant(event: SubmitEvent) {
-    event.preventDefault();
-    if (!binding || !editId || !sourceId || !actions.length) return;
+  function saveGrant(): Promise<boolean> {
+    if (!binding || !editId || !sourceId || !actions.length) return Promise.resolve(false);
     const id = editId;
     const target: Target = targetKind === "all_sessions" ? { kind: targetKind } :
       targetKind === "session" ? { kind: targetKind, target: targetSession.trim() } :
@@ -164,7 +181,7 @@
     const updated = { id, instance_id: sourceId, target, actions };
     const entries = binding.grants.map(entry => entry.id === id ? updated : wireGrant(entry));
     if (!entries.some(entry => entry.id === id)) entries.push(updated);
-    void apply(binding.session.id, entries);
+    return apply(binding.session.id, entries);
   }
 
   function revoke(id: string) {
@@ -193,20 +210,21 @@
   });
 </script>
 
+{#if leaving}<LeaveReview what={mode === "binding" ? "this Session choice" : "this grant"} {busy} save={leaveSave} discard={() => { const then = leaving; leaving = undefined; snapshot = fields(); then?.(); }} cancel={() => leaving = undefined}/>{/if}
 {#if mode === "binding"}
-  <form onsubmit={selectBinding}>
+  <form use:saveShortcut onsubmit={e => { e.preventDefault(); void selectBinding(); }}>
     <fieldset disabled={busy}>
       <legend>Select management Session</legend>
       <label>Session ID <input required maxlength="36" bind:value={replacement}/></label>
       <p>This replaces the current binding and removes its explicit cross-Session grants. Active execution continues.</p>
       <div class="actions">
         <button disabled={!replacement.trim() || replacement.trim() === binding?.session.id}>Confirm selection</button>
-        <button type="button" onclick={dismiss}>Cancel</button>
+        <button type="button" onclick={() => leave(dismiss)}>Cancel</button>
       </div>
     </fieldset>
   </form>
 {:else if mode === "grant"}
-  <form onsubmit={saveGrant}>
+  <form use:saveShortcut onsubmit={e => { e.preventDefault(); void saveGrant(); }}>
     <fieldset disabled={busy}>
       <legend>Management grant</legend>
       <label>Source Flow
@@ -239,7 +257,7 @@
       </fieldset>
       <div class="actions">
         <button disabled={!sourceId || !actions.length}>Save grant</button>
-        <button type="button" onclick={dismiss}>Cancel</button>
+        <button type="button" onclick={() => leave(dismiss)}>Cancel</button>
       </div>
     </fieldset>
   </form>

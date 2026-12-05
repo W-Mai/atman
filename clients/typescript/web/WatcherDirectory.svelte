@@ -24,6 +24,11 @@
   let confirm = $state<string>();
   let cancelling = $state<string>();
   let editor = $state.raw<{ expected?: Dtos["WatcherDefinition"] }>();
+  let editorPage = $state<WatcherEditor>();
+  /** Closing the window while the watcher form has unsaved edits asks first. */
+  export function leave(then: () => void) {
+    if (editor && editorPage) editorPage.leave(then); else then();
+  }
   const filterLabel = (filter: Dtos["WatchEventRule"]) => {
     switch (filter.kind) {
       case "final_answers": return "Final answers";
@@ -99,7 +104,7 @@
 
 {#if editor && detail}
   {#key editor}
-    <WatcherEditor flow={owner ?? flow} expected={editor.expected} processes={detail.processes} current={() => !disposed && current()}
+    <WatcherEditor bind:this={editorPage} flow={owner ?? flow} expected={editor.expected} processes={detail.processes} current={() => !disposed && current()}
       dismiss={() => editor = undefined} saved={() => { editor = undefined; confirm = undefined; notice = "Watcher saved."; void read(); }} />
   {/key}
 {:else}

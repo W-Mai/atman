@@ -57,12 +57,24 @@
   import McpBrowser from "./McpBrowser.svelte";
   import AnswerText from "./AnswerText.svelte";
   import WorkMark from "./WorkMark.svelte";
+  import LeaveReview from "./LeaveReview.svelte";
+  import { saveShortcut } from "./edit-guard.ts";
   let { target }: { target: OperatorPanelsTarget } = $props();
   let dialog: HTMLDialogElement;
-  let providerManager = $state<ProviderManager>();
-  function close() {
-    if (mode === "providers" && providerManager) providerManager.leave(() => dialog.close());
-    else dialog.close();
+  /** The panel on screen. Panels with an editor expose leave(then), which asks before unsaved edits are lost. */
+  let guarded = $state<{ leave(then: () => void): void }>();
+  let leaving = $state<() => void>();
+  const goalDirty = () => mode === "goal" && edit && text !== (panel?.goal?.objective.text ?? "");
+  function leave(then: () => void) {
+    if (goalDirty()) leaving = then;
+    else if (guarded) guarded.leave(then);
+    else then();
+  }
+  function close() { leave(() => dialog.close()); }
+  async function leaveSave() {
+    const then = leaving;
+    leaving = undefined;
+    if (await saveGoal()) then?.();
   }
   let field = $state<HTMLInputElement>();
   let observedHead = $state.raw<Dtos["HistoryHead"]>();
@@ -93,6 +105,7 @@
   async function open(next: typeof mode, button: HTMLElement) {
     if (!target.current() || dialog.open) return;
     cancel();
+    guarded = undefined; leaving = undefined;
     origin = document.activeElement instanceof HTMLElement && !button.getClientRects().length ? document.activeElement : button;
     mode = next;
     if (next === "suggest") observedHead = target.head;
@@ -145,14 +158,18 @@
       if (read === controller) { read = undefined; busy = false; }
     }
   }
-  function send(action: Dtos["WorkbenchGoalAction"]) {
+  async function saveGoal(): Promise<boolean> {
+    await send("set");
+    return !problem && !edit;
+  }
+  function send(action: Dtos["WorkbenchGoalAction"]): Promise<void> | undefined {
     if (!panel?.editable || !target.current() || pending) return;
     pending = {flow: panel.flow, head: panel.head, goal_id: panel.goal?.id ?? null,
       expected_revision: panel.goal?.revision ?? null, request_id: crypto.randomUUID(), action,
       text: action === "set" ? text : null};
     panel = undefined;
     target.goalReceipts.set(receiptKey, pending);
-    void load(pending);
+    return load(pending);
   }
   function navigate(event: KeyboardEvent) {
     if (mode !== "history" || event.isComposing || event.keyCode === 229) return;
@@ -232,11 +249,11 @@
   {:else if mode === "worktrees"}
     {#if visible}<WorktreeDirectory flow={target.flow} current={target.current} changeSupported={target.changeWorktree} {navigateTo}/>{/if}
   {:else if mode === "management"}
-    {#if visible && target.management}<ManagementPanel api={target.management} focus={target.flow.address} current={target.current} {navigateTo}/>{/if}
+    {#if visible && target.management}<ManagementPanel bind:this={guarded} api={target.management} focus={target.flow.address} current={target.current} {navigateTo}/>{/if}
   {:else if mode === "links"}
     {#if visible}<FlowLinks flow={target.flow} current={target.current} {navigateTo}/>{/if}
   {:else if mode === "watchers"}
-    {#if visible}<WatcherDirectory flow={target.flow} current={target.current} flowAt={target.flowAt} cancelSupported={target.cancelWatcher} saveSupported={target.saveWatcher} {navigateTo}/>{/if}
+    {#if visible}<WatcherDirectory bind:this={guarded} flow={target.flow} current={target.current} flowAt={target.flowAt} cancelSupported={target.cancelWatcher} saveSupported={target.saveWatcher} {navigateTo}/>{/if}
   {:else if mode === "workspace"}
     {#if workspace}
       <dl class="workspace-details">
@@ -261,13 +278,13 @@
     {/if}
     <button type="button" disabled={busy} onclick={() => load()}>Refresh</button>
   {:else if mode === "providers"}
-    {#if visible}<ProviderManager bind:this={providerManager} loginAvailable={target.providerLogin} accountAvailable={target.providerAccount} testAvailable={target.providerTest} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
+    {#if visible}<ProviderManager bind:this={guarded} loginAvailable={target.providerLogin} accountAvailable={target.providerAccount} testAvailable={target.providerTest} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "models" || mode === "aliases"}
-    {#if visible}<ModelDefinitions testAvailable={target.modelTest} initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
+    {#if visible}<ModelDefinitions bind:this={guarded} testAvailable={target.modelTest} initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "memory"}
-    {#if visible}<KnowledgeBrowser flow={target.flow} current={target.current} management={target.knowledgeEdit} organize={target.knowledgeOrganize}/>{/if}
+    {#if visible}<KnowledgeBrowser bind:this={guarded} flow={target.flow} current={target.current} management={target.knowledgeEdit} organize={target.knowledgeOrganize}/>{/if}
   {:else if mode === "mcp" && target.mcpBrowser}
-    {#if visible}<McpBrowser flow={target.flow} current={target.current} management={target.mcpConfig}/>{/if}
+    {#if visible}<McpBrowser bind:this={guarded} flow={target.flow} current={target.current} management={target.mcpConfig}/>{/if}
   {:else if mode === "mcp"}
     <form onsubmit={e => { e.preventDefault(); void load(); }}>
       <input aria-label="Filter MCP servers" placeholder="Filter servers…" bind:value={query} />
@@ -284,9 +301,10 @@
     {#if !busy}<button onclick={() => load(pending)}>Retry original change</button><button onclick={() => load()}>Check receipt</button>{#if panel && !panel.committed_request}<button onclick={() => { target.goalReceipts.delete(receiptKey); pending = undefined; edit = false; }}>Return to observed goal</button>{/if}{/if}
   {:else if panel}
     {#if edit}
-      <form class="edit" onsubmit={e => {e.preventDefault(); send("set");}}>
+      {#if leaving}<LeaveReview what="this goal" {busy} save={leaveSave} discard={() => { const then = leaving; leaving = undefined; edit = false; then?.(); }} cancel={() => leaving = undefined}/>{/if}
+      <form class="edit" use:saveShortcut onsubmit={e => {e.preventDefault(); void saveGoal();}}>
         <textarea aria-label="Goal objective" rows="5" bind:value={text}></textarea>
-        <div><button type="button" onclick={() => edit = false}>Cancel</button><button disabled={!text.trim() || busy}>Save goal</button></div>
+        <div><button type="button" onclick={() => leave(() => edit = false)}>Cancel</button><button disabled={!text.trim() || busy}>Save goal</button></div>
       </form>
     {:else}
       {#if panel.goal}

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
+  import { changed, saveShortcut } from "./edit-guard.ts";
+  import LeaveReview from "./LeaveReview.svelte";
 
   let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
   type Row = Dtos["McpConfigRow"];
@@ -28,6 +30,10 @@
   let error = $state("");
   let notice = $state("");
   let originalScope = "";
+  let snapshot: unknown;
+  let leaving = $state<() => void>();
+  const fields = () => ({ name, transport, endpoint, args, tier, timeout, enabled, connection, retainSecrets,
+    replaceEnv, replaceHeaders, replaceToken, env, headers, token });
   let nameInput = $state<HTMLInputElement>();
   let active: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,7 +66,17 @@
     transport = selected?.transport ?? "stdio"; connection = !selected; endpoint = ""; args = "[]";
     replaceEnv = replaceHeaders = replaceToken = retainSecrets = false;
     env = headers = "{}"; token = "";
+    snapshot = fields(); leaving = undefined;
     void tick().then(() => nameInput?.focus());
+  }
+  /** Run `then` now, or after the user decides what to do with unsaved edits. */
+  export function leave(then: () => void) {
+    if (editing && !removing && changed(snapshot, fields())) leaving = then; else then();
+  }
+  async function leaveSave() {
+    const then = leaving;
+    leaving = undefined;
+    if (await save()) then?.();
   }
   function message(e: unknown) { return e instanceof Error ? e.message : "MCP settings unavailable"; }
   function dictionary(text: string, label: string): Record<string,string> {
@@ -79,26 +95,27 @@
     if (!Array.isArray(values) || values.some(v => typeof v !== "string")) throw new Error("Arguments must be a JSON array of strings.");
     return {kind:"stdio", command:endpoint, args:values};
   }
-  function save() {
+  function save(): Promise<boolean> {
     try {
-      void apply({kind:"save", name:name.trim(), tier, timeout_ms:timeout, disabled:!enabled,
+      return apply({kind:"save", name:name.trim(), tier, timeout_ms:timeout, disabled:!enabled,
         destination:destination(), keep_credentials:!!row && retainSecrets,
         env:replaceEnv ? dictionary(env, "Environment") : null,
         headers:replaceHeaders ? dictionary(headers, "Headers") : null, token:replaceToken ? token : null});
-    } catch (e) { error = message(e); }
+    } catch (e) { error = message(e); return Promise.resolve(false); }
   }
-  async function apply(change: Dtos["McpConfigChange"]) {
-    if (!current() || !page || busy) return;
+  async function apply(change: Dtos["McpConfigChange"]): Promise<boolean> {
+    if (!current() || !page || busy) return false;
     cancelRead();
     const call = new AbortController();
     active = call; busy = true; error = "";
     try {
       await flow.editMcpConfig(originalScope, row?.name ?? name.trim(), row?.revision ?? null, change, {signal:call.signal});
-      if (active !== call || !current()) return;
+      if (active !== call || !current()) return false;
       editing = removing = false; token = env = headers = endpoint = args = ""; row = undefined;
       notice = change.kind === "remove" ? "Registration removed." : "Registration saved.";
       await load();
-    } catch (e) { if (active === call && current()) error = message(e); }
+      return true;
+    } catch (e) { if (active === call && current()) error = message(e); return false; }
     finally { if (active === call) { active = undefined; busy = false; } }
   }
   async function testSaved() {
@@ -119,8 +136,9 @@
 </script>
 
 {#if editing}
-  <form class="editor" onsubmit={e => { e.preventDefault(); save(); }}>
-    <nav><button type="button" disabled={busy} onclick={back}>‹ Registrations</button>
+  {#if leaving}<LeaveReview what="this registration" {busy} save={leaveSave} discard={() => { const then = leaving; leaving = undefined; snapshot = fields(); then?.(); }} cancel={() => leaving = undefined}/>{/if}
+  <form class="editor" use:saveShortcut onsubmit={e => { e.preventDefault(); void save(); }}>
+    <nav><button type="button" disabled={busy} onclick={() => leave(back)}>‹ Registrations</button>
       <strong>{row ? row.name : "Add MCP server"}</strong>
     </nav>
     {#if removing && row}

@@ -4,6 +4,11 @@
 
   import McpSettings from "./McpSettings.svelte";
   let configuring = $state(false);
+  let settings = $state<McpSettings>();
+  /** Closing the window or switching tab asks first when the configuration form has unsaved edits. */
+  export function leave(then: () => void) {
+    if (configuring && settings) settings.leave(then); else then();
+  }
   let { flow, current, management }: { flow: FlowClient; current: () => boolean; management: boolean } = $props();
   let server = $state<string>();
   let listing = $state<Dtos["McpListing"]>("tools");
@@ -56,12 +61,12 @@
 </script>
 {#if management}
   <nav aria-label="MCP views">
-    <button aria-pressed={!configuring} onclick={() => { if (configuring) { configuring = false; select(); } }}>Live catalog</button>
+    <button aria-pressed={!configuring} onclick={() => { if (configuring) leave(() => { configuring = false; select(); }); }}>Live catalog</button>
     <button aria-pressed={configuring} onclick={() => { cancel(); configuring = true; }}>Configuration</button>
   </nav>
 {/if}
 {#if configuring}
-  <McpSettings {flow} {current}/>
+  <McpSettings bind:this={settings} {flow} {current}/>
 {:else}
 {#if server !== undefined}
   <nav aria-label="MCP server catalog">

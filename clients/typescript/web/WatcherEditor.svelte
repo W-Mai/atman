@@ -1,6 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
+  import { changed, saveShortcut } from "./edit-guard.ts";
+  import LeaveReview from "./LeaveReview.svelte";
 
   let { flow, expected, processes, current, dismiss, saved }: {
     flow: FlowClient;
@@ -27,6 +29,18 @@
   let busy = $state(false);
   let problem = $state("");
   let previous: { key: string; id: string } | undefined;
+  const fields = () => ({ kind, session, instance, filter, text, turn, process, pattern, once, expires });
+  let snapshot = fields();
+  let leaving = $state<() => void>();
+  /** Run `then` now, or after the user decides what to do with unsaved edits. */
+  export function leave(then: () => void) {
+    if (changed(snapshot, fields())) leaving = then; else then();
+  }
+  async function leaveSave() {
+    const then = leaving;
+    leaving = undefined;
+    if (await submit()) then?.();
+  }
 
   function flowRule(): Dtos["WatchEventRule"] {
     switch (filter) {
@@ -37,13 +51,12 @@
     }
   }
 
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy || !current()) return;
+  async function submit(): Promise<boolean> {
+    if (busy || !current()) return false;
     const selected = processes.find(choice => choice.source.incarnation === process);
     if (kind === "process" && !selected) {
       problem = "Choose the currently available process to observe.";
-      return;
+      return false;
     }
     const source: Dtos["WatcherSource"] = selected && kind === "process"
       ? {kind: "process", source: selected.source, pattern}
@@ -56,15 +69,18 @@
     try {
       await flow.saveWatcher({ expected: expected ?? null, replacement: { ...draft, id: previous.id } });
       if (current()) saved();
+      return true;
     } catch (error) {
       if (current()) problem = error instanceof Error ? error.message : "Could not save watcher.";
+      return false;
     } finally {
       busy = false;
     }
   }
 </script>
 
-<form onsubmit={save} aria-label={expected ? "Edit watcher" : "New watcher"}>
+{#if leaving}<LeaveReview what="this watcher" {busy} save={leaveSave} discard={() => { const then = leaving; leaving = undefined; snapshot = fields(); then?.(); }} cancel={() => leaving = undefined}/>{/if}
+<form use:saveShortcut onsubmit={e => { e.preventDefault(); void submit(); }} aria-label={expected ? "Edit watcher" : "New watcher"}>
   <fieldset disabled={busy}>
     <legend>{expected ? "Edit watcher" : "New watcher"}</legend>
     <label>Source <select bind:value={kind}><option value="flow">Flow events</option><option value="process">Process output</option></select></label>
@@ -100,7 +116,7 @@
     <label class="check"><input type="checkbox" bind:checked={once} /> Stop after first match</label>
     <div class="actions">
       <button type="submit">{busy ? "Saving…" : "Save watcher"}</button>
-      <button type="button" onclick={dismiss}>Cancel</button>
+      <button type="button" onclick={() => leave(dismiss)}>Cancel</button>
     </div>
   </fieldset>
   {#if problem}<p role="alert">{problem}</p>{/if}

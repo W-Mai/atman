@@ -4,6 +4,8 @@
   import WorkMark from "./WorkMark.svelte";
 
   import KnowledgeOrganization from "./KnowledgeOrganization.svelte";
+  import LeaveReview from "./LeaveReview.svelte";
+  import { changed, saveShortcut } from "./edit-guard.ts";
 
   let { flow, current, management, organize }: { flow: FlowClient; current: () => boolean; management: boolean; organize:boolean } = $props();
   type Section = Dtos["KnowledgeSection"] | "organize";
@@ -22,6 +24,20 @@
   let problem = $state("");
   let notice = $state("");
   let firstField = $state<HTMLTextAreaElement>();
+  let snapshot: DraftFields | undefined;
+  let leaving = $state<() => void>();
+  /** Run `then` now, or after the user decides what to do with an unsaved revision. */
+  export function leave(then: () => void) {
+    if (edit && snapshot && changed(snapshot, edit)) leaving = then; else then();
+  }
+  async function leaveSave() {
+    const then = leaving;
+    leaving = undefined;
+    if (await submitRevision()) then?.();
+  }
+  function submitRevision(): Promise<boolean> {
+    return record && edit ? save({kind:"revise", id:record.id, revision:record.revision, fields:edit}) : Promise.resolve(false);
+  }
   let active: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout>;
   const labels = {trigger: "Trigger", rule_violated: "Rule", what_i_did: "Action", why: "Reason", mitigation: "Mitigation"} as const;
@@ -96,23 +112,25 @@
   }
   function revise() {
     if (!record?.fields) return;
-    edit = {...record.fields}; notice = ""; problem = "";
+    edit = {...record.fields}; snapshot = {...record.fields}; leaving = undefined; notice = ""; problem = "";
     void tick().then(() => firstField?.focus());
   }
-  async function save(change: Dtos["KnowledgeChange"]) {
-    if (!current() || saving || !page?.store) return;
+  async function save(change: Dtos["KnowledgeChange"]): Promise<boolean> {
+    if (!current() || saving || !page?.store) return false;
     cancel();
     const controller = new AbortController();
     active = controller; saving = true; problem = ""; notice = "";
     const {offset, selected, store} = page;
     try {
       await flow.editKnowledge(store, change, {signal: controller.signal});
-      if (active !== controller || !current()) return;
+      if (active !== controller || !current()) return false;
       saving = false;
       notice = change.kind === "reload_rules" ? "Rules reloaded." : change.kind === "archive" ? "Record archived." : "Revision saved.";
       await load(change.kind === "archive" ? 0 : offset, change.kind === "revise" && selected ? selected : undefined);
+      return true;
     } catch (error) {
       if (active === controller && current()) problem = error instanceof Error ? error.message : "Change failed";
+      return false;
     } finally {
       if (active === controller) { active = undefined; saving = false; }
     }
@@ -155,12 +173,13 @@
     <button disabled={saving || !!edit || reviewing || page.offset + page.rows.length >= page.total} onclick={() => load(page!.offset + 48)}>Next</button>
   </nav>{/if}
   {#if record && edit}
-    <form class="edit" onsubmit={e => {e.preventDefault(); if (record && edit) void save({kind:"revise", id:record.id, revision:record.revision, fields:edit});}}>
+    {#if leaving}<LeaveReview what="this revision" busy={saving} save={leaveSave} discard={() => { const then = leaving; leaving = undefined; snapshot = edit && {...edit}; then?.(); }} cancel={() => leaving = undefined}/>{/if}
+    <form class="edit" use:saveShortcut onsubmit={e => {e.preventDefault(); void submitRevision();}}>
       {#each keys as key, index}<label>{labels[key]}
         {#if index === 0}<textarea rows="2" bind:this={firstField} bind:value={edit[key]} disabled={saving}></textarea>
         {:else}<textarea rows="2" bind:value={edit[key]} disabled={saving}></textarea>{/if}
       </label>{/each}
-      <nav><button type="button" disabled={saving} onclick={() => {edit = undefined; if (problem) void load(page!.offset, record?.id);}}>Cancel</button>
+      <nav><button type="button" disabled={saving} onclick={() => leave(() => {edit = undefined; if (problem) void load(page!.offset, record?.id);})}>Cancel</button>
         <button disabled={saving}>Save revision</button></nav>
     </form>
   {:else if page.selected}

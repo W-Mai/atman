@@ -2,6 +2,8 @@
   import { onDestroy, onMount, tick } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
   import ProviderLogin from "./ProviderLogin.svelte";
+  import LeaveReview from "./LeaveReview.svelte";
+  import { saveShortcut } from "./edit-guard.ts";
   type Row = Dtos["ProviderRow"];
   let { flow, current, refreshed, testAvailable, accountAvailable, loginAvailable }: { loginAvailable:boolean; accountAvailable:boolean; testAvailable:boolean; flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
   let page = $state.raw<Dtos["ProviderPage"]>();
@@ -109,17 +111,19 @@
       if (active === call && current()) problem = e instanceof Error ? e.message : "Provider test failed";
     } finally { if (active === call) { active = undefined; busy = testing = false; } }
   }
-  async function change(change: Dtos["ProviderChange"]) {
-    if (!page || busy || !current()) return;
+  async function change(change: Dtos["ProviderChange"]): Promise<boolean> {
+    if (!page || busy || !current()) return false;
     const registration = change.kind === "remove" ? selected!.name : name.trim();
     const call = new AbortController(); active = call; busy = true; problem = notice = "";
     try {
       await flow.editProvider(page.scope,page.revision,registration,change,{signal:call.signal});
-      if (active !== call || !current()) return;
+      if (active !== call || !current()) return false;
       showList(); notice = change.kind === "remove" ? "Removed " + registration : "Saved " + registration;
       refreshed(); await load(change.kind === "remove" && page.rows.length === 1 ? Math.max(0,page.offset-48) : page.offset);
+      return true;
     } catch (e) {
       if (active === call && current()) problem = e instanceof Error ? e.message : "Cannot update provider";
+      return false;
     } finally { if (active === call) { active = undefined; busy = false; } }
   }
   async function manageAccount(action: Dtos["AccountAction"]) {
@@ -152,9 +156,10 @@
 </script>
 
 {#if review === "discard"}
-  <p>Discard unsaved provider changes?</p>
-  <nav><button onclick={() => { review = undefined; discard = undefined; }}>Keep editing</button>
-    <button onclick={() => { const done = discard; discard = undefined; review = undefined; dirty = false; key = ""; done?.(); }}>Discard changes</button></nav>
+  <LeaveReview what="this provider" {busy}
+    save={async () => { const done = discard; discard = undefined; review = undefined; if (await change({kind:"save", ...draft()})) done?.(); }}
+    discard={() => { const done = discard; discard = undefined; review = undefined; dirty = false; key = ""; done?.(); }}
+    cancel={() => { review = undefined; discard = undefined; }}/>
 {:else if view === "login" && page}
   <ProviderLogin {flow} scope={page.scope} {current} back={closeLogin} {refreshed}/>
 {:else if view === "list"}
@@ -212,7 +217,7 @@
   {/if}
 {:else if view === "edit"}
   <nav><button disabled={busy} onclick={back}>‹ {selected?.name ?? "Providers"}</button><strong>{selected ? "Edit provider" : "Add provider"}</strong></nav>
-  <form class="editor" oninput={edited} onchange={edited} onsubmit={e => { e.preventDefault(); void change({kind:"save", ...draft()}); }}>
+  <form class="editor" use:saveShortcut oninput={edited} onchange={edited} onsubmit={e => { e.preventDefault(); void change({kind:"save", ...draft()}); }}>
     <fieldset disabled={busy}>
       {#if !selected}<label>Preset<select onchange={e => preset(e.currentTarget.value)}><option value="">Custom</option>{#each page?.presets ?? [] as p}<option value={p.name}>{p.name}</option>{/each}</select></label>{/if}
       <div class="pair"><label>Name<input required maxlength="1024" readonly={!!selected} bind:this={nameField} bind:value={name}/></label>

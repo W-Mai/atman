@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
+  import { changed, saveShortcut } from "./edit-guard.ts";
+  import LeaveReview from "./LeaveReview.svelte";
 
   type Section = Dtos["DefinitionSection"];
   type Row = Dtos["ModelDefinitionRow"];
@@ -34,6 +36,9 @@
   let notice = $state("");
   let busy = $state(false);
   let field = $state<HTMLInputElement>();
+  let base: unknown;
+  let leaving = $state<() => void>();
+  const fields = () => ({ name, model, provider, api, budget, maxTokens, enabled, reasoning, effort, execution, tokens });
   let active: AbortController | undefined;
   let hints: AbortController | undefined;
   let typing: ReturnType<typeof setTimeout>;
@@ -82,7 +87,17 @@
     reasoning = r?.type ?? "provider_default"; tokens = r?.type === "budget_tokens" ? r.tokens : undefined;
     effort = r?.type === "effort" ? r.effort : "medium";
     execution = r?.type === "effort" || r?.type === "auto" ? r.execution_mode ?? "" : "";
+    base = fields(); leaving = undefined;
     choices = []; void suggest(""); void tick().then(() => field?.focus());
+  }
+  /** Run `then` now, or after the user decides what to do with unsaved edits. */
+  export function leave(then: () => void) {
+    if (editing && !review && changed(base, fields())) leaving = then; else then();
+  }
+  async function leaveSave() {
+    const then = leaving;
+    leaving = undefined;
+    if (await save()) then?.();
   }
   function selection(): Reasoning {
     switch (reasoning) {
@@ -111,27 +126,29 @@
       if (call === active) { active = undefined; busy = testing = false; }
     }
   }
-  function save() {
+  function save(): Promise<boolean> {
     const original = selected?.name ?? null;
-    if (section === "aliases") void change({kind:"save_alias",original,name:name.trim(),model:model.trim()});
-    else void change({kind:"save_model",original,name:name.trim(),model:model.trim(),
+    if (section === "aliases") return change({kind:"save_alias",original,name:name.trim(),model:model.trim()});
+    return change({kind:"save_model",original,name:name.trim(),model:model.trim(),
       options:{provider:provider.trim() || null,api:api || null,context_budget:budget ?? null,max_tokens:maxTokens ?? null,reasoning:selection(),enabled}});
   }
-  async function change(edit: Dtos["ModelDefinitionChange"]) {
-    if (!current() || !page || busy) return;
+  async function change(edit: Dtos["ModelDefinitionChange"]): Promise<boolean> {
+    if (!current() || !page || busy) return false;
     cancel(); const call = new AbortController(); active = call; busy = true; problem = notice = "";
     try {
       await flow.editModelDefinition(page.scope,page.revision,edit,{signal:call.signal});
-      if (call !== active || !current()) return;
+      if (call !== active || !current()) return false;
       notice = edit.kind === "set_default" ? "Default model saved." : edit.kind.startsWith("remove_") ? "Definition removed." : "Definition saved.";
       refreshed(); await load();
-    } catch(e) { if (call === active && current()) problem = error(e); }
+      return true;
+    } catch(e) { if (call === active && current()) problem = error(e); return false; }
     finally { if (call === active) { active = undefined; busy = false; } }
   }
 </script>
 {#if editing}
-  <form class="editor" onsubmit={e => {e.preventDefault();save();}}>
-    <nav><button type="button" disabled={busy} onclick={() => load()}>‹ {section === "models" ? "Models" : "Aliases"}</button>
+  {#if leaving}<LeaveReview what={"this " + singular} {busy} save={leaveSave} discard={() => { const then = leaving; leaving = undefined; base = fields(); then?.(); }} cancel={() => leaving = undefined}/>{/if}
+  <form class="editor" use:saveShortcut onsubmit={e => {e.preventDefault();void save();}}>
+    <nav><button type="button" disabled={busy} onclick={() => leave(() => void load())}>‹ {section === "models" ? "Models" : "Aliases"}</button>
       <strong>{selected?.name ?? "Add " + singular}</strong></nav>
     {#if review && selected}
       <p>{review === "default" ? "Use this model for the smart alias in this configuration?" : "Remove " + selected.name + " from this configuration?"}</p>
