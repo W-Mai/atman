@@ -666,6 +666,12 @@ mod tests {
         let (shown, cut) = masked_line(&huge, 64, &hostile_redactor());
         assert!(cut && shown.len() <= 64);
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // Text beyond the window counts as left out even when what is left fits the limit.
+        let gap = format!("a{}b", " ".repeat(1000));
+        assert_eq!(
+            masked_line(&gap, 64, &hostile_redactor()),
+            ("a".to_owned(), true)
+        );
         // A window and a cut never split a character.
         let (shown, _) = masked_line(&"é".repeat(1000), 7, &hostile_redactor());
         assert_eq!(shown, "ééé");
