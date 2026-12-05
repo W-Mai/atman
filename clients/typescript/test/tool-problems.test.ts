@@ -63,3 +63,13 @@ test("the pane wires the filter, the count and the key, and a failed row sits fi
   // The filter bar comes before every other control of the transcript, so Tab reaches it first.
   expect(pane.indexOf('class="problem-filter"')).toBeLessThan(pane.indexOf("<TranscriptReader bind:this"));
 });
+
+test("a long result cut at the preview limit is still counted as a problem, and its card is red", async () => {
+  const cutText = (value: unknown) => JSON.stringify(value).slice(0, 2048);
+  const preview = cutText({ exit: 101, framework: "cargo", stdout_tail: "x".repeat(5000) });
+  const rows = [work("w", unit("u1", call("test.run", "a")), unit("u2", result(preview, { call_key: "a", preview_truncated: true })))];
+  expect(collectProblems(rows).map(p => [p.tool, p.reason])).toEqual([["test.run", "exit 101"]]);
+  const { buildCard } = await import("../web/tool-card.ts");
+  expect(buildCard("test.run", { failed: false, preview, clipped: true }).failed).toBe(true);
+  expect(buildCard("test.run", { failed: false, preview: cutText({ exit: 0, stdout_tail: "x".repeat(5000) }), clipped: true }).failed).toBe(false);
+});

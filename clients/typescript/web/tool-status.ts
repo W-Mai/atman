@@ -26,9 +26,85 @@ function parseObject(content: string | null | undefined): Json | undefined {
     const value: unknown = JSON.parse(content);
     return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : undefined;
   } catch {
-    return undefined;
+    return partialObject(content);
   }
 }
+
+const SPACE = /\s/;
+const DEPTH = 32;
+const MISSING = Symbol("missing");
+
+/**
+ * The keys of a JSON object that was cut off, read as far as the text goes. The daemon keeps the first 2048
+ * bytes of a result, so a long result is cut in the middle of a value and `JSON.parse` fails. Only complete
+ * values are kept (a string without its closing quote, or a number that touches the end, is dropped), and a
+ * cut container keeps what came before the cut. Text that is not an object gives `undefined`; broken syntax
+ * gives whatever was read before the break.
+ */
+export function partialObject(text: string): Json | undefined {
+  let at = 0;
+  const skip = () => { while (at < text.length && SPACE.test(text[at]!)) at++; };
+
+  function string(): string | typeof MISSING {
+    const start = at++;
+    while (at < text.length) {
+      const ch = text[at]!;
+      if (ch === "\\") at += 2;
+      else if (ch === '"') {
+        at++;
+        try { return JSON.parse(text.slice(start, at)) as string; } catch { return MISSING; }
+      } else at++;
+    }
+    return MISSING;
+  }
+
+  function value(depth: number): unknown {
+    skip();
+    const ch = text[at];
+    if (ch === "{" || ch === "[") return depth > DEPTH ? MISSING : container(ch, depth);
+    if (ch === '"') return string();
+    const start = at;
+    while (at < text.length && !",}] \t\r\n".includes(text[at]!)) at++;
+    if (at >= text.length) return MISSING; // touches the cut: `40` may be `404`
+    try { return JSON.parse(text.slice(start, at)) as unknown; } catch { return MISSING; }
+  }
+
+  function container(open: string, depth: number): Json | unknown[] {
+    const close = open === "{" ? "}" : "]";
+    const out: Json = {};
+    const list: unknown[] = [];
+    at++;
+    for (;;) {
+      skip();
+      if (at >= text.length) break;
+      if (text[at] === close) { at++; break; }
+      let key: string | typeof MISSING = "";
+      if (open === "{") {
+        if (text[at] !== '"') break;
+        key = string();
+        skip();
+        if (key === MISSING || text[at] !== ":") break;
+        at++;
+      }
+      const item = value(depth + 1);
+      if (item === MISSING) break;
+      if (open === "{") out[key as string] = item; else list.push(item);
+      skip();
+      if (text[at] === ",") at++;
+      else if (text[at] !== close) break;
+    }
+    return open === "{" ? out : list;
+  }
+
+  skip();
+  if (text[at] !== "{") return undefined;
+  const found = container("{", 0) as Json;
+  CUT.add(found);
+  return found;
+}
+
+/** Objects read by `partialObject`: keys after the cut are unknown, so a wrapper key that comes last may be missing. */
+const CUT = new WeakSet<object>();
 
 const int = (value: unknown): number | undefined => typeof value === "number" && Number.isInteger(value) ? value : undefined;
 
@@ -41,7 +117,7 @@ export function softFailure(tool: string, parsed: Json | undefined): string | un
   const status = typeof parsed.status === "string" ? parsed.status : undefined;
   if (tool.startsWith("mcp.")) {
     // Wrapped (`is_error` + `raw`) or raw (`isError` + content) MCP result; `mcp.status` and friends are lists or flags.
-    return (parsed.is_error === true && "raw" in parsed) ||
+    return (parsed.is_error === true && ("raw" in parsed || CUT.has(parsed))) ||
       (parsed.isError === true && ("content" in parsed || "structuredContent" in parsed)) ? "mcp error" : undefined;
   }
   switch (tool) {
@@ -85,7 +161,9 @@ type ResultLike = Readonly<{ failed: boolean; preview?: string | null }>;
 
 /**
  * The failure of a recorded result: the tool's own error first, then the soft rule. The preview is the first
- * 2048 bytes of the result, so a longer JSON result cannot be read here and keeps the tool's own flag.
+ * 2048 bytes of the result; a JSON result cut there is read as far as it goes (`partialObject`), so a failure
+ * key before the cut counts. A key after the cut (the `is_error` of an MCP result whose text is long) cannot
+ * be seen, and the result keeps the tool's own flag.
  */
 export function resultFailure(tool: string | undefined, result: ResultLike): string | undefined {
   if (result.failed) return "error";

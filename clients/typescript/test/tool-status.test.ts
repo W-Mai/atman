@@ -66,3 +66,47 @@ test("a call without a result is waiting, running, or has no result yet", () => 
   expect(callStatus({ ...base, result: { failed: false, preview: json({ exit_code: 0 }) } })).toEqual(STATUS.ok);
   expect(callStatus({ ...base, waiting: true, result: { failed: true } })).toEqual(STATUS.failed);
 });
+
+// The daemon keeps the first 2048 bytes of a result; a longer JSON result is cut in the middle of a value.
+const cut = (value: unknown) => new TextDecoder().decode(new TextEncoder().encode(json(value)).slice(0, 2048)).replace(/\uFFFD+$/, "");
+const long = "x".repeat(5000);
+
+test("a failure key before the cut still fails the row, in the daemon's key order", () => {
+  const cases: [string, unknown, string][] = [
+    ["bash.spawn", { handle: "h", status: "exited", exit_code: 2, output: long }, "exit 2"],
+    ["bash.status", { handle: "h", status: "failed", output: long }, "failed"],
+    ["bash.output", { handle: "h", status: "timed_out", chunk: long }, "timed out"],
+    ["git.push", { ok: false, remote: "o", branch: "b", output: long }, "push failed"],
+    ["web.fetch", { status: 404, body: long }, "http 404"],
+    ["test.run", { exit: 101, framework: "cargo", stdout_tail: long }, "exit 101"],
+    ["test.run", { exit: 0, timed_out: true, stdout_tail: long }, "timed out"],
+    ["flow.check", { valid: false, errors: [{ message: long }] }, "invalid"],
+    ["flow.result", { completion: { result: { kind: "failed", value: long } } }, "child failed"],
+    ["mcp.a.b", { text: "t", is_error: true, raw: { content: [{ text: long }] } }, "mcp error"],
+  ];
+  for (const [tool, value, word] of cases) {
+    const preview = cut(value);
+    expect(preview.length < json(value).length).toBe(true);
+    expect(resultStatus(tool, { failed: false, preview })).toEqual({ glyph: "✗", word, tone: "bad" });
+  }
+});
+
+test("a cut result that succeeded, or whose key is cut away, does not fail", () => {
+  expect(resultFailure("git.push", { failed: false, preview: cut({ ok: true, output: long }) })).toBeUndefined();
+  expect(resultFailure("web.fetch", { failed: false, preview: cut({ status: 200, body: long }) })).toBeUndefined();
+  expect(resultFailure("test.run", { failed: false, preview: cut({ exit: 0, stdout_tail: long }) })).toBeUndefined();
+  // The key comes after the cut: unknown, so not failed (needs a daemon field).
+  expect(resultFailure("bash.spawn", { failed: false, preview: cut({ output: long, exit_code: 2 }) })).toBeUndefined();
+  expect(resultFailure("mcp.a.b", { failed: false, preview: cut({ text: long, is_error: true, raw: {} }) })).toBeUndefined();
+  // A number that touches the cut is not read: `40` may be `404`.
+  expect(resultFailure("web.fetch", { failed: false, preview: '{"status":40' })).toBeUndefined();
+  expect(resultFailure("web.fetch", { failed: false, preview: '{"status":404' })).toBeUndefined();
+  expect(resultFailure("web.fetch", { failed: false, preview: '{"status":404,' })).toBe("http 404");
+});
+
+test("the cut reader keeps only top-level keys and ignores quoted look-alikes", () => {
+  expect(resultFailure("git.push", { failed: false, preview: json({ output: '"ok": false, \\"ok\\": false', ok: true }).slice(0, 60) })).toBeUndefined();
+  expect(resultFailure("git.push", { failed: false, preview: '{"output":"a \\" quote","nested":{"ok":false},"x":"' })).toBeUndefined();
+  expect(resultFailure("git.push", { failed: false, preview: "plain text {\"ok\":false," })).toBeUndefined();
+  expect(resultFailure("git.push", { failed: false, preview: '{"ok":false,"output":"' + "[".repeat(3000) })).toBe("push failed");
+});

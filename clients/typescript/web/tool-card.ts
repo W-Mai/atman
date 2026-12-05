@@ -9,7 +9,7 @@
  * left out. Both go away when the daemon sends the full result or the call input (W4).
  */
 import { HIDDEN, cleanText, isSecretKey, maskSecrets, redact, safeText, safeUrl, urlSafeText } from "./tool-safe.ts";
-import { softFailure } from "./tool-status.ts";
+import { resultFailure, softFailure } from "./tool-status.ts";
 
 export type Tone = "value" | "meta" | "subtle" | "accent" | "success" | "warn" | "error";
 export type Seg = Readonly<{ text: string; tone: Tone; bold?: true }>;
@@ -788,7 +788,8 @@ export function buildCard(tool: string | undefined, result: ResultInput): Card {
   const clipped = result.clipped === true;
   const textual = () => {
     const lines = safeText(content).split("\n").slice(0, BODY_LINES).map(line => take(line.trimEnd(), MAX_LINE_CHARS));
-    return textCard(lines, clipped || content.split("\n").length > BODY_LINES, result.failed);
+    // JSON cut at the preview limit still shows its failure key, as on the row.
+    return textCard(lines, clipped || content.split("\n").length > BODY_LINES, result.failed || resultFailure(name, result) !== undefined);
   };
   let parsed: unknown;
   try { parsed = JSON.parse(content); } catch { parsed = undefined; }
