@@ -127,6 +127,17 @@ export function maskSecrets(value: unknown): unknown {
   return value;
 }
 
+/**
+ * The text of a tool call or a tool result as the page may show it: an intent is model-written (`redact`),
+ * a result comes from a tool (`safeText`). Other parts are returned as they are. The reader and the Work
+ * header use this, so they agree with the call row.
+ */
+export function safePartText(part: Readonly<{ kind: string; name?: string; intent?: string | null; preview?: string | null; text?: string }>): string {
+  if (part.kind === "tool_result") return safeText(part.preview ?? "");
+  if (part.kind === "tool_call") return redact(part.intent || part.name || "");
+  return part.kind === "image" ? "" : part.text ?? "";
+}
+
 const urlInText = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>\\]+/gi;
 // `"key": "value"` with a closing quote, or a value cut off by the preview limit, or a bare number.
 const jsonPair = /"((?:[^"\\]|\\.)*)"(\s*:\s*)(?:"(?:[^"\\]|\\.)*(?:"|$)|-?\d[\w.+-]*)/g;

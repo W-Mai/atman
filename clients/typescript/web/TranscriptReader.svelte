@@ -5,6 +5,7 @@
   import { ReaderSelection } from "./reader-selection.ts";
   import type { Part, Row } from "./live-projection.ts";
 
+  import { safePartText } from "./tool-safe.ts";
   import { readArtifactBlob, type ArtifactTargets, type ReadArtifact } from "./tool-output.ts";
 
   let { rows, active, artifacts }: {
@@ -34,7 +35,7 @@
     for (const row of rows) for (const unit of row.units) {
       for (const [i, part] of unit.parts.entries()) {
         const role = unit.assistantText || row.kind === "final" ? "assistant" : row.kind === "item" && row.item.body.kind === "message" ? row.item.body.role : "user";
-        const text = part.kind === "tool_result" ? (part.preview ?? "") : part.kind === "tool_call" ? part.intent || part.name : part.kind === "image" ? "" : part.text;
+        const text = safePartText(part);
         if (!text && !(part.kind === "tool_result" && part.artifact)) continue;
         const label = part.kind === "tool_result" ? (part.preview_truncated ? "Tool result · preview" : "Tool result")
           : part.kind === "text" ? role : part.kind.replace("_", " ");

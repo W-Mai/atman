@@ -69,3 +69,18 @@ test("the call row shows the intent and action label with credentials hidden", a
   expect(pane).toContain("redact(call.action_label)");
   expect(redact("deploy --token=abc123 to https://u:p@h.example/x")).toBe(`deploy --token=${HIDDEN} to https://h.example/x`);
 });
+
+test("the reader and the Work header show a call intent and a result as the call row does", async () => {
+  const { safePartText } = await import("../web/tool-safe.ts");
+  const { readFileSync } = await import("node:fs");
+  const secret = "S3CR3T-VALUE-9f8e7d";
+  expect(safePartText({ kind: "tool_call", name: "web.fetch", intent: `fetch https://u:${secret}@h/x?token=${secret} ${ESC}[31mnow\u202e` })).toBe(`fetch https://h/x?token=${HIDDEN} now`);
+  expect(safePartText({ kind: "tool_call", name: "bash.spawn", intent: "" })).toBe("bash.spawn");
+  expect(safePartText({ kind: "tool_result", preview: `${ESC}[31m{"password":"${secret}"} https://u:p@h/\u202e` })).toBe(`{"password":"${HIDDEN}"} https://h/`);
+  expect(safePartText({ kind: "text", text: "plain https://h/?token=a" })).toBe("plain https://h/?token=a");
+  expect(safePartText({ kind: "image" })).toBe("");
+  // Both places call the shared function instead of reading the raw fields.
+  const web = (name: string) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
+  expect(web("TranscriptReader.svelte")).toContain("safePartText(part)");
+  expect(web("WorkFold.svelte")).toContain("redact(part.intent)");
+});

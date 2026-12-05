@@ -11,6 +11,7 @@
   import type { WorkflowObservation, WorkflowReview } from "./workflow.ts";
   import WorkUsage from "./WorkUsage.svelte";
   import { workFoldMotion } from "./work-fold-motion.ts";
+  import { redact } from "./tool-safe.ts";
 
   let { row, open, active, patches, logs, usage, workflow, workflowReview, readDiff, readLog, anchor, toggle, children }: {
     row: Extract<Row, { kind: "work" }>;
@@ -34,7 +35,7 @@
     for (const unit of row.units) for (const part of unit.parts) {
       if (part.kind !== "tool_call") continue;
       steps++;
-      if (part.intent && part.intent !== part.name && intents.size < 3) intents.add(part.intent);
+      if (part.intent && part.intent !== part.name && intents.size < 3) intents.add(redact(part.intent));
     }
     return { steps: Math.max(1, steps), summary: row.summary || Array.from(intents).join(" · ") ||
       (row.folded ? "Completed internal work." : "") };
