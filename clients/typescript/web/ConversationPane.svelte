@@ -22,6 +22,7 @@
   import type { UsageObservation } from "./work-usage.ts";
   import { maxWorkOverrides, type WorkOverrides } from "./conversation-reading.ts";
   import { callStatus, resultFailure } from "./tool-status.ts";
+  import { collectProblems, isNextKey, problemKey, stepProblem, type Filter } from "./tool-problems.ts";
 
   type View = {
     rows: readonly Row[];
@@ -93,6 +94,35 @@
     }
     return requests;
   });
+
+  // Problems: failed results (the tool's own error or a soft failure), a filter that shows only them, and `n` to step through.
+  let filter = $state<Filter>("all");
+  let currentProblem = $state<string>();
+  const problems = $derived(collectProblems(view.rows));
+  const problemKeys = $derived(new Set(problems.map(problem => problem.key)));
+  const problemRows = $derived(new Set(problems.map(problem => problem.row)));
+  async function gotoProblem(direction: 1 | -1 = 1) {
+    const target = stepProblem(problems, currentProblem, direction);
+    if (!target || !root) return;
+    currentProblem = target.key;
+    const row = view.rows.find(candidate => candidate.key === target.row);
+    if (row?.kind === "work" && !isOpen(row)) {
+      toggle(row, root.querySelector<HTMLElement>(`[data-reading-key="${CSS.escape(row.key)}"]`));
+      await tick();
+    }
+    await tick();
+    const summary = root.querySelector<HTMLElement>(`[data-problem="${CSS.escape(target.key)}"] .tool-preview > summary`);
+    summary?.focus({ preventScroll: true });
+    summary?.scrollIntoView({ block: "center" });
+  }
+  function transcriptKey(event: KeyboardEvent) {
+    if (!artifactActive || !(event.target instanceof Element)) return;
+    const editable = !!event.target.closest("input, textarea, select, [contenteditable]");
+    const blocked = !!event.target.closest("dialog") || !!document.querySelector("dialog:modal, [data-approval-review]");
+    if (!isNextKey(event, { editable, blocked })) return;
+    event.preventDefault();
+    void gotoProblem(1);
+  }
 
   // The call each linked result belongs to, so a card knows which tool made it.
   const resultTools = $derived.by(() => {
@@ -328,7 +358,8 @@
         {/key}
       {:else if first?.kind === "tool_call"}
         {@const summary = toolHeader(unit.parts, results)}
-        <details class="tool-group">
+        {#if filter === "all" || summary.failures > 0}
+        <details class="tool-group" open={filter === "problems"}>
           <summary class="dispatch-heading" class:failed={summary.failures > 0} class:done={summary.completed === unit.parts.length}
             onclick={(event) => anchor(event.currentTarget)}>
             {#if summary.waiting}<span aria-hidden="true">Ⅱ</span>{:else}{@render mark(live)}{/if}
@@ -345,6 +376,7 @@
             {#if part.kind === "tool_call"}
               {@const result = part.approval_key ? results?.get(part.approval_key) : undefined}
               {@const status = callStatus({ tool: part.name, result: result?.part, waiting: !!request, running, linked: !!part.approval_key })}
+              {#if filter === "all" || status.tone === "bad"}
               <div class="tool-member" data-read-part={partIndex}>
                 <span class="tool-state" data-tone={status.tone}>
                   <span aria-hidden="true">{status.glyph}</span> {status.word}
@@ -361,19 +393,23 @@
                     onclick={(event) => reviewApproval(displayed, request, event.currentTarget, "tool")}>◇</button>
                 {/if}
               </div>
+              {/if}
             {:else}{@render present(part, visible)}{/if}
           {/each}
         </details>
+        {/if}
       {:else}
         {#each unit.parts as part, partIndex}
           {@const revert = authored && partIndex === 0 && view.history?.canRevert(authored)}
-          {#if authored && partIndex === 0 && (revert || view.history?.canForkBefore(authored))}
+          {@const problem = problemKeys.has(problemKey(unit.key, partIndex)) ? problemKey(unit.key, partIndex) : undefined}
+          {#if filter === "problems" && part.kind === "tool_result" && !problem}
+          {:else if authored && partIndex === 0 && (revert || view.history?.canForkBefore(authored))}
             <div class="authored-first" data-read-part={partIndex}>
               <button type="button" class="history-turn" aria-label={revert ? "Review revert to before this turn" : "Fork this turn"}
                 title={revert ? "Review revert" : "Fork this turn"} onclick={(event) => view.history?.review(authored, event.currentTarget)}>{revert ? "↶" : "⑂"}</button>
               {@render present(part, visible)}
             </div>
-          {:else}<div class="read-part" data-read-part={partIndex}>{@render present(part, visible, unit.assistantText, live && !unit.thinkingDone && (part.kind !== "text" || !unit.truncated))}</div>{/if}
+          {:else}<div class="read-part" data-read-part={partIndex} data-problem={problem}>{@render present(part, visible, unit.assistantText, live && !unit.thinkingDone && (part.kind !== "text" || !unit.truncated))}</div>{/if}
         {/each}
       {/if}
       {#if unit.truncated}<small class="entry-muted">Preview clipped</small>{/if}
@@ -381,9 +417,16 @@
   {/each}
 {/snippet}
 
-<section bind:this={root} class="transcript" onmousedowncapture={readUnit} onclickcapture={readUnit} oncontextmenu={reviewTurn} aria-label="Conversation" aria-busy={view.loading}>
+<section bind:this={root} class="transcript" onmousedowncapture={readUnit} onclickcapture={readUnit} oncontextmenu={reviewTurn} onkeydown={transcriptKey} aria-label="Conversation" aria-busy={view.loading}>
   {#if selection}<div class="selection-tools"><button type="button" onmousedown={e => e.preventDefault()} onclick={quoteSelection}>Quote selection</button></div>{/if}
   <div class="transcript-nav">
+    {#if view.rows.length && (problems.length > 0 || filter === "problems")}
+      <div class="problem-filter" role="group" aria-label="Show tool results">
+        <button type="button" class="tab" aria-pressed={filter === "all"} onclick={() => { filter = "all"; }}>all</button>
+        <button type="button" class="tab" aria-pressed={filter === "problems"} onclick={() => { filter = "problems"; }}>problems <span class="count">{problems.length}</span></button>
+        <button type="button" aria-keyshortcuts="n" disabled={problems.length === 0} onclick={() => gotoProblem(1)}>[n] next problem</button>
+      </div>
+    {/if}
     {#if toolNotice}<small role="status">{toolNotice}</small>{/if}
     {#if view.rows.length}<TranscriptReader bind:this={reader} rows={view.rows} active={artifactActive} artifacts={view.artifacts} />{/if}
     {#if view.history}<button type="button" class="command-action" data-command="revert" onclick={openTurns}>Revert to a user turn</button>{/if}
@@ -448,7 +491,8 @@
             {:else}<span>Inherited history</span>{/if}
           </aside>
         {/if}
-        {#if row.kind === "work"}
+        {#if row.kind === "work" && filter === "problems" && !problemRows.has(row.key)}
+        {:else if row.kind === "work"}
           {@const lease = leaseKey(row.lease)}
           <WorkFold {row} open={isOpen(row)} active={artifactActive}
             patches={view.diffs?.targets.get(lease) ?? []} readDiff={view.diffs?.read}
@@ -551,6 +595,9 @@
   }
 
   .earlier { margin-inline-end: auto; }
+  .problem-filter { display: flex; gap: 12px; margin-inline-end: auto; }
+  .transcript-nav .problem-filter button { min-block-size: var(--row-h); padding-inline: 2ch; }
+  .problem-filter .count { margin-inline-start: 1ch; color: var(--danger); }
 
   .earlier span {
     margin-inline-end: 0.2ch;
