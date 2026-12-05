@@ -84,3 +84,22 @@ test("the reader and the Work header show a call intent and a result as the call
   expect(web("TranscriptReader.svelte")).toContain("safePartText(part)");
   expect(web("WorkFold.svelte")).toContain("redact(part.intent)");
 });
+
+test("URLs in text are found as before, and a long run of letters is read once", () => {
+  // Same matches as the plain regex on mixed input: bare scheme, digits first, empty rest, two in a row.
+  const pieces = ["a", "B", "9", "+", ".", "-", ":", "/", "//", "://", " ", "\"", "x", "http", "h1"];
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % pieces.length;
+  for (let n = 0; n < 400; n++) {
+    const text = Array.from({ length: 1 + (n % 14) }, () => pieces[next()]).join("");
+    const wrapped = cleanText(text).replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>\\]+/gi, url => safeUrl(url));
+    expect(safeText(text)).toBe(wrapped);
+  }
+  expect(safeText("9http://u:p@h/x")).toBe("9http://h/x");
+  expect(safeText("a://u:p@h/ b://u:p@h/")).toBe("a://h/ b://h/");
+  const started = performance.now();
+  safeText("a".repeat(262144));
+  safeText("a.b-c+d".repeat(37000));
+  safeText("a://".repeat(60000));
+  expect(performance.now() - started).toBeLessThan(1500);
+});

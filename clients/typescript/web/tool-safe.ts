@@ -138,7 +138,31 @@ export function safePartText(part: Readonly<{ kind: string; name?: string; inten
   return part.kind === "image" ? "" : part.text ?? "";
 }
 
-const urlInText = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>\\]+/gi;
+const SCHEME = /[a-z0-9+.-]/i;
+const LETTER = /[a-z]/i;
+const URL_END = /[\s"'<>\\]/;
+
+/**
+ * Applies `fn` to every `scheme://rest` in the text. Same matches as /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>\\]+/gi,
+ * but found from each `://` outward, so a long run of letters is read once, not once per letter.
+ */
+function mapUrls(text: string, fn: (url: string) => string): string {
+  let out = "", done = 0, from = 0;
+  for (;;) {
+    const at = text.indexOf("://", from);
+    if (at < 0) break;
+    from = at + 3;
+    let start = at;
+    while (start > done && SCHEME.test(text[start - 1]!)) start--;
+    while (start < at && !LETTER.test(text[start]!)) start++;
+    let end = at + 3;
+    while (end < text.length && !URL_END.test(text[end]!)) end++;
+    if (start === at || end === at + 3) continue;
+    out += text.slice(done, start) + fn(text.slice(start, end));
+    done = from = end;
+  }
+  return out + text.slice(done);
+}
 // `"key": "value"` with a closing quote, or a value cut off by the preview limit, or a bare number.
 const jsonPair = /"((?:[^"\\]|\\.)*)"(\s*:\s*)(?:"(?:[^"\\]|\\.)*(?:"|$)|-?\d[\w.+-]*)/g;
 
@@ -147,7 +171,6 @@ const jsonPair = /"((?:[^"\\]|\\.)*)"(\s*:\s*)(?:"(?:[^"\\]|\\.)*(?:"|$)|-?\d[\w
  * with control codes removed, secret JSON members hidden and URLs without login or secret parameters.
  */
 export function safeText(text: string): string {
-  return cleanText(text)
-    .replace(jsonPair, (whole, key: string, colon: string) => isSecretKey(key) ? `"${key}"${colon}"${HIDDEN}"` : whole)
-    .replace(urlInText, url => safeUrl(url));
+  return mapUrls(cleanText(text)
+    .replace(jsonPair, (whole, key: string, colon: string) => isSecretKey(key) ? `"${key}"${colon}"${HIDDEN}"` : whole), safeUrl);
 }
