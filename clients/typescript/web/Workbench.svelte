@@ -198,7 +198,7 @@
 
   function commandKeys(event: KeyboardEvent) {
     if (!shell || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey ||
-        document.querySelector("dialog[open]")) return;
+        document.querySelector("dialog[open]:not(.panel-window)")) return;
     const key = event.key.toLowerCase();
     if (key === "f1" || (event.ctrlKey && !event.shiftKey && key === "p")) {
       event.preventDefault(); if (!event.repeat) void menu.open(key === "f1"); return;
@@ -217,7 +217,7 @@
   }
 
   function localCommand(event: CustomEvent<{ id: CommandId }>) {
-    if (document.querySelector("dialog[open]")) return;
+    if (document.querySelector("dialog[open]:not(.panel-window)")) return;
     if (menu.activate(event.detail.id)) event.preventDefault();
   }
 

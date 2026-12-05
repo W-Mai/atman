@@ -3,6 +3,7 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import { changed, saveShortcut } from "./edit-guard.ts";
   import LeaveReview from "./LeaveReview.svelte";
+  import Pager from "./Pager.svelte";
 
   let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
   type Row = Dtos["McpConfigRow"];
@@ -186,11 +187,7 @@
     {#each page.rows as item}<button disabled={busy} onclick={() => open(item)}><strong>{item.name}</strong><small>{item.transport} · {item.disabled ? "Disabled" : "Enabled"} · {item.destination}</small></button>
     {:else}<p>No matching registrations.</p>{/each}
   </div>
-    {#if page.total > 48 || page.offset}<nav aria-label="Registration pages">
-      <button disabled={busy || !page.offset} onclick={() => load(Math.max(0,page!.offset-48))}>Previous</button>
-      <span>{Math.min(page.total,page.offset+1)}–{page.offset+page.rows.length} / {page.total}</span>
-      <button disabled={busy || page.offset+48 >= page.total} onclick={() => load(page!.offset+48)}>Next</button>
-    </nav>{/if}
+    <Pager offset={page.offset} count={page.rows.length} total={page.total} size={48} {busy} label="Registration pages" move={offset => void load(offset)}/>
   {/if}
 {/if}
 {#if busy}<p role="status"><span class="loading-mark" aria-hidden="true"></span>{editing ? "Working…" : "Reading configuration…"}</p>{/if}

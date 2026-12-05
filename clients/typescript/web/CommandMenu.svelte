@@ -22,7 +22,7 @@
     ["Ctrl T", "Cycle reasoning"], ["Ctrl A / E", "Start / end of draft"], ["Ctrl W / Alt Backspace", "Delete previous word"], ["Ctrl H", "Backspace"], ["Esc", "Close the front panel"],
   ];
   export async function open(asHelp = false) {
-    if (!shell || document.querySelector("dialog[open]")) return;
+    if (!shell || document.querySelector("dialog[open]:not(.panel-window)")) return;
     entries = collectCommands(shell).sort((a,b) => a.group.localeCompare(b.group) || a.label.localeCompare(b.label));
     help = asHelp; query = ""; selected = 0;
     dialog.showModal(); await tick();

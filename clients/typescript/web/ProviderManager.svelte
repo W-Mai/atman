@@ -3,6 +3,7 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import ProviderLogin from "./ProviderLogin.svelte";
   import LeaveReview from "./LeaveReview.svelte";
+  import Pager from "./Pager.svelte";
   import { saveShortcut } from "./edit-guard.ts";
   type Row = Dtos["ProviderRow"];
   let { flow, current, refreshed, testAvailable, accountAvailable, loginAvailable }: { loginAvailable:boolean; accountAvailable:boolean; testAvailable:boolean; flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
@@ -174,11 +175,7 @@
         <button disabled={busy} onkeydown={navigate} onclick={() => showDetails(row,i)}><strong>{row.name}</strong><span>{row.account?.label ? row.account.label + " · " : ""}{source[row.source]} · {row.status}</span></button>
       {:else}<p>No matching providers.</p>{/each}
     </div>
-    {#if page.total > 48 || page.offset}
-      <nav><button disabled={busy || !page.offset} onclick={() => load(Math.max(0,page!.offset-48))}>Previous</button>
-        <span>{Math.min(page.total,page.offset+1)}–{page.offset+page.rows.length} / {page.total}</span>
-        <button disabled={busy || page.offset+48 >= page.total} onclick={() => load(page!.offset+48)}>Next</button></nav>
-    {/if}
+    <Pager offset={page.offset} count={page.rows.length} total={page.total} size={48} {busy} label="Provider pages" move={offset => void load(offset)}/>
   {/if}
 {:else if view === "details" && selected}
   <nav><button disabled={busy} onclick={back}>‹ Providers</button><strong tabindex="-1" bind:this={detail}>{selected.name}</strong></nav>

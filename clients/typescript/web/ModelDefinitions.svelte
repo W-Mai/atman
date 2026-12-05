@@ -3,6 +3,8 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import { changed, saveShortcut } from "./edit-guard.ts";
   import LeaveReview from "./LeaveReview.svelte";
+  import Pager from "./Pager.svelte";
+  import { contextLabel, groupByProvider, isDefaultModel, reasoningLabel, smartTarget } from "./model-groups.ts";
 
   type Section = Dtos["DefinitionSection"];
   type Row = Dtos["ModelDefinitionRow"];
@@ -35,6 +37,21 @@
   let problem = $state("");
   let notice = $state("");
   let busy = $state(false);
+  let folded = $state.raw<ReadonlySet<string>>(new Set());
+  let smart = $state<string>();
+  const groups = $derived(section === "models" && page ? groupByProvider(page.rows) : []);
+  function fold(provider: string) {
+    const next = new Set(folded);
+    if (!next.delete(provider)) next.add(provider);
+    folded = next;
+  }
+  /** The default model is read from the "smart" alias; a failed read only leaves the marker off. */
+  async function readDefault(call: AbortController) {
+    try {
+      const aliases = await flow.modelDefinitions("aliases", "smart", 0, { signal: call.signal });
+      if (active === call && current()) smart = smartTarget(aliases.rows);
+    } catch { /* The list stays usable without the marker. */ }
+  }
   let field = $state<HTMLInputElement>();
   let base: unknown;
   let leaving = $state<() => void>();
@@ -56,6 +73,7 @@
     try {
       const result = await flow.modelDefinitions(section,query.trim(),offset,{signal:call.signal});
       if (active === call && current()) page = result;
+      if (section === "models") await readDefault(call);
     } catch (e) { if (active === call && current()) problem = error(e); }
     finally { if (active === call) { active = undefined; busy = false; } }
   }
@@ -189,18 +207,41 @@
     {/if}
   </form>
 {:else}
-  <nav aria-label="Model catalog section"><button aria-pressed={section === "models"} onclick={() => tab("models")}>Models</button>
-    <button aria-pressed={section === "aliases"} onclick={() => tab("aliases")}>Aliases</button></nav>
+  <nav class="tabs" aria-label="Model catalog section"><button class="tab" aria-pressed={section === "models"} onclick={() => tab("models")}>Models</button>
+    <button class="tab" aria-pressed={section === "aliases"} onclick={() => tab("aliases")}>Aliases</button></nav>
   <form class="bar" onsubmit={e => {e.preventDefault(); void load();}}>
     <input aria-label="Filter definitions" bind:value={query} oninput={search} placeholder="Filter by name, model or provider…" maxlength="256"/>
     <button disabled={busy}>Refresh</button><button type="button" disabled={busy || !page} onclick={() => edit()}>Add {singular}</button>
   </form>
-  {#if page}<div class="rows" aria-label="Definitions">{#each page.rows as row}
-    <button disabled={busy} onclick={() => edit(row)}><strong>{row.name}</strong><small>{row.model || row.name}{row.options?.provider ? " · " + row.options.provider : ""}{row.options?.enabled === false ? " · Disabled" : ""}</small></button>
-    {:else}<p>No matching {section}.</p>{/each}</div>
-    {#if page.total > 48 || page.offset}<nav><button disabled={busy || !page.offset} onclick={() => load(Math.max(0,page!.offset-48))}>Previous</button>
-      <span>{Math.min(page.total,page.offset+1)}–{page.offset+page.rows.length} / {page.total}</span>
-      <button disabled={busy || page.offset+48 >= page.total} onclick={() => load(page!.offset+48)}>Next</button></nav>{/if}
+  {#if page}
+    {#if section === "models"}
+      <p class="legend"><span class="mark">◇</span> default model · <span class="state-ok">●</span> on · <span class="faint">○</span> off</p>
+      <div class="groups" aria-label="Models by provider">
+        {#each groups as group (group.provider)}
+          {@const open = !folded.has(group.provider)}
+          <section>
+            <button type="button" class="group-head" aria-expanded={open} disabled={busy} onclick={() => fold(group.provider)}>
+              <span class="fold">{open ? "−" : "+"}</span><strong>{group.provider}</strong><span class="count">{group.rows.length}</span>
+            </button>
+            {#if open}{#each group.rows as row (row.name)}
+              <button type="button" class="record" disabled={busy} onclick={() => edit(row)}>
+                <span class="line"><span class="mark" aria-label={isDefaultModel(row, smart) ? "Default model" : undefined}>{isDefaultModel(row, smart) ? "◇" : " "}</span><strong>{row.name}</strong>
+                  <span class={row.options?.enabled === false ? "faint" : "state-ok"}>{row.options?.enabled === false ? "○ off" : "● on"}</span></span>
+                <small>{row.model || row.name}{row.options?.context_budget ? " · ctx " + contextLabel(row.options.context_budget) : ""}{reasoningLabel(row.options?.reasoning) ? " · " + reasoningLabel(row.options?.reasoning) : ""}</small>
+              </button>
+            {/each}{/if}
+          </section>
+        {:else}<p>No matching models.</p>{/each}
+      </div>
+    {:else}
+      <div class="groups" aria-label="Definitions">{#each page.rows as row (row.name)}
+        <button type="button" class="record" disabled={busy} onclick={() => edit(row)}>
+          <span class="line"><strong>{row.name}</strong></span><small>→ {row.model || row.name}</small>
+        </button>
+        {:else}<p>No matching aliases.</p>{/each}</div>
+    {/if}
+    <Pager offset={page.offset} count={page.rows.length} total={page.total} size={48} {busy} label="Definition pages" move={offset => void load(offset)}/>
+    {#if section === "models" && page.total > page.rows.length}<p class="legend">Groups cover this page of {page.total} models.</p>{/if}
   {/if}
 {/if}
 {#if editing && !review && tested?.draft === probeKey}
@@ -214,9 +255,16 @@
   fieldset { border:0; padding:0; min-width:0; display:grid; gap:.4lh; }
   label:not(.switch) { display:grid; gap:.15lh; }
   input, select { min-width:0; font:inherit; color:var(--fg); background:var(--bg); }
-  .rows { max-height:42dvh; overflow:auto; }
-  .rows button { display:grid; text-align:start; width:100%; border:0; padding:.35lh 1ch; }
+  .groups { display:grid; gap:4px; }
+  .group-head { display:flex; align-items:center; gap:1ch; width:100%; text-align:start; background:var(--band); min-block-size:var(--row-h); }
+  .group-head .count, .fold { color:var(--muted); }
+  .group-head .count { margin-inline-start:auto; }
+  .record { display:grid; gap:2px; align-content:center; width:100%; min-block-size:56px; padding:0 2ch; text-align:start; background:var(--surface); }
+  .record .line { display:flex; gap:1ch; align-items:baseline; }
+  .record .line strong { flex:1; min-inline-size:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mark { color:var(--accent); inline-size:1ch; }
+  .faint, .legend { color:var(--muted); }
+  .legend { margin:0; font-size:var(--fs-xs); }
   small { color:var(--work-meta); overflow-wrap:anywhere; }
-  [aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
   [role=alert] { color:var(--danger); }
 </style>

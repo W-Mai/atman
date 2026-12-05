@@ -5,7 +5,15 @@
  *   80 to 119 columns: the right panel sits behind text tabs above the conversation;
  *   under 80 columns (624px): the rail is a drawer.
  */
-.shell { --bar-height: 44px; --projects-width: clamp(24ch, 20vw, 32ch); --focus-width: 44px; background: var(--bg); }
+.shell { --bar-height: 44px; --projects-width: clamp(24ch, 20vw, 32ch); --focus-width: 44px; --window-width: clamp(48ch, 44vw, 88ch); background: var(--bg); }
+
+/* Panel window (OperatorPanels): beside the conversation when wide, over everything when narrow. */
+@media (min-width: 936px) {
+  .shell.has-panel-window .workspace { padding-inline-end: var(--window-width); }
+}
+@media (width < 936px) {
+  .shell.has-panel-window .workspace { z-index: 5; }
+}
 
 /* Header: brand chip, session name, goal one-liner, connection state as text. */
 .topbar {

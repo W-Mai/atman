@@ -108,20 +108,50 @@
   onDestroy(cancel);
 
   async function open(next: typeof mode, button: HTMLElement) {
-    if (!target.current() || dialog.open) return;
+    if (!target.current()) return;
+    if (!dialog.open) return show(next, button);
+    // The window is already open: the same panel keeps its place, another one replaces it after the unsaved-edit check.
+    if (next === mode) { dialog.querySelector<HTMLElement>("input, textarea, select, button:not([aria-label=Close])")?.focus(); return; }
+    leave(() => { if (target.current()) void show(next, button); });
+  }
+  async function show(next: typeof mode, button: HTMLElement) {
     cancel();
     guarded = undefined; leaving = undefined;
-    origin = document.activeElement instanceof HTMLElement && !button.getClientRects().length ? document.activeElement : button;
+    if (!dialog.open) origin = document.activeElement instanceof HTMLElement && !button.getClientRects().length ? document.activeElement : button;
+    // Each panel starts clean, so a panel that stays in the same branch is mounted again.
+    visible = false;
+    await tick();
     mode = next;
     if (next === "suggest") observedHead = target.head;
     problem = ""; result = undefined; index = 0; query = ""; edit = false;
     mcp = workspace = undefined;
     if (next === "goal") { panel = undefined; pending = target.goalReceipts.get(receiptKey); }
     visible = true;
-    dialog.showModal();
+    if (!dialog.open) dialog.show();
+    dock(true);
     await tick();
     if (next === "history") field?.focus();
     else if (next === "goal" || next === "workspace" || (next === "mcp" && !target.mcpBrowser)) await load();
+  }
+
+  // The shell element is kept so the reserved room is released even when the conversation is replaced while the window is open.
+  let shellRef: Element | null = null;
+  const dock = (on: boolean) => {
+    if (on) shellRef = dialog.closest(".shell");
+    shellRef?.classList.toggle("has-panel-window", on);
+    if (!on) shellRef = null;
+  };
+  onDestroy(() => dock(false));
+  function windowKeys(event: KeyboardEvent) {
+    if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) { event.preventDefault(); close(); }
+    else navigate(event);
+  }
+  /** Esc closes the window from the conversation too, unless the focus is in a field that may use Esc itself. */
+  function outsideEscape(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !dialog?.open || dialog.contains(event.target as Node) ||
+        document.querySelector("dialog:modal") || (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable]"))) return;
+    event.preventDefault();
+    close();
   }
 
   function navigateTo(session: string, flow?: Dtos["FlowAddress"]) {
@@ -222,9 +252,11 @@
 {#if target.mcp}<button type="button" class="command-action" data-command="mcp" onclick={e => open("mcp", e.currentTarget)}>MCP servers</button>{/if}
 {#if target.history}<button type="button" class="nav-action" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}>⌕</button>{/if}
 {#if target.goals}<button type="button" class="nav-action" data-command="goal" data-flow={target.flow.address.session_id + "/" + target.flow.address.instance_id} title="Manage goal (Ctrl Y)" aria-label="Manage goal" onclick={e => open("goal", e.currentTarget)}>◎</button>{/if}
-<dialog bind:this={dialog} aria-label={titles[mode]} onkeydown={navigate} oncancel={event => {event.preventDefault(); close();}}
-  onclose={() => { if (dialog.open) return; visible = false; cancel(); if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({preventScroll:true}); }}>
-  <header><strong>{titles[mode]}</strong><button aria-label="Close" onclick={close}>×</button></header>
+<svelte:window onkeydown={outsideEscape} />
+<dialog class="panel-window" bind:this={dialog} aria-label={titles[mode]} onkeydown={windowKeys} oncancel={event => {event.preventDefault(); close();}}
+  onclose={() => { if (dialog.open) return; visible = false; cancel(); dock(false); if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({preventScroll:true}); }}>
+  <header><strong>{titles[mode]}</strong><span class="close-hint" aria-hidden="true">Esc</span><button type="button" class="icon" aria-label="Close" title="Close (Esc)" onclick={close}>×</button></header>
+  <div class="window-body">
   {#if mode === "history"}
     <form onsubmit={e => {e.preventDefault(); if (query.trim()) void load();}}>
       <input bind:this={field} aria-label="Search past messages" maxlength="512" bind:value={query} oninput={resetQuery} placeholder="Text or /pattern/" />
@@ -327,13 +359,24 @@
   {/if}
   {#if busy}<span role="status"><WorkMark running /> {mode === "history" ? "Searching…" : "Working…"}</span>{/if}
   {#if problem}<p role="alert">{problem}</p>{#if !pending && mode === "goal"}<button onclick={() => { edit = false; void load(); }}>Reload goal</button>{/if}{/if}
+  </div>
 </dialog>
 
 <style>
   .nav-action { padding: 0 1ch; color: var(--work-meta); background: transparent; border: 0; font: inherit; }
-  dialog { width: min(74ch,95vw); max-height: 85dvh; overflow: auto; padding: 1lh 2ch; background: var(--bg); color: var(--fg); border: 1px solid var(--console-border); font: inherit; }
+  /* A window beside the conversation on wide screens, the whole screen on narrow ones. shell.css reserves the room. */
+  dialog.panel-window { position: fixed; margin: 0; padding: 0; inset: var(--bar-height) var(--focus-width) 0 auto; inline-size: var(--window-width); block-size: auto; max-block-size: none;
+    background: var(--panel); color: var(--fg); border: 0; border-inline-start: 3px solid var(--accent); font: inherit; z-index: 4; }
+  dialog.panel-window[open] { display: flex; flex-direction: column; }
+  .window-body { flex: 1 1 auto; min-block-size: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; display: grid; gap: 12px; align-content: start; }
+  @media (width < 936px) {
+    dialog.panel-window { inset: 0; inline-size: auto; border-inline-start: 0; }
+  }
   header, form, .actions { display: flex; align-items: center; gap: 1ch; }
-  header { justify-content: space-between; padding-bottom: .65lh; }
+  header { background: var(--band); min-block-size: var(--row-h); padding-inline: 12px 0; flex: none; }
+  header strong { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .close-hint { color: var(--muted); font-size: var(--fs-xs); }
+  header button { min-inline-size: var(--row-h); min-block-size: var(--row-h); }
   mark { background: transparent; color: var(--accent); font-weight: bold; }
   form select { padding: .35lh .6ch; border: 1px solid var(--line); color: var(--fg); background: var(--bg); font: inherit; max-width: 42%; }
   form input { min-width: 0; flex: 1; }
