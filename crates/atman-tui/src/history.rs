@@ -1619,15 +1619,15 @@ pub(crate) fn restore_tool_item_with_sources(
             expanded: false,
             scroll_offset: None,
         })
-    } else if tool_name.starts_with("fs.edit")
+    } else if (tool_name.starts_with("fs.edit")
         || tool_name.starts_with("fs.write")
         || tool_name.starts_with("hunk.")
-        || matches!(tool_name, "git.diff" | "git.show")
+        || matches!(tool_name, "git.diff" | "git.show"))
+        && let Some(diff) = parsed
+            .get("diff")
+            .and_then(|v| v.as_str())
+            .filter(|diff| !diff.is_empty())
     {
-        let diff = parsed.get("diff").and_then(|v| v.as_str())?;
-        if diff.is_empty() {
-            return None;
-        }
         // Same titles as the live DiffPreview emitted by tool dispatch.
         let title = match tool_name {
             "git.diff" => "git diff".to_owned(),
@@ -1654,7 +1654,10 @@ pub(crate) fn restore_tool_item_with_sources(
             level: NoteLevel::Warn,
         })
     } else {
+        // A result no other card claims: one is built from its fields. An output the store kept
+        // whole stays a plain text card.
         retained_detail()
+            .or_else(|| tool_meta.and_then(|_| summary::generic_card(tool_name, &parsed)))
     }
 }
 
@@ -2297,9 +2300,16 @@ mod tests {
                 ..
             })
         ));
-        // mcp.status returns a list: no card.
+        // mcp.status returns a list, so the plain card names each item.
         let status = ToolDisplayMeta::from_tool_use("mcp.status", &serde_json::json!({}), None);
-        assert!(restore_tool_item(Some(&status), r#"[{"name":"docs"}]"#, false).is_none());
+        assert_eq!(
+            card_rows(restore_tool_item(
+                Some(&status),
+                r#"[{"name":"docs"}]"#,
+                false
+            )),
+            ["1 item", "·  docs"]
+        );
         // isError becomes the red error card with the server's text.
         let failed =
             r#"{"text":"rate limit exceeded","is_error":true,"raw":{"content":[],"isError":true}}"#;
@@ -2380,6 +2390,131 @@ mod tests {
             (heading.as_str(), right.as_str()),
             ("tests timed out", "timed out · 30.0s")
         );
+    }
+
+    /// The text of each row of a plain result card.
+    fn card_rows(item: Option<OutputItem>) -> Vec<String> {
+        let Some(OutputItem::FsDetail {
+            view: FsDetail::Summary { rows, .. },
+            ..
+        }) = item
+        else {
+            panic!("a plain result card");
+        };
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|segment| segment.text.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tools_without_a_card_get_a_key_value_result_card() {
+        let meta = |tool: &str| ToolDisplayMeta::from_tool_use(tool, &serde_json::json!({}), None);
+        let result = serde_json::json!({
+            "staged": ["a.rs", "b.rs"],
+            "files_count": 2,
+            "spawn_token": "tok_s3cr3t",
+            "state": {"kind": "ok"},
+            "note": "line one\nline two",
+        })
+        .to_string();
+        let rows = card_rows(restore_tool_item(Some(&meta("git.add")), &result, false));
+        assert_eq!(
+            rows,
+            [
+                "staged       a.rs, b.rs",
+                "files_count  2",
+                "spawn_token  ••••••••  hidden",
+                "state        {1 field}",
+                "note         line one line two",
+            ]
+        );
+        // Lists name each item by its first name-like field; long ones end with a count.
+        let list = serde_json::json!([{"name": "a", "x": 1}, {"x": 1}, "plain", 3]).to_string();
+        assert_eq!(
+            card_rows(restore_tool_item(Some(&meta("git.tag.list")), &list, false)),
+            ["4 items", "·  a", "·  x: 1", "·  plain", "·  3"]
+        );
+        let many = serde_json::to_string(&(0..30).collect::<Vec<_>>()).unwrap();
+        let rows = card_rows(restore_tool_item(Some(&meta("task.list")), &many, false));
+        assert_eq!((rows.len(), rows.last().unwrap().trim()), (26, "… 6 more"));
+        // A bare value is one row; `null`, an unknown call and a kept output have no card.
+        assert_eq!(
+            card_rows(restore_tool_item(Some(&meta("mcp.await")), "true", false)),
+            ["true"]
+        );
+        assert!(restore_tool_item(Some(&meta("plan.write")), "null", false).is_none());
+        assert!(restore_tool_item(None, &result, false).is_none());
+        // Cards that exist stay: a table, a diff and an error are not replaced.
+        let diff = r#"{"diff":"--- a\n+++ b\n","path":"a"}"#;
+        assert!(matches!(
+            restore_tool_item(Some(&meta("fs.edit")), diff, false),
+            Some(OutputItem::DiffPreview { .. })
+        ));
+        let no_diff = r#"{"path":"a","bytes":3,"diff":""}"#;
+        assert_eq!(
+            card_rows(restore_tool_item(Some(&meta("fs.edit")), no_diff, false))[0],
+            "path   a"
+        );
+        assert!(matches!(
+            restore_tool_item(Some(&meta("git.add")), &result, true),
+            Some(OutputItem::SystemNote { .. })
+        ));
+    }
+
+    #[test]
+    fn a_restored_generic_card_matches_the_live_one_and_fits_every_width() {
+        let result = r#"{"staged":["a.rs"],"ok":true}"#;
+        let live_meta = ToolDisplayMeta::from_tool_use(
+            "git.add",
+            &serde_json::json!({"paths": ["a.rs"]}),
+            None,
+        );
+        let live = restore_tool_item(Some(&live_meta), result, false).expect("card");
+        let msgs = vec![
+            assistant(vec![MessagePart::ToolUse {
+                id: "t1".into(),
+                name: "git.add".into(),
+                input: serde_json::json!({"paths": ["a.rs"]}),
+                intent: None,
+            }]),
+            Message {
+                role: MessageRole::Tool,
+                parts: vec![MessagePart::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: result.into(),
+                    is_error: false,
+                }],
+                turn_id: TurnId::now(),
+                origin: atman_runtime::message::MessageOrigin::User,
+            },
+        ];
+        let items = flatten_messages(&msgs);
+        let [OutputItem::ToolDispatch { calls }] = items.as_slice() else {
+            panic!("one dispatch");
+        };
+        let restored = calls[0].detail.as_deref().expect("restored card");
+        assert_eq!(format!("{live:?}"), format!("{restored:?}"));
+        for width in [60u16, 100] {
+            let ctx = crate::output::RenderCtx {
+                panel_width: width,
+                ..crate::output::RenderCtx::empty()
+            };
+            for expanded in [false, true] {
+                let mut card = live.clone();
+                crate::output::set_detail_expanded(&mut card, expanded);
+                for line in crate::output::render_item(&card, &ctx) {
+                    // Rows fill the width; the gap row after the card is empty.
+                    let used = crate::width::spans_width(line.spans.iter());
+                    assert!(used == 0 || used == usize::from(width), "{used} at {width}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2690,12 +2825,18 @@ mod tests {
                 ..
             })
         ));
-        // Another shape is left to the other branches: no table, no card.
-        assert!(restore_tool_item(Some(&meta), r#"{"instances":"x"}"#, false).is_none());
+        // Another shape is no table: the plain key/value card shows its fields.
+        assert!(matches!(
+            restore_tool_item(Some(&meta), r#"{"instances":"x"}"#, false),
+            Some(OutputItem::FsDetail {
+                view: FsDetail::Summary { .. },
+                ..
+            })
+        ));
     }
 
     #[test]
-    fn process_control_results_restore_without_an_empty_block() {
+    fn process_control_results_restore_as_a_plain_card_not_an_empty_block() {
         for (tool, result) in [
             ("term.input", r#"{"ok":true,"bytes_written":12}"#),
             ("term.resize", r#"{"ok":true,"rows":24,"cols":80}"#),
@@ -2704,10 +2845,9 @@ mod tests {
             ("bash.output", r#"{"chunk":"","next_cursor":0,"eof":true}"#),
         ] {
             let meta = ToolDisplayMeta::from_tool_use(tool, &serde_json::json!({}), None);
-            assert!(
-                restore_tool_item(Some(&meta), result, false).is_none(),
-                "{tool}"
-            );
+            // Never a Bash or Terminal block; the fields are shown as rows.
+            let rows = card_rows(restore_tool_item(Some(&meta), result, false));
+            assert!(!rows.is_empty(), "{tool}");
         }
         let spawn = ToolDisplayMeta::from_tool_use("bash.spawn", &serde_json::json!({}), None);
         assert!(matches!(

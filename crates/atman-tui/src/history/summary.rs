@@ -219,6 +219,125 @@ pub(super) fn mcp_card(tool: &str, parsed: &Value) -> Option<OutputItem> {
     })
 }
 
+/// Rows shown for one object or list in the generic card.
+const GENERIC_ROWS: usize = 24;
+/// Fields tried, in order, to name an item of a list of objects.
+const ITEM_NAME_FIELDS: [&str; 10] = [
+    "name", "title", "id", "handle", "path", "file", "key", "query", "url", "message",
+];
+
+/// A value on one line. A list of at most five plain values is written out; anything nested shows
+/// only its size, so the card never grows with the tool's data.
+fn inline_label(value: &Value) -> String {
+    const INLINE_ITEMS: usize = 5;
+    let Value::Array(items) = value else {
+        return value_label(value);
+    };
+    let plain = |item: &Value| !matches!(item, Value::Array(_) | Value::Object(_));
+    if items.is_empty() || !items.iter().all(plain) {
+        return value_label(value);
+    }
+    let mut label = items
+        .iter()
+        .take(INLINE_ITEMS)
+        .map(value_label)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if items.len() > INLINE_ITEMS {
+        label.push_str(&format!(", … +{}", items.len() - INLINE_ITEMS));
+    }
+    label
+}
+
+/// The line for one item of a list: a plain value, the first name-like field of an object, or
+/// the first plain field as `key: value`.
+fn item_label(item: &Value) -> String {
+    let Value::Object(fields) = item else {
+        return inline_label(item);
+    };
+    let plain = |value: &Value| !matches!(value, Value::Array(_) | Value::Object(_) | Value::Null);
+    ITEM_NAME_FIELDS
+        .iter()
+        .find_map(|key| fields.get(*key).filter(|value| plain(value)))
+        .map(value_label)
+        .or_else(|| {
+            fields
+                .iter()
+                .find(|(_, value)| plain(value))
+                .map(|(key, value)| format!("{}: {}", clean_text(key), value_label(value)))
+        })
+        .unwrap_or_else(|| value_label(item))
+}
+
+/// A key/value card for a successful result no other card claims: every tool without a card of
+/// its own gets its answer in plain rows. Fields that carry a credential are shown as hidden.
+/// Lists show their first items, an object shows one row per field, anything else one value.
+pub(super) fn generic_card(tool: &str, parsed: &Value) -> Option<OutputItem> {
+    let meta = |text: String| segment(text, SummaryTone::Meta);
+    let mut rows: Vec<Row> = Vec::new();
+    match parsed {
+        Value::Null => return None,
+        Value::Object(fields) => {
+            let labels: Vec<String> = fields
+                .keys()
+                .map(|key| clean_text(key).replace('\n', " "))
+                .collect();
+            let key_width = labels
+                .iter()
+                .map(|label| crate::width::width(label))
+                .max()
+                .unwrap_or(0)
+                .min(16);
+            for ((key, value), label) in fields.iter().zip(labels).take(GENERIC_ROWS) {
+                let mut row = vec![meta(format!(
+                    "{}  ",
+                    crate::width::pad_right(&label, key_width)
+                ))];
+                if is_secret_key(key) {
+                    row.push(segment("••••••••", SummaryTone::Value));
+                    row.push(meta("  hidden".into()));
+                } else {
+                    row.push(segment(inline_label(value), SummaryTone::Value));
+                }
+                rows.push(row);
+            }
+            if fields.len() > GENERIC_ROWS {
+                rows.push(vec![meta(format!(
+                    "… {} more",
+                    plural(fields.len() - GENERIC_ROWS, "field", "fields")
+                ))]);
+            }
+        }
+        Value::Array(items) => {
+            rows.push(vec![meta(plural(items.len(), "item", "items"))]);
+            for item in items.iter().take(GENERIC_ROWS) {
+                rows.push(vec![
+                    meta("·  ".into()),
+                    segment(item_label(item), SummaryTone::Value),
+                ]);
+            }
+            if items.len() > GENERIC_ROWS {
+                rows.push(vec![meta(format!(
+                    "   … {} more",
+                    items.len() - GENERIC_ROWS
+                ))]);
+            }
+        }
+        scalar => rows.push(vec![segment(value_label(scalar), SummaryTone::Value)]),
+    }
+    Some(OutputItem::FsDetail {
+        view: FsDetail::Summary {
+            glyph: "◇",
+            heading: "result".into(),
+            subject: String::new(),
+            tone: SummaryTone::Accent,
+            right: vec![meta(clean_text(tool))],
+            rows,
+        },
+        expanded: false,
+    })
+}
+
 fn duration_label(ms: i64) -> String {
     if ms < 1000 {
         format!("{ms}ms")
