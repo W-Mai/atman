@@ -67,6 +67,7 @@ impl ToolDisplayMeta {
                 | "capability.search"
                 | "web.search"
                 | "flow.search"
+                | "memory.history.search"
                 | "web.fetch"
                 | "form.ask"
         )
@@ -3147,6 +3148,40 @@ mod tests {
                     "state": "pending", "tier": "two", "target": "user",
                     "requested_at": "2026-12-05T04:30:00+00:00"}], "groups": []}),
                 "permissions",
+            ),
+            (
+                "bash.list",
+                serde_json::json!({}),
+                serde_json::json!([{"handle": "bg_1", "status": "running", "started_at": 1_796_446_800_000_i64,
+                    "live": true, "bytes_total": 10}]),
+                "processes",
+            ),
+            (
+                "term.list",
+                serde_json::json!({}),
+                serde_json::json!({"terminals": [{"handle": "t1", "state": {"kind": "killed", "ended_at": 1}}]}),
+                "terminals",
+            ),
+            (
+                "task.list",
+                serde_json::json!({}),
+                serde_json::json!([{"id": "t1", "kind": "bash", "label": "make --token=token123",
+                    "status": "running", "elapsed_ms": 5, "source_handle": null, "termination": null}]),
+                "tasks",
+            ),
+            (
+                "memory.history.search",
+                serde_json::json!({"query": "plan"}),
+                serde_json::json!({"total": 1, "hits": [{"session_id": "s", "seq": 1,
+                    "ts": "2026-12-04T14:58:41Z", "kind": "user", "snippet": "the plan"}]}),
+                "history search",
+            ),
+            (
+                "memory.fetch_confessions",
+                serde_json::json!({}),
+                serde_json::json!([{"id": "c", "trigger": "t", "rule_violated": "r",
+                    "what_i_did": "w", "why": "y", "mitigation": "m"}]),
+                "confessions",
             ),
         ];
         for (tool, input, result, heading) in cases {

@@ -664,6 +664,18 @@ fn marked(text: &str, terms: &[Vec<char>], tone: Tone) -> Cell {
     cell
 }
 
+/// The words of a query, lower case and without repeats, as `marked` takes them.
+fn query_terms(query: &str) -> Vec<Vec<char>> {
+    let mut terms: Vec<Vec<char>> = query
+        .to_lowercase()
+        .split_whitespace()
+        .map(|term| term.chars().collect())
+        .collect();
+    terms.sort();
+    terms.dedup();
+    terms
+}
+
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
@@ -679,13 +691,7 @@ fn capability_search(input: Option<&Value>, parsed: &Value) -> Option<TableData>
         .map(one_line)
         .map(|query| query.trim().to_owned())
         .unwrap_or_default();
-    let mut terms: Vec<Vec<char>> = query
-        .to_lowercase()
-        .split_whitespace()
-        .map(|term| term.chars().collect())
-        .collect();
-    terms.sort();
-    terms.dedup();
+    let terms = query_terms(&query);
     let rows = entries
         .iter()
         .map(|entry| {

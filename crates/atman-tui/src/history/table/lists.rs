@@ -7,7 +7,7 @@
 //! command lines, timer content) go through [`redact`] or [`safe_url`] first.
 
 use super::*;
-use crate::history::summary::is_secret_key;
+use crate::history::summary::{is_secret_key, size_label};
 
 const HIDDEN: &str = "••••••••";
 
@@ -20,6 +20,11 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
         "timer.list" => timer_list(parsed),
         "memory.todo.list" => todo_list(parsed),
         "permission.list" => permission_list(parsed),
+        "bash.list" => bash_list(parsed),
+        "term.list" => term_list(parsed),
+        "task.list" => task_list(parsed),
+        "memory.history.search" => history_search(input, parsed),
+        "memory.fetch_confessions" => confessions(parsed),
         "git.status" => git_status(parsed),
         "git.branch.list" => git_branches(parsed),
         "git.tag.list" => git_tags(parsed),
@@ -382,6 +387,328 @@ fn git_worktrees(parsed: &Value) -> Option<TableData> {
         rows,
         "(no worktrees)",
         "full paths",
+    ))
+}
+
+/// Milliseconds since the epoch as a local clock time, or a dash.
+fn millis_cell(millis: Option<i64>, tone: Tone) -> Cell {
+    millis
+        .and_then(DateTime::from_timestamp_millis)
+        .map_or_else(dash, |at| plain(&local(at, false), tone))
+}
+
+/// The end of a process that exited: a zero exit code is a success, a missing one (a log file left
+/// by an earlier run) is neutral.
+fn exit_badge(code: Option<i64>) -> Cell {
+    match code {
+        Some(0) => badge("✓", Tone::Success, "exited"),
+        Some(code) => badge("✗", Tone::Error, &format!("exit {code}")),
+        None => badge("○", Tone::Meta, "exited"),
+    }
+}
+
+/// `bash.list`: background processes, in the order the runtime lists them. Only `all=true` adds
+/// the logs of earlier runs, which have no exit code and show the log's file time.
+fn bash_list(parsed: &Value) -> Option<TableData> {
+    let mut running = 0;
+    let rows = parsed
+        .as_array()?
+        .iter()
+        .map(|process| {
+            let handle = text(process, "handle")?;
+            let status = text(process, "status")?;
+            let code = process.get("exit_code").and_then(Value::as_i64);
+            let state = match status {
+                "running" => {
+                    running += 1;
+                    badge("◐", Tone::Accent, "running")
+                }
+                "exited" => exit_badge(code),
+                "timed_out" => badge("⏱", Tone::Warn, "timed out"),
+                "killed" => badge("⊘", Tone::Subtle, "killed"),
+                "failed" => badge("✗", Tone::Error, "failed"),
+                other => badge("?", Tone::Meta, other),
+            };
+            let live = process.get("live").and_then(Value::as_bool);
+            let bytes = process.get("bytes_total").and_then(Value::as_u64);
+            let mut details = vec![Field::new("handle", one_line(handle))];
+            if let Some(live) = live {
+                details.push(Field::new(
+                    "live",
+                    if live { "yes" } else { "no, log only" },
+                ));
+            }
+            Some(Row {
+                cells: vec![
+                    plain(handle, Tone::Value),
+                    state,
+                    millis_cell(
+                        process.get("started_at").and_then(Value::as_i64),
+                        Tone::Meta,
+                    ),
+                    bytes.map_or_else(dash, |bytes| plain(&size_label(bytes as usize), Tone::Meta)),
+                ],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let all = plural(rows.len(), "process", "processes");
+    let long = if running > 0 {
+        format!("{all} · {running} running")
+    } else {
+        all.clone()
+    };
+    Some(table(
+        "processes",
+        headers(None, &long, &all, rows.len()),
+        vec![
+            flex("handle", 1, 12),
+            column("status", Sizing::Fixed(12), Align::Left, 0),
+            column("started", Sizing::Fixed(11), Align::Right, 1),
+            column("output", Sizing::Fixed(8), Align::Right, 2),
+        ],
+        rows,
+        "(no background processes)",
+        "full handles",
+    ))
+}
+
+/// `term.list`: terminals of the session with the state the runtime reports.
+fn term_list(parsed: &Value) -> Option<TableData> {
+    let mut running = 0;
+    let rows = parsed
+        .get("terminals")?
+        .as_array()?
+        .iter()
+        .map(|terminal| {
+            let handle = text(terminal, "handle")?;
+            let state = terminal.get("state")?;
+            let (badge_cell, at) = match text(state, "kind")? {
+                "running" => {
+                    running += 1;
+                    (badge("◐", Tone::Accent, "running"), state.get("started_at"))
+                }
+                "exited" => (
+                    exit_badge(state.get("exit_code").and_then(Value::as_i64)),
+                    state.get("ended_at"),
+                ),
+                "failed" => (badge("✗", Tone::Error, "failed"), state.get("ended_at")),
+                "killed" => (badge("⊘", Tone::Subtle, "killed"), state.get("ended_at")),
+                other => (badge("?", Tone::Meta, other), None),
+            };
+            let mut details = vec![Field::new("handle", one_line(handle))];
+            if let Some(error) = text(state, "error") {
+                details.push(Field::new("error", redact(error)).tone(Tone::Error));
+            }
+            Some(Row {
+                cells: vec![
+                    plain(handle, Tone::Value),
+                    badge_cell,
+                    state
+                        .get("pid")
+                        .and_then(Value::as_u64)
+                        .map_or_else(Vec::new, |pid| plain(&pid.to_string(), Tone::Meta)),
+                    millis_cell(at.and_then(Value::as_i64), Tone::Meta),
+                ],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let all = plural(rows.len(), "terminal", "terminals");
+    let long = if running > 0 {
+        format!("{all} · {running} running")
+    } else {
+        all.clone()
+    };
+    Some(table(
+        "terminals",
+        headers(None, &long, &all, rows.len()),
+        vec![
+            flex("handle", 1, 12),
+            column("status", Sizing::Fixed(12), Align::Left, 0),
+            column("pid", Sizing::Fixed(7), Align::Right, 2),
+            column("since", Sizing::Fixed(11), Align::Right, 1),
+        ],
+        rows,
+        "(no terminals)",
+        "full handles",
+    ))
+}
+
+/// `1:05`, or `2h05m` from one hour on.
+fn elapsed_text(millis: u64) -> String {
+    let seconds = millis / 1000;
+    if seconds < 3600 {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    } else {
+        format!("{}h{:02}m", seconds / 3600, seconds % 3600 / 60)
+    }
+}
+
+/// `task.list`: background tasks of the session. The label is a command line or a flow goal and can
+/// hold a credential, so it is cleaned.
+fn task_list(parsed: &Value) -> Option<TableData> {
+    let mut running = 0;
+    let rows = parsed
+        .as_array()?
+        .iter()
+        .map(|task| {
+            let id = text(task, "id")?;
+            let status = text(task, "status")?;
+            let label = redact(text(task, "label").unwrap_or(""));
+            let state = match status {
+                "running" => {
+                    running += 1;
+                    badge("◐", Tone::Accent, status)
+                }
+                "killing" => badge("◐", Tone::Warn, status),
+                "ok" => badge("✓", Tone::Success, status),
+                "err" => badge("✗", Tone::Error, status),
+                "killed" => badge("⊘", Tone::Subtle, status),
+                other => badge("?", Tone::Meta, other),
+            };
+            let mut details = vec![Field::new("id", one_line(id))];
+            if let Some(source) = text(task, "source_handle") {
+                details.push(Field::new("source", one_line(source)));
+            }
+            if let Some(how) = text(task, "termination") {
+                details.push(Field::new("ended", one_line(how)));
+            }
+            if crate::width::width(&label) > 30 {
+                details.push(Field::new("label", label.clone()));
+            }
+            Some(Row {
+                cells: vec![
+                    plain(text(task, "kind").unwrap_or(""), Tone::Meta),
+                    plain(&label, Tone::Value),
+                    state,
+                    task.get("elapsed_ms")
+                        .and_then(Value::as_u64)
+                        .map_or_else(dash, |ms| plain(&elapsed_text(ms), Tone::Meta)),
+                ],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let all = plural(rows.len(), "task", "tasks");
+    let long = if running > 0 {
+        format!("{all} · {running} running")
+    } else {
+        all.clone()
+    };
+    Some(table(
+        "tasks",
+        headers(None, &long, &all, rows.len()),
+        vec![
+            column("kind", Sizing::Fixed(8), Align::Left, 2),
+            flex("label", 1, 16),
+            column("status", Sizing::Fixed(10), Align::Left, 0),
+            column("elapsed", Sizing::Fixed(8), Align::Right, 1),
+        ],
+        rows,
+        "(no background tasks)",
+        "ids and sources",
+    ))
+}
+
+/// `memory.history.search`: hits in the chat history, with the query words marked. Snippets are
+/// chat text and can hold a pasted credential, so they are cleaned first.
+fn history_search(input: Option<&Value>, parsed: &Value) -> Option<TableData> {
+    let query = query_of(input);
+    let terms = query_terms(&query);
+    let rows = parsed
+        .get("hits")?
+        .as_array()?
+        .iter()
+        .map(|hit| {
+            let snippet = redact(text(hit, "snippet").unwrap_or(""));
+            let ts = text(hit, "ts");
+            let mut details = Vec::new();
+            if let Some(session) = text(hit, "session_id") {
+                details.push(Field::new("session", one_line(session)));
+            }
+            if let Some(seq) = hit.get("seq").and_then(Value::as_u64) {
+                details.push(Field::new("seq", seq.to_string()));
+            }
+            if !snippet.is_empty() {
+                details.push(Field::new("text", snippet.clone()));
+            }
+            Some(Row {
+                cells: vec![
+                    plain(text(hit, "kind")?, Tone::Accent),
+                    marked(&snippet, &terms, Tone::Meta),
+                    match rfc3339(hit.get("ts")) {
+                        Some(at) => plain(&local(at, false), Tone::Meta),
+                        None => ts.map_or_else(dash, |ts| plain(ts, Tone::Meta)),
+                    },
+                ],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let total = parsed.get("total").and_then(Value::as_u64);
+    let (long, short) = paged(rows.len(), total, false, "hit", "hits");
+    let mut data = table(
+        "history search",
+        query_headers(&query, &long, &short, rows.len()),
+        vec![
+            column("kind", Sizing::Fixed(10), Align::Left, 2),
+            flex("snippet", 1, 20),
+            column("when", Sizing::Fixed(11), Align::Right, 1),
+        ],
+        rows,
+        "(no matches)",
+        "full text",
+    );
+    if let Some(total) = total.filter(|total| *total > data.rows.len() as u64) {
+        let left = total - data.rows.len() as u64;
+        data.facts
+            .push(Field::new("more", format!("{left} more hits")).tone(Tone::Warn));
+    }
+    Some(data)
+}
+
+/// `memory.fetch_confessions`: recorded rule violations. What was done, why and the fix are under
+/// the row.
+fn confessions(parsed: &Value) -> Option<TableData> {
+    let rows = parsed
+        .as_array()?
+        .iter()
+        .map(|record| {
+            let trigger = text(record, "trigger")?;
+            let rule = text(record, "rule_violated")?;
+            let mut details = Vec::new();
+            for (label, key) in [
+                ("rule", "rule_violated"),
+                ("did", "what_i_did"),
+                ("why", "why"),
+                ("fix", "mitigation"),
+                ("id", "id"),
+            ] {
+                if let Some(value) = text(record, key).map(squash).filter(|v| !v.is_empty()) {
+                    details.push(Field::new(label, value));
+                }
+            }
+            Some(Row {
+                cells: vec![plain(trigger, Tone::Value), plain(rule, Tone::Meta)],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let all = plural(rows.len(), "confession", "confessions");
+    Some(table(
+        "confessions",
+        headers(None, &all, &all, rows.len()),
+        vec![
+            flex("trigger", 2, 16),
+            Column {
+                drop: 1,
+                ..flex("rule", 2, 16)
+            },
+        ],
+        rows,
+        "(no confessions)",
+        "full text",
     ))
 }
 
@@ -1076,6 +1403,13 @@ mod tests {
             .collect()
     }
 
+    fn marks(cell: &Cell) -> Vec<&str> {
+        cell.iter()
+            .filter(|seg| seg.tone == Tone::Accent && seg.bold)
+            .map(|seg| seg.text.as_str())
+            .collect()
+    }
+
     fn tones(cell: &Cell) -> Vec<Tone> {
         cell.iter().map(|seg| seg.tone).collect()
     }
@@ -1616,6 +1950,135 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn bash_and_terminal_lists_show_the_end_of_each_process() {
+        let started = 1_796_446_800_000_i64;
+        let bash = json!([
+            {"handle": "bg_01", "status": "running", "started_at": started, "live": true, "bytes_total": 2048},
+            {"handle": "bg_02", "status": "exited", "started_at": started, "live": true, "exit_code": 0, "bytes_total": 12},
+            {"handle": "bg_03", "status": "exited", "started_at": started, "live": true, "exit_code": 2, "bytes_total": 0},
+            {"handle": "bg_04", "status": "timed_out", "started_at": started, "live": true, "bytes_total": 5},
+            {"handle": "bg_05", "status": "exited", "started_at": started, "live": false, "bytes_total": 3_500_000},
+        ]);
+        let data = parse("bash.list", None, &bash).expect("table");
+        assert_eq!(data.headers[0].1, "5 processes · 1 running");
+        let states: Vec<(String, Tone)> = data
+            .rows
+            .iter()
+            .map(|r| (cell_text(&r.cells[1]), r.cells[1][0].tone))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("◐ running".to_owned(), Tone::Accent),
+                ("✓ exited".to_owned(), Tone::Success),
+                ("✗ exit 2".to_owned(), Tone::Error),
+                ("⏱ timed out".to_owned(), Tone::Warn),
+                ("○ exited".to_owned(), Tone::Meta),
+            ]
+        );
+        assert_eq!(cell_text(&data.rows[0].cells[3]), "2 KB");
+        assert_eq!(cell_text(&data.rows[4].cells[3]), "3.3 MB");
+        assert_ne!(cell_text(&data.rows[0].cells[2]), "—");
+        assert_eq!(data.rows[4].details[1].value, "no, log only");
+        assert_widths(&data);
+        assert!(parse("bash.list", None, &json!([{"handle": "x"}])).is_none());
+
+        let terminals = json!({"terminals": [
+            {"handle": "term_1", "state": {"kind": "running", "pid": 4242, "started_at": started}},
+            {"handle": "term_2", "state": {"kind": "exited", "exit_code": null, "ended_at": started}},
+            {"handle": "term_3", "state": {"kind": "failed", "error": "spawn failed API_KEY=abc999", "ended_at": started}},
+            {"handle": "term_4", "state": {"kind": "killed", "ended_at": started}}]});
+        let data = parse("term.list", None, &terminals).expect("table");
+        assert_eq!(data.headers[0].1, "4 terminals · 1 running");
+        assert_eq!(cell_text(&data.rows[0].cells[2]), "4242");
+        assert_eq!(cell_text(&data.rows[1].cells[1]), "○ exited");
+        assert_eq!(cell_text(&data.rows[2].cells[1]), "✗ failed");
+        assert_eq!(cell_text(&data.rows[3].cells[1]), "⊘ killed");
+        assert!(!format!("{data:?}").contains("abc999"));
+        assert!(data.rows[2].details[1].value.contains("API_KEY=••••••••"));
+        assert_widths(&data);
+        assert!(parse("term.list", None, &json!({"terminals": [{"handle": "x"}]})).is_none());
+        assert!(parse("term.list", None, &json!([])).is_none());
+    }
+
+    #[test]
+    fn task_list_hides_credentials_in_labels_and_formats_elapsed_time() {
+        let task = |id: &str, kind: &str, label: &str, status: &str, ms: u64| {
+            json!({"id": id, "kind": kind, "label": label, "status": status, "elapsed_ms": ms,
+                   "source_handle": "bg_01", "termination": if status == "killed" { json!("killed") } else { Value::Null }})
+        };
+        let result = json!([
+            task(
+                "t1",
+                "bash",
+                "curl -H 'Authorization: Bearer abcdefgh12345' https://u:pw@h.example/x",
+                "running",
+                65_000
+            ),
+            task("t2", "flow", "整理发布说明", "ok", 7_500_000),
+            task("t3", "terminal", "vim", "killed", 900),
+            task("t4", "bash", "make", "err", 59_999),
+        ]);
+        let data = parse("task.list", None, &result).expect("table");
+        assert_eq!(data.headers[0].1, "4 tasks · 1 running");
+        let shown = format!("{data:?}");
+        for hidden in ["abcdefgh12345", "u:pw"] {
+            assert!(!shown.contains(hidden), "{hidden} in {shown}");
+        }
+        let elapsed: Vec<String> = data.rows.iter().map(|r| cell_text(&r.cells[3])).collect();
+        assert_eq!(elapsed, ["1:05", "2h05m", "0:00", "0:59"].map(String::from));
+        assert_eq!(cell_text(&data.rows[1].cells[2]), "✓ ok");
+        assert_eq!(
+            data.rows[2]
+                .details
+                .iter()
+                .find(|f| f.label == "ended")
+                .unwrap()
+                .value,
+            "killed"
+        );
+        assert_widths(&data);
+        assert!(parse("task.list", None, &json!([{"id": "t"}])).is_none());
+    }
+
+    #[test]
+    fn history_search_marks_the_query_and_hides_pasted_credentials() {
+        let result = json!({"total": 25, "hits": [
+            {"session_id": "s1", "seq": 12, "ts": "2026-12-04T14:58:41Z", "kind": "user",
+             "snippet": "the Plan we agreed on, API_KEY=abc777 pasted"},
+            {"session_id": "s1", "seq": 14, "ts": "not a date", "kind": "assistant", "snippet": "计划已经确认"}]});
+        let input = json!({"query": "plan agreed"});
+        let data = parse("memory.history.search", Some(&input), &result).expect("table");
+        assert_eq!(data.headers[0].0.as_deref(), Some("\"plan agreed\""));
+        assert_eq!(data.headers[0].1, "2 of 25 hits");
+        assert_eq!(marks(&data.rows[0].cells[1]), ["Plan", "agreed"]);
+        assert!(!format!("{data:?}").contains("abc777"));
+        assert!(cell_text(&data.rows[0].cells[1]).contains("API_KEY=••••••••"));
+        // A time that does not parse is shown as the tool wrote it.
+        assert_eq!(cell_text(&data.rows[1].cells[2]), "not a date");
+        assert_eq!(data.facts[0].value, "23 more hits");
+        assert_widths(&data);
+        assert!(parse("memory.history.search", None, &json!({"total": 0})).is_none());
+    }
+
+    #[test]
+    fn confessions_list_triggers_with_the_story_under_each_row() {
+        let result = json!([{"id": "c1", "trigger": "force push", "rule_violated": "Never push without approval",
+            "what_i_did": "Pushed\nto main", "why": "Hurry", "mitigation": "Ask first"},
+            {"id": "c2", "trigger": "编辑生成文件", "rule_violated": "", "what_i_did": "", "why": "", "mitigation": ""}]);
+        let data = parse("memory.fetch_confessions", None, &result).unwrap();
+        assert_eq!(data.headers[0].1, "2 confessions");
+        let labels: Vec<&str> = data.rows[0].details.iter().map(|f| f.label).collect();
+        assert_eq!(labels, ["rule", "did", "why", "fix", "id"]);
+        assert_eq!(data.rows[0].details[1].value, "Pushed to main");
+        assert_eq!(data.rows[1].details.len(), 1);
+        assert_widths(&data);
+        assert_eq!(kept(&data, 40), ["trigger", "rule"]);
+        assert_eq!(kept(&data, 30), ["trigger"]);
+        assert!(parse("memory.fetch_confessions", None, &json!([{"id": "c"}])).is_none());
     }
 
     #[test]
