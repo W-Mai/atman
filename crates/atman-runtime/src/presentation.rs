@@ -212,6 +212,26 @@ fn env_secret_name(key: &str) -> bool {
             .any(|part| matches!(part, "PASS" | "PWD" | "PASSWD" | "PSK" | "KEY"))
 }
 
+/// In a word without blanks that holds more than one pair (compact JSON, `a=b,c=d`): the end of the
+/// first separator after `first` whose key is a credential. The value after it is the rest of the word.
+fn later_secret_value(word: &str, first: usize) -> Option<usize> {
+    let mut from = first + 1;
+    for (at, separator) in word
+        .char_indices()
+        .filter(|(at, c)| *at > first && matches!(c, '=' | ':'))
+    {
+        let key = word[from..at]
+            .rsplit([',', '{', '[', '(', ';'])
+            .next()
+            .unwrap_or_default();
+        if is_secret_key(key) || (separator == '=' && env_secret_name(key)) {
+            return Some(at + 1);
+        }
+        from = at + 1;
+    }
+    None
+}
+
 fn is_auth_scheme(word: &str) -> bool {
     word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
 }
@@ -269,6 +289,13 @@ pub fn redact_line(text: &str) -> String {
                     hide_next = value.ends_with(';');
                     out.push(format!("{key}{}{HIDDEN}", &rest[..1]));
                 }
+                continue;
+            }
+            // `{"env":"API_KEY=abc"}` has no blank before the pair: look at the later separators too.
+            if !word.contains("://")
+                && let Some(end) = later_secret_value(word, at)
+            {
+                out.push(format!("{}{HIDDEN}", &word[..end]));
                 continue;
             }
         } else if is_secret_key(word.trim_start_matches('-'))
@@ -704,6 +731,32 @@ mod tests {
         ] {
             assert_eq!(redact_line(plain), plain, "{plain}");
         }
+    }
+
+    #[test]
+    fn redact_line_hides_a_pair_that_follows_another_in_the_same_word() {
+        for (raw, shown) in [
+            (
+                r#"{"note":"x","env":"API_KEY=abc123 next"#,
+                r#"{"note":"x","env":"API_KEY=•••••••• next"#,
+            ),
+            (
+                r#"{"a":1,"password":"hunter2222","b":2}"#,
+                r#"{"a":1,"password":••••••••"#,
+            ),
+            ("a=1,token=abc,b=2", "a=1,token=••••••••"),
+            ("x:1;DB_PASS=hunter2222", "x:1;DB_PASS=••••••••"),
+        ] {
+            assert_eq!(redact_line(raw), shown, "{raw}");
+        }
+        // Counts, plain pairs and a URL keep their shape.
+        for plain in ["a=1,b=2,c:3", r#"{"a":1,"b":"x"}"#] {
+            assert_eq!(redact_line(plain), plain, "{plain}");
+        }
+        assert_eq!(
+            redact_line("https://h.test/x?token=abc&a=2"),
+            "https://h.test/x?token=••••••••&a=2"
+        );
     }
 
     #[test]
