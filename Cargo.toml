@@ -9,8 +9,6 @@ edition = "2024"
 rust-version = "1.85"
 authors = ["W-Mai"]
 license = "MIT OR Apache-2.0"
-publish = false
-homepage = "https://atman.run"
 
 [workspace.dependencies]
 syn        = { version = "2", features = ["full", "extra-traits", "visit"] }
