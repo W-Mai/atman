@@ -40,6 +40,26 @@ for (const [name, tokens] of [["light", light], ["dark", dark]] as const) {
   });
 }
 
+/** Text tokens that sit on a fixed set of surfaces: the rail rows, the Work band, headings and chips. */
+const pairs: [string[], string[]][] = [
+  [["--project-title", "--project-session", "--project-meta"], ["--rail", "--surface", "--hover", "--row-selected"]],
+  [["--work-title", "--work-meta", "--workflow-done"], ["--work-bg"]],
+  [["--heading"], ["--bg", "--rail", "--panel"]],
+  [["--project-completion"], ["--rail", "--surface"]],
+  [["--on-accent"], ["--accent"]],
+];
+
+for (const [name, tokens] of [["light", light], ["dark", dark]] as const) {
+  test(`${name}: rail, Work, heading and chip text reach 4.5:1 on their surfaces`, () => {
+    const bad: string[] = [];
+    for (const [fronts, backs] of pairs) for (const front of fronts) for (const back of backs) {
+      const ratio = contrast(tokens.get(front)!, tokens.get(back)!);
+      if (ratio < 4.5) bad.push(`${front} on ${back} = ${ratio.toFixed(2)}`);
+    }
+    expect(bad).toEqual([]);
+  });
+}
+
 test("the type scale has exactly four sizes", () => {
   expect([light.get("--fs-xs"), light.get("--fs"), light.get("--fs-m"), light.get("--fs-l")]).toEqual(["12px", "13px", "15px", "18px"]);
 });
