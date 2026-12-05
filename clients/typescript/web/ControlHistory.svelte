@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import type { AtmanClient, Dtos } from "../src/index.ts";
   import ControlBatch, { controlLabels } from "./ControlBatch.svelte";
   import type { FlowMapView } from "./flow-map.ts";
+  import { Names } from "./names.ts";
 
   let { source, signal, map, compose }: { source: AtmanClient; signal: AbortSignal;
     map: FlowMapView | undefined; compose: boolean } = $props();
+  const names = new Names(untrack(() => source));
   let batches = $state.raw<Dtos["FlowControlHistoryPage"]["batches"]>([]);
   let next = $state<string>();
   let id = $state<string>();
@@ -111,7 +113,7 @@
           <li class="target">
             <strong>{controlLabels[item.request.action]}</strong>
             <span data-state={state?.state}>{state?.state ?? "pending"}</span>
-            <code>{item.request.target.session_id} / {item.request.target.instance_id}</code>
+            <span title={item.request.target.session_id + " / " + item.request.target.instance_id}>{names.flowLabel(item.request.target)}</span>
             {#if state?.state === "failed"}<p>{state.reason}</p>{/if}
           </li>
         {/each}
@@ -147,7 +149,7 @@
   .batch, .target { display: grid; gap: .25rem .75rem; padding: .45rem .6rem; border: 0; border-block-end: 1px solid var(--line); border-radius: 0; }
   .batch { inline-size: 100%; text-align: start; }
   .target { grid-template-columns: minmax(0, 1fr) auto; }
-  .target code, .target p { grid-column: 1 / -1; }
+  .target > span:last-of-type, .target p { grid-column: 1 / -1; }
   .target p { margin: 0; }
   .target [data-state] { text-transform: capitalize; }
   code { color: var(--muted); }

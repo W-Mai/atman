@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
   import WorkMark from "./WorkMark.svelte";
+  import { useNames } from "./names.ts";
+  const names = useNames();
 
   let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
   let side = $state<Dtos["InboxHistoryDirection"]>("received");
@@ -57,7 +59,7 @@
   <details>
     <summary><span>{item.kind}</span><span class="status">{item.status} · {item.timestamp.slice(0, 10)}</span></summary>
     <p>{sides[side]} · {item.delivery === "redirect" ? "Redirect" : item.delivery === "course_correct" ? "Course correction" : item.delivery === "at_boundary" ? "At model boundary" : "Next turn"}</p>
-    <p>{item.sender} → {item.recipient.session_id} / {item.recipient.instance_id}</p>
+    <p>{item.sender} → <span title={item.recipient.session_id + " / " + item.recipient.instance_id}>{names.flowLabel(item.recipient)}</span></p>
     <p><time datetime={item.timestamp}>{item.timestamp}</time></p>
     {#if item.text}<pre>{item.text}{item.text_truncated ? "…" : ""}</pre>{/if}
   </details>

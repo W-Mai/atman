@@ -23,6 +23,8 @@
     inboxHistory: boolean;
     links: boolean;
     management?: AtmanClient;
+    /** Session and Flow names for pickers and labels; absent when the host cannot list them. */
+    directory?: NameSource;
     watchers: boolean;
     cancelWatcher: boolean;
     saveWatcher: boolean;
@@ -43,7 +45,8 @@
 
 <script lang="ts">
   import { ClientError } from "../src/index.ts";
-  import { onDestroy, tick } from "svelte";
+  import { Names, provideNames, type NameSource } from "./names.ts";
+  import { onDestroy, tick, untrack } from "svelte";
   import KnowledgeBrowser from "./KnowledgeBrowser.svelte";
   import FlowSuggestion from "./FlowSuggestion.svelte";
   import ProjectStorage from "./ProjectStorage.svelte";
@@ -60,6 +63,8 @@
   import LeaveReview from "./LeaveReview.svelte";
   import { saveShortcut } from "./edit-guard.ts";
   let { target }: { target: OperatorPanelsTarget } = $props();
+  const names = new Names(untrack(() => target.directory));
+  provideNames(names);
   let dialog: HTMLDialogElement;
   /** The panel on screen. Panels with an editor expose leave(then), which asks before unsaved edits are lost. */
   let guarded = $state<{ leave(then: () => void): void }>();
@@ -233,7 +238,7 @@
         {#each result.hits as row, i}
           {@const parts = splitSnippet(row.snippet, result.query)}
           <button aria-current={index === i} onclick={() => index = i}>
-            <small>{row.kind} · {row.session.slice(0,8)} · {row.sequence}</small><span>{parts[0]}{#if parts[1]}<mark>{parts[1]}</mark>{/if}{parts[2]}</span>
+            <small>{row.kind} · {names.sessionLabel(row.session)} · {row.sequence}</small><span>{parts[0]}{#if parts[1]}<mark>{parts[1]}</mark>{/if}{parts[2]}</span>
           </button>
         {:else}<p>No matching messages.</p>{/each}
       </div>

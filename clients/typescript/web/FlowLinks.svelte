@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
   import WorkMark from "./WorkMark.svelte";
+  import { useNames } from "./names.ts";
+  const names = useNames();
 
   let { flow, current, navigateTo }: {
     flow: FlowClient;
@@ -29,7 +31,7 @@
     (link.target.kind === "session" && link.target.target === flow.address.session_id) ||
     (link.target.kind === "flow" && same(link.target.target));
   const shown = $derived(rows.filter(row => (!focused || involves(row)) && (kind === "all" || row.kind === kind)));
-  const short = (address: Dtos["FlowAddress"]) => address.session_id.slice(-8) + " / " + address.instance_id.slice(-8);
+  const short = (address: Dtos["FlowAddress"]) => names.flowLabel(address);
   const full = (address: Dtos["FlowAddress"]) => address.session_id + " / " + address.instance_id;
 
   async function load(before?: string) {
@@ -87,7 +89,7 @@
       {#if recipient.kind === "flow"}
         <button type="button" title={full(recipient.target)} onclick={() => navigateTo(recipient.target.session_id, recipient.target)}>{same(recipient.target) ? "This Flow" : short(recipient.target)}</button>
       {:else if recipient.kind === "session"}
-        <button type="button" title={recipient.target} onclick={() => navigateTo(recipient.target)}>Session {recipient.target.slice(-8)}</button>
+        <button type="button" title={recipient.target} onclick={() => navigateTo(recipient.target)}>{names.sessionLabel(recipient.target)}</button>
       {:else}
         <span>All Sessions</span>
       {/if}

@@ -3,6 +3,11 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import { changed, saveShortcut } from "./edit-guard.ts";
   import LeaveReview from "./LeaveReview.svelte";
+  import SessionPick from "./SessionPick.svelte";
+  import FlowPick from "./FlowPick.svelte";
+  import { useNames } from "./names.ts";
+  import { expiryAfter, expiryPresets } from "./expiry.ts";
+  const names = useNames();
 
   let { flow, expected, processes, current, dismiss, saved }: {
     flow: FlowClient;
@@ -54,6 +59,10 @@
   async function submit(): Promise<boolean> {
     if (busy || !current()) return false;
     const selected = processes.find(choice => choice.source.incarnation === process);
+    if (kind === "flow" && (!session || !instance)) {
+      problem = "Choose the Session and Flow to observe.";
+      return false;
+    }
     if (kind === "process" && !selected) {
       problem = "Choose the currently available process to observe.";
       return false;
@@ -85,8 +94,13 @@
     <legend>{expected ? "Edit watcher" : "New watcher"}</legend>
     <label>Source <select bind:value={kind}><option value="flow">Flow events</option><option value="process">Process output</option></select></label>
     {#if kind === "flow"}
-      <label>Source Session <input bind:value={session} maxlength="36" required /></label>
-      <label>Source Flow <input bind:value={instance} maxlength="36" required /></label>
+      {#if names.enabled}
+        <SessionPick label="Source Session" bind:value={session} disabled={busy}/>
+        <FlowPick label="Source Flow" {session} bind:value={instance} disabled={busy}/>
+      {:else}
+        <label>Source Session <input bind:value={session} maxlength="36" required /></label>
+        <label>Source Flow <input bind:value={instance} maxlength="36" required /></label>
+      {/if}
       <label>Event
         <select bind:value={filter}>
           <option value="final_answers">Final answers</option>
@@ -112,7 +126,13 @@
       {#if !processes.length}<p>This Flow has no live Bash or Terminal sources.</p>{/if}
       <label>Pattern <input bind:value={pattern} required /></label>
     {/if}
-    <label>Expires at <input bind:value={expires} placeholder="Optional RFC 3339 timestamp" /></label>
+    <div class="presets" role="group" aria-label="Expiry">
+      <span>Expires</span>
+      {#each expiryPresets as preset}
+        <button type="button" class="tab" aria-pressed={preset.ms === 0 && !expires.trim()} onclick={() => expires = expiryAfter(preset.ms)}>{preset.ms === 0 ? preset.label : "+ " + preset.label}</button>
+      {/each}
+    </div>
+    <label>Expires at <input bind:value={expires} placeholder="None, or an RFC 3339 timestamp" /></label>
     <label class="check"><input type="checkbox" bind:checked={once} /> Stop after first match</label>
     <div class="actions">
       <button type="submit">{busy ? "Saving…" : "Save watcher"}</button>
@@ -127,4 +147,5 @@
   label { display: grid; gap: .25lh; }
   .check { display: flex; gap: 1ch; }
   .actions { display: flex; gap: 1ch; }
+  .presets { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 </style>

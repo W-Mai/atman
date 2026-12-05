@@ -3,6 +3,8 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import WatcherEditor from "./WatcherEditor.svelte";
   import WorkMark from "./WorkMark.svelte";
+  import { useNames } from "./names.ts";
+  const names = useNames();
 
   let { flow, current, flowAt, cancelSupported, saveSupported, navigateTo }: {
     flow: FlowClient;
@@ -151,7 +153,7 @@
       </summary>
       {#if watch.source.kind === "flow"}
         {@const address = watch.source.source}
-        <p><button type="button" disabled={!!cancelling} onclick={() => navigateTo(address.session_id, address)}>Open source Flow {address.instance_id.slice(-8)}</button></p>
+        <p><button type="button" disabled={!!cancelling} onclick={() => navigateTo(address.session_id, address)}>Open source: {names.flowLabel(address)}</button></p>
       {:else}
         <p>Pattern <code>{watch.source.pattern}</code></p>
       {/if}

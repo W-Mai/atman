@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
   import WorkMark from "./WorkMark.svelte";
+  import { useNames } from "./names.ts";
+  const names = useNames();
 
   let { flow, current, changeSupported, navigateTo }: {
     flow: FlowClient;
@@ -129,7 +131,7 @@
       {:else if row.checkout.state === "unavailable"}<p>{text(row.checkout.reason)}</p>
       {:else}<p>Checkout missing.</p>{/if}
       {#each row.references as reference}
-        <button type="button" disabled={changing} onclick={() => navigateTo(reference.session_id, reference)}>Open Flow {reference.instance_id.slice(-8)}</button>
+        <button type="button" disabled={changing} onclick={() => navigateTo(reference.session_id, reference)}>Open {names.flowLabel(reference)}</button>
       {/each}
       {#if changeSupported}
         <div class="toolbar">

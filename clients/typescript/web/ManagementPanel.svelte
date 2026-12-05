@@ -3,6 +3,10 @@
   import type { AtmanClient, Dtos } from "../src/index.ts";
   import WorkMark from "./WorkMark.svelte";
   import LeaveReview from "./LeaveReview.svelte";
+  import SessionPick from "./SessionPick.svelte";
+  import FlowPick from "./FlowPick.svelte";
+  import { shortId, useNames } from "./names.ts";
+  const names = useNames();
   import { changed, saveShortcut, sorted } from "./edit-guard.ts";
 
   let { api, focus, current, navigateTo }: {
@@ -199,8 +203,8 @@
   function targetLabel(target: Target) {
     switch (target.kind) {
       case "all_sessions": return "All Sessions on this host";
-      case "session": return "Session " + target.target;
-      case "flow": return target.target.session_id + " / " + target.target.instance_id;
+      case "session": return names.sessionLabel(target.target);
+      case "flow": return names.flowLabel(target.target);
     }
   }
 
@@ -215,7 +219,8 @@
   <form use:saveShortcut onsubmit={e => { e.preventDefault(); void selectBinding(); }}>
     <fieldset disabled={busy}>
       <legend>Select management Session</legend>
-      <label>Session ID <input required maxlength="36" bind:value={replacement}/></label>
+      {#if names.enabled}<SessionPick label="Management Session" bind:value={replacement} disabled={busy}/>
+      {:else}<label>Session ID <input required maxlength="36" bind:value={replacement}/></label>{/if}
       <p>This replaces the current binding and removes its explicit cross-Session grants. Active execution continues.</p>
       <div class="actions">
         <button disabled={!replacement.trim() || replacement.trim() === binding?.session.id}>Confirm selection</button>
@@ -230,9 +235,9 @@
       <label>Source Flow
         <select bind:value={sourceId} required>
           <option value="">Choose a registered Flow</option>
-          {#if sourceId && !flows.some(row => row.flow.instance_id === sourceId)}<option value={sourceId}>{sourceId}</option>{/if}
+          {#if sourceId && !flows.some(row => row.flow.instance_id === sourceId)}<option value={sourceId}>{names.flow({ session_id: focus.session_id, instance_id: sourceId }) ?? "Flow"} · {shortId(sourceId)}</option>{/if}
           {#each flows as row (row.flow.instance_id)}
-            <option value={row.flow.instance_id}>{row.entry ?? "Flow"} · {row.flow.instance_id.slice(-8)}</option>
+            <option value={row.flow.instance_id}>{row.entry ?? "Flow"} · {shortId(row.flow.instance_id)}</option>
           {/each}
         </select>
       </label>
@@ -245,8 +250,13 @@
           <option value="all_sessions">All Sessions on this host</option>
         </select>
       </label>
-      {#if targetKind !== "all_sessions"}<label>Target Session ID <input required maxlength="36" bind:value={targetSession}/></label>{/if}
-      {#if targetKind === "flow"}<label>Target Flow ID <input required maxlength="36" bind:value={targetFlow}/></label>{/if}
+      {#if names.enabled}
+        {#if targetKind !== "all_sessions"}<SessionPick label="Target Session" bind:value={targetSession} disabled={busy}/>{/if}
+        {#if targetKind === "flow"}<FlowPick label="Target Flow" session={targetSession} bind:value={targetFlow} disabled={busy}/>{/if}
+      {:else}
+        {#if targetKind !== "all_sessions"}<label>Target Session ID <input required maxlength="36" bind:value={targetSession}/></label>{/if}
+        {#if targetKind === "flow"}<label>Target Flow ID <input required maxlength="36" bind:value={targetFlow}/></label>{/if}
+      {/if}
       <fieldset>
         <legend>Permissions</legend>
         <div class="permissions">
@@ -271,15 +281,15 @@
     {/if}
   </div>
   {#if view}
-    <p class="muted">Profile {view.profile.profile_id} · revision {view.profile.cursor.sequence}</p>
+    <p class="muted">Profile {shortId(view.profile.profile_id)} · revision {view.profile.cursor.sequence}</p>
     {#if view.unavailable}<p role="alert">{view.unavailable}</p>{/if}
     {#if binding}
-      <p>{binding.session.title} · {binding.session.id}</p>
+      <p>{binding.session.title} <span class="muted">{shortId(binding.session.id)}</span></p>
       <button type="button" disabled={busy || !!view.unavailable} onclick={() => editGrant()}>Add grant</button>
       {#each binding.grants as grant (grant.id)}
         <details>
           <summary>{targetLabel(grant.target)}</summary>
-          <p class="muted">Source {grant.grantee.instance_id}</p>
+          <p class="muted">Source {names.flowLabel(grant.grantee)}</p>
           <p>{grant.actions.map(action => permissions[action]).join(" · ")}</p>
           <div class="actions">
             <button type="button" disabled={busy || !!view.unavailable} onclick={() => editGrant(grant)}>Edit grant</button>
