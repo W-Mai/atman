@@ -76,6 +76,17 @@ mod tests {
                 false,
             ),
             ("mcp.status", r#"[{"name":"srv","is_error":true}]"#, false),
+            // The prefix is `mcp.` with the dot: a tool that only starts with the letters is not MCP.
+            (
+                "mcp",
+                r#"{"text":"x","is_error":true,"raw":{"content":[]}}"#,
+                false,
+            ),
+            (
+                "mcpx.t",
+                r#"{"structuredContent":{"a":1},"isError":true}"#,
+                false,
+            ),
             ("mcp.await", "true", false),
             // MCP-shaped text read from a file is not a failed read.
             (

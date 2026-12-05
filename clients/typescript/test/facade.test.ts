@@ -286,6 +286,20 @@ test("approval actions require a current review and an exact typed decision rece
   expect(writes).toBe(2);
 });
 
+test("the audit record the owner sends with a request reaches the review, and no record stays absent", async () => {
+  let audit: { tier: string; policy: { rule_id: string } } | undefined = { tier: "T2", policy: { rule_id: "mode=Steady" } };
+  const client = fixture((request) => {
+    expect(request.method).toBe("flow.approval_queue");
+    return { state: "ready", flow: { ...flow }, groups: [],
+      requests: [{ request_id: requestId, requesting_run_id: other, revision: 3, tier: "two", tool: "fs.write",
+        ...(audit ? { native_audit: audit } : {}),
+        detail: { risks: [], targets: [], network: false, incomplete: false } }] } satisfies Dtos["FlowApprovalQueueResponse"];
+  }).flow(flow).approvals;
+  expect((await client.observe()).requests[0]!.audit).toEqual({ tier: "T2", policy: { rule_id: "mode=Steady" } });
+  audit = undefined;
+  expect("audit" in (await client.observe()).requests[0]!).toBe(false);
+});
+
 test("path completions retain the original Windows prefix and match its final component", async () => {
   const prefix = "C:\\Work space\\Not";
   let name = "Notice.png";

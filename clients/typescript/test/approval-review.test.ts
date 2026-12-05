@@ -106,6 +106,12 @@ test("Esc is named for what it does: deny all pending, then stop the turn; a pai
   expect(wire).toContain('cancel_request: "defer"');
   expect(scopedEscapeLabel).toBe("Cancel request");
   expect(`${scopedEscapeLabel} ${scopedEscapeTitle}`).not.toMatch(/deny all|denies/i);
+  // An operator token takes the whole-queue path; only a paired device's grant (`currentCallOnly`) is scoped.
+  expect(block).toContain("const scoped = $derived(view.currentCallOnly);");
+  // A group shows its members before the requests, with their count.
+  expect(block).toContain('{#if selected.selection.kind === "group"}');
+  expect(block).toContain("Members · {selected.requests.length}");
+  expect(block).toContain("{#each selected.requests as member (member.id)}");
   // The key handler decides "inside" from the focused element, so Esc elsewhere on the page never reaches a request.
   expect(block).toContain("inside: !!target && !!root?.contains(target)");
   expect(reviewKey(key("Escape"), { inside: false, editable: false })).toBeUndefined();
