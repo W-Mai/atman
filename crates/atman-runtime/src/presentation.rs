@@ -863,10 +863,11 @@ mod tests {
             "properties": {
                 "sql": {"type": "string", "description": "The text", "default": "select sk-abcdefghijklmnop1234567890", "examples": ["x"]},
                 "mode": {"type": ["string", "null"], "enum": ["fast", "slow", 3, true, {"a": 1}], "const": "fast"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "x-internal": "yes"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "x-internal": "yes"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "any": true,
-                "pick": {"anyOf": [{"type": "string"}, {"type": "number"}], "$ref": "#/$defs/x"}
+                "pick": {"anyOf": [{"type": "string"}, {"type": "number"}], "$ref": "#/$defs/x"},
+                "API_KEY=abc123": {"type": "string"}
             },
             "additionalProperties": false,
             "$defs": {"x": {"type": "string"}}
@@ -884,7 +885,8 @@ mod tests {
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "any": {},
-                    "pick": {"anyOf": [{"type": "string"}, {"type": "number"}]}
+                    "pick": {"anyOf": [{"type": "string"}, {"type": "number"}]},
+                    "API_KEY=••••••••": {"type": "string"}
                 },
                 "additionalProperties": false
             })
@@ -910,6 +912,34 @@ mod tests {
             .collect();
         let wide = serde_json::json!({"type": "object", "properties": many});
         assert!(tool_schema_view(&wide, &redactor).is_none());
+        // Many nodes that are small: the node budget, not the size limit, leaves it out.
+        let empty: serde_json::Map<_, _> = (0..48)
+            .map(|inner| (format!("p{inner}"), serde_json::json!({})))
+            .collect();
+        let groups: serde_json::Map<_, _> = (0..6)
+            .map(|index| {
+                (
+                    format!("g{index}"),
+                    serde_json::json!({"properties": empty}),
+                )
+            })
+            .collect();
+        let nodes = serde_json::json!({"properties": groups});
+        assert!(serde_json::to_vec(&nodes).unwrap().len() < SCHEMA_VIEW_BYTES);
+        assert!(tool_schema_view(&nodes, &redactor).is_none());
+        // A long property name is cut where a masked string is.
+        let named = serde_json::json!({"properties": {"n".repeat(300): {}}});
+        let view = tool_schema_view(&named, &redactor).unwrap();
+        assert_eq!(
+            view["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .next()
+                .unwrap()
+                .len(),
+            128
+        );
         // Deeper than the depth limit.
         let mut deep = serde_json::json!({"type": "string"});
         for _ in 0..10 {
