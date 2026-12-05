@@ -3125,6 +3125,29 @@ mod tests {
                     "next_cursor": null, "total": 1}),
                 "mcp tools",
             ),
+            (
+                "timer.list",
+                serde_json::json!({}),
+                serde_json::json!([{"timer": {"id": "a1b2c3d4-0000-7000-8000-000000000001",
+                    "due_at": "2026-12-05T09:00:00Z", "content": {"api_token": "token123"}},
+                    "scheduled_at": "2026-12-05T04:00:00Z", "status": "scheduled"}]),
+                "timers",
+            ),
+            (
+                "memory.todo.list",
+                serde_json::json!({}),
+                serde_json::json!([{"id": "7c1e", "where": "a.rs", "why": "w", "how": "h",
+                    "expected_result": "e", "status": "inprogress"}]),
+                "todos",
+            ),
+            (
+                "permission.list",
+                serde_json::json!({}),
+                serde_json::json!({"requests": [{"request_id": "r1", "tool_name": "git.push",
+                    "state": "pending", "tier": "two", "target": "user",
+                    "requested_at": "2026-12-05T04:30:00+00:00"}], "groups": []}),
+                "permissions",
+            ),
         ];
         for (tool, input, result, heading) in cases {
             let content = result.to_string();

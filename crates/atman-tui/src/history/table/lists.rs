@@ -17,6 +17,9 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
         "flow.search" => flow_search(input, parsed),
         "mcp.status" => mcp_status(parsed),
         "mcp.tools" => mcp_tools(parsed),
+        "timer.list" => timer_list(parsed),
+        "memory.todo.list" => todo_list(parsed),
+        "permission.list" => permission_list(parsed),
         "git.status" => git_status(parsed),
         "git.branch.list" => git_branches(parsed),
         "git.tag.list" => git_tags(parsed),
@@ -62,6 +65,15 @@ fn plain(cell: &str, tone: Tone) -> Cell {
     } else {
         vec![seg(cell, tone)]
     }
+}
+
+/// A glyph and a word in one colour.
+fn badge(glyph: &str, tone: Tone, word: &str) -> Cell {
+    vec![
+        seg(glyph, tone),
+        seg(" ", Tone::Meta),
+        seg(one_line(word), tone),
+    ]
 }
 
 fn headers(
@@ -371,6 +383,311 @@ fn git_worktrees(parsed: &Value) -> Option<TableData> {
         "(no worktrees)",
         "full paths",
     ))
+}
+
+/// Local date and time with seconds, for the lines under a row.
+fn stamp(at: DateTime<Utc>) -> String {
+    at.with_timezone(&Local)
+        .format("%m-%d %H:%M:%S")
+        .to_string()
+}
+
+/// The value of every secret key hidden, at any depth.
+fn mask_secrets(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, inner)| {
+                    let inner = if is_secret_key(key) {
+                        Value::String(HIDDEN.into())
+                    } else {
+                        mask_secrets(inner)
+                    };
+                    (key.clone(), inner)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(mask_secrets).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Timer content as the Timers window shows it: a string as written, any other JSON as compact
+/// JSON, with credentials hidden.
+fn timer_content(content: &Value) -> String {
+    match content {
+        Value::String(text) => redact(text),
+        other => redact(&mask_secrets(other).to_string()),
+    }
+}
+
+/// `timer.list`: scheduled timers by due time, then fired and cancelled ones, newest end first, as
+/// the Timers window orders them. Times are clock times; the symbols are the window's.
+fn timer_list(parsed: &Value) -> Option<TableData> {
+    struct Timer {
+        row: Row,
+        scheduled: bool,
+        key: (DateTime<Utc>, String),
+    }
+    let mut timers = parsed
+        .as_array()?
+        .iter()
+        .map(|record| {
+            let timer = record.get("timer")?;
+            let id = text(timer, "id")?;
+            let due = rfc3339(timer.get("due_at"))?;
+            let set = rfc3339(record.get("scheduled_at"))?;
+            let ended = rfc3339(record.get("ended_at"));
+            let status = text(record, "status")?;
+            let content = timer_content(timer.get("content")?);
+            let (glyph, tone) = match status {
+                "scheduled" => ("◔", Tone::Accent),
+                "fired" => ("[x]", Tone::Success),
+                "cancelled" => ("⊘", Tone::Subtle),
+                _ => ("?", Tone::Meta),
+            };
+            let scheduled = status == "scheduled";
+            let mut details = vec![
+                Field::new("id", one_line(id)),
+                Field::new("set", stamp(set)),
+                Field::new("due", stamp(due)),
+            ];
+            if let Some(ended) = ended {
+                details.push(Field::new("ended", stamp(ended)));
+            }
+            if crate::width::width(&content) > 30 {
+                details.push(Field::new("content", content.clone()));
+            }
+            let when = if scheduled { Some(due) } else { ended };
+            let row = Row {
+                cells: vec![
+                    vec![seg(glyph, tone)],
+                    plain(&content, if scheduled { Tone::Value } else { Tone::Meta }),
+                    when.map_or_else(dash, |at| {
+                        plain(
+                            &local(at, false),
+                            if scheduled { Tone::Value } else { Tone::Meta },
+                        )
+                    }),
+                    plain(&short_id(id), Tone::Subtle),
+                ],
+                details,
+            };
+            let key = if scheduled {
+                (due, id.to_owned())
+            } else {
+                (ended.unwrap_or(set), id.to_owned())
+            };
+            Some(Timer {
+                row,
+                scheduled,
+                key,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let count = |status: &str| {
+        parsed.as_array().map_or(0, |list| {
+            list.iter()
+                .filter(|r| text(r, "status") == Some(status))
+                .count()
+        })
+    };
+    timers.sort_by(|a, b| {
+        // Scheduled first, by due time; the rest by end time, newest first.
+        b.scheduled
+            .cmp(&a.scheduled)
+            .then_with(|| match a.scheduled {
+                true => a.key.cmp(&b.key),
+                false => b.key.cmp(&a.key),
+            })
+    });
+    let parts: Vec<String> = [
+        (count("scheduled"), "scheduled"),
+        (count("fired"), "fired"),
+        (count("cancelled"), "cancelled"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, word)| format!("{n} {word}"))
+    .collect();
+    let all = plural(timers.len(), "timer", "timers");
+    let long = if parts.is_empty() {
+        all.clone()
+    } else {
+        parts.join(" · ")
+    };
+    let rows: Vec<Row> = timers.into_iter().map(|timer| timer.row).collect();
+    Some(table(
+        "timers",
+        headers(None, &long, &all, rows.len()),
+        vec![
+            column("", Sizing::Fixed(3), Align::Left, 0),
+            flex("content", 1, 14),
+            column("when", Sizing::Fixed(11), Align::Right, 1),
+            column("id", Sizing::Fixed(8), Align::Left, 2),
+        ],
+        rows,
+        "(no timers)",
+        "ids and times",
+    ))
+}
+
+/// `memory.todo.list`: a todo has no title, so `where` is the first column and `why` the second.
+/// The status word is the runtime's Debug name in lower case (`inprogress`).
+fn todo_list(parsed: &Value) -> Option<TableData> {
+    let (mut done, mut active) = (0, 0);
+    let rows = parsed
+        .as_array()?
+        .iter()
+        .map(|todo| {
+            let place = text(todo, "where")?;
+            let status = text(todo, "status")?;
+            let (mark, tone) = match status {
+                "pending" => ("[ ]", Tone::Value),
+                "inprogress" => ("◐", Tone::Accent),
+                "done" => ("[x]", Tone::Success),
+                "cancelled" => ("⊘", Tone::Subtle),
+                _ => ("?", Tone::Meta),
+            };
+            match status {
+                "done" => done += 1,
+                "inprogress" => active += 1,
+                _ => {}
+            }
+            let finished = matches!(status, "done" | "cancelled");
+            let mut shown = seg(
+                one_line(place),
+                if finished { Tone::Meta } else { Tone::Value },
+            );
+            shown.bold = status == "inprogress";
+            let mut details = Vec::new();
+            for (label, key) in [
+                ("why", "why"),
+                ("how", "how"),
+                ("expect", "expected_result"),
+            ] {
+                if let Some(value) = text(todo, key).map(squash).filter(|v| !v.is_empty()) {
+                    details.push(Field::new(label, value));
+                }
+            }
+            details.push(Field::new("state", one_line(status)));
+            if let Some(id) = text(todo, "id") {
+                details.push(Field::new("id", one_line(id)));
+            }
+            Some(Row {
+                cells: vec![
+                    vec![seg(mark, tone)],
+                    vec![shown],
+                    plain(&squash(text(todo, "why").unwrap_or("")), Tone::Meta),
+                ],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let todos = plural(rows.len(), "todo", "todos");
+    let long = format!("{todos} · {done} done · {active} active");
+    Some(table(
+        "todos",
+        headers(None, &long, &todos, rows.len()),
+        vec![
+            column("", Sizing::Fixed(3), Align::Left, 0),
+            flex("where", 2, 14),
+            Column {
+                drop: 1,
+                ..flex("why", 1, 14)
+            },
+        ],
+        rows,
+        "(no todos)",
+        "full details",
+    ))
+}
+
+/// `permission.list`: the requests this flow can see. Owned groups are facts under the table.
+/// shortcut: a result with groups but no requests shows only the empty line; upgrade if that shows
+/// up in real sessions.
+fn permission_list(parsed: &Value) -> Option<TableData> {
+    let mut pending = 0;
+    let rows = parsed
+        .get("requests")?
+        .as_array()?
+        .iter()
+        .map(|request| {
+            let id = text(request, "request_id")?;
+            let tool = text(request, "tool_name")?;
+            let state = text(request, "state")?;
+            let (glyph, tone) = match state {
+                "pending" => ("◐", Tone::Warn),
+                "evaluating" => ("◐", Tone::Meta),
+                "approved" => ("✓", Tone::Success),
+                "denied" => ("✗", Tone::Error),
+                "cancelled" => ("⊘", Tone::Subtle),
+                _ => ("?", Tone::Meta),
+            };
+            pending += usize::from(state == "pending");
+            let requested = rfc3339(request.get("requested_at"));
+            let mut details = vec![Field::new("id", one_line(id))];
+            for (label, key) in [("run", "requesting_run_id"), ("call", "tool_use_id")] {
+                if let Some(value) = text(request, key) {
+                    details.push(Field::new(label, one_line(value)));
+                }
+            }
+            if let Some(revision) = request.get("revision").and_then(Value::as_u64) {
+                details.push(Field::new("rev", revision.to_string()));
+            }
+            Some(Row {
+                cells: vec![
+                    badge(glyph, tone, state),
+                    plain(tool, Tone::Value),
+                    plain(text(request, "tier").unwrap_or(""), Tone::Meta),
+                    text(request, "target")
+                        .map_or_else(Vec::new, |target| plain(&short_id(target), Tone::Meta)),
+                    time_cell(requested),
+                ],
+                details,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let groups = parsed.get("groups").and_then(Value::as_array);
+    let facts = groups
+        .into_iter()
+        .flatten()
+        .take(3)
+        .filter_map(|group| {
+            let label = text(group, "label")?;
+            let count = group.get("request_ids").and_then(Value::as_array)?.len();
+            Some(Field::new(
+                "group",
+                format!(
+                    "{} · {}",
+                    one_line(label),
+                    plural(count, "request", "requests")
+                ),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let requests = plural(rows.len(), "request", "requests");
+    let long = if pending > 0 {
+        format!("{requests} · {pending} pending")
+    } else {
+        requests.clone()
+    };
+    let mut data = table(
+        "permissions",
+        headers(None, &long, &requests, rows.len()),
+        vec![
+            column("state", Sizing::Fixed(11), Align::Left, 0),
+            flex("tool", 1, 14),
+            column("tier", Sizing::Fixed(6), Align::Left, 2),
+            column("target", Sizing::Fixed(10), Align::Left, 3),
+            column("requested", Sizing::Fixed(11), Align::Right, 1),
+        ],
+        rows,
+        "(no permission requests)",
+        "ids and runs",
+    );
+    data.facts = facts;
+    Some(data)
 }
 
 /// Whitespace of any kind collapsed to single spaces.
@@ -1126,6 +1443,179 @@ mod tests {
         );
         assert_eq!(done.unwrap().headers[0].1, "0 tools");
         assert!(parse("mcp.tools", None, &json!({"tools": [{"server": "x"}]})).is_none());
+    }
+
+    fn timer(id: &str, due: &str, content: Value, status: &str, ended: Option<&str>) -> Value {
+        let mut record = json!({
+            "timer": {"id": id, "due_at": due, "content": content},
+            "scheduled_at": "2026-12-05T04:00:00Z", "status": status});
+        if let Some(ended) = ended {
+            record["ended_at"] = json!(ended);
+        }
+        record
+    }
+
+    #[test]
+    fn timer_list_sorts_like_the_timers_window_and_uses_its_symbols() {
+        let result = json!([
+            timer(
+                "a1b2c3d4-0000-7000-8000-000000000001",
+                "2026-12-05T09:00:00Z",
+                json!("Poll the deploy status"),
+                "fired",
+                Some("2026-12-05T09:00:01Z")
+            ),
+            timer(
+                "b2c3d4e5-0000-7000-8000-000000000002",
+                "2026-12-06T08:00:00Z",
+                json!("later 稍后检查"),
+                "scheduled",
+                None
+            ),
+            timer(
+                "c3d4e5f6-0000-7000-8000-000000000003",
+                "2026-12-05T10:00:00Z",
+                json!({"task": "nightly build", "api_token": "tok_timer_secret"}),
+                "scheduled",
+                None
+            ),
+            timer(
+                "d4e5f6a7-0000-7000-8000-000000000004",
+                "2026-12-05T12:00:00Z",
+                json!("Stand-up summary with a long description that does not fit"),
+                "cancelled",
+                Some("2026-12-05T11:00:00Z")
+            ),
+            timer(
+                "e5f6a7b8-0000-7000-8000-000000000005",
+                "2026-12-05T13:00:00Z",
+                json!("closed with the flow"),
+                "cancelled",
+                None
+            ),
+        ]);
+        let data = parse("timer.list", None, &result).expect("table");
+        assert_eq!(data.headers[0].1, "2 scheduled · 1 fired · 2 cancelled");
+        // Scheduled by due time, then finished by end time, newest first; no end sorts by set time.
+        let order: Vec<&str> = data.rows.iter().map(|r| &r.details[0].value[..8]).collect();
+        assert_eq!(
+            order,
+            ["c3d4e5f6", "b2c3d4e5", "d4e5f6a7", "a1b2c3d4", "e5f6a7b8"]
+        );
+        let symbols: Vec<String> = data.rows.iter().map(|r| cell_text(&r.cells[0])).collect();
+        assert_eq!(symbols, ["◔", "◔", "⊘", "[x]", "⊘"].map(String::from));
+        assert_eq!(data.rows[0].cells[0][0].tone, Tone::Accent);
+        assert_eq!(data.rows[2].cells[0][0].tone, Tone::Subtle);
+        assert_eq!(data.rows[3].cells[0][0].tone, Tone::Success);
+        // A cancelled timer without an end time shows a dash, not the due time.
+        assert_eq!(cell_text(&data.rows[4].cells[2]), "—");
+        // Clock times, never a countdown.
+        let when = cell_text(&data.rows[0].cells[2]);
+        assert!(!when.contains("in ") && when.contains(':'), "{when}");
+        assert!(
+            cell_text(&data.rows[0].cells[1]).contains("api_token")
+                && !format!("{data:?}").contains("tok_timer_secret")
+        );
+        assert!(cell_text(&data.rows[0].cells[1]).contains("••••••••"));
+        assert!(data.rows[2].details.iter().any(|f| f.label == "content"));
+        assert!(!data.rows[1].details.iter().any(|f| f.label == "content"));
+        assert_eq!(
+            data.rows[0].details[0].value,
+            "c3d4e5f6-0000-7000-8000-000000000003"
+        );
+        assert_widths(&data);
+        let none = parse("timer.list", None, &json!([])).unwrap();
+        assert_eq!(none.headers[0].1, "0 timers");
+        assert!(parse("timer.list", None, &json!([{"timer": {"id": "x"}}])).is_none());
+    }
+
+    #[test]
+    fn todo_list_marks_status_and_keeps_where_before_why() {
+        let todo = |place: &str, why: &str, status: &str| {
+            json!({"id": "7c1e0000-0000-7000-8000-000000000001", "where": place, "why": why,
+                   "how": "Add the arm", "expected_result": "Cards", "status": status})
+        };
+        let result = json!([
+            todo(
+                "crates/atman-tui/src/history.rs",
+                "Route the new result cards",
+                "inprogress"
+            ),
+            todo("app.rs", "Failure truth", "pending"),
+            todo("docs/变更.md", "Note the cards", "done"),
+            todo("old_card.rs", "Remove it", "cancelled"),
+            todo("odd.rs", "Future status", "blocked"),
+        ]);
+        let data = parse("memory.todo.list", None, &result).expect("table");
+        assert_eq!(data.headers[0].1, "5 todos · 1 done · 1 active");
+        let marks: Vec<String> = data.rows.iter().map(|r| cell_text(&r.cells[0])).collect();
+        assert_eq!(marks, ["◐", "[ ]", "[x]", "⊘", "?"].map(String::from));
+        let tone = |row: usize| data.rows[row].cells[0][0].tone;
+        assert_eq!(
+            [tone(0), tone(1), tone(2), tone(3)],
+            [Tone::Accent, Tone::Value, Tone::Success, Tone::Subtle]
+        );
+        assert!(data.rows[0].cells[1][0].bold && !data.rows[1].cells[1][0].bold);
+        assert_eq!(data.rows[2].cells[1][0].tone, Tone::Meta);
+        assert_eq!(
+            cell_text(&data.rows[0].cells[2]),
+            "Route the new result cards"
+        );
+        let labels: Vec<&str> = data.rows[0].details.iter().map(|f| f.label).collect();
+        assert_eq!(labels, ["why", "how", "expect", "state", "id"]);
+        // The runtime's status word is shown as it is.
+        assert_eq!(data.rows[0].details[3].value, "inprogress");
+        assert_widths(&data);
+        assert_eq!(kept(&data, 40), ["where", "why"]);
+        assert_eq!(kept(&data, 30), ["where"]);
+        assert!(parse("memory.todo.list", None, &json!([{"where": "x"}])).is_none());
+    }
+
+    #[test]
+    fn permission_list_shows_requests_and_a_few_groups() {
+        let request = |id: &str, state: &str, tool: &str| {
+            json!({"request_id": id, "revision": 3, "requesting_run_id": "01a24c00-1111-7222-8333-444455556666",
+                   "tool_use_id": "toolu_1", "tool_name": tool, "tier": "two", "state": state,
+                   "target": if state == "pending" { json!("user") } else { Value::Null },
+                   "requested_at": "2026-12-05T04:30:00+00:00"})
+        };
+        let groups: Vec<Value> = (1..=4)
+            .map(|n| json!({"group_id": format!("g{n}"), "owner": "user", "label": format!("batch {n}"),
+                            "request_ids": ["r1", "r2"], "created_at": "2026-12-05T04:30:00+00:00", "revision": 1}))
+            .collect();
+        let result = json!({"requests": [
+            request("r1", "pending", "git.push"), request("r2", "approved", "fs.edit"),
+            request("r3", "denied", "bash.spawn")], "groups": groups});
+        let data = parse("permission.list", None, &result).expect("table");
+        assert_eq!(data.headers[0].1, "3 requests · 1 pending");
+        let state = |row: usize| {
+            (
+                cell_text(&data.rows[row].cells[0]),
+                data.rows[row].cells[0][0].tone,
+            )
+        };
+        assert_eq!(state(0), ("◐ pending".to_owned(), Tone::Warn));
+        assert_eq!(state(1), ("✓ approved".to_owned(), Tone::Success));
+        assert_eq!(state(2), ("✗ denied".to_owned(), Tone::Error));
+        assert_eq!(cell_text(&data.rows[0].cells[3]), "user");
+        assert_eq!(data.facts.len(), 3);
+        assert_eq!(data.facts[0].value, "batch 1 · 2 requests");
+        assert_widths(&data);
+        let none = parse(
+            "permission.list",
+            None,
+            &json!({"requests": [], "groups": []}),
+        )
+        .unwrap();
+        assert!(rendered(&none, 60, false)[0].contains("(no permission requests)"));
+        assert!(
+            parse(
+                "permission.list",
+                None,
+                &json!({"requests": [{"state": "pending"}]})
+            )
+            .is_none()
+        );
     }
 
     #[test]
