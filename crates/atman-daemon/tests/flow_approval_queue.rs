@@ -74,7 +74,7 @@ fn pending(worker: &FlowWorker, call: &str, preview: String) -> PendingPermissio
             PermissionIntent {
                 tool_use_id: call.into(),
                 tool_name: "bash.spawn".into(),
-                call_intent: ToolCallIntent::new("Inspect the fixture"),
+                call_intent: ToolCallIntent::new("Inspect the fixture with API_KEY=abc12345"),
                 tier: Tier::Two,
                 risks: BTreeSet::from([RiskKind::ProcessSpawn]),
                 args_digest: "internal-argument-digest".into(),
@@ -186,6 +186,11 @@ async fn user_queue_observes_real_flow_brokers_and_native_decision_boundary() {
     assert_eq!(item["revision"], first_request.request.revision);
     assert_eq!(item["tool_use_id"], "first-call");
     assert_eq!(item["detail"]["preview"], "Inspect <REDACTED:fixture>");
+    // The intent is masked by shape in the daemon, not only by the Flow's value patterns.
+    assert_eq!(
+        item["detail"]["intent"],
+        "Inspect the fixture with API_KEY=••••••••"
+    );
     assert_eq!(item["detail"]["execution_boundary"], "direct");
     assert_eq!(item["detail"]["risks"], json!(["process_spawn"]));
     assert_eq!(

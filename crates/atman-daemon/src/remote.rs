@@ -603,6 +603,21 @@ fn permits(scope: Scope, method: Method) -> bool {
     ) || device_rpc::required_scope(method).is_some_and(|required| scope.allows(required))
 }
 
+/// A paired device reads the conversation of its own Session. Work details need their scope. The
+/// audited input of a tool call (`include_tool_input`) is for operator tokens only: no scope grants it.
+fn conversation_in_scope(scope: Scope, target: &ReadConversationRequest) -> bool {
+    target.flow.session_id.0 == scope.session_id
+        && !target.include_tool_input
+        && (scope.work_details
+            || !(target.include_work_diffs
+                || target.include_work_logs
+                || target.inherited_logs_after.is_some()))
+        && target
+            .before
+            .as_ref()
+            .is_none_or(|before| before.source.flow == target.flow)
+}
+
 fn is_work_detail(method: Method) -> bool {
     matches!(
         method,
@@ -692,16 +707,10 @@ async fn rpc(
         }
         Method::FlowConversation => {
             let target = serde_json::from_value::<ReadConversationRequest>(params).ok();
-            if target.is_none_or(|target| {
-                target.flow.session_id.0 != grant.device.scope.session_id
-                    || (!grant.device.scope.work_details
-                        && (target.include_work_diffs
-                            || target.include_work_logs
-                            || target.inherited_logs_after.is_some()))
-                    || target
-                        .before
-                        .is_some_and(|before| before.source.flow != target.flow)
-            }) {
+            if !target
+                .as_ref()
+                .is_some_and(|target| conversation_in_scope(grant.device.scope, target))
+            {
                 return Ok(Json(reject()));
             }
         }
@@ -856,5 +865,49 @@ impl DeviceError {
 impl IntoResponse for DeviceError {
     fn into_response(self) -> Response {
         self.response_parts().into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(session: Uuid, tool_input: bool) -> ReadConversationRequest {
+        serde_json::from_value(serde_json::json!({
+            "flow": {"session_id": session, "instance_id": Uuid::from_u128(1)},
+            "limit": 20,
+            "include_source_parts": true,
+            "include_tool_input": tool_input,
+        }))
+        .unwrap()
+    }
+
+    fn scope(session: Uuid, work_details: bool) -> Scope {
+        serde_json::from_value(serde_json::json!({
+            "session_id": session, "permission": "send_and_approve", "work_details": work_details,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_paired_device_never_gets_the_input_of_a_tool_call() {
+        let session = Uuid::from_u128(7);
+        // The conversation of its own Session is readable, with or without work details.
+        for work_details in [false, true] {
+            assert!(conversation_in_scope(
+                scope(session, work_details),
+                &request(session, false)
+            ));
+            // No scope, not even the widest, grants the audited tool input.
+            assert!(!conversation_in_scope(
+                scope(session, work_details),
+                &request(session, true)
+            ));
+        }
+        // Another Session stays out of reach.
+        assert!(!conversation_in_scope(
+            scope(session, true),
+            &request(Uuid::from_u128(8), false)
+        ));
     }
 }

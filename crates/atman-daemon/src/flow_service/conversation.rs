@@ -32,6 +32,7 @@ use atman_runtime::{
     },
     message::{MessagePart, MessageRole},
     projection::flow::FlowRecordId,
+    redact::Redactor,
 };
 
 use super::{address, core_address, events, floor_char_boundary, wire};
@@ -63,6 +64,8 @@ pub(super) async fn read(
     let include_work_diffs = wire.include_work_diffs && !log_only;
     let include_work_logs = wire.include_work_logs;
     let include_source_parts = wire.include_source_parts || include_work_diffs || include_work_logs;
+    let include_tool_input = wire.include_tool_input;
+    let redactor = super::overview::flow_redactor(state, &flow);
     let catalog = SessionCatalog::new(None, Some(state.data_dir().to_path_buf()));
     let result = catalog
         .read_cached_conversation(
@@ -77,7 +80,11 @@ pub(super) async fn read(
     let result = match result {
         Ok(page) => project(
             page,
-            include_source_parts,
+            Shown {
+                source_parts: include_source_parts,
+                tool_input: include_tool_input,
+                redactor: &redactor,
+            },
             include_work_diffs,
             include_work_logs && !log_only,
         ),
@@ -381,12 +388,43 @@ fn tool_result(
     }
 }
 
+/// What a page may carry beyond the plain text, and the redactor that every shown text passes.
+#[derive(Clone, Copy)]
+pub(super) struct Shown<'a> {
+    /// Intents, action labels, artifacts and original part ordinals.
+    pub source_parts: bool,
+    /// The audited fields of each call input. Needs `source_parts`. Never set for a paired device.
+    pub tool_input: bool,
+    pub redactor: &'a Redactor,
+}
+
+/// The built-in value patterns, for a view that has no loaded Flow to take a configured redactor from.
+pub(super) fn builtin_redactor() -> &'static Redactor {
+    static BUILTIN: std::sync::OnceLock<Redactor> = std::sync::OnceLock::new();
+    BUILTIN.get_or_init(Redactor::builtin)
+}
+
+/// A model-written intent is shown to a person like any other text: masked by shape and by the
+/// Flow's patterns, then held to the length of an intent.
+fn shown_intent(text: &str, redactor: &Redactor) -> String {
+    atman_runtime::presentation::masked_line(
+        text,
+        atman_runtime::message::TOOL_CALL_INTENT_MAX_CHARS * 4,
+        redactor,
+    )
+    .0
+    .chars()
+    .take(atman_runtime::message::TOOL_CALL_INTENT_MAX_CHARS)
+    .collect()
+}
+
 fn project(
     page: RecentConversationPage,
-    include_source_parts: bool,
+    shown: Shown<'_>,
     include_work_diffs: bool,
     include_work_logs: bool,
 ) -> ReadConversationResponse {
+    let include_source_parts = shown.source_parts;
     let boundary = page.boundary;
     let flow = address(&boundary.source.flow);
     let source = HistorySource {
@@ -411,7 +449,7 @@ fn project(
         .map(|item| {
             project_item(
                 item,
-                include_source_parts,
+                shown,
                 include_source_parts.then_some(&flow),
                 &mut tools,
             )
@@ -440,10 +478,17 @@ fn project(
 /// and a result listed before its call gets no name from a later one.
 pub(super) fn project_item(
     item: atman_runtime::flow_store::branches::ConversationItem,
-    include_source_parts: bool,
+    shown: Shown<'_>,
     approval_flow: Option<&atman_proto::flows::FlowAddress>,
     tools: &mut HashMap<String, String>,
 ) -> ConversationItem {
+    let Shown {
+        source_parts: include_source_parts,
+        tool_input,
+        redactor,
+    } = shown;
+    // The input of a call is part of the source parts: asking for it alone gets nothing.
+    let include_tool_input = tool_input && include_source_parts;
     let mut source_parts = None;
     let mut image_offsets = Vec::new();
     let mut summary = None;
@@ -470,7 +515,7 @@ pub(super) fn project_item(
             {
                 summary = atman_runtime::tools::final_answer::summary(&message)
                     .and_then(atman_runtime::message::ToolCallIntent::new)
-                    .map(|intent| intent.as_str().to_owned());
+                    .map(|intent| shown_intent(intent.as_str(), redactor));
             }
             let authored = message.input_presentation().cloned();
             if let Some(value) = &authored {
@@ -519,18 +564,30 @@ pub(super) fn project_item(
                         ConversationPart::Thinking { text: thinking }
                     }
                     MessagePart::ToolUse {
-                        name, id, intent, ..
+                        name,
+                        id,
+                        intent,
+                        input,
                     } => {
                         tools.insert(id.clone(), name.clone());
+                        // Only the fields the view lists leave the daemon; see `tool_input_view`.
+                        let input = include_tool_input
+                            .then(|| {
+                                let (_, arguments) =
+                                    atman_runtime::presentation::presented_tool_use(&name, &input);
+                                atman_runtime::presentation::tool_input_view(arguments, redactor)
+                            })
+                            .flatten();
                         ConversationPart::ToolCall {
                             action_label: include_source_parts
                                 .then(|| super::live::tool_action_label(&name)),
                             name,
                             intent: if include_source_parts {
-                                intent.map(|value| value.as_str().to_owned())
+                                intent.map(|value| shown_intent(value.as_str(), redactor))
                             } else {
                                 None
                             },
+                            input,
                             approval_key: call_key(&id),
                         }
                     }
@@ -652,12 +709,20 @@ mod tests {
         }
     }
 
+    fn plain() -> Shown<'static> {
+        Shown {
+            source_parts: false,
+            tool_input: false,
+            redactor: builtin_redactor(),
+        }
+    }
+
     fn project_results(items: Vec<CoreItem>) -> Vec<serde_json::Value> {
         let mut tools = HashMap::new();
         items
             .into_iter()
             .flat_map(
-                |item| match project_item(item, false, None, &mut tools).body {
+                |item| match project_item(item, plain(), None, &mut tools).body {
                     ConversationBody::Message { parts, .. } => parts,
                     ConversationBody::Deferred { .. } => Vec::new(),
                 },
@@ -811,6 +876,140 @@ mod tests {
         ]);
         assert_eq!(results[0]["tool"], "test.run");
         assert!(results[0].get("soft_failed").is_none());
+    }
+
+    fn call_with(id: &str, name: &str, input: serde_json::Value, intent: &str) -> MessagePart {
+        MessagePart::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input,
+            intent: atman_runtime::message::ToolCallIntent::new(intent),
+        }
+    }
+
+    /// The `ToolCall` parts of one item, as JSON, for the given flags.
+    fn project_calls(
+        parts: Vec<MessagePart>,
+        source_parts: bool,
+        tool_input: bool,
+    ) -> Vec<serde_json::Value> {
+        let shown = Shown {
+            source_parts,
+            tool_input,
+            redactor: builtin_redactor(),
+        };
+        let item = core_item(1, MessageRole::Assistant, parts);
+        let ConversationBody::Message { parts, .. } =
+            project_item(item, shown, None, &mut HashMap::new()).body
+        else {
+            panic!("expected a message");
+        };
+        parts
+            .iter()
+            .map(|part| serde_json::to_value(part).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_call_carries_only_the_listed_input_fields_and_only_when_asked() {
+        let input = serde_json::json!({
+            "cmd": "DB_PASS=hunter2222 psql --password hunter2222 -h db",
+            "cwd": "/work",
+            "content": "fn main() {}",
+            "new_str": "secret body sk-abcdefghijklmnop1234567890",
+            "env": {"API_KEY": "abc"},
+            "token": "tok_0123456789",
+        });
+        let calls = || vec![call_with("c1", "bash.spawn", input.clone(), "run the db")];
+        let shown = project_calls(calls(), true, true);
+        assert_eq!(
+            shown[0]["input"],
+            serde_json::json!({"cmd": "DB_PASS=•••••••• psql --password •••••••• -h db", "cwd": "/work"})
+        );
+        // Not asked for, or asked for without source parts: no input key at all.
+        assert!(
+            project_calls(calls(), true, false)[0]
+                .get("input")
+                .is_none()
+        );
+        assert!(
+            project_calls(calls(), false, true)[0]
+                .get("input")
+                .is_none()
+        );
+        // Nothing unlisted anywhere in the part, whatever its name.
+        let text = shown[0].to_string();
+        for leaked in [
+            "fn main",
+            "secret body",
+            "tok_0123456789",
+            "API_KEY",
+            "hunter2222",
+        ] {
+            assert!(!text.contains(leaked), "{leaked} in {text}");
+        }
+        // An input with no listed field has no `input`.
+        let bare = vec![call_with(
+            "c1",
+            "fs.write",
+            serde_json::json!({"content": "x"}),
+            "write",
+        )];
+        assert!(project_calls(bare, true, true)[0].get("input").is_none());
+    }
+
+    #[test]
+    fn a_capability_call_shows_the_input_of_its_target() {
+        let input = serde_json::json!({"ref": {"name": "fs.read"}, "input": {"path": "src/a.rs", "content": "x"}});
+        let shown = project_calls(
+            vec![call_with("c1", "capability.call", input, "read")],
+            true,
+            true,
+        );
+        assert_eq!(shown[0]["name"], "capability.call");
+        assert_eq!(shown[0]["input"], serde_json::json!({"path": "src/a.rs"}));
+    }
+
+    #[test]
+    fn an_intent_is_masked_in_the_daemon_and_held_to_its_length() {
+        let intent = "deploy sk-abcdefghijklmnop1234567890 with API_KEY=abc123 --password hunter2222 to https://bob:pw@h.test/x?token=t0k3n";
+        for tool_input in [false, true] {
+            let shown = project_calls(
+                vec![call_with("c1", "bash.spawn", serde_json::json!({}), intent)],
+                true,
+                tool_input,
+            );
+            let text = shown[0]["intent"].as_str().unwrap();
+            for secret in [
+                "abc123",
+                "hunter2222",
+                "bob:pw",
+                "t0k3n",
+                "abcdefghijklmnop",
+            ] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+            assert!(
+                text.starts_with("deploy ") && text.chars().count() <= 120,
+                "{text}"
+            );
+        }
+        // Without source parts there is no intent to mask.
+        let plain = project_calls(
+            vec![call_with("c1", "bash.spawn", serde_json::json!({}), intent)],
+            false,
+            false,
+        );
+        assert!(plain[0].get("intent").is_none());
+        // Masking can make a text longer: it is still held to the length of an intent.
+        let grown = atman_runtime::message::ToolCallIntent::new("token=a ".repeat(15)).unwrap();
+        let shown = shown_intent(grown.as_str(), builtin_redactor());
+        assert_eq!(shown.chars().count(), 120);
+        // A short plain intent is shown as written.
+        assert_eq!(
+            shown_intent("read the config", builtin_redactor()),
+            "read the config"
+        );
     }
 
     #[test]

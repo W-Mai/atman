@@ -735,7 +735,14 @@ pub(super) fn project_page(
                     items: batch
                         .facts
                         .into_iter()
-                        .map(|item| conversation::project_item(item, true, None, &mut tools))
+                        .map(|item| {
+                            let shown = conversation::Shown {
+                                source_parts: true,
+                                tool_input: false,
+                                redactor: conversation::builtin_redactor(),
+                            };
+                            conversation::project_item(item, shown, None, &mut tools)
+                        })
                         .collect(),
                 })
             })

@@ -400,6 +400,12 @@ fn redact_row(row: &mut FlowApprovalRow, redactor: &Redactor) {
         .take()
         .filter(|id| redactor.scan(id).is_empty());
     let detail = &mut row.detail;
+    // The intent is model-written text: hide what its shape says is a credential before the Flow's
+    // value patterns run. It is already bounded where the row is built.
+    detail.intent = detail
+        .intent
+        .take()
+        .map(|text| atman_runtime::presentation::redact_line(&text));
     let exact_tool = !row.tool.is_empty() && redactor.scan(&row.tool).is_empty();
     row.same_tool_grant = exact_tool.then_some(true);
     row.workspace_relative_grant_path = row

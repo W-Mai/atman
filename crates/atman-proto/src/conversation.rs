@@ -50,6 +50,10 @@ pub struct ReadConversationRequest {
     /// Requests only the next page of the inherited log directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_logs_after: Option<ConversationInheritedLogCursor>,
+    /// Requests the audited fields of each tool call input (`ToolCall.input`). Needs
+    /// `include_source_parts`. Operator tokens only: a paired device that sets it is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_tool_input: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -247,6 +251,14 @@ pub enum ConversationPart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schema(max_length = 120)]
         intent: Option<String>,
+        /// What the call is about: only the fields `path`, `paths`, `file`, `target`, `cmd`,
+        /// `command`, `cwd`, `url`, `query`, `pattern`, `name`, `server`, `tool` and `handle` of the
+        /// call input, as masked text, at most 512 bytes each and 2 KiB together. No other field
+        /// of the input is ever sent. Present only when the request asks for it with
+        /// `include_tool_input`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(value_type = Object)]
+        input: Option<serde_json::Value>,
         /// Opaque correlation with the loaded Flow's User approval queue.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approval_key: Option<String>,

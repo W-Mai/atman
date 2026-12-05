@@ -1179,6 +1179,7 @@ fn items(item: &ConversationItem) -> Vec<(Vec<usize>, OutputItem)> {
                             action_label,
                             intent,
                             approval_key,
+                            ..
                         },
                     ) = current
                     else {
@@ -1370,6 +1371,7 @@ mod tests {
             name: "fs.read".into(),
             action_label: None,
             intent: None,
+            input: None,
             approval_key: Some(key.into()),
         };
         let committed = ConversationItem {

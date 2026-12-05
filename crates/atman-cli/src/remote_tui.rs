@@ -792,6 +792,7 @@ async fn conversation_page(
             include_work_diffs: inherited.is_none(),
             include_work_logs: true,
             inherited_logs_after: inherited.clone(),
+            include_tool_input: false,
         };
         match client.conversation(request).await? {
             ReadConversationResponse::Ready { page } => return Ok(*page),
