@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { ClientError, type Dtos } from "../src/index.ts";
+  import { safeText } from "./tool-safe.ts";
   import { describeArtifact, type ArtifactTarget, type OutputPage, type ReadArtifact } from "./tool-output.ts";
 
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
@@ -30,6 +31,8 @@
   let position = $state(0);
   let failed = $state.raw<{ index: number; offset: number }>();
   const targetKey = $derived(target?.key);
+  // Control codes and credentials never reach the page, in the preview or in a full-output page.
+  const shown = $derived(safeText((full ? page?.content ?? part.preview : part.preview) ?? ""));
   const number = new Intl.NumberFormat();
 
   function stop(): void {
@@ -160,7 +163,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The bounded output region supports keyboard scrolling.) -->
     <div bind:this={region} class="tool-preview-text" class:full role="region"
       aria-label="Tool output" aria-busy={pending !== undefined} tabindex="0">
-      <pre>{full ? page?.content ?? part.preview : part.preview}</pre>
+      <pre>{shown}</pre>
     </div>
   </details>
 {:else}
