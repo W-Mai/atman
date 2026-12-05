@@ -331,6 +331,7 @@ pub(in crate::history) fn json_text_card(
         "output.read" => output_read_card(input, parsed),
         "flow.output" => flow_output_card(parsed),
         "flow.result" => flow_result_card(parsed),
+        "flow.spawn" => spawn_answer_card(parsed),
         _ => None,
     }
 }
@@ -576,6 +577,25 @@ fn flow_output_card(parsed: &Value) -> Option<OutputItem> {
         short_handle(parsed.get("handle").and_then(Value::as_str).unwrap_or("")),
         SummaryTone::Accent,
         right,
+        rows,
+    ))
+}
+
+/// A synchronous spawn of a managed child returns `{handle, goal_state, output}`: the answer.
+/// An asynchronous spawn has no `output` and keeps its own agent card.
+fn spawn_answer_card(parsed: &Value) -> Option<OutputItem> {
+    let output = parsed.get("output")?.as_str()?;
+    let handle = parsed.get("handle")?.as_str()?;
+    let mut rows = markdown_rows(output);
+    if rows.is_empty() {
+        rows.push(vec![meta("(the child returned no answer)")]);
+    }
+    Some(summary_item(
+        "◇",
+        "answer",
+        short_handle(handle),
+        SummaryTone::Accent,
+        vec![meta(size_label(output.len()))],
         rows,
     ))
 }

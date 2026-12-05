@@ -3659,6 +3659,25 @@ mod tests {
     fn child_answers_and_stored_outputs_get_text_cards() {
         use crate::app::SummaryTone::{Error, Success};
         let input = serde_json::json!({"handle": "019f2a7c-5b1e-7c00-9a41-0d3e5f6a7b8c"});
+        let spawned = serde_json::json!({"handle": "019f2a7c-5b1e", "goal_state": {},
+            "output": "## Findings\n\nTwo skips."});
+        let (_, heading, subject, _, right, rows) = card_parts(
+            "flow.spawn",
+            serde_json::json!({"flow": "subagent.at"}),
+            spawned,
+        );
+        assert_eq!(
+            (heading.as_str(), subject.as_str()),
+            ("answer", "flow 019f2a7c")
+        );
+        assert_eq!(text_of(&right), "23 B");
+        assert_eq!(text_of(&rows[2]), "Two skips.");
+        // An asynchronous spawn has no output and gets no answer card.
+        let meta = ToolDisplayMeta::from_tool_use("flow.spawn", &serde_json::json!({}), None);
+        assert!(!matches!(
+            restore_tool_item(Some(&meta), r#"{"handle":"h","request_id":"r"}"#, false),
+            Some(OutputItem::FsDetail { view: FsDetail::Summary { heading, .. }, .. }) if heading == "answer"
+        ));
         let (_, heading, subject, _, right, rows) = card_parts(
             "flow.output",
             input.clone(),
