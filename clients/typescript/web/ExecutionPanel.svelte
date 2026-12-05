@@ -56,12 +56,12 @@
 </section>
 
 <style>
-  .execution { display: grid; gap: 0.45rem; padding: 0.7rem 0.55rem; font-size: 0.78rem; }
+  .execution { display: grid; gap: 0.45rem; padding: 0.7rem 0.55rem; font-size: var(--fs-xs); }
   .execution p { margin: 0; }
   .execution-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .execution-state, .execution-actions { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
   .execution-state:empty, .execution-actions:empty { display: none; }
-  .execution-dot { width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--muted); }
+  .execution-dot { width: 0.45rem; height: 0.45rem; border-radius: 0; background: var(--muted); }
   .execution-dot.active { background: var(--accent); }
   .execution-dot.interrupted, .execution-error { color: var(--danger); }
   .execution-dot.interrupted { background: var(--danger); }

@@ -147,7 +147,7 @@
 </dialog>
 <style>
   dialog { width:min(78ch,95vw); max-height:88dvh; overflow:auto; background:var(--bg); color:var(--fg); border:1px solid var(--console-border); padding:1lh 2ch; font:inherit; }
-  dialog::backdrop {background:#0008;} header, nav, form {display:flex; align-items:center; gap:1ch; flex-wrap:wrap;}
+  dialog::backdrop {background:var(--scrim);} header, nav, form {display:flex; align-items:center; gap:1ch; flex-wrap:wrap;}
   header {justify-content:space-between;} h2,h3,p {margin:.55lh 0;} input {min-width:12ch;flex:1;}
   .entries {max-height:40dvh; overflow:auto; overscroll-behavior:contain; margin:.5lh 0;}
   .entries > div {padding:.5lh 1ch;border-bottom:1px dotted var(--work-rail);} .row {display:grid;text-align:start;width:100%;padding:.5lh 1ch;}

@@ -86,7 +86,7 @@
   .map-search button { color: var(--muted); border: 0; padding: 0 1ch; }
   li.filtered .connectors { display: none; }
   .flow-map { container-type: inline-size; min-inline-size: 0; overflow: auto; padding: .6rem 1rem 1rem; }
-  .map-note { color: var(--muted); font-size: .78rem; margin: .3rem 0 .6rem; }
+  .map-note { color: var(--muted); font-size: var(--fs-xs); margin: .3rem 0 .6rem; }
   .map-tree { margin: 0 0 .5rem; padding: 0; list-style: none; }
   li { display: flex; min-inline-size: 0; position: relative; }
   li.hasChildren::after { content: ""; position: absolute; pointer-events: none; inset-block: 50% 0; inset-inline-start: calc(var(--map-depth) * .75rem + .375rem); border-inline-start: 1px solid var(--muted); }
@@ -103,7 +103,7 @@
   .map-node-mark { inline-size: .35rem; block-size: .35rem; border: 1px solid var(--muted); transform: rotate(45deg); justify-self: center; }
   .map-node[aria-pressed="true"] .map-node-mark { border-color: var(--accent); background: var(--accent); }
   .map-name, .map-phase { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .map-phase { color: var(--muted); font-size: .75rem; }
+  .map-phase { color: var(--muted); font-size: var(--fs-xs); }
   .map-phase[data-phase="running"], .map-phase[data-phase="finishing"] { color: var(--accent); }
   .map-phase[data-phase="interrupted"] { color: var(--danger); }
   .map-more { padding: .25rem .5rem; }

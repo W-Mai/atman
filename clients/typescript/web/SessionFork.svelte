@@ -361,7 +361,7 @@
   header { justify-content: space-between; }
   .actions { flex-wrap: wrap; }
   h2, p, dl, dd { margin: 0; }
-  h2, .fork-name { font-size: 1rem; }
+  h2, .fork-name { font-size: var(--fs); }
   dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem .8rem; }
   label { display: grid; gap: .3rem; }
   input, select { min-inline-size: 0; width: 100%; }

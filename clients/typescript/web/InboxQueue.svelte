@@ -196,7 +196,7 @@
 </section>
 
 <style>
-  .queue { max-inline-size: 80ch; margin: 0 auto .45rem; font: .78rem/1.4 var(--atman-mono); color: var(--muted); }
+  .queue { max-inline-size: 80ch; margin: 0 auto .45rem; font: var(--fs-xs)/1.4 var(--atman-mono); color: var(--muted); }
   header, nav, .queue-row, .queue-actions, .feedback { display: flex; align-items: center; }
   header { justify-content: space-between; border-bottom: 1px solid var(--line); }
   nav { gap: .3rem; }

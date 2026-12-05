@@ -504,7 +504,7 @@
     gap: .4rem;
     margin-block-end: .65rem;
     color: var(--muted);
-    font-size: .8rem;
+    font-size: var(--fs-xs);
   }
   .fork-origin button {
     padding: .05rem .4rem;
@@ -514,7 +514,7 @@
     padding-inline: .55rem;
     color: var(--muted);
     margin-block-end: .65rem;
-    font-size: .83rem;
+    font-size: var(--fs-xs);
   }
   .fork-logs summary { cursor: pointer; }
   .fork-logs summary span { margin-inline-start: .3rem; }
@@ -526,7 +526,7 @@
     padding: 0.25rem 0.55rem;
     border-radius: 0;
     color: var(--muted);
-    font: 0.82rem var(--atman-mono);
+    font: var(--fs-xs) var(--atman-mono);
   }
 
   .transcript-nav button:not(:disabled):hover {
@@ -544,7 +544,7 @@
     margin-block: auto;
     color: var(--muted);
     text-align: center;
-    font: 0.85rem/1.6 var(--atman-mono);
+    font: var(--fs-xs)/1.6 var(--atman-mono);
   }
 
   .read-problem { display: grid; justify-items: center; gap: .75rem; padding-inline: 1rem; }
@@ -561,7 +561,7 @@
     min-inline-size: 0;
     margin: 0;
     padding-inline: 2ch;
-    font: 1rem/1.6 var(--atman-mono);
+    font: var(--fs)/1.6 var(--atman-mono);
     overflow-wrap: anywhere;
   }
 
@@ -611,7 +611,7 @@
 
   .entry-muted {
     color: var(--muted);
-    font-size: 0.83rem;
+    font-size: var(--fs-xs);
   }
 
 
@@ -635,7 +635,7 @@
     list-style: none;
     cursor: pointer;
     padding: 0.2rem 0.35rem;
-    font: 0.83rem/1.45 var(--atman-mono);
+    font: var(--fs-xs)/1.45 var(--atman-mono);
   }
 
   .thinking summary::-webkit-details-marker,

@@ -168,7 +168,7 @@
 {/if}
 
 <style>
-  .clipped { color: var(--muted); font-size: 0.83rem; }
+  .clipped { color: var(--muted); font-size: var(--fs-xs); }
   .tool-preview {
     padding: 0.2rem 0.75rem;
     border-inline-start: 1px dashed var(--line);
@@ -177,7 +177,7 @@
   summary {
     cursor: pointer;
     padding: 0.2rem 0.35rem;
-    font: 0.83rem/1.45 var(--atman-mono);
+    font: var(--fs-xs)/1.45 var(--atman-mono);
   }
   summary:hover { background: var(--hover); }
   .tool-output-bar, .tool-output-notice {
@@ -185,7 +185,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem 0.45rem;
-    font: 0.75rem/1.4 var(--atman-mono);
+    font: var(--fs-xs)/1.4 var(--atman-mono);
   }
   .tool-output-bar > span { flex: 1; }
   .tool-output-status { display: flex; align-items: center; gap: 0.4rem; }
@@ -219,6 +219,6 @@
     margin: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    font: 0.83rem/1.5 var(--atman-mono);
+    font: var(--fs-xs)/1.5 var(--atman-mono);
   }
 </style>

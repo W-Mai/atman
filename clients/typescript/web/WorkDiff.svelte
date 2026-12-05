@@ -115,11 +115,11 @@
 
 <style>
   .work-diff { border-inline-start: 1px dashed var(--line); padding: 0.2rem 0.75rem; min-inline-size: 0; }
-  summary { cursor: pointer; padding: 0.2rem 0.35rem; font: 0.83rem/1.45 var(--atman-mono); color: var(--muted); }
+  summary { cursor: pointer; padding: 0.2rem 0.35rem; font: var(--fs-xs)/1.45 var(--atman-mono); color: var(--muted); }
   summary:hover { background: var(--hover); color: var(--fg); }
   .diff-marker { color: var(--accent); margin-inline-end: 0.35rem; }
   .diff-title { overflow-wrap: anywhere; }
-  .diff-bar { display: flex; align-items: center; gap: 0.45rem; color: var(--muted); font: 0.75rem/1.4 var(--atman-mono); }
+  .diff-bar { display: flex; align-items: center; gap: 0.45rem; color: var(--muted); font: var(--fs-xs)/1.4 var(--atman-mono); }
   .diff-bar span { flex: 1; }
   .diff-bar button { padding: 0.2rem 0.55rem; min-block-size: 1.65rem; }
   button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
@@ -130,7 +130,7 @@
   .diff-lines:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .diff-line {
     display: grid; grid-template-columns: 5ch 5ch minmax(0, 1fr);
-    padding-inline: 0.4rem; font: 0.8rem/1.55 var(--atman-mono);
+    padding-inline: 0.4rem; font: var(--fs-xs)/1.55 var(--atman-mono);
   }
   .number { color: var(--muted); text-align: right; padding-inline-end: 0.45rem; overflow: hidden; }
   code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }

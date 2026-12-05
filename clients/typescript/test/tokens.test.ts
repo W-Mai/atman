@@ -1,0 +1,45 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+
+const css = readFileSync(new URL("../web/tokens.css", import.meta.url), "utf8");
+
+function block(selector: string): Map<string, string> {
+  const start = css.indexOf(`${selector} {`);
+  if (start < 0) throw new Error(`missing ${selector}`);
+  const body = css.slice(css.indexOf("{", start) + 1, css.indexOf("\n}", start));
+  return new Map([...body.matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)].map((m) => [m[1]!, m[2]!.trim()]));
+}
+
+const light = block(":root");
+const dark = new Map([...light, ...block(':root[data-theme="dark"]')]);
+
+function luminance(hex: string): number {
+  const channel = (i: number) => {
+    const v = parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+}
+
+function contrast(a: string, b: string): number {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x! + 0.05) / (y! + 0.05);
+}
+
+const surfaces = ["--bg", "--rail", "--surface", "--band", "--row-selected", "--user-bg", "--work-bg", "--panel", "--tab-on", "--hover"];
+const texts = ["--fg", "--muted", "--faint", "--accent", "--success", "--warn", "--danger"];
+
+for (const [name, tokens] of [["light", light], ["dark", dark]] as const) {
+  test(`${name}: text and semantic colours reach 4.5:1 on every surface`, () => {
+    const bad: string[] = [];
+    for (const surface of surfaces) for (const text of texts) {
+      const ratio = contrast(tokens.get(text)!, tokens.get(surface)!);
+      if (ratio < 4.5) bad.push(`${text} on ${surface} = ${ratio.toFixed(2)}`);
+    }
+    expect(bad).toEqual([]);
+  });
+}
+
+test("the type scale has exactly four sizes", () => {
+  expect([light.get("--fs-xs"), light.get("--fs"), light.get("--fs-m"), light.get("--fs-l")]).toEqual(["12px", "13px", "15px", "18px"]);
+});

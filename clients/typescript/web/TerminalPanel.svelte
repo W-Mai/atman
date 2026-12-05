@@ -289,11 +289,11 @@
   .expand, header > .dismiss:only-of-type { margin-inline-start: auto; }
   .expand + .dismiss { margin-inline-start: 0; }
   .screen-note { position: absolute; inset: auto .25rem .25rem auto; padding: .15rem .5rem; background: var(--surface); color: var(--muted); pointer-events: none; }
-  .command, footer, .task-row span { font-size: .8rem; color: var(--muted); }
+  .command, footer, .task-row span { font-size: var(--fs-xs); color: var(--muted); }
   .tasks { max-height: 56dvh; overflow: auto; }
   .tasks p { color: var(--muted); margin: .65rem 0; }
   .task-row { width: 100%; text-align: start; justify-content: space-between; }
-  .screen { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--rail); color: var(--fg); font: .85rem/1.35 var(--atman-mono); font-variant-ligatures: none; }
+  .screen { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--rail); color: var(--fg); font: var(--fs-xs)/1.35 var(--atman-mono); font-variant-ligatures: none; }
   .grid { position: relative; width: 100%; height: 100%; overflow: auto; overscroll-behavior: contain; }
   .grid:global(.selecting)::after { content: ""; position: absolute; pointer-events: none; left: var(--cursor-x); top: var(--cursor-y); height: var(--cursor-height, 0); width: 2px; background: var(--accent); }
   .screen > :global(.loading-mark) { position: absolute; inset: 0 auto auto 0; }

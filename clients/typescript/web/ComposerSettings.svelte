@@ -331,7 +331,7 @@
     padding: 1rem;
     overflow: auto;
     border-radius: 0;
-    font: 0.85rem/1.4 var(--atman-mono);
+    font: var(--fs-xs)/1.4 var(--atman-mono);
   }
 
   .model-browser[open] { display: grid; gap: 0.7rem; }
@@ -347,18 +347,18 @@
   .model-browser.full .results { block-size: min(27rem, 50dvh); }
   .heading-actions { display: flex; gap: .3rem; }
   .heading-actions button { padding: .15rem .55rem; }
-  .model-browser::backdrop { background: #10141a26; }
+  .model-browser::backdrop { background: var(--scrim); }
   .setting-details { color: var(--muted); }
   .setting-details summary { cursor: pointer; padding: .3rem .45rem; }
   .setting-details summary:hover { background: var(--hover); }
   .model-option:focus-visible { background: var(--hover); outline-offset: -1px; }
-  .dialog-heading h2 { margin: 0; font-size: 0.95rem; }
+  .dialog-heading h2 { margin: 0; font-size: var(--fs); }
   .settings { display: grid; gap: 0.35rem; border-block: 1px solid var(--line); padding-block: 0.65rem; margin: 0; }
   .setting { display: grid; grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr) max-content; gap: 0.45rem; align-items: baseline; }
   .setting dd { margin: 0; }
   .setting dt, .origin, .model-source, .result-status { color: var(--muted); }
   .value, .model-key, .model-source { overflow-wrap: anywhere; }
-  .origin { font-size: 0.75em; }
+  .origin { font-size: var(--fs-xs); }
   .origin.local { color: var(--accent); }
   input { min-inline-size: 0; inline-size: 100%; }
   .results { block-size: min(13rem, 27dvh); overflow: auto; scrollbar-gutter: stable; }

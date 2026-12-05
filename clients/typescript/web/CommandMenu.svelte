@@ -71,13 +71,13 @@
   {/if}
 </dialog>
 <style>
-  dialog { width: min(55ch,95vw); max-height: 80dvh; padding: 1lh 2ch; background: var(--bg); border: 1px solid var(--console-border); color: var(--fg); font: 1rem/1.5 var(--atman-mono); }
+  dialog { width: min(55ch,95vw); max-height: 80dvh; padding: 1lh 2ch; background: var(--bg); border: 1px solid var(--console-border); color: var(--fg); font: var(--fs)/1.5 var(--atman-mono); }
   header, .choices button { display: flex; justify-content: space-between; align-items: baseline; gap: 2ch; }
   input { width: 100%; margin: .55lh 0; }
   .choices { max-height: 46dvh; overflow: auto; }
   .choices button { text-align: start; width: 100%; border: 0; padding: .25lh 1ch; background: transparent; color: var(--fg); }
   .choices button[aria-current="true"] { background: var(--work-hover); color: var(--accent); }
-  .choices h3 { margin: .5lh 1ch 0; color: var(--muted); font: inherit; font-size: .8em; }
+  .choices h3 { margin: .5lh 1ch 0; color: var(--muted); font: inherit; font-size: var(--fs-xs); }
   small, kbd { color: var(--work-meta); font: inherit; }
   dl { display: grid; grid-template-columns: auto 1fr; gap: .3lh 2ch; } dd { margin: 0; }
 </style>

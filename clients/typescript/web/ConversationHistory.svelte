@@ -127,7 +127,7 @@
   .history-panel { display: grid; gap: .75rem; min-inline-size: 0; color: var(--fg); }
   header, li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
   h2, p, ul, dl, dd { margin: 0; }
-  h2 { font-size: 1rem; }
+  h2 { font-size: var(--fs); }
   ul { padding: 0; list-style: none; display: grid; gap: .3rem; }
   li { padding-block: .2rem; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
   dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .45rem .8rem; }

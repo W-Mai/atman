@@ -174,7 +174,7 @@
 <style>
   .control-batch { display: grid; gap: .6rem; }
   h2, p, ul { margin: 0; }
-  h2 { font-size: .9rem; }
+  h2 { font-size: var(--fs); }
   p, code { overflow-wrap: anywhere; }
   code, small, .targets span { color: var(--muted); }
   ul { list-style: none; padding: 0; }

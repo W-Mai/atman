@@ -25,7 +25,7 @@
 </div>
 
 <style>
-  .loading-view { width: min(calc(100% - 4ch), 52ch); align-self: center; margin-block: auto; color: var(--muted); font: .85rem/1.5 var(--atman-mono); }
+  .loading-view { width: min(calc(100% - 4ch), 52ch); align-self: center; margin-block: auto; color: var(--muted); font: var(--fs-xs)/1.5 var(--atman-mono); }
   header { display: flex; align-items: baseline; justify-content: space-between; gap: 2ch; }
   strong { color: var(--fg); font-weight: 500; }
   time { font-variant-numeric: tabular-nums; }

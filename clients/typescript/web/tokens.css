@@ -1,0 +1,106 @@
+/*
+ * Design tokens for the web client. This is the only place that holds colours.
+ * Dark values come from the atman terminal UI (crates/atman-tui/src/theme.rs and its
+ * screenshots); light values follow the TUI light theme with contrast-checked accents.
+ * `theme.ts` always sets data-theme="dark" or "light" on <html>; no data-theme means light.
+ * Surfaces are flat blocks of slightly different shades. There are no shadows and no radii.
+ */
+:root {
+  color-scheme: light;
+  --fs-xs: 12px;
+  --fs: 13px;
+  --fs-m: 15px;
+  --fs-l: 18px;
+  --row-h: 40px;
+  --session-row-h: 56px;
+  --read-width: 96ch;
+
+  /* Surfaces, darkest gap to lightest hover. */
+  --bg: #fafafa;
+  --rail: #e9edf0;
+  --surface: #f1f3f5;
+  --band: #dde3e7;
+  --row-selected: #d3e4e8;
+  --user-bg: #e6e9f2;
+  --work-bg: #eef1f3;
+  --panel: #f4f6f7;
+  --tab-on: #cfe6ea;
+  --gap: #d5dadd;
+  --hover: #e2e6e9;
+  --work-hover: #d9e2e7;
+  --code-bg: #f0f0f0;
+  --scrim: #20202080;
+
+  /* Text. */
+  --fg: #202020;
+  --muted: #4f5660;
+  --faint: #5c636b;
+  --work-title: #4e545e;
+  --work-meta: #5c636b;
+  --project-title: #202020;
+  --project-session: #4f5660;
+  --project-meta: #5c636b;
+
+  /* Lines and semantic colours. */
+  --line: #c4c9ce;
+  --work-rail: #aeb4be;
+  --console-border: #85939d;
+  --accent: #00667f;
+  --on-accent: #fafafa;
+  --heading: #00667f;
+  --success: #267149;
+  --warn: #7a5610;
+  --danger: #b40000;
+  --workflow-done: #547261;
+  --project-completion: #8f38b9;
+  --project-cancellation: var(--warn);
+  --reasoning-peak: linear-gradient(90deg, #bf3453, #b7561d, #97730c, #5c841a, #18875f, #15809d, #4267c8, #8744c2);
+
+  /* Session bar in the left rail. One token per state so a state colour changes in one place. */
+  --session-running: var(--accent);
+  --session-waiting: var(--warn);
+  --session-completed: var(--success);
+  --session-cancelled: var(--warn);
+  --session-failed: var(--danger);
+  --session-open: color-mix(in srgb, var(--accent) 35%, var(--rail));
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1e1e2e;
+  --rail: #101418;
+  --surface: #181a1e;
+  --band: #222428;
+  --row-selected: #292a2d;
+  --user-bg: #272a36;
+  --work-bg: #101418;
+  --panel: #0b0f12;
+  --tab-on: #142a2f;
+  --gap: #000000;
+  --hover: #2c2d33;
+  --work-hover: #222730;
+  --code-bg: #16181c;
+  --scrim: #000000a0;
+
+  --fg: #cdd6f4;
+  --muted: #9a9a9a;
+  --faint: #959aa3;
+  --work-title: #a0a6b0;
+  --work-meta: #8c929c;
+  --project-title: #d4d4d4;
+  --project-session: #9a9a9a;
+  --project-meta: #8e8e8e;
+
+  --line: #3a404a;
+  --work-rail: #3a404a;
+  --console-border: #718286;
+  --accent: #94e2d5;
+  --on-accent: #101418;
+  --heading: #94e2d5;
+  --success: #a6e3a1;
+  --warn: #f9e2af;
+  --danger: #f38ba8;
+  --workflow-done: #829b8e;
+  --project-completion: #cf8bff;
+  --reasoning-peak: linear-gradient(90deg, #ff6884, #ffa05c, #f6d260, #acde65, #5ad7ae, #53cbe6, #81a3ff, #ca8bff);
+}

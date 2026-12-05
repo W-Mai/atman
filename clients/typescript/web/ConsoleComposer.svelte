@@ -719,7 +719,7 @@
     align-items: center;
     margin-block-end: .45rem;
     color: var(--muted);
-    font-size: .78rem;
+    font-size: var(--fs-xs);
   }
 
   .attachment {
@@ -765,7 +765,7 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-size: .88rem;
+    font-size: var(--fs-xs);
   }
   .latest { flex: none; color: var(--accent); }
   .console-top,
@@ -820,7 +820,7 @@
 
   .prompt {
     padding-inline: 0.15rem;
-    font-size: 1rem;
+    font-size: var(--fs);
     font-weight: bold;
   }
 
@@ -836,7 +836,7 @@
     resize: none;
     color: var(--fg);
     background: transparent;
-    font: 1rem/1.5 var(--atman-mono);
+    font: var(--fs)/1.5 var(--atman-mono);
     caret-color: var(--accent);
   }
   textarea::placeholder { color: var(--faint); }
@@ -868,7 +868,7 @@
   .trust,
   .model-settings,
   .delivery {
-    font-size: 0.78rem;
+    font-size: var(--fs-xs);
   }
 
   .latest {

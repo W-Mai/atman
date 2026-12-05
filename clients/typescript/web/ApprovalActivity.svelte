@@ -199,7 +199,7 @@
 {/if}
 
 <style>
-  .approval-activity { display: grid; gap: .55rem; border-block-start: 1px solid var(--line); padding: .7rem .55rem; font-size: .78rem; }
+  .approval-activity { display: grid; gap: .55rem; border-block-start: 1px solid var(--line); padding: .7rem .55rem; font-size: var(--fs-xs); }
   p, h3, h4 { margin: 0; }
   h3, h4 { font-size: inherit; }
   header, .review-heading { display: flex; align-items: center; justify-content: space-between; gap: .45rem; min-inline-size: 0; }
@@ -225,7 +225,7 @@
   pre { margin: 0; padding: .35rem .45rem; background: var(--surface); white-space: pre-wrap; font-size: inherit; }
   .risk-list, .approval-scope, .decision-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .28rem; }
   .risk-list li { border: 1px solid var(--line); padding: .1rem .34rem; }
-  .approval-scope { font-size: .73rem; }
+  .approval-scope { font-size: var(--fs-xs); }
   .approval-scope button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
   .scope-current { color: var(--accent); padding-inline: .3rem; }
   .allow { color: var(--accent); }

@@ -106,7 +106,7 @@
 <style>
   .entry-muted, summary, .image-frame { color: var(--muted); }
   .conversation-image { padding: 0.2rem 0.75rem; border-inline-start: 1px dashed var(--line); }
-  summary { cursor: pointer; padding: 0.2rem 0.35rem; font: 0.83rem/1.45 var(--atman-mono); }
+  summary { cursor: pointer; padding: 0.2rem 0.35rem; font: var(--fs-xs)/1.45 var(--atman-mono); }
   summary:hover { background: var(--hover); }
   .image-frame {
     position: relative;
@@ -118,7 +118,7 @@
     padding: 0.55rem 0.65rem;
     border: 1px solid var(--line);
     background: var(--surface);
-    font-size: 0.83rem;
+    font-size: var(--fs-xs);
   }
   img { inline-size: 100%; block-size: 100%; min-block-size: 0; object-fit: contain; }
   a {

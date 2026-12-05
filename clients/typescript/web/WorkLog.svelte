@@ -164,16 +164,16 @@
   summary { cursor: pointer; list-style: none; }
   summary::-webkit-details-marker { display: none; }
   summary:hover, summary:focus-visible { background: var(--surface); }
-  .marker { color: var(--accent); font-size: .7em; }
+  .marker { color: var(--accent); font-size: var(--fs-xs); }
   .marker.drained, .range, .size, .log-message { color: var(--muted); }
   .size { margin-inline-start: auto; white-space: nowrap; }
-  .size, .range { font-variant-numeric: tabular-nums; font-size: .8em; }
+  .size, .range { font-variant-numeric: tabular-nums; font-size: var(--fs-xs); }
   .range { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .log-bar { border-block: 1px solid var(--line); flex-wrap: wrap; }
-  .log-bar button, .log-message button { min-height: 1.6rem; padding: .12rem .42rem; font-size: .85em; }
+  .log-bar button, .log-message button { min-height: 1.6rem; padding: .12rem .42rem; font-size: var(--fs-xs); }
   .log-body { block-size: clamp(6rem, 23vh, 13rem); min-width: 0; overflow: auto; overscroll-behavior: contain; }
   pre, .log-message { padding: .55rem; margin: 0; }
-  pre { font: inherit; font-size: .85em; white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre { font: inherit; font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
   .log-progress { block-size: 2px; }
   progress { display: block; inline-size: 100%; block-size: 2px; accent-color: var(--accent); }
 </style>

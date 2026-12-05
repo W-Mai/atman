@@ -23,6 +23,7 @@
   import type { ApprovalView } from "./approval-activity.ts";
   import type { ActivityView, ExecutionAction } from "./execution-activity.ts";
   import type { WorkbenchElements } from "./shell-elements.ts";
+  import { chooseTheme, nextChoice, observeTheme, type ThemeChoice } from "./theme.ts";
 
   let { onReady }: { onReady: (elements: WorkbenchElements) => void | (() => void) } = $props();
   const searchShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl L";
@@ -47,6 +48,8 @@
   let forkStatusButton!: HTMLButtonElement;
   let newProjectButton!: HTMLButtonElement;
   let refreshButton!: HTMLButtonElement;
+  let themeChoice = $state<ThemeChoice>("system");
+  $effect(() => observeTheme((choice) => { themeChoice = choice; }));
   let focusRail: FocusRail | undefined = $state();
   let overview = $state.raw<OverviewView | undefined>();
   let overviewActions: Parameters<WorkbenchElements["bindOverviewActions"]>[0] | undefined;
@@ -277,6 +280,8 @@
     </div>
     <div class="connection" inert={projectsDrawer}>
       <button type="button" class="icon" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
+      <button type="button" class="theme-switch" aria-label={"Theme: " + themeChoice + ". Activate to change."} title={"Theme: " + themeChoice}
+        onclick={() => chooseTheme(nextChoice(themeChoice))}>◐ {themeChoice}</button>
       <FormulaSettings/>
       <button type="button" class="command-action" data-command="keybindings" onclick={() => menu.open(true)}>Keybindings</button>
       {#if interactions?.manual && !mapOpen}

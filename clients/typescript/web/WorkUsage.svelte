@@ -131,17 +131,17 @@
 <style>
   .usage { min-inline-size: 0; padding: 0.2rem 0.75rem; border-inline-start: 1px dashed var(--line); }
   .usage.latest { margin: 0.2rem 0.55rem 0.7rem; padding-inline: 0; border: 0; }
-  summary { padding: 0.24rem 0.35rem; cursor: pointer; color: var(--muted); font: 0.83rem/1.45 var(--atman-mono); }
+  summary { padding: 0.24rem 0.35rem; cursor: pointer; color: var(--muted); font: var(--fs-xs)/1.45 var(--atman-mono); }
   summary:hover { background: var(--hover); color: var(--fg); }
   summary span { color: var(--accent); margin-inline-end: 0.3rem; }
   .usage-body { min-block-size: 3rem; max-block-size: min(19rem, 48dvh); overflow: auto; overscroll-behavior: contain;
     padding: 0.35rem 0.55rem 0.55rem; background: var(--surface); border: 1px solid var(--line); }
   .usage-header { display: flex; justify-content: space-between; align-items: center; gap: 0.35rem;
-    color: var(--muted); font: 0.75rem/1.4 var(--atman-mono); }
+    color: var(--muted); font: var(--fs-xs)/1.4 var(--atman-mono); }
   .usage-header button { padding: 0.17rem 0.5rem; }
   button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
   .metrics { display: flex; flex-wrap: wrap; gap: 0.25rem 0.65rem; margin: 0.35rem 0;
-    font: 0.8rem/1.55 var(--atman-mono); font-variant-numeric: tabular-nums; }
+    font: var(--fs-xs)/1.55 var(--atman-mono); font-variant-numeric: tabular-nums; }
   .metrics div { display: flex; min-inline-size: 6ch; gap: 0.3rem; }
   .metrics dt { position: relative; color: var(--muted); }
   .metrics dd { margin: 0; min-inline-size: 4ch; }
@@ -150,7 +150,7 @@
   .edits div:nth-child(2) dt { color: var(--danger); }
   .route { padding-block: 0.35rem; border-block-start: 1px solid var(--line); }
   .route-title { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0.2rem 0.65rem;
-    font: 0.79rem/1.45 var(--atman-mono); overflow-wrap: anywhere; }
-  .route-title span, .route-scope { color: var(--muted); font-size: 0.74rem; }
+    font: var(--fs-xs)/1.45 var(--atman-mono); overflow-wrap: anywhere; }
+  .route-title span, .route-scope { color: var(--muted); font-size: var(--fs-xs); }
   .route-scope { margin: 0.12rem 0; overflow-wrap: anywhere; }
 </style>

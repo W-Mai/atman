@@ -5,6 +5,7 @@
   import DiagramReader from "./DiagramReader.svelte";
   import { DiagramPreviews } from "./diagram-previews.ts";
   import { renderAnswer } from "./conversation-markdown.ts";
+  import { observeTheme } from "./theme.ts";
   let { text, streaming = false }: { text: string; streaming?: boolean } = $props();
   const formulas = $derived(text.includes("$") && $renderFormulas);
   $effect(() => { if (formulas) void loadFormulaRenderer(); });
@@ -45,11 +46,7 @@
   });
   $effect(() => {
     if (!hasDiagram) return;
-    const media = matchMedia("(prefers-color-scheme: dark)");
-    const change = () => {dark = media.matches;};
-    change();
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
+    return observeTheme((_choice, theme) => { dark = theme === "dark"; });
   });
   $effect(() => {
     if (!html.includes(" data-open-diagram ")) { previews?.retain(new Set(), dark); opened = undefined; return; }
@@ -106,13 +103,13 @@
   .answer-text :global(:first-child) { margin-block-start: 0; }
   .answer-text :global(:last-child) { margin-block-end: 0; }
   .answer-text :global(:is(h1, h2, h3, h4, h5, h6)) { font: 650 1em/1.5 var(--atman-mono); color: var(--heading); letter-spacing: 0; }
-  .answer-text :global(h1) { font-size: 1.15em; }
-  .answer-text :global(h2) { font-size: 1.07em; }
+  .answer-text :global(h1) { font-size: var(--fs-m); }
+  .answer-text :global(h2) { font-size: var(--fs); }
   .answer-text :global(:is(ol, ul)) { padding-inline-start: 3ch; }
   .answer-text :global(li::marker) { color: var(--accent); }
   .answer-text :global(li + li) { margin-block-start: .2lh; }
   .answer-text :global(a) { color: var(--heading); text-underline-offset: .2em; }
-  .answer-text :global(code) { font: .95em var(--atman-mono); padding: .08em .4ch; background: var(--code-bg); }
+  .answer-text :global(code) { font: 1em var(--atman-mono); padding: .08em .4ch; background: var(--code-bg); }
   .answer-text :global(pre) { padding: .75lh 2ch; overflow: auto; white-space: pre; background: var(--code-bg); tab-size: 4; }
   .answer-text :global(pre code) { padding: 0; background: none; line-height: 1.5; }
   .answer-text :global(.answer-code) { margin: .75lh 0; min-width: 0; background: var(--code-bg); }

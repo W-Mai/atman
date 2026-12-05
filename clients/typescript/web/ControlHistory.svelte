@@ -142,7 +142,7 @@
   header { display: flex; gap: .6rem; align-items: center; }
   header button:last-child { margin-inline-start: auto; }
   h2, p, code { overflow-wrap: anywhere; }
-  h2 { margin: 0; font-size: .8rem; }
+  h2 { margin: 0; font-size: var(--fs-xs); }
   ul { list-style: none; padding: 0; margin: .5rem 0; }
   .batch, .target { display: grid; gap: .25rem .75rem; padding: .45rem .6rem; border: 0; border-block-end: 1px solid var(--line); border-radius: 0; }
   .batch { inline-size: 100%; text-align: start; }

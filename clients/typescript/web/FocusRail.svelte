@@ -118,5 +118,5 @@
 
 <style>
   .focus-content { min-height: 0; height: 100%; overflow: auto; overscroll-behavior: contain; }
-  .attention { position: absolute; inset-inline: 0; bottom: .08rem; margin: auto; line-height: 1; font-size: .72em; }
+  .attention { position: absolute; inset-inline: 0; bottom: .08rem; margin: auto; line-height: 1; font-size: var(--fs-xs); }
 </style>

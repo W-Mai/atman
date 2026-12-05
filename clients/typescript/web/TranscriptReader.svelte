@@ -183,7 +183,7 @@
   <small role="status">{notice}</small>
 </dialog>
 <style>
-  dialog { width: min(86ch,95vw); max-height: 85dvh; color: var(--fg); background: var(--bg); border: 1px solid var(--console-border); padding: 1lh 2ch; font: 1rem/1.5 var(--atman-mono); }
+  dialog { width: min(86ch,95vw); max-height: 85dvh; color: var(--fg); background: var(--bg); border: 1px solid var(--console-border); padding: 1lh 2ch; font: var(--fs)/1.5 var(--atman-mono); }
   header, nav { display: flex; align-items: center; gap: 1ch; } header { justify-content: space-between; }
   nav { flex-wrap: wrap; padding-block: .5lh; color: var(--work-meta); } nav span { flex: 1; }
   .source { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 58dvh; padding: .5lh 1ch; }

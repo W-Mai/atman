@@ -508,11 +508,11 @@
   .clock, .time { font-variant-numeric: tabular-nums; color: var(--work-meta); }
   .dot { color: var(--work-meta); }
   [data-status="running"] { color: var(--accent); }
-  .dot[data-status="ok"] { color: var(--success, #7ab989); }
+  .dot[data-status="ok"] { color: var(--success); }
   [data-status="error"], .audit[data-approval="denied"] { color: var(--danger); }
-  .audit[data-approval="pending"] { color: var(--warn, #d3ad70); }
+  .audit[data-approval="pending"] { color: var(--warn); }
   .audit { flex: none; }
-  [data-status="cancelled"] { color: var(--warn, #d3ad70); }
+  [data-status="cancelled"] { color: var(--warn); }
   .body { --workflow-wide: 0; display: grid; min-width: 0; gap: 1ch; }
   .tree { min-width: 0; }
   .node { min-width: 0; min-height: 1.45em; }
@@ -543,8 +543,8 @@
   dt { flex: none; } dd { overflow-wrap: anywhere; }
   .metrics { display: flex; flex-wrap: wrap; gap: 0 2ch; padding: .5lh 1ch; }
   .more { margin-top: .35lh; }
-  dialog { color: var(--fg); background: var(--bg); border: 1px solid var(--work-rail); padding: 1ch; width: min(110ch, 96vw); max-height: 90dvh; overflow: auto; font: 1rem/1.45 var(--atman-mono); }
-  dialog::backdrop { background: #0009; }
+  dialog { color: var(--fg); background: var(--bg); border: 1px solid var(--work-rail); padding: 1ch; width: min(110ch, 96vw); max-height: 90dvh; overflow: auto; font: var(--fs)/1.45 var(--atman-mono); }
+  dialog::backdrop { background: var(--scrim); }
   @container (width < 56ch) { .heading strong { display: none; } }
   @container (width < 24ch) { .clock { display: none; } }
   @container (min-width: 100ch) {

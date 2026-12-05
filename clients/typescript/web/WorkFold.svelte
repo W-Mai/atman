@@ -71,7 +71,7 @@
 </article>
 
 <style>
-  .work { min-width: 0; font: 1rem/1.45 var(--atman-mono); }
+  .work { min-width: 0; font: var(--fs)/1.45 var(--atman-mono); }
   .work-toggle {
     display: block; width: 100%; border: 0; text-align: start;
     padding: 1lh 2ch; color: var(--work-title); background: var(--work-bg); font: inherit;

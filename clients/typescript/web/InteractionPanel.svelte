@@ -118,7 +118,7 @@
 {/if}
 
 <style>
-  .interactions { display: grid; gap: .45rem; padding: .7rem .55rem; font-size: .78rem; overflow-wrap: anywhere; }
+  .interactions { display: grid; gap: .45rem; padding: .7rem .55rem; font-size: var(--fs-xs); overflow-wrap: anywhere; }
   header, .actions { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; }
   header { justify-content: space-between; }
   h3, h4, p { margin: 0; }

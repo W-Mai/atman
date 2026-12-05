@@ -79,7 +79,7 @@
             <ul class="todos">
               {#each snapshot?.planning.todos ?? [] as todo (todo.id)}
                 <li>
-                  <details>
+                  <details class="todo">
                     <summary>
                       <span class="todo-label">
                         <span class="mark" data-status={todo.status} aria-hidden="true">{todoMark[todo.status]}</span>
@@ -188,23 +188,23 @@
     gap: .35rem;
     padding: .65rem .65rem .4rem;
     color: var(--accent);
-    font-size: .8rem;
+    font-size: var(--fs-xs);
     font-weight: 600;
   }
-  .overview-section > summary::before { content: "›"; text-align: center; }
-  .overview-section[open] > summary::before { transform: rotate(90deg); }
+  .overview-section > summary::before { content: "+"; text-align: center; }
+  .overview-section[open] > summary::before { content: "−"; }
   .meter, .muted, .step-index, dt { color: var(--muted); }
   .meter { font-weight: 400; font-variant-numeric: tabular-nums; text-align: end; }
   .meter.active { color: var(--accent); }
   p { margin: 0; }
   .overview-resource { margin-block: .3rem; }
-  .context-metrics, .mcp-servers { margin: 0; padding: .15rem .65rem .5rem 1.65rem; font-size: .78rem; }
+  .context-metrics, .mcp-servers { margin: 0; padding: .15rem .65rem .5rem 1.65rem; font-size: var(--fs-xs); }
   .context-metrics { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .6rem; }
   .context-metrics dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
   .mcp-servers { list-style: none; }
   .mcp-servers li { display: grid; gap: .15rem; padding-block: .16rem; }
   .goal-text, .plan-title, .limit { padding: .15rem .65rem .5rem 1.65rem; }
-  .goal-text, .plan-title, li, .workspace-summary, .overview-feedback, .limit { font-size: .78rem; overflow-wrap: anywhere; }
+  .goal-text, .plan-title, li, .workspace-summary, .overview-feedback, .limit { font-size: var(--fs-xs); overflow-wrap: anywhere; }
   .goal-text, li, dd { white-space: pre-wrap; }
   .plan-title { font-weight: 600; }
   .steps, .todos { list-style: none; padding: 0 .65rem .35rem 1.65rem; margin: 0; }
@@ -215,12 +215,12 @@
   .mark[data-status="in_progress"] { color: var(--warn, var(--accent)); }
   .todo-label { display: grid; grid-template-columns: .9rem minmax(0, 1fr); gap: .35rem; align-items: baseline; }
   .todos summary { display: grid; grid-template-columns: minmax(0, 1fr) .65rem; gap: .2rem; align-items: baseline; padding: .18rem .25rem; margin-inline: -.25rem; }
-  .todos summary::after { content: "›"; color: var(--muted); text-align: center; }
-  .todos details[open] > summary::after { transform: rotate(90deg); }
+  .todos summary::after { content: "+"; color: var(--muted); text-align: center; }
+  .todos details[open] > summary::after { content: "−"; }
   .todos dl { display: grid; gap: .15rem; margin: .25rem 0 .45rem 1.25rem; }
   .todos dd { margin: 0 0 .14rem; }
   .workspace-summary { display: grid; gap: .32rem; padding: .7rem .65rem; margin-block: .3rem; line-height: 1.5; }
-  .workspace-summary h3 { margin: 0; font-size: .82rem; font-weight: 600; color: var(--heading); }
+  .workspace-summary h3 { margin: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--heading); }
   .workspace-path { font-family: var(--atman-mono, monospace); }
   .overview-feedback { display: flex; align-items: center; gap: .4rem; padding: .45rem .65rem; color: var(--muted); }
   .overview-feedback button { padding: .18rem .42rem; }

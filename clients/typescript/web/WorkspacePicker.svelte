@@ -537,7 +537,7 @@
     color: inherit;
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 3px;
+    border-radius: 0;
     font: inherit;
     padding: 0.4rem 0.55rem;
     max-inline-size: 100%;
@@ -579,7 +579,7 @@
     color: var(--muted);
     min-block-size: 2rem;
     padding-inline-start: min(calc(2.5rem + var(--folder-indent)), 40%);
-    font-size: 0.88rem;
+    font-size: var(--fs-xs);
   }
   .folder-detail button { padding: 0.28rem 0.55rem; }
   .folder-error, .workspace-error { color: var(--danger); }
@@ -588,5 +588,5 @@
   .workspace-stage { color: var(--muted); }
   .workspace-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; min-inline-size: 0; gap: 0.45rem; }
   .workspace-actions .workspace-path { margin-inline-end: auto; }
-  .workspace-path { min-inline-size: 0; color: var(--muted); overflow-wrap: anywhere; font-size: 0.9rem; }
+  .workspace-path { min-inline-size: 0; color: var(--muted); overflow-wrap: anywhere; font-size: var(--fs); }
 </style>
