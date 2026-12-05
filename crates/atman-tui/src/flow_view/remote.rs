@@ -755,6 +755,7 @@ impl FlowViewModel {
         for (index, part) in parts.iter().enumerate() {
             let ConversationPart::ToolResult {
                 failed,
+                soft_failed,
                 call_key,
                 preview,
                 preview_truncated,
@@ -765,6 +766,8 @@ impl FlowViewModel {
             else {
                 continue;
             };
+            // A result that reports its own failure turns the row red like a tool error does.
+            let failed = &(*failed || *soft_failed);
             let target = scope.and_then(|(source, head)| {
                 let part = item.source_parts.as_ref()?.get(index)?.as_ref().copied()?;
                 if let Some(artifact) = artifact
@@ -1448,6 +1451,9 @@ mod tests {
                 turn: lease.turn,
                 parts: vec![ConversationPart::ToolResult {
                     failed: false,
+                    // The tool returned without an error but reports a failure itself.
+                    soft_failed: true,
+                    tool: None,
                     call_key: Some("second".into()),
                     preview: Some("from the original owner".into()),
                     preview_truncated: false,
@@ -1469,9 +1475,9 @@ mod tests {
             unreachable!()
         };
         assert!(matches!(calls[0].status, ToolCallStatus::Recorded));
-        assert!(matches!(calls[1].status, ToolCallStatus::Ok));
+        assert!(matches!(calls[1].status, ToolCallStatus::Error));
         assert!(
-            matches!(calls[1].detail.as_deref(), Some(OutputItem::SystemNote { text, .. }) if text == "from the original owner")
+            matches!(calls[1].detail.as_deref(), Some(OutputItem::SystemNote { text, level: NoteLevel::Error }) if text == "from the original owner")
         );
     }
 

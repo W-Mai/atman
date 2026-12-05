@@ -1,5 +1,6 @@
 //! Authenticated, read-only conversation pages for the local browser.
 
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
 use atman_proto::{
@@ -351,15 +352,23 @@ fn item_id(value: CoreItemId) -> ConversationItemId {
 fn tool_result(
     mut content: String,
     failed: bool,
+    tool: Option<String>,
     call_key: Option<String>,
     artifact: Option<ConversationArtifact>,
 ) -> ConversationPart {
+    // Decided on the whole result: the keys that matter can sit behind the cut of the preview.
+    let soft_failed = !failed
+        && tool.as_deref().is_some_and(|tool| {
+            atman_runtime::tools::result_shape::tool_result_failed(tool, &content)
+        });
     let end = floor_char_boundary(&content, MAX_TOOL_PREVIEW_BYTES);
     let preview_truncated = end < content.len();
     let recorded_bytes = (preview_truncated && artifact.is_none()).then_some(content.len());
     content.truncate(end);
     ConversationPart::ToolResult {
         failed,
+        soft_failed,
+        tool,
         call_key,
         preview: (!content.is_empty()).then_some(content),
         preview_truncated,
@@ -391,6 +400,7 @@ fn project(
         ConversationEvidence::DiskPrefix { trailing_bytes } => trailing_bytes,
         ConversationEvidence::OwnerAcknowledged => 0,
     };
+    let tools = call_names(&page.items);
     let items = page
         .items
         .into_iter()
@@ -399,6 +409,7 @@ fn project(
                 item,
                 include_source_parts,
                 include_source_parts.then_some(&flow),
+                &tools,
             )
         })
         .collect();
@@ -419,10 +430,29 @@ fn project(
     }
 }
 
+/// Tool name by call id for every call in `items`, so a result can name its tool when the call sits
+/// in an earlier item of the same page.
+pub(super) fn call_names<'a>(
+    items: impl IntoIterator<Item = &'a atman_runtime::flow_store::branches::ConversationItem>,
+) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    for item in items {
+        if let ConversationItemBody::Inline(message) = &item.body {
+            for part in &message.parts {
+                if let MessagePart::ToolUse { name, id, .. } = part {
+                    names.insert(id.clone(), name.clone());
+                }
+            }
+        }
+    }
+    names
+}
+
 pub(super) fn project_item(
     item: atman_runtime::flow_store::branches::ConversationItem,
     include_source_parts: bool,
     approval_flow: Option<&atman_proto::flows::FlowAddress>,
+    tools: &HashMap<String, String>,
 ) -> ConversationItem {
     let mut source_parts = None;
     let mut image_offsets = Vec::new();
@@ -527,7 +557,8 @@ pub(super) fn project_item(
                                 id: artifact.output.id.clone(),
                                 bytes: artifact.output.bytes,
                             });
-                        tool_result(content, is_error, call_key(&tool_use_id), artifact)
+                        let tool = tools.get(&tool_use_id).cloned();
+                        tool_result(content, is_error, tool, call_key(&tool_use_id), artifact)
                     }
                     MessagePart::Image { .. } => ConversationPart::Image,
                     MessagePart::Audio { source } => ConversationPart::Text {
@@ -582,6 +613,64 @@ pub(super) fn project_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atman_runtime::{
+        flow_store::branches::ConversationItem as CoreItem,
+        message::{Message, MessageOrigin},
+    };
+
+    fn core_item(commit: u64, role: MessageRole, parts: Vec<MessagePart>) -> CoreItem {
+        CoreItem {
+            id: CoreItemId {
+                record: FlowRecordId {
+                    commit,
+                    fact: 0,
+                    item: 0,
+                },
+                message: 0,
+            },
+            body: ConversationItemBody::Inline(Message {
+                role,
+                parts,
+                turn_id: atman_rt::TurnId(uuid::Uuid::nil().into()),
+                origin: MessageOrigin::default(),
+            }),
+            work: None,
+            user_turn: None,
+            completed_turn: None,
+            imported_from: None,
+            tool_artifacts: Vec::new(),
+        }
+    }
+
+    fn call(id: &str, name: &str) -> MessagePart {
+        MessagePart::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input: serde_json::json!({}),
+            intent: None,
+        }
+    }
+
+    fn result(id: &str, content: &str, is_error: bool) -> MessagePart {
+        MessagePart::ToolResult {
+            tool_use_id: id.into(),
+            content: content.into(),
+            is_error,
+        }
+    }
+
+    fn project_results(items: Vec<CoreItem>) -> Vec<serde_json::Value> {
+        let tools = call_names(&items);
+        items
+            .into_iter()
+            .flat_map(|item| match project_item(item, false, None, &tools).body {
+                ConversationBody::Message { parts, .. } => parts,
+                ConversationBody::Deferred { .. } => Vec::new(),
+            })
+            .filter(|part| matches!(part, ConversationPart::ToolResult { .. }))
+            .map(|part| serde_json::to_value(part).unwrap())
+            .collect()
+    }
 
     #[test]
     fn tool_preview_clips_without_splitting_utf8_and_keeps_original_status() {
@@ -589,19 +678,67 @@ mod tests {
         let content = format!("{prefix}🦀suffix");
         let recorded = content.len();
         assert_eq!(
-            serde_json::to_value(tool_result(content, true, None, None)).unwrap(),
+            serde_json::to_value(tool_result(content, true, None, None, None)).unwrap(),
             serde_json::json!({
                 "kind": "tool_result", "failed": true, "preview": prefix, "preview_truncated": true, "recorded_bytes": recorded,
             })
         );
         assert_eq!(
-            serde_json::to_value(tool_result(String::new(), false, None, None)).unwrap(),
+            serde_json::to_value(tool_result(String::new(), false, None, None, None)).unwrap(),
             serde_json::json!({"kind": "tool_result", "failed": false})
         );
         let literal = "<script>text</script> out_fixture";
         assert_eq!(
-            serde_json::to_value(tool_result(literal.into(), false, None, None)).unwrap()["preview"],
+            serde_json::to_value(tool_result(literal.into(), false, None, None, None)).unwrap()["preview"],
             literal
         );
+    }
+
+    #[test]
+    fn a_result_names_its_tool_and_reports_a_failure_the_tool_did_not_flag() {
+        let bash = r#"{"handle":"b1","status":"exited","exit_code":2,"output":""}"#;
+        let results = project_results(vec![
+            core_item(
+                1,
+                MessageRole::Assistant,
+                vec![call("c1", "bash.spawn"), call("c2", "git.push")],
+            ),
+            core_item(
+                2,
+                MessageRole::Tool,
+                vec![
+                    result("c1", bash, false),
+                    result("c2", r#"{"ok":true}"#, false),
+                    // A call that is not in the page: no name, no verdict.
+                    result("gone", bash, false),
+                    // A tool error stays `failed` alone, with no second flag.
+                    result("c1", bash, true),
+                ],
+            ),
+        ]);
+        assert_eq!(results[0]["tool"], "bash.spawn");
+        assert_eq!(results[0]["soft_failed"], true);
+        assert_eq!(results[0]["failed"], false);
+        assert_eq!(results[1]["tool"], "git.push");
+        assert!(results[1].get("soft_failed").is_none());
+        assert!(results[2].get("tool").is_none() && results[2].get("soft_failed").is_none());
+        assert_eq!(results[3]["failed"], true);
+        assert!(results[3].get("soft_failed").is_none());
+    }
+
+    #[test]
+    fn the_failure_is_read_on_the_whole_result_not_on_the_cut_preview() {
+        // `exit` comes after a long value, so it is behind the 2048-byte cut.
+        let content = format!(
+            r#"{{"stdout_tail":"{}","exit":101,"timed_out":false}}"#,
+            "x".repeat(MAX_TOOL_PREVIEW_BYTES * 2)
+        );
+        let results = project_results(vec![
+            core_item(1, MessageRole::Assistant, vec![call("t", "test.run")]),
+            core_item(2, MessageRole::Tool, vec![result("t", &content, false)]),
+        ]);
+        assert_eq!(results[0]["preview_truncated"], true);
+        assert_eq!(results[0]["soft_failed"], true);
+        assert!(!results[0]["preview"].as_str().unwrap().contains("101"));
     }
 }

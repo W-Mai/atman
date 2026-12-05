@@ -704,24 +704,28 @@ async fn read_transcript(
             required_at_least,
             allowed,
         },
-        runtime::QuestionTranscriptState::Ready(page) => QuestionTranscriptState::Ready {
-            batches: page
-                .batches
-                .into_iter()
-                .map(|batch| {
-                    Ok(QuestionTranscriptBatch {
-                        receipt: transcript_position(batch.receipt)?,
-                        items: batch
-                            .facts
-                            .into_iter()
-                            .map(|item| conversation::project_item(item, true, None))
-                            .collect(),
+        runtime::QuestionTranscriptState::Ready(page) => {
+            let tools =
+                conversation::call_names(page.batches.iter().flat_map(|batch| &batch.facts));
+            QuestionTranscriptState::Ready {
+                batches: page
+                    .batches
+                    .into_iter()
+                    .map(|batch| {
+                        Ok(QuestionTranscriptBatch {
+                            receipt: transcript_position(batch.receipt)?,
+                            items: batch
+                                .facts
+                                .into_iter()
+                                .map(|item| conversation::project_item(item, true, None, &tools))
+                                .collect(),
+                        })
                     })
-                })
-                .collect::<Result<_>>()?,
-            next: page.next.map(transcript_position).transpose()?,
-            has_more: page.has_more,
-        },
+                    .collect::<Result<_>>()?,
+                next: page.next.map(transcript_position).transpose()?,
+                has_more: page.has_more,
+            }
+        }
     };
     let bytes = serde_json::to_vec(&response)?;
     if bytes.len() > TRANSCRIPT_WIRE_BYTES {

@@ -252,7 +252,16 @@ pub enum ConversationPart {
         approval_key: Option<String>,
     },
     ToolResult {
+        /// The tool itself returned an error.
         failed: bool,
+        /// The tool returned without an error, but its own result says the work failed (a failing
+        /// test run, a rejected push, an HTTP error status, an MCP error). Decided on the whole
+        /// committed result, before the preview is cut. False when the tool is not known.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        soft_failed: bool,
+        /// Name of the tool that produced this result. Absent when its call is not in the same page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
         /// Matches the originating tool call within its producing run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call_key: Option<String>,
