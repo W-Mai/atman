@@ -357,6 +357,10 @@ fn tool_result(
     artifact: Option<ConversationArtifact>,
 ) -> ConversationPart {
     // Decided on the whole result: the keys that matter can sit behind the cut of the preview.
+    // shortcut: a result that was too large is stored as an output reference, and this sees only the
+    // reference (`content`, `output_id`, ...), so it never gets a verdict here although the terminal
+    // reads the stored output and can. The web then shows such a result as ok. Resolve the reference
+    // against the output store before this call when the web needs the verdict.
     let soft_failed = !failed
         && tool.as_deref().is_some_and(|tool| {
             atman_runtime::tools::result_shape::tool_result_failed(tool, &content)
@@ -790,6 +794,23 @@ mod tests {
         let part = serde_json::to_value(&parts[0]).unwrap();
         assert_eq!(part["tool"], "bash.spawn");
         assert_eq!(part["soft_failed"], true);
+    }
+
+    #[test]
+    fn a_result_stored_as_an_output_reference_gets_no_verdict_yet() {
+        // Pins the known gap: the exit code sits in the stored output, not in the reference.
+        let reference = serde_json::json!({
+            "content": r#"{"exit":101,"timed_out":false}"#,
+            "output_id": "out_0123456789abcdef",
+            "total_bytes": 30_000,
+        })
+        .to_string();
+        let results = project_results(vec![
+            core_item(1, MessageRole::Assistant, vec![call("t", "test.run")]),
+            core_item(2, MessageRole::Tool, vec![result("t", &reference, false)]),
+        ]);
+        assert_eq!(results[0]["tool"], "test.run");
+        assert!(results[0].get("soft_failed").is_none());
     }
 
     #[test]
