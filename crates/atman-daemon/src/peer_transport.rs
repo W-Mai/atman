@@ -692,6 +692,7 @@ impl PeerTransport {
         want_ownership: bool,
     ) -> io::Result<Option<SessionHandoffReceipt>> {
         self.load_recovery().await?;
+        self.settle_superseded_siblings(session).await?;
         let pending = self
             .recovery
             .lock()
@@ -830,6 +831,46 @@ impl PeerTransport {
             .await
             .map(Some)
     }
+    /// A recovery that lost a race (two concurrent replacements of one original) can never install:
+    /// its destination already holds the completed sibling's receipt. Settle it as replaced by that sibling.
+    async fn settle_superseded_siblings(&self, session: Uuid) -> io::Result<()> {
+        let stale: Vec<(HandoffRecord, Uuid)> = {
+            let known = self.recovery.lock().unwrap();
+            known
+                .values()
+                .filter(|record| {
+                    record.binding.session == session
+                        && record.phase >= Phase::Releasing
+                        && record.phase < Phase::Completed
+                        && record.receipt.is_none()
+                })
+                .filter_map(|record| {
+                    let winner = known.get(&record.supersedes?)?.replacement?;
+                    let winner_record = known.get(&winner)?;
+                    (winner != record.binding.request
+                        && winner_record.phase == Phase::Completed
+                        && winner_record.receipt.is_some()
+                        && winner_record.supersedes == record.supersedes
+                        && winner_record.binding.session == record.binding.session
+                        && winner_record.binding.source == record.binding.source
+                        && winner_record.binding.destination == record.binding.destination)
+                        .then(|| (record.clone(), winner))
+                })
+                .collect()
+        };
+        for (record, winner) in stale {
+            let _operation = self.retain_host_operation()?;
+            let mut settled = record;
+            settled.phase = Phase::Completed;
+            settled.replacement = Some(winner);
+            let settled =
+                peer_handoff_store::update(self.identity.canonical_data_root.clone(), settled)
+                    .await?;
+            self.remember(settled)?;
+        }
+        Ok(())
+    }
+
     async fn load_recovery(&self) -> io::Result<()> {
         let _operation = self.retain_host_operation()?;
         for record in peer_handoff_store::load(self.identity.canonical_data_root.clone()).await? {
@@ -1882,7 +1923,7 @@ impl PeerTransport {
         let binding = replacement
             .map(|record| record.binding)
             .unwrap_or_else(|| HandoffBinding {
-                request: Uuid::now_v7(),
+                request: recovery_request(original.binding.request, &destination),
                 session: original.binding.session,
                 source: original.binding.source.clone(),
                 destination,
@@ -1931,6 +1972,16 @@ impl PeerTransport {
         let _ = state;
         Ok(receipt)
     }
+}
+
+/// One destination recovers one original handoff under one replacement id, so concurrent recoverers converge on one record.
+fn recovery_request(original: Uuid, destination: &PeerIdentity) -> Uuid {
+    let mut identity = blake3::Hasher::new();
+    identity.update(b"atman.handoff.recovery\0");
+    identity.update(original.as_bytes());
+    identity.update(destination.runtime_generation.as_bytes());
+    identity.update(destination.transport_generation.as_bytes());
+    Uuid::from_bytes(identity.finalize().as_bytes()[..16].try_into().unwrap())
 }
 
 async fn read_reply<T: DeserializeOwned>(response: reqwest::Response) -> io::Result<T> {
@@ -3633,5 +3684,234 @@ mod tests {
         replacement_host.shutdown().await.unwrap();
         source_server.shutdown().await.unwrap();
         source.shutdown().await.unwrap();
+    }
+
+    /// The original handoff released its Session to a destination that never registered, and its source is no longer discoverable.
+    async fn released_to_a_dead_destination(
+        root: &Path,
+        session: Uuid,
+    ) -> (
+        Arc<DaemonState>,
+        EmbeddedRpcServer,
+        host_directory::HostRegistration,
+        HandoffBinding,
+    ) {
+        let source = Arc::new(DaemonState::new(root.to_owned()));
+        let (server, registration) = serve(&source).await;
+        source
+            .runtime_host()
+            .create_session(
+                root,
+                SessionDescriptor {
+                    id: session,
+                    title: "Recovery race fixture".into(),
+                    project: None,
+                    configuration: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        let peer = source.peer_transport.get().unwrap();
+        let binding = HandoffBinding {
+            request: Uuid::now_v7(),
+            session,
+            source: peer.identity.clone(),
+            destination: PeerIdentity {
+                runtime_generation: Uuid::now_v7(),
+                transport_generation: Uuid::now_v7().to_string(),
+                ..peer.identity.clone()
+            },
+        };
+        peer.dispatch_host(peer.identity.clone(), HostCall::Prepare(binding.clone()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            peer.dispatch_host(peer.identity.clone(), HostCall::Release(binding.clone()))
+                .await
+                .unwrap(),
+            HostReply::Released(SessionHandoffOutcome::Released { .. })
+        ));
+        (source, server, registration, binding)
+    }
+
+    async fn recovering_host(root: &Path) -> (Arc<DaemonState>, RuntimeHost, EmbeddedRpcServer) {
+        let host = RuntimeHost::default();
+        let state = Arc::new(DaemonState::with_shared_host(
+            root.to_owned(),
+            Uuid::now_v7().to_string(),
+            SharedHostServices {
+                host: host.clone(),
+                permissions: Arc::new(atman_runtime::permission::PermissionClients::default()),
+                operator: Uuid::from_bytes(*b"atman-local-user"),
+                prompts: None,
+            },
+        ));
+        let (server, _registration) = serve(&state).await;
+        (state, host, server)
+    }
+
+    async fn stored(root: &Path) -> Vec<HandoffRecord> {
+        peer_handoff_store::load(root.canonicalize().unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn concurrent_recoveries_of_one_dead_handoff_converge_on_one_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Uuid::now_v7();
+        let (source, source_server, source_registration, original) =
+            released_to_a_dead_destination(root.path(), session).await;
+        // The profile owner is discovered while the source is still registered, then it disappears.
+        let (destination, host, server) = recovering_host(root.path()).await;
+        drop(source_registration);
+        let (first, second) = tokio::join!(
+            destination.claim_session(session, CancellationToken::new()),
+            destination.claim_session(session, CancellationToken::new()),
+        );
+        first.unwrap();
+        second.unwrap();
+        let records = stored(root.path()).await;
+        let replacements: Vec<_> = records
+            .iter()
+            .filter(|record| record.supersedes == Some(original.request))
+            .collect();
+        assert_eq!(replacements.len(), 1, "{records:#?}");
+        assert!(
+            records
+                .iter()
+                .all(|record| record.phase == Phase::Completed),
+            "{records:#?}"
+        );
+        assert!(host.session(session).is_ok());
+        assert!(
+            destination
+                .claim_session(session, CancellationToken::new())
+                .await
+                .is_ok()
+        );
+        server.shutdown().await.unwrap();
+        host.shutdown().await.unwrap();
+        source_server.shutdown().await.unwrap();
+        drop(source);
+    }
+
+    #[tokio::test]
+    async fn a_losing_sibling_recovery_is_settled_instead_of_failing_every_attach() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Uuid::now_v7();
+        let (source, source_server, source_registration, original) =
+            released_to_a_dead_destination(root.path(), session).await;
+        // The profile owner is discovered while the source is still registered, then it disappears.
+        let (destination, host, server) = recovering_host(root.path()).await;
+        drop(source_registration);
+        destination
+            .claim_session(session, CancellationToken::new())
+            .await
+            .unwrap();
+        let records = stored(root.path()).await;
+        let winner = records
+            .iter()
+            .find(|record| record.supersedes == Some(original.request))
+            .unwrap()
+            .clone();
+        assert_eq!(winner.phase, Phase::Completed);
+        assert!(winner.receipt.is_some());
+        // The record a concurrent recoverer left behind before replacement ids were deterministic.
+        let stale = HandoffBinding {
+            request: Uuid::now_v7(),
+            ..winner.binding.clone()
+        };
+        peer_handoff_store::update(
+            root.path().canonicalize().unwrap(),
+            HandoffRecord {
+                revision: winner.revision,
+                binding: stale.clone(),
+                phase: Phase::Releasing,
+                receipt: None,
+                supersedes: winner.supersedes,
+                replacement: None,
+            },
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            destination
+                .claim_session(session, CancellationToken::new())
+                .await
+                .unwrap();
+        }
+        let records = stored(root.path()).await;
+        let settled = records
+            .iter()
+            .find(|record| record.binding.request == stale.request)
+            .unwrap();
+        assert_eq!(settled.phase, Phase::Completed);
+        assert_eq!(settled.replacement, Some(winner.binding.request));
+        assert!(
+            records
+                .iter()
+                .all(|record| record.phase == Phase::Completed),
+            "{records:#?}"
+        );
+        server.shutdown().await.unwrap();
+        host.shutdown().await.unwrap();
+        source_server.shutdown().await.unwrap();
+        drop(source);
+    }
+
+    #[tokio::test]
+    async fn an_unsettled_record_is_not_settled_by_a_replacement_that_has_not_completed() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Uuid::now_v7();
+        let (destination, host, server) = recovering_host(root.path()).await;
+        let peer = destination.peer_transport.get().unwrap();
+        let data = root.path().canonicalize().unwrap();
+        let source = PeerIdentity {
+            runtime_generation: Uuid::now_v7(),
+            transport_generation: Uuid::now_v7().to_string(),
+            ..peer.identity.clone()
+        };
+        let binding = |request| HandoffBinding {
+            request,
+            session,
+            source: source.clone(),
+            destination: peer.identity.clone(),
+        };
+        let (original, first, second) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let record = |request, phase, supersedes, replacement| HandoffRecord {
+            revision: REVISION,
+            binding: binding(request),
+            phase,
+            receipt: None,
+            supersedes,
+            replacement,
+        };
+        for record in [
+            record(original, Phase::Completed, None, Some(first)),
+            record(first, Phase::Releasing, Some(original), None),
+            record(second, Phase::Releasing, Some(original), None),
+        ] {
+            peer_handoff_store::update(data.clone(), record)
+                .await
+                .unwrap();
+        }
+        peer.load_recovery().await.unwrap();
+        peer.settle_superseded_siblings(session).await.unwrap();
+        let records = stored(root.path()).await;
+        for request in [first, second] {
+            let unsettled = records
+                .iter()
+                .find(|record| record.binding.request == request)
+                .unwrap();
+            assert_eq!(unsettled.phase, Phase::Releasing);
+            assert_eq!(unsettled.replacement, None);
+        }
+        // Nothing may stay pinned for the test host's shutdown.
+        for request in [first, second] {
+            peer.pending_handoffs.lock().unwrap().remove(&request);
+        }
+        server.shutdown().await.unwrap();
+        host.shutdown().await.unwrap();
     }
 }
