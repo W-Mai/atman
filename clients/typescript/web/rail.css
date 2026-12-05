@@ -87,17 +87,20 @@
 .session-marker[data-bar="completed"] { background: var(--session-completed); }
 .session-marker[data-bar="cancelled"] { background: var(--session-cancelled); }
 .session-marker[data-bar="failed"] { background: var(--session-failed); }
-.session-marker[data-bar="waiting"] { background: linear-gradient(to bottom, var(--session-waiting) 50%, transparent 50%); }
+/* Waiting: the whole bar is amber and the second text line carries a "?" cell, as the terminal draws it. */
+.session-marker[data-bar="waiting"] { background: var(--session-waiting); }
 .session-marker[data-bar="waiting"]::after {
   content: "?";
   position: absolute;
-  inset-block-start: 50%;
+  inset-block-start: 24px;
   inset-inline-start: 0;
   inline-size: 1ch;
-  line-height: 28px;
+  line-height: 18px;
+  text-align: center;
   font-size: var(--fs-xs);
   font-weight: 700;
-  color: var(--session-waiting);
+  background: var(--session-waiting);
+  color: var(--bar-bg);
 }
 /* Running: a glow moves up and down over a dim bar, one cycle every 1.8 s (the terminal's running_highlight). */
 @property --glow { syntax: "<number>"; inherits: false; initial-value: 0.5; }
