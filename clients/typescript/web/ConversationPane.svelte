@@ -23,7 +23,7 @@
   import { maxWorkOverrides, type WorkOverrides } from "./conversation-reading.ts";
   import { callStatus, resultFailure } from "./tool-status.ts";
   import { redact } from "./tool-safe.ts";
-  import { collectProblems, isNextKey, problemKey, stepProblem, type Filter } from "./tool-problems.ts";
+  import { collectProblems, isNextKey, nextKeyContext, problemKey, stepProblem, type Filter } from "./tool-problems.ts";
 
   type View = {
     rows: readonly Row[];
@@ -117,10 +117,8 @@
     summary?.scrollIntoView({ block: "center" });
   }
   function transcriptKey(event: KeyboardEvent) {
-    if (!artifactActive || !(event.target instanceof Element)) return;
-    const editable = !!event.target.closest("input, textarea, select, [contenteditable]");
-    const blocked = !!event.target.closest("dialog") || !!document.querySelector("dialog:modal, [data-approval-review]");
-    if (!isNextKey(event, { editable, blocked })) return;
+    if (!artifactActive || event.defaultPrevented || !(event.target instanceof Element)) return;
+    if (!isNextKey(event, nextKeyContext(event.target, document))) return;
     event.preventDefault();
     void gotoProblem(1);
   }
@@ -421,7 +419,8 @@
   {/each}
 {/snippet}
 
-<section bind:this={root} class="transcript" onmousedowncapture={readUnit} onclickcapture={readUnit} oncontextmenu={reviewTurn} onkeydown={transcriptKey} aria-label="Conversation" aria-busy={view.loading}>
+<svelte:window onkeydown={transcriptKey} />
+<section bind:this={root} class="transcript" onmousedowncapture={readUnit} onclickcapture={readUnit} oncontextmenu={reviewTurn} aria-label="Conversation" aria-busy={view.loading}>
   {#if selection}<div class="selection-tools"><button type="button" onmousedown={e => e.preventDefault()} onclick={quoteSelection}>Quote selection</button></div>{/if}
   <div class="transcript-nav">
     {#if view.rows.length && (problems.length > 0 || filter === "problems")}

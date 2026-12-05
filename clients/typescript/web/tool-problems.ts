@@ -41,6 +41,19 @@ export function stepProblem(problems: readonly Problem[], current: string | unde
   return problems[(at + direction + problems.length) % problems.length];
 }
 
+const TYPING = 'input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="listbox"], [role="menu"]';
+
+/**
+ * Where an `n` pressed anywhere on the page lands: a field or menu keeps its letters, and a dialog, a modal
+ * or an open approval review keeps its own keys. `page` is the document.
+ */
+export function nextKeyContext(target: Pick<Element, "closest">, page: Pick<Document, "querySelector">): { editable: boolean; blocked: boolean } {
+  return {
+    editable: !!target.closest(TYPING),
+    blocked: !!target.closest("dialog") || !!page.querySelector("dialog:modal, [data-approval-review]"),
+  };
+}
+
 /** `n` moves to the next problem, from the page only: not from a field, not with a modifier, not while a review or dialog owns the key. */
 export function isNextKey(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing">, context: { editable: boolean; blocked: boolean }): boolean {
   return event.key === "n" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && !context.editable && !context.blocked;

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { collectProblems, isNextKey, problemKey, stepProblem } from "../web/tool-problems.ts";
+import { collectProblems, isNextKey, nextKeyContext, problemKey, stepProblem } from "../web/tool-problems.ts";
 
 const call = (name: string, key?: string) => ({ kind: "tool_call", name, ...(key ? { approval_key: key } : {}) });
 const result = (preview: string, over: object = {}) => ({ kind: "tool_result", failed: false, preview, ...over });
@@ -49,6 +49,23 @@ test("the n key belongs to the page only: not in fields, not with modifiers, not
   expect(isNextKey(key("n"), { editable: true, blocked: false })).toBe(false);
   expect(isNextKey(key("n"), { editable: false, blocked: true })).toBe(false);
   expect(isNextKey(key("x"), page)).toBe(false);
+  expect(isNextKey(key("n", { shiftKey: true }), page)).toBe(false);
+});
+
+test("n works from the page body, and the gates see fields, menus, dialogs and an open review", () => {
+  // `closest` answers for the selectors that the real element would match.
+  const at = (...matches: string[]) => ({ closest: (selector: string) => matches.some(m => selector.includes(m)) ? {} as Element : null });
+  const doc = (open?: string) => ({ querySelector: (selector: string) => open && selector.includes(open) ? {} as Element : null });
+  expect(nextKeyContext(at(), doc())).toEqual({ editable: false, blocked: false });
+  for (const field of ["textarea", "[contenteditable]", '[role="menu"]', '[role="combobox"]'])
+    expect(nextKeyContext(at(field), doc()).editable).toBe(true);
+  expect(nextKeyContext(at("dialog"), doc()).blocked).toBe(true);
+  expect(nextKeyContext(at(), doc("dialog:modal")).blocked).toBe(true);
+  expect(nextKeyContext(at(), doc("[data-approval-review]")).blocked).toBe(true);
+  // The listener is on the window, not on the transcript section, so it hears the page.
+  const pane = readFileSync(new URL("../web/ConversationPane.svelte", import.meta.url), "utf8");
+  expect(pane).toContain("<svelte:window onkeydown={transcriptKey} />");
+  expect(pane).not.toMatch(/<section[^>]*onkeydown/);
 });
 
 test("the pane wires the filter, the count and the key, and a failed row sits first in the focus order", () => {
