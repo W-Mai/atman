@@ -48,12 +48,14 @@ fn catalog_entry(
     tool: Option<&atman_runtime::mcp::McpToolSchema>,
     redactor: &atman_runtime::redact::Redactor,
 ) -> McpCatalogEntry {
-    let clip = |v: &str, max: usize| v[..floor_char_boundary(v, max)].to_owned();
+    // The server decides these words too: cleaned, masked and cut like the parameter text.
+    let show =
+        |text: &str, max: usize| atman_runtime::presentation::masked_line(text, max, redactor).0;
     let hints = tool.and_then(|tool| tool.annotations.as_ref());
     McpCatalogEntry {
-        name: clip(name, 512),
-        description: clip(description, 1024),
-        detail: clip(detail, 512),
+        name: show(name, 512),
+        description: show(description, 1024),
+        detail: show(detail, 512),
         input_schema: tool
             .and_then(|tool| tool.input_schema.as_ref())
             .and_then(|schema| atman_runtime::presentation::tool_schema_view(schema, redactor)),
@@ -196,6 +198,20 @@ mod tests {
             !wire.to_string().contains("hunter2222")
                 && !wire.to_string().contains("abcdefghijklmnop")
         );
+        // The row's own name, description and detail are masked like the table beside them.
+        let row = catalog_entry(
+            "run API_KEY=hunter2222",
+            "Needs --password 'a b hunter2222' or sk-abcdefghijklmnop1234567890",
+            "https://bob:hunter2222@h.test/x?access_token=hunter2222",
+            None,
+            &redactor,
+        );
+        let wire = serde_json::to_string(&row).unwrap();
+        assert!(
+            !wire.contains("hunter2222") && !wire.contains("abcdefghijklmnop"),
+            "{wire}"
+        );
+        assert_eq!(row.detail, "https://h.test/x?access_token=••••••••");
         // A resource, or a tool without a schema or hints, has none of the three fields at all.
         for row in [
             catalog_entry("r", "", "file:///a", None, &redactor),
