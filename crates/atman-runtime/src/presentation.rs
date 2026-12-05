@@ -406,6 +406,9 @@ pub fn redact_line(text: &str) -> String {
     out.join(" ")
 }
 
+/// Bytes dropped at the end of a window that has no blank to cut at.
+const WINDOW_EDGE: usize = 24;
+
 fn floor_boundary(text: &str, at: usize) -> usize {
     let mut at = at.min(text.len());
     while !text.is_char_boundary(at) {
@@ -416,16 +419,24 @@ fn floor_boundary(text: &str, at: usize) -> usize {
 
 /// One line of text for a person: cleaned, masked by shape with `redact_line`, masked by the Flow's
 /// value patterns, and only then cut to `limit` bytes. The work is bounded by a window of four times
-/// `limit` taken from the raw text first, so the size of the input does not decide the cost. A
-/// secret that the window cuts loses its value or its name with it, so nothing partial is shown.
-/// The flag says that text was left out, by the window or by the cut.
+/// `limit` taken from the raw text first, so the size of the input does not decide the cost. The
+/// last word of a window that cuts the text (or its last `WINDOW_EDGE` bytes when it has no blank)
+/// is dropped before masking: a token cut in half is too short for any pattern, so it would show
+/// as a prefix. The flag says that text was left out, by the window or by the cut.
 ///
 /// shortcut: control sequences and blanks beyond the window are not counted, so a text that is
 /// mostly escape codes shows less; raise the factor if that matters.
 pub fn masked_line(text: &str, limit: usize, redactor: &Redactor) -> (String, bool) {
     let text = text.trim_start();
     let window = floor_boundary(text, limit.saturating_mul(4));
-    let masked = redact_line(&text[..window]);
+    let mut kept = &text[..window];
+    if window < text.len() && !text[window..].starts_with(char::is_whitespace) {
+        kept = match kept.rsplit_once(char::is_whitespace) {
+            Some((head, _)) => head,
+            None => &kept[..floor_boundary(kept, kept.len().saturating_sub(WINDOW_EDGE))],
+        };
+    }
+    let masked = redact_line(kept);
     let masked = redactor.redact(&masked).0;
     let end = floor_boundary(&masked, limit);
     (
@@ -1025,8 +1036,30 @@ mod tests {
             ("a".to_owned(), true)
         );
         // A window and a cut never split a character.
-        let (shown, _) = masked_line(&"é".repeat(1000), 7, &hostile_redactor());
-        assert_eq!(shown, "ééé");
+        let (shown, _) = masked_line(&"é".repeat(1000), 64, &hostile_redactor());
+        assert_eq!(shown, "é".repeat(32));
+    }
+
+    #[test]
+    fn masked_line_never_shows_a_token_that_the_window_cut_in_half() {
+        let redactor = hostile_redactor();
+        // 2048 bytes is the window of a 512 byte limit. Blanks bring a half token inside the limit.
+        for (token, fragment) in [
+            ("sk-abcdefghijklmnopqrstuvwx1234", "sk-"),
+            ("Bearer abcdefghijklmnop", "abc"),
+            ("ghp_abcdefghijklmnopqrstuvwx0123", "ghp"),
+        ] {
+            // `kept` bytes of the token fall inside the window; the rest is beyond it.
+            for kept in 1..token.len() {
+                let raw = format!("ls{}{token}", " ".repeat(2048 - 2 - kept));
+                let (shown, cut) = masked_line(&raw, 512, &redactor);
+                assert!(cut && !shown.contains(fragment), "{kept} {token}: {shown}");
+            }
+        }
+        // No blank at all: the last 24 bytes of the window go, and the limit still applies.
+        let (shown, cut) = masked_line(&"a".repeat(3000), 512, &redactor);
+        assert!(cut && shown.len() == 512);
+        assert_eq!(masked_line(&"a".repeat(100), 8, &redactor).0, "a".repeat(8));
     }
 
     #[test]
