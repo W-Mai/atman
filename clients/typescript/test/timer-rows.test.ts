@@ -11,6 +11,8 @@ const at = (seconds: number) => new Date(now + seconds * 1000).toISOString();
 test("countdowns keep the terminal shapes and never cut digits", () => {
   expect(countdown(now - 5000, now)).toBe("due");
   expect(countdown(now, now)).toBe("due");
+  expect(countdown(now + 1000, now)).toBe("in 0:01");
+  expect(countdown(now + 999, now)).toBe("due");
   expect(countdown(now + 252_000, now)).toBe("in 4:12");
   expect(countdown(now + 7_500_000, now)).toBe("in 2h05m");
   expect(countdown(now + 93_600_000, now)).toBe("in 1d2h");
