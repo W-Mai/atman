@@ -218,8 +218,17 @@ fn project_mcp(
 /// with a login, a command line or a header. It is cleaned and masked by shape first, then by the
 /// Flow's value patterns, and only then cut, so a cut never leaves part of a secret.
 fn failure_message(message: &str, redactor: &Redactor) -> OverviewText {
-    let masked = atman_runtime::presentation::redact_line(message);
-    clipped(&redactor.redact(&masked).0, MAX_TEXT_BYTES)
+    // The work is bounded by the window, not by what the server wrote. Four times the shown length
+    // leaves room for the characters that cleaning and masking remove. A secret that the window
+    // cuts loses its value or its name with it, so nothing partial is shown.
+    // shortcut: control sequences and whitespace runs beyond the window are not counted, so a
+    // message that is mostly escape codes shows less text; raise the factor if that matters.
+    let message = message.trim_start();
+    let end = super::floor_char_boundary(message, MAX_TEXT_BYTES * 4);
+    let masked = atman_runtime::presentation::redact_line(&message[..end]);
+    let mut shown = clipped(&redactor.redact(&masked).0, MAX_TEXT_BYTES);
+    shown.truncated |= end < message.len();
+    shown
 }
 
 /// `with_reason` is false for a paired device: it learns the state, not the text.
@@ -489,6 +498,29 @@ mod tests {
                 .message
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_huge_failure_text_is_cut_before_it_is_cleaned_and_masked() {
+        let redactor = Redactor::builtin();
+        // Leading blanks do not use up the window, and a secret behind the window is never read.
+        let huge = format!(
+            " \n{}API_KEY=visible1 {} API_KEY=BEYONDWINDOW",
+            "é".repeat(10),
+            "x".repeat(10 * 1024 * 1024)
+        );
+        let started = std::time::Instant::now();
+        let message = failure_message(&huge, &redactor);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(message.truncated && message.text.len() <= MAX_TEXT_BYTES);
+        assert!(message.text.starts_with("éééééééééé"), "{}", message.text);
+        assert!(!message.text.contains("visible1") && !message.text.contains("BEYOND"));
+        // A message inside the window keeps its own truncation flag.
+        assert!(!failure_message("short", &redactor).truncated);
     }
 
     #[test]
