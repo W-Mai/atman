@@ -2736,7 +2736,7 @@ const sev=r=>r.kind==='tool'?({error:'er',denied:'er',soft:'er',waiting:'wn',nor
 function prepare(m){
   const done=new Set();
   for(const r of m.rows)if(r.kind==='end'&&r.turn)done.add(r.turn);
-  for(const r of m.rows)if(r.kind==='tool'){r.st=toolStatus(r);if(r.st==='running'&&r.turn&&done.has(r.turn))r.st='noresult';}
+  for(const r of m.rows)if(r.kind==='tool'){r.st=toolStatus(r);if((r.st==='running'||r.st==='waiting')&&r.input!==undefined&&r.turn&&done.has(r.turn))r.st='noresult';}
 }
 function usageOf(m){
   const t={calls:0,bad:0,input:0,cached:0,cw:0,out:0,wall:0};
@@ -6572,6 +6572,20 @@ assert.strictEqual([...nm.tools.values()].map(r => r.st).join(), 'noresult,ok,ru
 T.ST.m = nm; T.ST.f = 'all'; T.ST.sel = null; T.paint();
 assert(els.tl.innerHTML.includes('class="b wn">no result'), 'no result badge');
 assert(els.fl.innerHTML.includes('Problems 2'), 'no result and the cancelled turn count as problems');
+// flow-internal nodes (tool_node without a tool_use) and calls still waiting for approval, in an ended turn
+const wm = T.newModel();
+T.ingest(wm, batch({ type: 'transition', data: { type: 'turn_started', data: { turn: U(101), run: U(201) } } }));
+T.ingest(wm, batch(node(1, '14:00:00.000', 'int1', 'final.answer', '{}')));
+T.ingest(wm, batch(pub(1, 'assistant', [use('w1', 'bash.run', {})])));
+T.ingest(wm, batch(exe(1, '14:00:01.000', { type: 'tool_pending_approval', run_id: U(201), tool_use_id: 'w1', tool_name: 'bash.run', args_preview: '{}', level: 'ask', preview: 'p' })));
+T.prepare(wm);
+assert.strictEqual(wm.tools.get('w1').st, 'waiting', 'open turn keeps waiting');
+T.ingest(wm, batch({ type: 'turn_completed', data: { lease: lease(1), finished_at: '2026-12-04T14:02:43Z', outcome: 'completed', result: { kind: 'returned', value: {} } } }));
+T.prepare(wm);
+assert.strictEqual(wm.tools.get('int1').st, 'running', 'internal node is not no result');
+assert.strictEqual(wm.tools.get('w1').st, 'noresult', 'approval never answered in an ended turn');
+T.ST.m = wm; T.ST.f = 'all'; T.ST.sel = null; T.paint();
+assert(els.fl.innerHTML.includes('Problems 1'), 'only the call that came from a tool_use is a problem');
 // the rail keeps its scroll offset when its html changes
 T.ST.m = m; T.ST.f = 'all'; T.paint();
 els.rail.scrollTop = 40;
