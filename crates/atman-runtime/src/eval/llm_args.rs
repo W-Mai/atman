@@ -571,6 +571,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_wildcard_after_an_exact_name_lists_each_tool_once() {
+        // `image.read` is named on its own and also matched by `image.*`, which is how the media
+        // tools are offered next to it.
+        let registry = crate::tool::ToolRegistry::new();
+        for name in ["image.read", "image.generate", "audio.generate", "fs.read"] {
+            registry.register(std::sync::Arc::new(NamedTool(name.into())));
+        }
+        let selectors = |names: &[&str]| -> Vec<Value> {
+            names
+                .iter()
+                .map(|name| Value::Str((*name).into()))
+                .collect()
+        };
+        let names = |tools: Vec<std::sync::Arc<dyn crate::tool::Tool>>| -> Vec<String> {
+            tools.iter().map(|tool| tool.name().to_string()).collect()
+        };
+        let listed = resolve_tools(
+            &selectors(&["fs.read", "image.read", "image.*", "audio.*", "video.*"]),
+            &registry.snapshot(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            names(listed),
+            ["fs.read", "image.read", "image.generate", "audio.generate"]
+        );
+        // A wildcard that matches nothing, such as an unconfigured kind, is not an error.
+        assert!(
+            resolve_tools(&selectors(&["video.*"]), &registry.snapshot(), true)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     fn parse(named: Vec<(String, Value)>) -> Result<LlmNodeArgs, RuntimeError> {
         parse_llm_args_from_toolargs(
             &ToolArgs {
