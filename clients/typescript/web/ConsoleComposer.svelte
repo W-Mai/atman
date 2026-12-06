@@ -808,11 +808,9 @@
   .input-console[data-trust="orange"] { --frame: color-mix(in srgb, var(--warn) 65%, var(--danger)); }
   .input-console[data-trust="red"] { --frame: var(--danger); }
 
-  /* Focus doubles the frame line instead of changing its colour. */
-  .input-console:focus-within {
-    outline: 1px solid var(--frame);
-    outline-offset: -3px;
-  }
+  /* One clean line, as in the terminal: no second inner line, so the corners and the label gaps stay whole.
+     Focus is shown by the line at full strength; a frame the keys do not go to is a little dimmer. */
+  .input-console:not(:focus-within) { border-color: color-mix(in srgb, var(--frame) 70%, var(--bg)); }
 
   .console-target {
     color: var(--fg);
@@ -855,11 +853,11 @@
     min-inline-size: 0;
   }
 
-  .input-heading,
-  .top-controls,
-  .model-settings:not(:empty),
-  .composer-buttons {
-    padding-inline: 0.25rem;
+  /* Only the labels hide the frame line behind them; the gaps between labels show it, so the border has no holes. */
+  .input-heading > *,
+  .top-controls > *,
+  .model-settings > *,
+  .composer-buttons > * {
     background: var(--bg);
   }
 
@@ -909,6 +907,9 @@
     white-space: nowrap;
   }
 
+  /* A disabled label dims its text, not its background: the frame line must not show through it. */
+  .console-button:disabled { opacity: 1; color: var(--faint); }
+
   .console-button:not(:disabled):hover {
     color: var(--fg);
     background: var(--hover);
@@ -943,7 +944,7 @@
     border: 0;
     border-radius: 0;
     color: inherit;
-    background: transparent;
+    background: var(--bg);
     padding-inline: .45rem;
     font: inherit;
   }
