@@ -179,3 +179,51 @@ test("a named tool is never replaced by a guess from the shape", async () => {
   const card = buildCard("test.run", { failed: false, preview: "stdout without json", tool: "test.run", soft_failed: true });
   expect(card).toMatchObject({ kind: "text", failed: true });
 });
+
+test("fs.read names its path and numbers its lines; a sliced read starts at its own line", () => {
+  const card = buildCard("fs.read", ok("one\ntwo\nthree\n"), { path: "/w/a.txt" });
+  expect(card).toMatchObject({ kind: "summary", glyph: "◇", heading: "read", subject: "/w/a.txt" });
+  expect(flat(card)).toContain("lines 1–3 / 3");
+  expect(flat(card)).toContain("1 │ one");
+  const sliced = buildCard("fs.read", ok("[fs.read(/w/a.txt): lines 10-11 of 40]\nten\neleven\n"), { path: "/w/a.txt", offset: 10 });
+  expect(flat(sliced)).toContain("lines 10–11 / 40");
+  expect(flat(sliced)).toContain("10 │ ten");
+  expect(flat(buildCard("fs.read", ok("a\nb"), undefined))).toContain("file");
+  const cut = buildCard("fs.read", { failed: false, preview: "a\nb\n", clipped: true }, { path: "/w/a.txt" });
+  expect(flat(cut)).toContain("2 lines · truncated");
+});
+
+test("fs.list counts its entries under the directory; a cut list keeps the complete entries and says so", () => {
+  const card = buildCard("fs.list", ok(["/w/a", "/w/b"]), { path: "/w" });
+  expect(card).toMatchObject({ heading: "list", subject: "/w" });
+  expect(flat(card)).toContain("2 entries");
+  const cut = buildCard("fs.list", { failed: false, preview: '["/w/a","/w/b","/w/c', clipped: true }, { path: "/w" });
+  expect(flat(cut)).toContain("2+ entries");
+  expect(flat(cut)).not.toContain("/w/c");
+  expect(flat(cut)).toContain("preview clipped");
+  expect(flat(buildCard("fs.list", ok([]), { path: "/w" }))).toContain("(empty directory)");
+});
+
+test("fs.grep shows the pattern, the matches per file with line numbers and a › on the hit, never raw JSON", () => {
+  const hit = (file: string, line: number) => ({ file, line, before: ["before"], match: "the match", after: ["after"] });
+  const card = buildCard("fs.grep", ok([hit("/w/a.rs", 5), hit("/w/a.rs", 20), hit("/w/b.rs", 1)]), { path: "/w", pattern: "match" });
+  expect(card).toMatchObject({ heading: "search", subject: "match" });
+  const text = flat(card);
+  expect(text).toContain("3 matches · /w");
+  expect(text).toContain("›5 │ the match");
+  expect(text).toContain(" 4 │ before");
+  expect(text.match(/\/w\/a\.rs/g)?.length).toBe(1);
+  expect(text).not.toContain('"file"');
+  // A preview cut in the middle of the third hit keeps the two complete ones.
+  const json = JSON.stringify([hit("/w/a.rs", 5), hit("/w/a.rs", 20), hit("/w/b.rs", 1)]);
+  const cut = buildCard("fs.grep", { failed: false, preview: json.slice(0, json.length - 30), clipped: true }, { path: "/w", pattern: "match" });
+  expect(flat(cut)).toContain("2+ matches");
+  expect(flat(cut)).not.toContain('"file"');
+  expect(flat(buildCard("fs.grep", ok([]), { path: "/w", pattern: "x" }))).toContain("No matches");
+});
+
+test("a failed file tool is an error card named by its path, with the tool on the right", () => {
+  const card = buildCard("fs.read", { failed: true, preview: "No such file" }, { path: "/w/none.txt" });
+  expect(card).toMatchObject({ kind: "summary", glyph: "✗", heading: "error", subject: "/w/none.txt", failed: true });
+  expect(card.kind === "summary" && card.right[0]?.text).toBe("fs.read");
+});

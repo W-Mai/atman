@@ -740,6 +740,117 @@ export function pickColumns(columns: readonly Column[], rows: readonly TableRow[
   return used.map((index, slot) => ({ index, width: widths[slot]! }));
 }
 
+// ---------- fs.read / fs.list / fs.grep ----------
+
+/**
+ * Cards for the three file tools, as the terminal draws them (output.rs `render_fs_detail`, :5663 header, :5405
+ * `render_fs_source_rows`, :5485 `render_fs_grep_rows`; the data from history.rs `restore_fs_item`, :1343):
+ * `◇ read <path>` with `lines a–b / N`, `◇ list <path>` with `N entries`, `◇ search <pattern>` with `N matches · <path>`,
+ * numbered source rows with a `›` on the matched line, and `✗ error <path>` for a failure.
+ * shortcut: the page gets a 2048-byte preview, so a long list or search shows the complete entries inside it and says
+ * so; the rest is behind Full output. Upgrade when the daemon sends the whole result.
+ */
+const FS_TOOLS = new Set(["fs.read", "fs.list", "fs.grep"]);
+
+const inputString = (input: Json | undefined, key: string): string | undefined => {
+  const value = input?.[key];
+  return typeof value === "string" && value !== "" ? oneLine(value) : undefined;
+};
+
+/** Source lines as `›  12 │ text`: the number column is as wide as the last number, the matched line carries `›`. */
+function sourceRows(lines: readonly string[], start: number, matched?: number): Row[] {
+  const digits = String(Math.max(1, start + lines.length - 1)).length;
+  return lines.map((line, at): Row => {
+    const number = start + at;
+    const hit = number === matched;
+    return [seg(`${hit ? "›" : " "}${String(number).padStart(digits)} │ `, hit ? "accent" : "meta"), seg(lineText(line), "value")];
+  });
+}
+
+/** The complete `{…}` elements of a JSON array that may be cut short, in order. */
+function completeObjects(text: string): unknown[] {
+  const out: unknown[] = [];
+  let depth = 0, start = -1, inString = false, escaped = false;
+  for (let at = Math.max(0, text.indexOf("[") + 1); at < text.length; at++) {
+    const char = text[at]!;
+    if (inString) { if (escaped) escaped = false; else if (char === "\\") escaped = true; else if (char === '"') inString = false; continue; }
+    if (char === '"') inString = true;
+    else if (char === "{") { if (depth === 0) start = at; depth++; }
+    else if (char === "}" && depth > 0 && --depth === 0 && start >= 0) {
+      try { out.push(JSON.parse(text.slice(start, at + 1))); } catch { /* a broken element is left out */ }
+      start = -1;
+    }
+  }
+  return out;
+}
+
+/** The complete strings of a JSON array of strings that may be cut short. */
+function completeStrings(text: string): string[] {
+  const out: string[] = [];
+  const pattern = /"((?:[^"\\]|\\.)*)"/gy;
+  pattern.lastIndex = Math.max(0, text.indexOf("[") + 1);
+  for (let found = pattern.exec(text); found; found = pattern.exec(text)) {
+    try { out.push(JSON.parse(`"${found[1]}"`) as string); } catch { break; }
+    while (text[pattern.lastIndex] === "," || text[pattern.lastIndex] === " ") pattern.lastIndex++;
+  }
+  return out;
+}
+
+const stringList = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every(item => typeof item === "string") ? value as string[] : undefined;
+
+function fsCard(name: string, content: string, clipped: boolean, input: Json | undefined, failed: boolean): Card | undefined {
+  const path = inputString(input, "path");
+  if (failed) {
+    const lines = safeText(content).split("\n").slice(0, BODY_LINES).map(line => take(line.trimEnd(), MAX_LINE_CHARS));
+    const rows = lines.some(Boolean) ? lines.map((line): Row => [seg(line, "error")]) : [[meta("(empty output)")]];
+    // A failed call names the tool once: on the right, unless the title already is the tool.
+    return summary("✗", "error", path ?? name, "error", path ? [meta(name)] : [], rows);
+  }
+  const more = clipped ? "+" : "";
+  const note: Row[] = clipped ? [[meta("… preview clipped · Full output has the rest")]] : [];
+  let parsed: unknown;
+  try { parsed = JSON.parse(content); } catch { parsed = undefined; }
+  if (name === "fs.read") {
+    // A sliced read starts with `[fs.read(<path>): lines a-b of N]`.
+    const slice = /^\[fs\.read\((.*)\): lines (\d+)-\d+ of (\d+)\]\n/s.exec(content);
+    const start = slice ? Number(slice[2]) : 1;
+    const total = slice ? Number(slice[3]) : undefined;
+    const body = slice ? content.slice(slice[0].length) : content;
+    const lines = body === "" ? [] : body.replace(/\n$/, "").split("\n").slice(0, BODY_LINES);
+    const end = start + Math.max(0, lines.length - 1);
+    const known = total ?? (clipped ? undefined : lines.length);
+    const right = lines.length === 0 ? "0 lines" : known === undefined ? `${lines.length} lines` : `lines ${start}–${end} / ${known}`;
+    return summary("◇", "read", slice?.[1] ? oneLine(slice[1]) : path ?? "file", "accent",
+      [meta(clipped ? `${right} · truncated` : right)],
+      lines.length === 0 ? [[meta("(empty file)")]] : [...sourceRows(safeText(lines.join("\n")).split("\n"), start), ...note]);
+  }
+  if (name === "fs.list") {
+    const entries = stringList(parsed) ?? (parsed === undefined ? completeStrings(content) : undefined);
+    if (!entries) return undefined;
+    const unit = entries.length === 1 && !clipped ? "entry" : "entries";
+    return summary("◇", "list", path ?? ".", "accent", [meta(`${entries.length}${more} ${unit}`)],
+      entries.length === 0 ? [[meta("(empty directory)")]] : [...entries.map((entry): Row => [seg(lineText(safeText(entry)), "value")]), ...note]);
+  }
+  const hits = (Array.isArray(parsed) ? parsed : parsed === undefined ? completeObjects(content) : undefined)
+    ?.flatMap((hit): { file: string; line: number; before: string[]; matched: string; after: string[] }[] => {
+      if (!isObject(hit) || typeof hit.file !== "string" || typeof hit.line !== "number" || typeof hit.match !== "string") return [];
+      return [{ file: hit.file, line: hit.line, before: stringList(hit.before) ?? [], matched: hit.match, after: stringList(hit.after) ?? [] }];
+    });
+  if (!hits) return undefined;
+  const rows: Row[] = [];
+  let previous: string | undefined;
+  for (const hit of hits) {
+    if (hit.file !== previous) { rows.push([seg(lineText(safeText(hit.file)), "accent", true)]); previous = hit.file; }
+    const snippet = [...hit.before, hit.matched, ...hit.after].map(line => safeText(line));
+    rows.push(...sourceRows(snippet, Math.max(1, hit.line - hit.before.length), hit.line));
+  }
+  const unit = hits.length === 1 && !clipped ? "match" : "matches";
+  return summary("◇", "search", inputString(input, "pattern") ?? "", "accent",
+    [meta(`${hits.length}${more} ${unit}${path ? ` · ${path}` : ""}`)],
+    hits.length === 0 ? [[meta("No matches")]] : [...rows, ...note]);
+}
+
 // ---------- entry ----------
 
 /** Which tool made a result that arrived without a call, from its shape. Only unmistakable shapes match. */
@@ -813,7 +924,7 @@ function textCard(lines: string[], clipped: boolean, failed: boolean): Card {
  * The card for a result. `tool` is the name of the call the result belongs to, when known; otherwise it
  * is read from the shape. A result that is not JSON, or JSON cut at the preview limit, is cleaned text.
  */
-export function buildCard(tool: string | undefined, result: ResultInput): Card {
+export function buildCard(tool: string | undefined, result: ResultInput, input?: Json): Card {
   const content = result.preview ?? "";
   const clipped = result.clipped === true;
   const textual = () => {
@@ -824,6 +935,10 @@ export function buildCard(tool: string | undefined, result: ResultInput): Card {
   let parsed: unknown;
   try { parsed = JSON.parse(content); } catch { parsed = undefined; }
   const name = tool ?? inferTool(parsed, content);
+  if (name && FS_TOOLS.has(name)) {
+    const card = fsCard(name, content, clipped, input, result.failed);
+    if (card) return card;
+  }
   if (result.failed) {
     // The tool's own error: plain text, or an MCP result with `is_error`.
     const message = isObject(parsed) && name?.startsWith("mcp.") ? mcpText(parsed) || "The MCP tool reported an error" : content;

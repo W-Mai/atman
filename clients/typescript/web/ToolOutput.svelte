@@ -10,10 +10,12 @@
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
   type Notice = { text: string; retry: boolean };
 
-  let { part, tool, target, read, active, visible, anchor }: {
+  let { part, tool, input, target, read, active, visible, anchor }: {
     part: Extract<Dtos["ConversationPart"], { kind: "tool_result" }>;
     /** Name of the call this result belongs to, when the transcript links them. */
     tool?: string | undefined;
+    /** The audited input of that call (path, pattern), when the daemon sent it. */
+    input?: Readonly<Record<string, unknown>> | undefined;
     target: ArtifactTarget | undefined;
     read: ReadArtifact | undefined;
     active: boolean;
@@ -25,7 +27,7 @@
   let open = $state(true);
   const name = $derived(resolveTool(tool, part.preview, part.tool));
   const status = $derived(resultStatus(name, part));
-  const card = $derived(part.preview ? buildCard(name, { failed: part.failed, preview: part.preview, clipped: part.preview_truncated === true, tool: part.tool, soft_failed: part.soft_failed }) : undefined);
+  const card = $derived(part.preview ? buildCard(name, { failed: part.failed, preview: part.preview, clipped: part.preview_truncated === true, tool: part.tool, soft_failed: part.soft_failed }, input as Record<string, unknown> | undefined) : undefined);
   let full = $state(false);
   let page = $state.raw<OutputPage>();
   let notice = $state.raw<Notice>();
