@@ -10,11 +10,13 @@ type KeyLike = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "s
 /**
  * `inside`: the key was pressed with the focus inside the review block.
  * `editable`: the focus is in a text field, where letters belong to the field.
- * Esc decides a request, so it only counts from inside the review, never from elsewhere on the page.
+ * Esc counts anywhere (it is never text); the letters never count in a field.
  */
 export function reviewKey(event: KeyLike, context: { inside: boolean; editable: boolean }): ReviewKey | undefined {
   if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return undefined;
-  if (event.key === "Escape") return context.inside ? "cancel" : undefined;
+  // Esc decides from anywhere the key reaches, as in the terminal (key_handler.rs:252 lists Escape among the approval keys,
+  // :494 denies every queued group and request). A popup or dialog that took the key has already prevented it.
+  if (event.key === "Escape") return "cancel";
   if (context.editable) return undefined;
   return event.key === "a" ? "allow" : event.key === "d" ? "deny" : event.key === "n" ? "next" : undefined;
 }

@@ -269,9 +269,14 @@
       return;
     }
     if (event.key !== "Escape") return;
+    // Esc table, as the terminal's key handler orders it (key_handler.rs:1069 approval keys first, :1448 stop a running turn):
+    // a shown approval review denies all and stops the turn (ApprovalReview owns that key); then a running turn stops;
+    // then the drawer, the hub and the right panel close.
+    if (approvals?.review && approvals.canDecide) return;
     const inHub = event.target instanceof Element && event.target.closest("#flow-map-workspace");
     if (projectsOpen()) closeProjects();
     else if (mapOpen && inHub) { mapOpen = false; mapToggle?.focus(); }
+    else if (activity?.canControl && activity.observed?.allowed_actions.includes("cancel_turn") && !mapOpen) issue(activity, "cancel_turn");
     else if (overviewOpen) void focusRail?.close(true);
     else if (mapOpen) { mapOpen = false; mapToggle?.focus(); }
     else return;

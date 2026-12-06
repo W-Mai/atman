@@ -16,10 +16,10 @@ test("a, d and n decide or move from anywhere outside a text field", () => {
   expect(reviewKey(key("x"), page)).toBeUndefined();
 });
 
-test("Esc cancels the request only from inside the review", () => {
+test("Esc cancels the request from the review, the page and the message box, as the terminal does", () => {
   expect(reviewKey(key("Escape"), review)).toBe("cancel");
-  expect(reviewKey(key("Escape"), page)).toBeUndefined();
-  expect(reviewKey(key("Escape"), field)).toBeUndefined();
+  expect(reviewKey(key("Escape"), page)).toBe("cancel");
+  expect(reviewKey(key("Escape"), field)).toBe("cancel");
 });
 
 const snapshot = { groups: [{ id: "g1" }], requests: [{ id: "r1" }, { id: "r2" }] } as never;
@@ -112,9 +112,12 @@ test("Esc is named for what it does: deny all pending, then stop the turn; a pai
   expect(block).toContain('{#if selected.selection.kind === "group"}');
   expect(block).toContain("Members · {selected.requests.length}");
   expect(block).toContain("{#each selected.requests as member (member.id)}");
-  // The key handler decides "inside" from the focused element, so Esc elsewhere on the page never reaches a request.
-  expect(block).toContain("inside: !!target && !!root?.contains(target)");
-  expect(reviewKey(key("Escape"), { inside: false, editable: false })).toBeUndefined();
+  // The shell's Esc handler leaves the key to the review while a decision can be made (it used to collapse the right panel first).
+  expect(bench).toContain("if (approvals?.review && approvals.canDecide) return;");
+  // With nothing to decide, Esc stops a running turn before it collapses the right panel (key_handler.rs:1448).
+  expect(bench.indexOf('issue(activity, "cancel_turn")')).toBeGreaterThan(bench.indexOf("if (approvals?.review && approvals.canDecide) return;"));
+  expect(bench.indexOf('issue(activity, "cancel_turn")')).toBeLessThan(bench.indexOf("else if (overviewOpen) void focusRail?.close(true)"));
+  expect(reviewKey(key("Escape"), { inside: false, editable: false })).toBe("cancel");
   expect(reviewKey(key("Escape"), { inside: true, editable: true })).toBe("cancel");
   expect(reviewKey(key("Escape", { shiftKey: true }), review)).toBeUndefined();
   expect(reviewKey(key("Escape", { isComposing: true }), review)).toBeUndefined();
