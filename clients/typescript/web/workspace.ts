@@ -2436,6 +2436,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         renderDisconnected();
         if (!auth.node.open) auth.node.showModal();
         auth.error.textContent = unauthorized ? "The daemon token is invalid." : message(error);
+        // The dialog keeps the field, so the next try can be typed at once.
+        credential.input.focus();
+        credential.input.select();
       } else {
         empty(
           "Couldn’t reconnect",
