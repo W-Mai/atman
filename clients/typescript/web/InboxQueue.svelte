@@ -196,7 +196,8 @@
 </section>
 
 <style>
-  .queue { max-inline-size: 80ch; margin: 0 auto .45rem; font: var(--fs-xs)/1.4 var(--atman-mono); color: var(--muted); }
+  /* The composer is 96ch of 13px text; this panel is set in 12px, so its ch is smaller: scale it to the same width. */
+  .queue { max-inline-size: calc(var(--read-width) * 13 / 12); margin: 0 auto .45rem; font: var(--fs-xs)/1.4 var(--atman-mono); color: var(--muted); }
   header, nav, .queue-row, .queue-actions, .feedback { display: flex; align-items: center; }
   header { justify-content: space-between; border-bottom: 1px solid var(--line); }
   nav { gap: .3rem; }
@@ -208,6 +209,8 @@
   .preview { padding-inline: .3rem; text-align: start; flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .meta, .count { color: var(--muted); }
   .queue-actions { flex: none; }
+  /* Each control is a 24px square at least, so the glyphs can be hit; the label is its title. */
+  .queue-actions button { min-inline-size: 1.7rem; min-block-size: 1.7rem; font-size: var(--fs); }
   button { border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; padding: .23rem .45rem; }
   button:disabled { opacity: .55; }
   button:not(:disabled):hover, button:focus-visible { background: var(--hover); color: var(--fg); }
