@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,11 @@ use super::{Generated, Payload};
 
 pub(super) const MEDIA_DIR: &str = "media";
 const USAGE_FILE: &str = "usage.json";
+const USAGE_TMP_PREFIX: &str = ".usage-";
+/// Prefix of a download being written.
+pub(super) const PART_PREFIX: &str = ".part-";
+const USAGE_TMP_AGE: Duration = Duration::from_secs(60);
+const PART_AGE: Duration = Duration::from_secs(60 * 60);
 
 pub(super) fn media_dir(ctx: &ToolCtx, tool: &str) -> Result<PathBuf, RuntimeError> {
     ctx.session_dir
@@ -116,6 +122,7 @@ impl Ledger {
         key: &str,
     ) -> Result<Reservation<'a>, String> {
         let mut sessions = self.sessions.lock().unwrap();
+        sweep(dir);
         let usage = match sessions.entry(dir.to_path_buf()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => entry.insert(load(dir)?),
@@ -140,12 +147,17 @@ impl Ledger {
         })
     }
 
+    /// A refund that cannot be written is not given: the counters on disk and in memory stay
+    /// at the higher value, so a failure never lowers what was spent.
     fn adjust(&self, dir: &Path, meter: Meter, give_back: u64) {
         let mut sessions = self.sessions.lock().unwrap();
         if let Some(usage) = sessions.get_mut(dir) {
-            let slot = usage.slot(meter);
-            *slot = slot.saturating_sub(give_back);
-            let _ = save(dir, usage);
+            let before = *usage.slot(meter);
+            *usage.slot(meter) = before.saturating_sub(give_back);
+            if let Err(error) = save(dir, usage) {
+                *usage.slot(meter) = before;
+                crate::notify!(warn, "media usage was not given back: {error}");
+            }
         }
     }
 }
@@ -174,15 +186,60 @@ fn load(dir: &Path) -> Result<Usage, String> {
     }
 }
 
+/// Write the counters so a crash after this returns cannot lose them: the data is flushed to disk
+/// before the rename, and the directory entry is flushed after it. A failure leaves no temporary
+/// file behind.
 fn save(dir: &Path, usage: &Usage) -> Result<(), String> {
     let bytes = serde_json::to_vec(usage).expect("usage serializes");
-    std::fs::create_dir_all(dir)
-        .and_then(|()| {
-            let temporary = dir.join(format!(".usage-{}.tmp", uuid::Uuid::new_v4()));
-            std::fs::write(&temporary, &bytes)?;
-            std::fs::rename(&temporary, dir.join(USAGE_FILE))
-        })
-        .map_err(|error| format!("recording usage failed: {error}"))
+    let temporary = dir.join(format!("{USAGE_TMP_PREFIX}{}.tmp", uuid::Uuid::new_v4()));
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut file = std::fs::File::create(&temporary)?;
+        std::io::Write::write_all(&mut file, &bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, dir.join(USAGE_FILE))?;
+        // shortcut: the directory flush is Unix only; Windows cannot open a directory this way.
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    };
+    write().map_err(|error| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("recording usage failed: {error}")
+    })
+}
+
+/// Remove files an interrupted call left in the media folder. A usage temporary lives for
+/// milliseconds and a download is written continually, so an old modification time means the
+/// owner is gone.
+pub(super) fn sweep(dir: &Path) {
+    sweep_older_than(dir, USAGE_TMP_AGE, PART_AGE);
+}
+
+fn sweep_older_than(dir: &Path, usage_age: Duration, part_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let age = if name.starts_with(USAGE_TMP_PREFIX) && name.ends_with(".tmp") {
+            usage_age
+        } else if name.starts_with(PART_PREFIX) {
+            part_age
+        } else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else { continue };
+        let idle = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok());
+        if meta.is_file() && idle.is_some_and(|idle| idle >= age) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -219,6 +276,112 @@ mod tests {
                 .reserve(dir.path(), Meter::Images, 3, 4, "k")
                 .is_ok()
         );
+    }
+
+    fn backdate(path: &Path, age: Duration) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_usage_file_refuses_the_call_instead_of_starting_at_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(USAGE_FILE), b"not json").unwrap();
+        let error = Ledger::default()
+            .reserve(dir.path(), Meter::Images, 1, 10, "k")
+            .err()
+            .unwrap();
+        assert!(error.contains("unreadable"), "{error}");
+        // The file is kept for the user to look at.
+        assert_eq!(
+            std::fs::read(dir.path().join(USAGE_FILE)).unwrap(),
+            b"not json"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_usage_file_that_cannot_be_written_refuses_the_call_and_never_lowers_the_count() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::default();
+        let kept = ledger
+            .reserve(dir.path(), Meter::Images, 2, 5, "k")
+            .unwrap();
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(dir.path(), read_only).unwrap();
+        if std::fs::File::create(dir.path().join("probe")).is_ok() {
+            return; // running as a user that ignores permissions
+        }
+        let error = ledger
+            .reserve(dir.path(), Meter::Images, 1, 5, "k")
+            .err()
+            .unwrap();
+        assert!(error.contains("recording usage failed"), "{error}");
+        // The refund cannot be written either, so the two counted images stay counted.
+        kept.refund();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = ledger
+            .reserve(dir.path(), Meter::Images, 4, 5, "k")
+            .err()
+            .unwrap();
+        assert!(error.contains("2 of 5 used"), "{error}");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [USAGE_FILE], "no temporary file is left");
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::default();
+        ledger
+            .reserve(dir.path(), Meter::Images, 1, 5, "k")
+            .unwrap()
+            .commit(1);
+        std::fs::remove_file(dir.path().join(USAGE_FILE)).unwrap();
+        std::fs::create_dir(dir.path().join(USAGE_FILE)).unwrap();
+        let error = ledger
+            .reserve(dir.path(), Meter::Images, 1, 5, "k")
+            .err()
+            .unwrap();
+        assert!(error.contains("recording usage failed"), "{error}");
+        let temporaries = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().ends_with(".tmp")
+            })
+            .count();
+        assert_eq!(temporaries, 0);
+    }
+
+    #[test]
+    fn a_call_sweeps_stale_temporaries_and_downloads_but_not_live_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, age: Duration| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            backdate(&path, age);
+            path
+        };
+        let hour = Duration::from_secs(3600);
+        let old_part = make(".part-old", hour * 2);
+        let old_tmp = make(".usage-old.tmp", hour);
+        let live_part = make(".part-live", Duration::from_secs(30));
+        let live_tmp = make(".usage-live.tmp", Duration::from_secs(1));
+        let media = make(&format!("{}.png", "a".repeat(32)), hour * 9);
+        let other = make("notes.tmp", hour * 9);
+        Ledger::default()
+            .reserve(dir.path(), Meter::Images, 1, 5, "k")
+            .unwrap()
+            .commit(1);
+        assert!(!old_part.exists() && !old_tmp.exists());
+        assert!(live_part.exists() && live_tmp.exists());
+        assert!(media.exists() && other.exists());
     }
 
     #[test]
