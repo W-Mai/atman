@@ -389,7 +389,7 @@ fn resolve_provider_credential(
     resolve_api_key(entry, read_env).ok_or(ConfigProviderAvailability::MissingCredential)
 }
 
-fn resolve_api_key(
+pub(crate) fn resolve_api_key(
     entry: &ProviderEntry,
     read_env: &impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
@@ -414,7 +414,7 @@ fn resolve_api_key(
         })
 }
 
-fn resolve_base_url(
+pub(crate) fn resolve_base_url(
     entry: &ProviderEntry,
     read_env: &impl Fn(&str) -> Option<String>,
 ) -> Option<String> {

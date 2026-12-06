@@ -1439,6 +1439,24 @@ impl ConfigHub {
         Ok(file.web.search.unwrap_or_default())
     }
 
+    /// The `[media.*]` sections. Only the parser's message is kept, because its full text quotes
+    /// the offending line and that line may hold a key.
+    pub fn media_config(&self) -> Result<crate::tools::media::MediaConfig, ConfigError> {
+        #[derive(serde::Deserialize, Default)]
+        struct RawMediaFile {
+            #[serde(default)]
+            media: crate::tools::media::MediaConfig,
+        }
+        let text = self.read_config_toml()?;
+        if text.trim().is_empty() {
+            return Ok(Default::default());
+        }
+        let file: RawMediaFile = toml::from_str(&text).map_err(|error| {
+            ConfigError::Invalid(format!("parse media config: {}", error.message()))
+        })?;
+        Ok(file.media)
+    }
+
     pub fn trust_config(&self) -> Result<crate::trust::TrustConfig, ConfigError> {
         parse_trust_config(&self.read_config_toml()?)
     }
@@ -4042,6 +4060,35 @@ max_results = 6
         assert_eq!(fetch.url_allowlist, vec!["https://ok.example"]);
         assert_eq!(fetch.url_denylist, vec!["https://ok.example/private"]);
         assert_eq!(hub.web_search_config().unwrap().provider_name(), "searxng");
+    }
+
+    #[test]
+    fn media_config_is_empty_without_a_section_and_never_quotes_a_bad_key_line() {
+        let (_dir, hub) = temp_hub();
+        write_config(&hub, "[web]\nmax_bytes = 10\n");
+        let none = hub.media_config().unwrap();
+        assert!(none.image.is_none() && none.audio.is_none() && none.video.is_none());
+
+        write_config(
+            &hub,
+            "[media.image]\nmodel = \"m\"\nbase_url = \"http://h.example/v1\"\nmax_images_per_session = 5\n",
+        );
+        assert_eq!(
+            hub.media_config()
+                .unwrap()
+                .image
+                .unwrap()
+                .max_images_per_session,
+            5
+        );
+
+        write_config(
+            &hub,
+            "[media.image]\nmodel = \"m\"\napi_key = \"sk-leaky-1234\"\nmax_images_per_session = \"many\"\n",
+        );
+        let message = hub.media_config().unwrap_err().to_string();
+        assert!(message.contains("parse media config"));
+        assert!(!message.contains("sk-leaky-1234"), "{message}");
     }
 
     #[test]

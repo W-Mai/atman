@@ -31,6 +31,7 @@ pub mod llm_classify;
 pub mod llm_extract;
 pub mod llm_generate_branches;
 pub mod mcp;
+pub mod media;
 pub mod memory;
 pub mod memory_stubs;
 pub mod permission;
@@ -212,6 +213,8 @@ pub fn register_web_search(reg: &ToolRegistry, config: &web::SearchConfig) {
         reg.register(Arc::new(web::WebSearch::new(provider)));
     }
 }
+
+pub use media::register_media;
 
 pub fn register_terminal(reg: &ToolRegistry) -> Arc<term::TermRegistry> {
     let registry = Arc::new(term::TermRegistry::new());

@@ -99,6 +99,11 @@ impl AtmanRuntime {
         let web_config = load_web_config(config_dir);
         tools::register_web(&executor.tools, web_config.fetch);
         tools::register_web_search(&executor.tools, &web_config.search);
+        tools::register_media(
+            &executor.tools,
+            &load_media_config(config_dir),
+            &auth_hub.models().all_provider_entries(),
+        );
         let lifecycle = executor.attach_provider_lifecycle(auth_hub.clone())?;
         let provider_catalog_refresh_plan = lifecycle.prepare_auth_runtime().await?;
         if let Some(sandbox) = build_sandbox(project_root, config_dir).context("sandbox init")? {
@@ -237,6 +242,20 @@ pub fn load_web_config(config_dir: Option<&Path>) -> AtmanWebConfig {
     AtmanWebConfig {
         fetch: hub.web_fetch_config().unwrap_or_default(),
         search: hub.web_search_config().unwrap_or_default(),
+    }
+}
+
+/// An invalid `[media]` table turns media generation off and says why.
+pub fn load_media_config(config_dir: Option<&Path>) -> tools::media::MediaConfig {
+    let Some(dir) = config_dir else {
+        return Default::default();
+    };
+    match ConfigHub::from_config_dir(dir).media_config() {
+        Ok(config) => config,
+        Err(error) => {
+            crate::notify!(warn, "media generation is off: {error}");
+            Default::default()
+        }
     }
 }
 

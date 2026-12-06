@@ -1,0 +1,702 @@
+//! `image.generate` over an OpenAI-compatible `POST {base_url}/images/generations`.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use reqwest::{Method, Url};
+use serde::Deserialize;
+
+use crate::error::RuntimeError;
+use crate::message::{Message, MessageOrigin, MessagePart, MessageRole};
+use crate::model_registry::ProviderEntry;
+use crate::tool::{BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult};
+use crate::value::{Value, ValueJson};
+
+use super::config::{ConnectionSpec, ImageConfig, resolve_connection};
+use super::http::{self, Http};
+use super::store::{Ledger, Meter, media_dir, store};
+use super::{
+    Generated, MediaBackend, MediaRequest, Outcome, Payload, card_text, check_text, failed,
+    file_entry, parse_args,
+};
+
+const NAME: &str = "image.generate";
+/// More than this many images in one request is never useful for an agent and bounds the response.
+const MAX_PER_CALL: u32 = 10;
+const LIMIT_KEY: &str = "media.image.max_images_per_session";
+
+pub(super) struct ImageGenerate {
+    backend: Arc<dyn MediaBackend>,
+    model: String,
+    default_size: String,
+    max_per_call: u32,
+    max_per_session: u64,
+    ledger: Arc<Ledger>,
+}
+
+impl ImageGenerate {
+    pub(super) fn build(
+        cfg: &ImageConfig,
+        providers: &[(String, ProviderEntry)],
+        read_env: &impl Fn(&str) -> Option<String>,
+        ledger: Arc<Ledger>,
+    ) -> Result<Self, String> {
+        if cfg.model.trim().is_empty() {
+            return Err("`model` is empty".into());
+        }
+        if !valid_size(&cfg.default_size()) {
+            return Err("`size` must look like 1024x1024 or be `auto`".into());
+        }
+        if !matches!(
+            cfg.response_format.as_deref(),
+            None | Some("b64_json" | "url")
+        ) {
+            return Err("`response_format` must be b64_json or url".into());
+        }
+        if cfg.max_images_per_call == 0 || cfg.max_images_per_call > MAX_PER_CALL {
+            return Err(format!("`max_images_per_call` must be 1 to {MAX_PER_CALL}"));
+        }
+        let connection = resolve_connection(
+            ConnectionSpec {
+                provider: cfg.provider.as_deref(),
+                base_url: cfg.base_url.as_deref(),
+                api_key_env: cfg.api_key_env.as_deref(),
+                api_key: cfg.api_key.as_ref(),
+            },
+            providers,
+            read_env,
+        )?;
+        let max_bytes = cfg
+            .max_image_bytes
+            .clamp(1, crate::attachment_store::MAX_IMAGE_BYTES);
+        let backend = OpenAiImages {
+            http: Http::new(connection, cfg.timeout_secs),
+            model: cfg.model.clone(),
+            response_format: cfg.response_format.clone(),
+            max_bytes,
+        };
+        Ok(Self {
+            backend: Arc::new(backend),
+            model: cfg.model.clone(),
+            default_size: cfg.default_size(),
+            max_per_call: cfg.max_images_per_call,
+            max_per_session: u64::from(cfg.max_images_per_session),
+            ledger,
+        })
+    }
+
+    fn count(&self, requested: Option<u32>) -> Result<u32, RuntimeError> {
+        let count = requested.unwrap_or(1);
+        if count == 0 || count > self.max_per_call {
+            return Err(failed(
+                NAME,
+                format!("`n` must be 1 to {}", self.max_per_call),
+            ));
+        }
+        Ok(count)
+    }
+
+    fn size(&self, requested: Option<&str>) -> Result<String, RuntimeError> {
+        match requested {
+            None => Ok(self.default_size.clone()),
+            Some(size) if valid_size(size) => Ok(size.to_string()),
+            Some(_) => Err(failed(NAME, "`size` must look like 1024x1024 or be `auto`")),
+        }
+    }
+}
+
+impl ImageConfig {
+    fn default_size(&self) -> String {
+        self.size.trim().to_string()
+    }
+}
+
+fn valid_size(size: &str) -> bool {
+    size == "auto"
+        || size.split_once('x').is_some_and(|(width, height)| {
+            [width, height].iter().all(|side| {
+                (2..=5).contains(&side.len()) && side.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Args {
+    prompt: String,
+    n: Option<u32>,
+    size: Option<String>,
+    /// Attach the images to the next model call. Off by default: every call after would pay for them.
+    #[serde(default)]
+    show: bool,
+}
+
+impl Tool for ImageGenerate {
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Three
+    }
+
+    fn description(&self) -> Option<&str> {
+        Some(
+            "Generate images from a text prompt with the configured image service. This spends the user's credit. \
+             The files are saved in the session's media folder; the result lists each path, MIME type and size. \
+             You do not see the images unless you pass show=true or read a path with image.read.",
+        )
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "What to draw."},
+                "n": {"type": "integer", "minimum": 1, "maximum": self.max_per_call, "description": "Number of images. Default 1."},
+                "size": {"type": "string", "description": format!("Width x height such as 1024x1024, or auto. Default {}.", self.default_size)},
+                "show": {"type": "boolean", "description": "Also attach the images to your next model call. Default false."}
+            },
+            "required": ["prompt"],
+            "additionalProperties": false
+        })
+    }
+
+    fn invocation_provenance(
+        &self,
+        _args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        Ok(crate::permission::ResourceProvenance::for_ctx(ctx).with_network())
+    }
+
+    fn preview_call<'a>(
+        &'a self,
+        args: &'a ToolArgs,
+        _ctx: &'a ToolCtx,
+    ) -> BoxFut<'a, Option<String>> {
+        Box::pin(async move {
+            let text = |name: &str| match args.named(name) {
+                Some(Value::Str(value)) => Some(value.clone()),
+                _ => None,
+            };
+            let count = match args.named("n") {
+                Some(Value::Int(n)) if *n >= 1 => *n,
+                _ => 1,
+            };
+            let size = text("size").unwrap_or_else(|| self.default_size.clone());
+            Some(format!(
+                "{count} image(s) · {} · {} · {}",
+                card_text(&self.model),
+                card_text(&size),
+                card_text(&text("prompt").unwrap_or_default())
+            ))
+        })
+    }
+
+    fn model_followups(&self, result: &Value, ctx: &ToolCtx) -> Vec<Message> {
+        let Ok(json) = result.to_json() else {
+            return Vec::new();
+        };
+        if json.get("shown_to_model") != Some(&serde_json::Value::Bool(true)) {
+            return Vec::new();
+        }
+        let store = crate::attachment_store::AttachmentStore::at(
+            ctx.session_dir
+                .as_deref()
+                .unwrap_or_else(|| std::path::Path::new("")),
+        );
+        let mut parts = vec![MessagePart::Text {
+            text: "Generated images, attached as visual input for the next model call.".into(),
+        }];
+        for path in json["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file["path"].as_str())
+        {
+            if let Ok(source) = store.import_path(path) {
+                parts.push(MessagePart::Image { source });
+            }
+        }
+        if parts.len() == 1 {
+            return Vec::new();
+        }
+        vec![Message {
+            role: MessageRole::User,
+            parts,
+            turn_id: ctx
+                .turn_id
+                .clone()
+                .unwrap_or_else(crate::event::TurnId::now),
+            origin: MessageOrigin::Internal,
+        }]
+    }
+
+    fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
+        Box::pin(async move {
+            let args: Args = parse_args(NAME, args)?;
+            check_text(NAME, "prompt", &args.prompt)?;
+            let count = self.count(args.n)?;
+            let size = self.size(args.size.as_deref())?;
+            let dir = media_dir(ctx, NAME)?;
+            let reservation = self
+                .ledger
+                .reserve(
+                    &dir,
+                    Meter::Images,
+                    u64::from(count),
+                    self.max_per_session,
+                    LIMIT_KEY,
+                )
+                .map_err(|reason| failed(NAME, reason))?;
+            let request = MediaRequest {
+                prompt: args.prompt,
+                count,
+                size: Some(size),
+                voice: None,
+                seconds: None,
+                stage_dir: dir.clone(),
+            };
+            let outcome = tokio::select! {
+                () = ctx.cancel.cancelled() => return Err(failed(NAME, "cancelled")),
+                outcome = self.backend.submit(&request) => outcome.map_err(|reason| failed(NAME, reason))?,
+            };
+            let Outcome::Done(items) = outcome else {
+                return Err(failed(NAME, "the service did not return the images"));
+            };
+            let mut files = Vec::new();
+            for item in items {
+                let dir = dir.clone();
+                let stored = tokio::task::spawn_blocking(move || store(&dir, item))
+                    .await
+                    .map_err(|error| failed(NAME, error))?
+                    .map_err(|reason| failed(NAME, reason))?;
+                files.push(stored);
+            }
+            reservation.commit(files.len() as u64);
+            let entries: Vec<_> = files.iter().map(file_entry).collect();
+            Ok(Value::from_json(serde_json::json!({
+                "kind": "image",
+                "model": self.model,
+                "files": entries,
+                "shown_to_model": args.show,
+                "note": if args.show {
+                    "Saved. The images are attached to your next model call."
+                } else {
+                    "Saved. You have not seen the images. Call image.read with a path to look at one."
+                },
+            })))
+        })
+    }
+}
+
+struct OpenAiImages {
+    http: Http,
+    model: String,
+    response_format: Option<String>,
+    max_bytes: usize,
+}
+
+impl MediaBackend for OpenAiImages {
+    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, String>> {
+        Box::pin(async move {
+            let mut body = serde_json::json!({
+                "model": self.model,
+                "prompt": request.prompt,
+                "n": request.count,
+            });
+            if let Some(size) = &request.size {
+                body["size"] = size.clone().into();
+            }
+            if let Some(format) = &self.response_format {
+                body["response_format"] = format.clone().into();
+            }
+            let response = self
+                .http
+                .request(Method::POST, "/images/generations")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|error| self.http.send_error(error))?;
+            if !response.status().is_success() {
+                return Err(http::status_error(response, self.http.key()).await);
+            }
+            // Base64 is a third larger than the bytes it carries.
+            let cap = (self.max_bytes / 3 + 1) * 4 * request.count as usize + 64 * 1024;
+            let json = http::read_json(response, cap).await?;
+            let data = json
+                .get("data")
+                .and_then(|data| data.as_array())
+                .filter(|data| !data.is_empty())
+                .ok_or("the service returned no images")?;
+            let mut out = Vec::new();
+            for item in data.iter().take(request.count as usize) {
+                let bytes = if let Some(encoded) = item.get("b64_json").and_then(|v| v.as_str()) {
+                    if encoded.len() / 4 * 3 > self.max_bytes + 3 {
+                        return Err(format!(
+                            "an image is larger than the {} byte limit",
+                            self.max_bytes
+                        ));
+                    }
+                    base64::engine::general_purpose::STANDARD
+                        .decode(encoded.trim())
+                        .map_err(|_| "an image is not valid base64".to_string())?
+                } else if let Some(url) = item.get("url").and_then(|v| v.as_str()) {
+                    let url =
+                        Url::parse(url).map_err(|_| "the image URL is invalid".to_string())?;
+                    let response = self
+                        .http
+                        .download(&url, &[])?
+                        .send()
+                        .await
+                        .map_err(|error| self.http.send_error(error))?;
+                    if !response.status().is_success() {
+                        return Err(http::status_error(response, self.http.key()).await);
+                    }
+                    http::read_limited(response, self.max_bytes).await?
+                } else {
+                    return Err("an image has neither `b64_json` nor `url`".into());
+                };
+                if bytes.len() > self.max_bytes {
+                    return Err(format!(
+                        "an image is larger than the {} byte limit",
+                        self.max_bytes
+                    ));
+                }
+                let (mime, ext) = sniff(&bytes)
+                    .ok_or("the service returned data that is not PNG, JPEG, GIF or WebP")?;
+                out.push(Generated {
+                    payload: Payload::Bytes(bytes),
+                    mime: mime.into(),
+                    ext,
+                });
+            }
+            Ok(Outcome::Done(out))
+        })
+    }
+
+    fn poll<'a>(
+        &'a self,
+        _job: &'a str,
+        _request: &'a MediaRequest,
+    ) -> BoxFut<'a, Result<Outcome, String>> {
+        Box::pin(async { Err("images are not generated in the background".into()) })
+    }
+}
+
+fn sniff(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("image/png", "png"))
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some(("image/jpeg", "jpg"))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("image/gif", "gif"))
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("image/webp", "webp"))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::*;
+    use super::*;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR....";
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn tool(server: &MockServer, extra: &str) -> ImageGenerate {
+        let cfg: ImageConfig = toml::from_str(&format!(
+            "base_url = \"{}\"\napi_key = \"{KEY}\"\nmodel = \"img-1\"\n{extra}",
+            server.uri()
+        ))
+        .unwrap();
+        ImageGenerate::build(&cfg, &[], &|_| None, Arc::new(Ledger::default())).unwrap()
+    }
+
+    fn generate(prompt: &str) -> ToolArgs {
+        named(&[("prompt", Value::Str(prompt.into()))])
+    }
+
+    #[tokio::test]
+    async fn saves_the_image_and_reports_path_mime_and_size() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/images/generations"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"b64_json": b64(PNG)}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let result = tool(&server, "")
+            .call(generate("a red fox"), &ctx)
+            .await
+            .unwrap();
+        let json = result.to_json().unwrap();
+        let file = &json["files"][0];
+        assert_eq!(file["mime"], "image/png");
+        assert_eq!(file["bytes"], PNG.len());
+        let saved = std::path::PathBuf::from(file["path"].as_str().unwrap());
+        assert_eq!(saved.parent().unwrap(), dir.path().join("media"));
+        assert_eq!(std::fs::read(saved).unwrap(), PNG);
+        assert_eq!(json["shown_to_model"], false);
+        let body: serde_json::Value =
+            serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+        assert_eq!(body["model"], "img-1");
+        assert_eq!(body["prompt"], "a red fox");
+        assert_eq!(body["size"], "1024x1024");
+    }
+
+    #[tokio::test]
+    async fn show_attaches_an_internal_image_message_and_default_does_not() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"b64_json": b64(PNG)}]})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "");
+        let plain = tool.call(generate("x"), &ctx).await.unwrap();
+        assert!(tool.model_followups(&plain, &ctx).is_empty());
+        let shown = tool
+            .call(
+                named(&[
+                    ("prompt", Value::Str("x".into())),
+                    ("show", Value::Bool(true)),
+                ]),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let followups = tool.model_followups(&shown, &ctx);
+        assert_eq!(followups.len(), 1);
+        assert_eq!(followups[0].origin, MessageOrigin::Internal);
+        assert!(
+            followups[0]
+                .parts
+                .iter()
+                .any(|part| matches!(part, MessagePart::Image { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_past_the_session_limit_without_calling_the_service() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"data": [{"b64_json": b64(PNG)}, {"b64_json": b64(PNG)}]}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "max_images_per_session = 2\n");
+        tool.call(
+            named(&[("prompt", Value::Str("a".into())), ("n", Value::Int(2))]),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let error = tool
+            .call(generate("b"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("session limit") && error.contains("2 of 2 used"),
+            "{error}"
+        );
+        assert!(error.contains("max_images_per_session"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_gives_its_images_back() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("down"))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "max_images_per_session = 1\n");
+        for _ in 0..2 {
+            let error = tool
+                .call(generate("a"), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("500"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_errors_are_bounded_and_never_contain_the_key() {
+        let server = MockServer::start().await;
+        let echo = format!("invalid key {KEY}\n{}", "x".repeat(5000));
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .set_body_json(serde_json::json!({"error": {"message": echo}})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = tool(&server, "")
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("401") && error.contains("[redacted]"),
+            "{error}"
+        );
+        assert!(!error.contains(KEY), "{error}");
+        assert!(error.chars().count() < 450, "{error}");
+    }
+
+    #[tokio::test]
+    async fn oversize_responses_and_images_are_refused() {
+        let server = MockServer::start().await;
+        let huge = serde_json::json!({"data": [{"b64_json": "A".repeat(200_000)}]});
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(huge))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        // The whole body is over the cap derived from max_image_bytes.
+        let error = tool(&server, "max_image_bytes = 1024\n")
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("larger than"), "{error}");
+        let saved: Vec<String> = std::fs::read_dir(dir.path().join("media"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(saved, ["usage.json"]);
+    }
+
+    #[tokio::test]
+    async fn a_decoded_image_over_the_limit_is_refused() {
+        let server = MockServer::start().await;
+        let mut big = PNG.to_vec();
+        big.resize(2000, 0);
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"b64_json": b64(&big)}]})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = tool(&server, "max_image_bytes = 1024\n")
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("larger than"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn data_that_is_not_an_image_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"data": [{"b64_json": b64(b"<html>hi</html>")}]}),
+            ))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = tool(&server, "")
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not PNG, JPEG, GIF or WebP"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_url_on_another_host_is_not_fetched() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"data": [{"url": "http://169.254.169.254/latest"}]}),
+            ))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = tool(&server, "")
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("download_hosts"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn bad_arguments_are_rejected_before_any_request() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "");
+        for args in [
+            generate("  "),
+            named(&[("prompt", Value::Str("a".into())), ("n", Value::Int(99))]),
+            named(&[
+                ("prompt", Value::Str("a".into())),
+                ("size", Value::Str("big".into())),
+            ]),
+            named(&[
+                ("prompt", Value::Str("a".into())),
+                ("model", Value::Str("other".into())),
+            ]),
+        ] {
+            assert!(tool.call(args, &ctx).await.is_err());
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn approval_text_is_one_bounded_line() {
+        let server = MockServer::start().await;
+        let tool = tool(&server, "");
+        let args = generate(&format!("line one\nline two {}", "z".repeat(1000)));
+        let text = tool.preview_call(&args, &ToolCtx::new()).await.unwrap();
+        assert!(!text.contains('\n'));
+        assert!(text.chars().count() < 260, "{text}");
+        assert!(text.contains("img-1") && text.contains("1024x1024"));
+        let provenance = tool.invocation_provenance(&args, &ToolCtx::new()).unwrap();
+        assert!(provenance.network);
+    }
+
+    #[test]
+    fn sniffs_the_four_formats() {
+        assert_eq!(sniff(PNG).unwrap().1, "png");
+        assert_eq!(sniff(b"\xff\xd8\xff\xe0").unwrap().1, "jpg");
+        assert_eq!(sniff(b"GIF89a..").unwrap().1, "gif");
+        assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 ").unwrap().1, "webp");
+        assert!(sniff(b"RIFF\0\0\0\0WAVE").is_none());
+    }
+}
