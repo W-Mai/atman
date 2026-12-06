@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { buildCard, chars } from "../web/tool-card.ts";
 import { middleTruncate } from "../web/path-cut.ts";
+import { rowsBelow } from "../web/conversation-reading.ts";
 import { settleDialogFocus } from "../web/dialog-focus.ts";
 
 const read = (name: string) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
@@ -24,6 +25,16 @@ test("sending a message brings the conversation to its tail, as the terminal's s
   expect(sent).toBeGreaterThan(0);
   expect(source.slice(sent, sent + 400)).toContain("accept(owner, original);");
   expect(source.slice(sent, sent + 400)).toContain("if (owner === draft && !closed.aborted) { readingAnchor = undefined; tail.start(); }");
+});
+
+test("↓ N new counts the text rows below the view, as the terminal's pending_below_rows does", () => {
+  const pane = (scrollHeight: number, clientHeight: number, scrollTop: number) => ({ scrollHeight, clientHeight, scrollTop });
+  expect(rowsBelow(pane(1000, 400, 600), 20)).toBe(0);   // at the end
+  expect(rowsBelow(pane(1000, 400, 599.5), 20)).toBe(0); // within a pixel of the end
+  expect(rowsBelow(pane(1000, 400, 0), 20)).toBe(30);
+  expect(rowsBelow(pane(1000, 400, 590), 20)).toBe(1);   // a part of a row still counts as one
+  expect(rowsBelow(pane(1000, 400, 0), 0)).toBe(0);      // no usable row height: no count
+  expect(read("ConsoleComposer.svelte")).toContain("${view.rowsBelow} new");
 });
 
 test("queue controls are at least 27px square in px, not rem (a rem was 22px at the 13px root)", () => {

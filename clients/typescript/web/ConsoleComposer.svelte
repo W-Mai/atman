@@ -590,7 +590,7 @@
       {#if view.hasEarlierView}
         <button type="button" class="console-button latest" aria-label="Scroll to latest" aria-keyshortcuts="Control+End"
           title="Scroll to latest · Ctrl+End" data-binding={binding}
-          onclick={(event) => { if (current(event)) jumpLatest(); }}>↓<span class="latest-word"> new</span></button>
+          onclick={(event) => { if (current(event)) jumpLatest(); }}>↓<span class="latest-word">{view.rowsBelow ? ` ${view.rowsBelow} new` : " new"}</span></button>
       {/if}
     </div>
     <div class="top-controls">

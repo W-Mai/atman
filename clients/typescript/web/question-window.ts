@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, FlowClient } from "../src/index.ts";
-import { atTranscriptEnd, tailScroll, visibleInPane } from "./conversation-reading.ts";
+import { atTranscriptEnd, paneRowPx, rowsBelow, tailScroll, visibleInPane } from "./conversation-reading.ts";
 import ConversationPane from "./ConversationPane.svelte";
 import { fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
 import { questionEffort, type ConsoleSettings } from "./composer-settings.ts";
@@ -467,6 +467,7 @@ export class QuestionWindow {
     let observing = false;
     let followTail = true;
     let contentBelow = false;
+    let rowsAbove = 0;
     let readingAnchor: { node: HTMLElement; top: number } | undefined;
     const tail = tailScroll(pane, signal, () => updatePosition());
     const releaseReadingAnchor = () => { tail.cancel(); readingAnchor = undefined; };
@@ -677,8 +678,10 @@ export class QuestionWindow {
     const updatePosition = () => {
       const below = !atTranscriptEnd(pane);
       const next = !readingAnchor?.node.isConnected && !below;
-      if (next === followTail && below === contentBelow) return;
+      const rows = below ? rowsBelow(pane, paneRowPx(pane)) : 0;
+      if (next === followTail && below === contentBelow && rows === rowsAbove) return;
       contentBelow = below;
+      rowsAbove = rows;
       followTail = next;
       update();
     };
@@ -777,7 +780,7 @@ export class QuestionWindow {
         editable: !this.#retired && !this.#disposal && !this.#keep,
         canSend: !selectingModel && this.#canSend(), canCheck: !!this.#pending && !this.#busy && !this.#disposal,
         canRetry: !selectingModel && this.#retry && !this.#busy && !this.#disposal,
-        hasPending: !!this.#pending, hasEarlierView: !followTail && contentBelow,
+        hasPending: !!this.#pending, hasEarlierView: !followTail && contentBelow, rowsBelow: contentBelow ? rowsAbove : 0,
         ...(this.controls.models ? { settings: projectModels(), preference: { ...(appliedModelEdit ? { applied: appliedModelEdit } : {}), busy: selectingModel || this.#busy || this.#retired || !!this.#keep || !!this.#disposal,
           unsettled: false, retryable: false, message: modelNotice } } : {}),
         ...(this.#attachments ? { attachments: this.#attachments } : {}) }, actions);

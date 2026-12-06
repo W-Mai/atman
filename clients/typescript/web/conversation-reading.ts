@@ -4,6 +4,18 @@ export function atTranscriptEnd(pane: HTMLElement): boolean {
   return pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 1;
 }
 
+/**
+ * How many text rows lie below the visible part of the pane: the `N` of the terminal's `↓ N new`
+ * (render/composer.rs:808, App::pending_below_rows). A row is one line of the pane's text.
+ */
+export function rowsBelow(pane: Pick<HTMLElement, "scrollHeight" | "clientHeight" | "scrollTop">, rowPx: number): number {
+  const below = pane.scrollHeight - pane.clientHeight - pane.scrollTop;
+  return below <= 1 || !(rowPx > 0) ? 0 : Math.ceil(below / rowPx);
+}
+
+/** The line height of the pane in px; the page's own 20px row when the style says `normal`. */
+export const paneRowPx = (pane: HTMLElement): number => parseFloat(getComputedStyle(pane).lineHeight) || 20;
+
 /** Native animate_to_tail solves against the current document extent on every frame. */
 export function tailScroll(pane: HTMLElement, signal: AbortSignal, settled: () => void) {
   let frame = 0;

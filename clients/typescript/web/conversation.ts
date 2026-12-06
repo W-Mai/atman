@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, DurableCursor, FlowClient } from "../src/index.ts";
 import ConversationPane from "./ConversationPane.svelte";
-import { atTranscriptEnd, tailScroll, visibleInPane, type ConversationReading, type ReadingPosition, type WorkOverrides } from "./conversation-reading.ts";
+import { atTranscriptEnd, paneRowPx, rowsBelow, tailScroll, visibleInPane, type ConversationReading, type ReadingPosition, type WorkOverrides } from "./conversation-reading.ts";
 import type { ApprovalView } from "./approval-activity.ts";
 import type { PendingApproval } from "../src/approvals.ts";
 import { deviceImageSizeMessage, fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
@@ -47,6 +47,8 @@ export type ConsoleSnapshot = Readonly<{
   editable: boolean;
   hasPending: boolean;
   hasEarlierView: boolean;
+  /** Rows below the view, for `↓ N new`; absent or 0 shows `↓ new`. */
+  rowsBelow?: number;
   deviceInput?: true;
   deviceImageInput?: true;
   canShowHistory?: boolean;
@@ -281,6 +283,7 @@ export function showConversation(
     preferences?.check();
   }
   let contentBelow = false;
+  let rowsAbove = 0;
   let followingTail = options.seed?.followingTail ?? cached?.followingTail ?? true;
   let projection: ProjectionState | undefined;
   let shown: Dtos["FlowDraftSnapshot"] | null = null;
@@ -672,6 +675,7 @@ export function showConversation(
       canRetry: verified && !draft.busy && draft.retryReady === true && draft.pending?.text !== undefined,
       hasPending: draft.pending !== undefined,
       hasEarlierView: page !== undefined && !followingTail && contentBelow,
+      rowsBelow: contentBelow ? rowsAbove : 0,
       ...(options.deviceInput ? { deviceInput: true } : {}),
       ...(options.deviceImageInput ? { deviceImageInput: true } : {}),
       canShowHistory: verified && options.history !== undefined,
@@ -832,8 +836,10 @@ export function showConversation(
   function updateReadingPosition(): void {
     const below = content.clientHeight > 0 && !atTranscriptEnd(content);
     const next = !readingAnchor?.manual && !below;
-    if (next !== followingTail || below !== contentBelow) {
+    const rows = below ? rowsBelow(content, paneRowPx(content)) : 0;
+    if (next !== followingTail || below !== contentBelow || rows !== rowsAbove) {
       contentBelow = below;
+      rowsAbove = rows;
       followingTail = next;
       syncComposer();
     }
