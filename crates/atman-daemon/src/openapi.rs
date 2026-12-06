@@ -157,6 +157,8 @@ fn openapi_endpoint() {}
         atman_proto::timers::FlowTimersPage,
         atman_proto::timers::CancelTimerRequest,
         atman_proto::timers::CancelTimerResponse,
+        atman_proto::media::ReadFlowMedia,
+        atman_proto::media::FlowMediaChunk,
         atman_proto::terminals::TerminalRun,
         atman_proto::terminals::TerminalFrame,
         atman_proto::providers::ProviderLoginSource,

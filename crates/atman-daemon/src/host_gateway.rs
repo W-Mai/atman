@@ -279,6 +279,9 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowCancelTimer => {
             parsed::<atman_proto::timers::CancelTimerRequest>(params, |v| Some(v.flow.session_id.0))
         }
+        Method::FlowMedia => {
+            parsed::<atman_proto::media::ReadFlowMedia>(params, |v| Some(v.flow.session_id.0))
+        }
         Method::FlowProviderLogin => {
             parsed::<atman_proto::providers::StartProviderLogin>(params, |v| {
                 Some(v.source.flow.session_id.0)

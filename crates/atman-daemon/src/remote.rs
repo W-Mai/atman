@@ -914,6 +914,7 @@ mod tests {
         for method in [
             Method::FlowTimers,
             Method::FlowCancelTimer,
+            Method::FlowMedia,
             Method::FlowTerminalStop,
             Method::FlowTerminals,
             Method::FlowMcpBrowse,

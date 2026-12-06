@@ -137,6 +137,7 @@ methods! {
     FlowTerminalStop, FLOW_TERMINAL_STOP, "flow.terminal_stop", Command, Some("TerminalStop"), Some("TerminalStopReceipt");
     FlowTimers, FLOW_TIMERS, "flow.timers", Query, Some("ReadFlowTimers"), Some("FlowTimersPage");
     FlowCancelTimer, FLOW_CANCEL_TIMER, "flow.cancel_timer", Command, Some("CancelTimerRequest"), Some("CancelTimerResponse");
+    FlowMedia, FLOW_MEDIA, "flow.media", Query, Some("ReadFlowMedia"), Some("FlowMediaChunk");
     FlowProviderLogin, FLOW_PROVIDER_LOGIN, "flow.provider_login", Command, Some("StartProviderLogin"), Some("ProviderLoginReceipt");
     FlowProviderLoginStatus, FLOW_PROVIDER_LOGIN_STATUS, "flow.provider_login_status", Query, Some("ProviderLoginSource"), Some("ProviderLoginReceipt");
     FlowProviderAccount, FLOW_PROVIDER_ACCOUNT, "flow.provider_account", Command, Some("ProviderAccountRequest"), Some("ProviderAccountReceipt");

@@ -53,6 +53,7 @@ mod live;
 mod management;
 mod mcp_browser;
 mod mcp_config;
+mod media;
 mod model_definitions;
 pub(crate) mod operator_session;
 pub(crate) mod overview;
@@ -687,6 +688,7 @@ enum Request {
     TerminalStop(atman_proto::terminals::TerminalStop),
     Timers(atman_proto::timers::ReadFlowTimers),
     CancelTimer(atman_proto::timers::CancelTimerRequest),
+    Media(atman_proto::media::ReadFlowMedia),
     ProviderLogin(atman_proto::providers::StartProviderLogin),
     ProviderLoginStatus(atman_proto::providers::ProviderLoginSource),
     ProviderAccount(atman_proto::providers::ProviderAccountRequest),
@@ -882,6 +884,7 @@ impl Request {
             Method::FlowTerminalStop => Self::TerminalStop(decode(params)?),
             Method::FlowTimers => Self::Timers(decode(params)?),
             Method::FlowCancelTimer => Self::CancelTimer(decode(params)?),
+            Method::FlowMedia => Self::Media(decode(params)?),
             Method::FlowProviderLogin => Self::ProviderLogin(decode(params)?),
             Method::FlowProviderLoginStatus => Self::ProviderLoginStatus(decode(params)?),
             Method::FlowProviderAccount => Self::ProviderAccount(decode(params)?),
@@ -1193,6 +1196,10 @@ impl Request {
             Self::Timers(r) => (r.flow.session_id.0, Some(r.flow.instance_id)),
             Self::CancelTimer(r) => {
                 controls::validate_identity(r.id)?;
+                (r.flow.session_id.0, Some(r.flow.instance_id))
+            }
+            Self::Media(r) => {
+                media::validate(r)?;
                 (r.flow.session_id.0, Some(r.flow.instance_id))
             }
             Self::ProviderLogin(request) => {
@@ -1947,6 +1954,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::TerminalStop(request) => terminals::stop(service, request).await,
         Request::Timers(request) => timers::list(state, request).await,
         Request::CancelTimer(request) => timers::cancel(state, request).await,
+        Request::Media(request) => media::read(state, request).await,
         Request::ProviderLogin(request) => provider_login::start(state, service, request).await,
         Request::ProviderLoginStatus(request) => provider_login::status(service, request).await,
         Request::ProviderAccount(request) => providers::account(state, service, request).await,

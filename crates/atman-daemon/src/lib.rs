@@ -491,6 +491,7 @@ async fn dispatch_with_routing(
         | Method::FlowTerminalStop
         | Method::FlowTimers
         | Method::FlowCancelTimer
+        | Method::FlowMedia
         | Method::FlowProviderLogin
         | Method::FlowProviderLoginStatus
         | Method::FlowProviderAccount
