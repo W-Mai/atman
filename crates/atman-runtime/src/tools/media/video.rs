@@ -461,8 +461,10 @@ fn text_of(value: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// `.` and `..` stay dot segments even when percent-encoded, so they would climb a level in the
+/// status path.
 fn valid_job_id(id: &str) -> bool {
-    (1..=200).contains(&id.len()) && !id.chars().any(char::is_control)
+    (1..=200).contains(&id.len()) && !id.chars().any(char::is_control) && !matches!(id, "." | "..")
 }
 
 impl GenericVideo {
@@ -1338,6 +1340,35 @@ mod tests {
             .map(|request| request.url.path().to_string())
             .collect();
         assert!(!paths.contains(&"/v.mp4".to_string()), "{paths:?}");
+    }
+
+    #[test]
+    fn a_job_id_must_be_short_printable_and_not_a_dot_segment() {
+        assert!(valid_job_id("job_1-a.b"));
+        assert!(valid_job_id("..."));
+        assert!(valid_job_id(&"a".repeat(200)));
+        assert!(!valid_job_id(""));
+        assert!(!valid_job_id(&"a".repeat(201)));
+        assert!(!valid_job_id("a\nb"));
+        assert!(!valid_job_id("a\u{7}"));
+        assert!(!valid_job_id("."));
+        assert!(!valid_job_id(".."));
+    }
+
+    #[tokio::test]
+    async fn a_service_that_names_the_job_dot_dot_is_refused_before_any_poll() {
+        let f = fixture().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": ".."})))
+            .mount(&f.server)
+            .await;
+        let error = tool(&f, "")
+            .call(prompt("a boat", None), &f.ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("job id"), "{error}");
+        assert_eq!(f.server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
