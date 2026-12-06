@@ -11,7 +11,7 @@ use crate::tool::{BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult};
 use crate::value::{Value, ValueJson};
 
 use super::config::{AudioConfig, ConnectionSpec, resolve_connection};
-use super::http::{self, Http};
+use super::http::{self, Failure, Http};
 use super::store::{Ledger, Meter, media_dir, store};
 use super::{
     Generated, MAX_PROMPT_CHARS, MediaBackend, MediaRequest, Outcome, Payload, card_text,
@@ -209,10 +209,8 @@ impl Tool for AudioGenerate {
                 seconds: None,
                 stage_dir: dir.clone(),
             };
-            let outcome = tokio::select! {
-                () = ctx.cancel.cancelled() => return Err(failed(NAME, "cancelled")),
-                outcome = self.backend.submit(&request) => outcome.map_err(|reason| failed(NAME, reason))?,
-            };
+            let (outcome, reservation) =
+                super::submit(NAME, &*self.backend, &request, &ctx.cancel, reservation).await?;
             let Outcome::Done(items) = outcome else {
                 return Err(failed(NAME, "the service did not return the audio"));
             };
@@ -248,7 +246,7 @@ struct OpenAiSpeech {
 }
 
 impl MediaBackend for OpenAiSpeech {
-    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, String>> {
+    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, Failure>> {
         Box::pin(async move {
             let mut body = serde_json::json!({
                 "model": self.model,
@@ -264,9 +262,9 @@ impl MediaBackend for OpenAiSpeech {
                 .json(&body)
                 .send()
                 .await
-                .map_err(|error| self.http.send_error(error))?;
+                .map_err(|error| self.http.send_failure(error))?;
             if !response.status().is_success() {
-                return Err(http::status_error(response, self.http.key()).await);
+                return Err(http::status_failure(response, self.http.key()).await);
             }
             let content_type = response
                 .headers()
@@ -282,7 +280,8 @@ impl MediaBackend for OpenAiSpeech {
                 return Err(format!(
                     "the service returned data that is not {} audio",
                     self.format
-                ));
+                )
+                .into());
             }
             Ok(Outcome::Done(vec![Generated {
                 payload: Payload::Bytes(bytes),
@@ -456,6 +455,35 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("not mp3 audio"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn only_an_error_status_gives_the_characters_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let used = || {
+            let text = std::fs::read_to_string(dir.path().join("media/usage.json")).unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["audio_chars"]
+                .as_u64()
+                .unwrap()
+        };
+        let refused = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&refused)
+            .await;
+        let a = tool(&refused, "max_chars_per_session = 10\n");
+        assert!(a.call(speak("hello"), &ctx).await.is_err());
+        assert_eq!(used(), 0);
+        // A 200 with data that is not audio was accepted, so it stays counted.
+        let junk = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(&b"<html>"[..]))
+            .mount(&junk)
+            .await;
+        let b = tool(&junk, "max_chars_per_session = 10\n");
+        assert!(b.call(speak("hello"), &ctx).await.is_err());
+        assert_eq!(used(), 5);
     }
 
     #[tokio::test]

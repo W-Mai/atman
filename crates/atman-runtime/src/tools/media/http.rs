@@ -55,6 +55,28 @@ pub(super) fn clean(text: &str, max_chars: usize, key: Option<&Secret>) -> Strin
     out.trim_end().to_string()
 }
 
+/// Why a request failed, and whether the service clearly did not accept the work. Only then is
+/// the reserved amount given back; any doubt keeps it counted.
+pub(in crate::tools) struct Failure {
+    pub reason: String,
+    pub refund: bool,
+}
+
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            refund: false,
+        }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(reason: &str) -> Self {
+        reason.to_string().into()
+    }
+}
+
 /// A client that never follows redirects, so the key cannot leave for another host.
 pub(super) struct Http {
     client: reqwest::Client,
@@ -122,6 +144,16 @@ impl Http {
         ))
     }
 
+    /// The send of the request that asks for the work. A connect, DNS or TLS error happens before
+    /// anything is sent, so the service has not accepted anything. A timeout may come after.
+    pub(super) fn send_failure(&self, error: reqwest::Error) -> Failure {
+        let refund = error.is_connect() && !error.is_timeout();
+        Failure {
+            reason: self.send_error(error),
+            refund,
+        }
+    }
+
     pub(super) fn send_error(&self, error: reqwest::Error) -> String {
         let reason = if error.is_timeout() {
             "the request timed out".to_string()
@@ -158,6 +190,15 @@ pub(super) async fn status_error(response: Response, key: Option<&Secret>) -> St
         format!("the service answered {status}")
     } else {
         format!("the service answered {status}: {detail}")
+    }
+}
+
+/// An HTTP error status means the service refused the work, so the amount is given back.
+pub(super) async fn status_failure(response: Response, key: Option<&Secret>) -> Failure {
+    let status = response.status();
+    Failure {
+        refund: status.is_client_error() || status.is_server_error(),
+        reason: status_error(response, key).await,
     }
 }
 

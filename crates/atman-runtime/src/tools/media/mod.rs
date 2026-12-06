@@ -23,6 +23,7 @@ mod store;
 mod video;
 
 pub use config::{AudioConfig, ImageConfig, MediaConfig, Secret, VideoConfig};
+use http::Failure;
 
 /// The longest prompt or text a tool accepts, in characters.
 const MAX_PROMPT_CHARS: usize = 8_000;
@@ -64,7 +65,7 @@ pub(super) enum Outcome {
 
 /// One media service. Image and speech services finish in `submit`; video returns a job id.
 pub(super) trait MediaBackend: Send + Sync {
-    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, String>>;
+    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, Failure>>;
     fn poll<'a>(
         &'a self,
         job: &'a str,
@@ -139,6 +140,30 @@ fn check_text(tool: &str, field: &str, text: &str) -> Result<(), RuntimeError> {
 /// Text for the approval card: one line, bounded, control characters removed.
 fn card_text(text: &str) -> String {
     http::clean(text, 160, None)
+}
+
+/// Ask the service to take the work. The reserved amount stays counted unless the service clearly
+/// did not accept the request (see [`Failure`]); a cancel after the send keeps it too.
+async fn submit<'r>(
+    tool: &str,
+    backend: &dyn MediaBackend,
+    request: &MediaRequest,
+    cancel: &tokio_util::sync::CancellationToken,
+    reservation: store::Reservation<'r>,
+) -> Result<(Outcome, store::Reservation<'r>), RuntimeError> {
+    let outcome = tokio::select! {
+        () = cancel.cancelled() => return Err(failed(tool, "cancelled")),
+        outcome = backend.submit(request) => outcome,
+    };
+    match outcome {
+        Ok(outcome) => Ok((outcome, reservation)),
+        Err(failure) => {
+            if failure.refund {
+                reservation.refund();
+            }
+            Err(failed(tool, failure.reason))
+        }
+    }
 }
 
 fn failed(tool: &str, reason: impl std::fmt::Display) -> RuntimeError {

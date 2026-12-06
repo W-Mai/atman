@@ -13,7 +13,7 @@ use crate::tool::{BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult};
 use crate::value::{Value, ValueJson};
 
 use super::config::{ConnectionSpec, ImageConfig, resolve_connection};
-use super::http::{self, Http};
+use super::http::{self, Failure, Http};
 use super::store::{Ledger, Meter, media_dir, store};
 use super::{
     Generated, MediaBackend, MediaRequest, Outcome, Payload, card_text, check_text, failed,
@@ -258,10 +258,8 @@ impl Tool for ImageGenerate {
                 seconds: None,
                 stage_dir: dir.clone(),
             };
-            let outcome = tokio::select! {
-                () = ctx.cancel.cancelled() => return Err(failed(NAME, "cancelled")),
-                outcome = self.backend.submit(&request) => outcome.map_err(|reason| failed(NAME, reason))?,
-            };
+            let (outcome, reservation) =
+                super::submit(NAME, &*self.backend, &request, &ctx.cancel, reservation).await?;
             let Outcome::Done(items) = outcome else {
                 return Err(failed(NAME, "the service did not return the images"));
             };
@@ -299,7 +297,7 @@ struct OpenAiImages {
 }
 
 impl MediaBackend for OpenAiImages {
-    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, String>> {
+    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, Failure>> {
         Box::pin(async move {
             let mut body = serde_json::json!({
                 "model": self.model,
@@ -318,9 +316,9 @@ impl MediaBackend for OpenAiImages {
                 .json(&body)
                 .send()
                 .await
-                .map_err(|error| self.http.send_error(error))?;
+                .map_err(|error| self.http.send_failure(error))?;
             if !response.status().is_success() {
-                return Err(http::status_error(response, self.http.key()).await);
+                return Err(http::status_failure(response, self.http.key()).await);
             }
             // Base64 is a third larger than the bytes it carries.
             let cap = (self.max_bytes / 3 + 1) * 4 * request.count as usize + 64 * 1024;
@@ -337,7 +335,8 @@ impl MediaBackend for OpenAiImages {
                         return Err(format!(
                             "an image is larger than the {} byte limit",
                             self.max_bytes
-                        ));
+                        )
+                        .into());
                     }
                     base64::engine::general_purpose::STANDARD
                         .decode(encoded.trim())
@@ -352,7 +351,7 @@ impl MediaBackend for OpenAiImages {
                         .await
                         .map_err(|error| self.http.send_error(error))?;
                     if !response.status().is_success() {
-                        return Err(http::status_error(response, self.http.key()).await);
+                        return Err(http::status_error(response, self.http.key()).await.into());
                     }
                     http::read_limited(response, self.max_bytes).await?
                 } else {
@@ -362,7 +361,8 @@ impl MediaBackend for OpenAiImages {
                     return Err(format!(
                         "an image is larger than the {} byte limit",
                         self.max_bytes
-                    ));
+                    )
+                    .into());
                 }
                 let (mime, ext) = sniff(&bytes)
                     .ok_or("the service returned data that is not PNG, JPEG, GIF or WebP")?;
@@ -403,6 +403,7 @@ fn sniff(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
 mod tests {
     use super::super::test_support::*;
     use super::*;
+    use std::time::Duration;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -543,6 +544,108 @@ mod tests {
                 .to_string();
             assert!(error.contains("500"), "{error}");
         }
+    }
+
+    fn used(dir: &std::path::Path) -> u64 {
+        let text = std::fs::read_to_string(dir.join("media/usage.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["images"]
+            .as_u64()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_service_that_answered_ok_keeps_the_amount_counted_whatever_it_sent() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"data": [{"b64_json": b64(b"<html>no</html>")}]}),
+            ))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "max_images_per_session = 2\n");
+        for _ in 0..6 {
+            let _ = tool.call(generate("a"), &ctx).await;
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_eq!(used(dir.path()), 2);
+    }
+
+    #[tokio::test]
+    async fn an_http_error_status_gives_the_amount_back() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "max_images_per_session = 1\n");
+        for _ in 0..3 {
+            let error = tool
+                .call(generate("a"), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("429"), "{error}");
+        }
+        assert_eq!(used(dir.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn a_connect_error_gives_the_amount_back() {
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let cfg: ImageConfig = toml::from_str(&format!(
+            "base_url = \"http://{closed}\"\nmodel = \"m\"\nmax_images_per_session = 1\n"
+        ))
+        .unwrap();
+        let tool = ImageGenerate::build(&cfg, &[], &|_| None, Arc::new(Ledger::default())).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        for _ in 0..2 {
+            let error = tool
+                .call(generate("a"), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("could not connect"), "{error}");
+        }
+        assert_eq!(used(dir.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_or_a_cancel_after_sending_keeps_the_amount_counted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "timeout_secs = 1\nmax_images_per_session = 2\n");
+        let error = tool
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("timed out"), "{error}");
+        assert_eq!(used(dir.path()), 1);
+        let stop = ctx.cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stop.cancel();
+        });
+        let error = tool
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cancelled"), "{error}");
+        assert_eq!(used(dir.path()), 2);
     }
 
     #[tokio::test]

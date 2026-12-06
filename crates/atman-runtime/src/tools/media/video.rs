@@ -18,7 +18,7 @@ use crate::value::{Value, ValueJson};
 use crate::watch::{WatchEvent, WatchHub, WatchMode, WatchSource, WatcherId};
 
 use super::config::{ConnectionSpec, VideoConfig, resolve_connection};
-use super::http::{self, Http, SMALL_JSON_BYTES, clean, encode_segment};
+use super::http::{self, Failure, Http, SMALL_JSON_BYTES, clean, encode_segment};
 use super::store::{Ledger, Meter, media_dir, store};
 use super::{
     Generated, MediaBackend, MediaRequest, Outcome, Payload, card_text, check_text, failed,
@@ -223,10 +223,8 @@ impl Tool for VideoGenerate {
                 seconds: Some(seconds),
                 stage_dir: dir.clone(),
             };
-            let outcome = tokio::select! {
-                () = ctx.cancel.cancelled() => return Err(failed(NAME, "cancelled")),
-                outcome = self.backend.submit(&request) => outcome.map_err(|reason| failed(NAME, reason))?,
-            };
+            let (outcome, reservation) =
+                super::submit(NAME, &*self.backend, &request, &ctx.cancel, reservation).await?;
             let job = match outcome {
                 Outcome::Pending(job) => job,
                 Outcome::Done(items) => {
@@ -551,7 +549,7 @@ impl GenericVideo {
 }
 
 impl MediaBackend for GenericVideo {
-    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, String>> {
+    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, Failure>> {
         Box::pin(async move {
             let body = serde_json::json!({
                 "model": self.cfg.model,
@@ -564,9 +562,9 @@ impl MediaBackend for GenericVideo {
                 .json(&body)
                 .send()
                 .await
-                .map_err(|error| self.http.send_error(error))?;
+                .map_err(|error| self.http.send_failure(error))?;
             if !response.status().is_success() {
-                return Err(http::status_error(response, self.http.key()).await);
+                return Err(http::status_failure(response, self.http.key()).await);
             }
             let json = http::read_json(response, SMALL_JSON_BYTES).await?;
             let id = dot(&json, &self.cfg.id_field)
@@ -950,6 +948,21 @@ mod tests {
                 .list(&crate::task_registry::TaskFilter::all())
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn an_ok_answer_without_a_job_id_keeps_the_seconds_counted() {
+        let f = fixture().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&f.server)
+            .await;
+        let tool = tool(&f, "max_seconds_per_session = 5\n");
+        let first = tool.call(prompt("a boat", Some(5)), &f.ctx).await;
+        assert!(first.unwrap_err().to_string().contains("job id"));
+        let second = tool.call(prompt("a boat", Some(5)), &f.ctx).await;
+        assert!(second.unwrap_err().to_string().contains("session limit"));
+        assert_eq!(f.server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

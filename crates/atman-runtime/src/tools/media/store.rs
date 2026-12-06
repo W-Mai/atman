@@ -90,12 +90,14 @@ impl Usage {
 }
 
 /// Per-session counters. A reservation counts at once, so parallel calls cannot pass the limit
-/// together, and is given back unless it is committed.
+/// together. It stays counted unless it is explicitly refunded, because a call that failed after
+/// the service may have started the work can still be billed.
 #[derive(Default)]
 pub(super) struct Ledger {
     sessions: Mutex<HashMap<PathBuf, Usage>>,
 }
 
+#[must_use = "a reservation stays counted; refund or commit it on purpose"]
 pub(super) struct Reservation<'a> {
     ledger: &'a Ledger,
     dir: PathBuf,
@@ -150,20 +152,16 @@ impl Ledger {
 
 impl Reservation<'_> {
     /// Keep `used` of the reserved amount and give the rest back.
-    pub(super) fn commit(mut self, used: u64) {
+    pub(super) fn commit(self, used: u64) {
         let rest = self.amount.saturating_sub(used);
-        self.amount = 0;
         if rest > 0 {
             self.ledger.adjust(&self.dir, self.meter, rest);
         }
     }
-}
 
-impl Drop for Reservation<'_> {
-    fn drop(&mut self) {
-        if self.amount > 0 {
-            self.ledger.adjust(&self.dir, self.meter, self.amount);
-        }
+    /// The service clearly did not accept the work: give everything back.
+    pub(super) fn refund(self) {
+        self.ledger.adjust(&self.dir, self.meter, self.amount);
     }
 }
 
@@ -204,7 +202,7 @@ mod tests {
             .unwrap();
         assert!(error.contains("3 of 4 used, 2 requested"), "{error}");
         assert!(error.contains("limits.images"));
-        drop(first);
+        first.refund();
         let kept = ledger
             .reserve(dir.path(), Meter::Images, 4, 4, "k")
             .unwrap();
