@@ -649,7 +649,7 @@ fn media(parsed: &Value) -> Option<TableData> {
                 cells: vec![
                     plain(text(file, "mime").unwrap_or(kind), Tone::Meta),
                     vec![
-                        seg(format!("{}/", short_path(folder)), Tone::Meta).shrink(),
+                        seg(format!("{}/", one_line(&short_path(folder))), Tone::Meta).shrink(),
                         seg(one_line(name), Tone::Value),
                     ],
                     file.get("bytes")
@@ -1802,6 +1802,20 @@ mod tests {
         let shown = format!("{:?}", parse("image.generate", None, &rude).unwrap());
         assert!(!shown.contains('\u{1b}'));
         assert!(parse("image.generate", None, &json!({"kind": "image"})).is_none());
+    }
+
+    #[test]
+    fn media_card_folder_and_name_carry_no_control_characters() {
+        // Debug text escapes control characters, so look at the drawn text itself.
+        let rude = json!({"kind": "image", "files": [
+            {"path": "/h\u{1b}[31m/ev\u{7}il\n/media/a\u{1b}]0;x\u{7}.png", "mime": "image/png"}]});
+        let data = parse("image.generate", None, &rude).unwrap();
+        let drawn = cell_text(&data.rows[0].cells[1]);
+        assert!(!drawn.chars().any(char::is_control), "{drawn:?}");
+        assert!(drawn.contains("media/"), "{drawn:?}");
+        for line in rendered(&data, 60, false) {
+            assert!(!line.chars().any(char::is_control), "{line:?}");
+        }
     }
 
     #[test]
