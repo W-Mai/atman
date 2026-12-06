@@ -172,6 +172,20 @@ async fn saved_media_is_read_in_chunks_and_nothing_else_is() {
     )
     .await;
     assert!(neighbour.error.is_some());
+    // A folder on disk that no Flow of the Session owns is not readable, even with a file in it.
+    let unowned = Uuid::now_v7();
+    let unowned_media = RuntimeStore::session_directory(directory.path(), session_id)
+        .join("flows")
+        .join(unowned.to_string())
+        .join("media");
+    std::fs::create_dir_all(&unowned_media).unwrap();
+    std::fs::write(unowned_media.join(NAME), b"x").unwrap();
+    let unregistered = call(
+        &state,
+        json!({"flow": {"session_id": session_id, "instance_id": unowned}, "name": NAME, "offset": 0, "length": 10}),
+    )
+    .await;
+    assert!(unregistered.error.is_some());
     // A Flow of another Session cannot read this Session's files.
     let stranger = json!({"session_id": Uuid::now_v7(), "instance_id": Uuid::now_v7()});
     let other = call(
