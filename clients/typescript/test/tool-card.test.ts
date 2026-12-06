@@ -262,4 +262,6 @@ test("media tools show the saved file or the started video as the terminal card 
   const rude = buildCard("image.generate", ok({ kind: "image", files: [{ path: "/s/\u001b[31m\nb.png", mime: "image/png" }] }));
   expect(flat(rude)).not.toContain("\u001b");
   expect(buildCard("image.generate", ok({ kind: "image" })).kind).not.toBe("table");
+  // A running job without its handle and task is not a started video.
+  expect(buildCard("video.generate", ok({ kind: "video", status: "running", seconds: 5 })).kind).not.toBe("table");
 });

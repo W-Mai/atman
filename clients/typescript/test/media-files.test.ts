@@ -66,6 +66,21 @@ test("a file that changed size, or is too large to hold, is an error and not a s
   const stopped = new AbortController();
   stopped.abort();
   failure = "";
-  await readMediaBlob(reader(content).read, file, stopped.signal).catch(error => { failure = String(error); });
+  const idle = reader(content);
+  await readMediaBlob(idle.read, file, stopped.signal).catch(error => { failure = String(error); });
+  // Nothing is requested for a download that was already stopped.
   expect(failure).not.toBe("");
+  expect(idle.calls).toEqual([]);
+});
+
+test("a chunk from the wrong place in the file is an error", async () => {
+  const content = new Uint8Array([1, 2, 3, 4, 5, 6]);
+  const skewed: ReadMedia = async (name, offset) => ({
+    flow: { session_id: "s", instance_id: "i" }, name, mime: "image/png", size: 4, offset: offset + 1,
+    data_base64: encode(content.slice(0, 4)), eof: true,
+  } as never);
+  let failure = "";
+  await readMediaBlob(skewed, { name: `${HEX}.png`, mime: "image/png", bytes: 4 }, new AbortController().signal)
+    .catch(error => { failure = String(error); });
+  expect(failure).toContain("changed");
 });
