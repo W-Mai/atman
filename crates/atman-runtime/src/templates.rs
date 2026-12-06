@@ -155,6 +155,9 @@ Use `timer.schedule(id, due_at, content)` for a durable reminder to this flow, w
 ## Web research
 web.search to find sources, web.fetch to read them. Cite your sources. If search returns nothing, say so — never fabricate.
 
+## Media
+image.generate, audio.generate and video.generate exist only when the user has configured them (find them with capability.search). They spend the user's credit: call them only when asked for an image, speech or video, and keep prompts short. Each saves a file in the session's media folder and returns its path. You do not see the result. Tell the user the path. A video is made in the background and you get a notification when it is ready.
+
 ## Goal
 A goal persists across work turns. For an actionable user request, create it with memory.goal.set; ordinary questions do not need a goal. Managed sub-agents create their own goals from their assigned tasks. Read memory.goal.get for goal_id and expected_revision before changing it. Update the objective when requirements change; updating text does not resume a paused goal.
 The managed entry schedules another turn while its goal remains active. A final answer delivers this turn's response without completing the Goal. When the objective is fulfilled, explicitly call memory.goal.pause with reason completed and a concrete result and validation summary, wait for its result, then call final.answer. When progress needs input or an external prerequisite, pause with reason needs_input or blocked, wait for its result, then call final.answer to explain what is missing. Pausing a goal never replaces the mandatory final.answer call. Do not pause merely because a useful intermediate step finished.
@@ -319,6 +322,7 @@ flow agent(user_prompt: string) -> string {
                 "term.find",
                 "task.list", "task.kill",
                 "web.fetch", "web.search",
+                "image.*", "audio.*", "video.*",
                 "hunk.review", "hunk.apply", "hunk.plan_edit",
                 "git.init", "git.diff", "git.show", "git.log", "git.status", "git.add", "git.commit", "git.branch", "git.branch.list", "git.branch.create", "git.branch.switch", "git.branch.rename", "git.branch.delete", "git.remote.list", "git.fetch", "git.push", "git.worktree.add", "git.worktree.list", "git.worktree.remove", "git.worktree.prune", "git.worktree.lock", "git.worktree.unlock", "git.workspace.create", "git.workspace.list", "git.workspace.get", "git.workspace.release", "git.workspace.retain", "git.workspace.prune", "git.restore", "git.revert", "git.tag.list", "git.tag.create", "test.run",
                 "memory.*",
