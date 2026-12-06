@@ -589,7 +589,7 @@
       {#if view.hasEarlierView}
         <button type="button" class="console-button latest" aria-label="Scroll to latest" aria-keyshortcuts="Control+End"
           title="Scroll to latest · Ctrl+End" data-binding={binding}
-          onclick={(event) => { if (current(event)) jumpLatest(); }}>↓</button>
+          onclick={(event) => { if (current(event)) jumpLatest(); }}>↓<span class="latest-word"> new</span></button>
       {/if}
     </div>
     <div class="top-controls">
@@ -837,6 +837,8 @@
     font-size: var(--fs-xs);
   }
   .latest { flex: none; color: var(--accent); }
+  /* The terminal shows \`↓ N new\` (input_console.rs) and shrinks it to ↓ in a narrow input. */
+  @media (width < 624px) { .latest-word { display: none; } }
   .console-top,
   .console-bottom {
     position: absolute;
