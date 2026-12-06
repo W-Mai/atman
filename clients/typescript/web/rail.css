@@ -48,8 +48,9 @@
 .project-summary:hover { background: var(--hover); }
 .project-name { grid-area: 1 / 1 / 3 / 2; display: block; min-inline-size: 0; color: var(--project-title); font-weight: 600; line-height: 20px; }
 .project-name, .project-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-path { display: block; font-weight: 400; font-size: var(--fs-xs); line-height: 18px; color: var(--project-meta); text-align: end; }
-.project-path bdi { unicode-bidi: isolate; direction: ltr; }
+.project-path { display: flex; font-weight: 400; font-size: var(--fs-xs); line-height: 18px; color: var(--project-meta); }
+.project-path-head { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-path-tail { flex: none; white-space: pre; }
 .project-chevron { grid-area: 1 / 2; inline-size: 2ch; text-align: center; color: var(--project-meta); line-height: 20px; }
 .project-chevron::before { content: "+"; }
 .project-group[open] > .project-summary .project-chevron::before { content: "−"; }
@@ -57,7 +58,8 @@
 .project-rows { margin: 0; padding: 0; border: 0; }
 .project-session-controls { padding-inline: 2ch; }
 /* Equal cells, one centred symbol each, the whole cell is the target (Action::Hub / New / Pin in the terminal). */
-.project-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-block: 1px 4px; }
+/* The strip is the footer of its own project: one band-coloured block directly under the last Session, with room before the next project. */
+.project-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-block: 1px 8px; background: var(--band); }
 .rail-action { min-block-size: var(--row-h); border: 0; background: transparent; color: var(--project-meta); font-size: var(--fs-m); }
 .rail-action:is(:hover, :focus-visible) { background: var(--hover); }
 .rail-action[aria-busy="true"] { color: var(--accent); }

@@ -946,8 +946,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const name = element("span", "project-name", project.label);
       if (project.root) {
         const path = element("span", "project-path");
-        path.append(element("bdi", "", project.root));
-        path.dir = "rtl";
+        // Cut in the middle, as the terminal does (project_sidebar.rs:1710 \`middle_truncate\`): the head gives way
+        // with an ellipsis and the last characters, which name the project, always stay.
+        const letters = Array.from(project.root);
+        const keep = Math.min(letters.length, 14);
+        path.append(element("span", "project-path-head", letters.slice(0, letters.length - keep).join("")),
+          element("span", "project-path-tail", letters.slice(letters.length - keep).join("")));
         name.append(path);
       }
       const total = project.count ?? project.sessions.length;
