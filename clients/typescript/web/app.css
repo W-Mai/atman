@@ -202,12 +202,12 @@ h2 {
   gap: 0.15rem;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0.4rem 0.15rem;
+  padding: 0.25lh 0 0.5lh;
 }
 .flow-tabs:empty {
   display: none;
 }
-.flows-heading { color: var(--heading); font: 600 var(--fs-xs) var(--atman-mono); margin: .7rem .65rem 0; }
+.flows-heading { color: var(--accent); font: 700 var(--fs-xs)/1.6 var(--atman-mono); margin: 0; padding: .5lh 2ch 0 4ch; }
 .flows-heading:has(+ .flow-tabs:empty) { display: none; }
 .flow-tab {
   min-width: 0;
