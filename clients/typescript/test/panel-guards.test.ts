@@ -74,6 +74,6 @@ test("the page Esc leaves fields and modal dialogs alone, and the panel window k
 
 test("a narrow screen turns the panel window into a full-screen layer over the workspace", () => {
   const css = read("shell.css");
-  expect(css).toMatch(/@media \(width < 936px\) \{\s*\.shell\.has-panel-window \.workspace \{ z-index: 5/);
+  expect(css).toMatch(/^\.shell\.has-panel-window \.workspace \{ z-index: 5; \}/m);
   expect(read("OperatorPanels.svelte")).toMatch(/@media \(width < 936px\) \{\s*dialog\.panel-window \{ inset: 0;/);
 });

@@ -36,10 +36,10 @@ test("the pager shows only past one page and never steps outside the list", () =
   expect(pageRange(10, 5, 100, 48).prev).toBe(0);
 });
 
-test("the window reserves room beside the conversation on wide screens only", () => {
+test("the window floats over the conversation and does not narrow it", () => {
   const css = readFileSync(new URL("../web/shell.css", import.meta.url), "utf8");
-  expect(css).toMatch(/@media \(min-width: 936px\) \{\s*\.shell\.has-panel-window \.workspace \{ padding-inline-end: var\(--window-width\)/);
-  expect(css).toMatch(/@media \(width < 936px\) \{\s*\.shell\.has-panel-window \.workspace \{ z-index: 5/);
+  expect(css).not.toMatch(/has-panel-window[^{]*\{[^}]*padding-inline-end/);
+  expect(css).toMatch(/^\.shell\.has-panel-window \.workspace \{ z-index: 5; \}/m);
 });
 
 test("Prev stays on from page 2, where the previous offset is 0, and is off only on the first page", () => {

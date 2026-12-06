@@ -448,7 +448,7 @@ test("workspace inspection is scoped to the focused Flow", async () => {
 
 test("Inbox History rejects a continuation from the other delivery direction", async () => {
   const client = fixture(() => { throw new Error("a foreign cursor must not be sent"); });
-  const before = { flow, side: "sent" as const, id: messageId, receipt: receipt() };
+  const before = { flow: { ...flow }, side: "sent" as const, id: messageId, receipt: receipt() };
   await expect(client.flow(flow).inboxHistory({ side: "received", limit: 24, before }))
     .rejects.toMatchObject({ outcome: "not_sent" });
 });
