@@ -6,6 +6,7 @@
   import { collectCommands, nativeCommands, usable } from "./command-menu.ts";
   import { flushSync, onDestroy, tick } from "svelte";
   import type { ApprovalView } from "./approval-activity.ts";
+  import type { ActivityView } from "./execution-activity.ts";
   import type { Dtos } from "../src/index.ts";
   import InboxQueue from "./InboxQueue.svelte";
   import type { InboxAction } from "./inbox.ts";
@@ -56,6 +57,14 @@
   export function updateApprovals(next: ApprovalView | undefined): void {
     approvals = next;
   }
+
+  // The model is working: the frame goes quiet (the terminal's streaming border, input_console.rs) and a Stop control shows.
+  let working = $state(false);
+  export function updateActivity(next: ActivityView | undefined): void {
+    working = !!next?.attention && (["running", "finishing", "cancelling"] as readonly string[]).includes(next.observed?.phase ?? "");
+  }
+  const stopTurn = (event: Event) => (event.currentTarget as HTMLElement).dispatchEvent(
+    new CustomEvent("atman-command", { detail: { id: "cancel" }, bubbles: true, cancelable: true }));
 
   let editor = $state<HTMLTextAreaElement>();
   let filePicker = $state<HTMLInputElement>();
@@ -560,7 +569,7 @@
 {#if zoom}
   <ImageZoom src={imageDataUrl(zoom)} title={zoom.name ?? "Image"} onclose={() => { zoom = undefined; zoomOpener?.focus(); }} />
 {/if}
-<form class="input-console" data-binding={binding} data-trust={trust?.color} data-dropping={dragging || undefined}
+<form class="input-console" data-binding={binding} data-trust={trust?.color} data-working={working || undefined} data-dropping={dragging || undefined}
   ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}
   onpointerdowncapture={() => { returnToEditor = document.activeElement === editor; }} onsubmit={(event) => {
   event.preventDefault();
@@ -606,6 +615,10 @@
             {/if}
           {/if}
         </div>
+      {/if}
+      {#if working}
+        <button type="button" class="console-button stop" aria-label="Stop current turn" title="Stop current turn · Esc"
+          data-binding={binding} onclick={stopTurn}>■ Stop</button>
       {/if}
       {#if view.canShowHistory}
         <button type="button" class="console-button" data-command="branches" aria-label="Conversation branches" title="Conversation branches"
@@ -807,6 +820,10 @@
   .input-console[data-trust="yellow"] { --frame: var(--warn); }
   .input-console[data-trust="orange"] { --frame: color-mix(in srgb, var(--warn) 65%, var(--danger)); }
   .input-console[data-trust="red"] { --frame: var(--danger); }
+  /* While the model works the frame is the quiet colour and fades there and back in 0.35 s (input_console.rs, streaming border). */
+  .input-console { transition: border-color .35s; }
+  .input-console[data-working][data-trust], .input-console[data-working] { --frame: var(--faint); }
+  .console-button.stop { color: var(--danger); }
 
   /* One clean line, as in the terminal: no second inner line, so the corners and the label gaps stay whole.
      Focus is shown by the line at full strength; a frame the keys do not go to is a little dimmer. */

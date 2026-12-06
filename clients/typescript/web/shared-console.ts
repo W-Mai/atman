@@ -1,5 +1,6 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import type { ApprovalView } from "./approval-activity.ts";
+import type { ActivityView } from "./execution-activity.ts";
 import ConsoleComposer from "./ConsoleComposer.svelte";
 import type { ConsoleSnapshot, ConversationConsole } from "./conversation.ts";
 
@@ -130,6 +131,9 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
     },
     presentApprovals(view: ApprovalView | undefined): void {
       node.updateApprovals(view);
+    },
+    presentActivity(view: ActivityView | undefined): void {
+      node.updateActivity(view);
     },
     publish(owner: object, snapshot: ConsoleSnapshot, actions: ConversationConsole): void {
       const publication = { snapshot, actions };

@@ -124,7 +124,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     control?.click();
   } : undefined);
   bindOverviewActions({ refresh: () => overview.refresh(), visible: (value) => overview.visible(value) });
-  const activity = new ExecutionActivity(presentActivity, tabStorage());
+  const activity = new ExecutionActivity((view) => { presentActivity(view); input.presentActivity(view); }, tabStorage());
   bindActivityActions({
     refresh: () => activity.refresh(),
     issue: (view, action) => activity.issue(view, action),
