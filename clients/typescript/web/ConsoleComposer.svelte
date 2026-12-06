@@ -2,6 +2,7 @@
   import { selectTrustTheme, trustAppearance, withTrustTheme } from "./trust-appearance.ts";
   import ReasoningMeter from "./ReasoningMeter.svelte";
   import { PastedDraft } from "./pasted-draft.ts";
+  import { quiet } from "./approval-focus.ts";
   import { workspaceBrowseError } from "./project-directory.ts";
   import { collectCommands, nativeCommands, usable } from "./command-menu.ts";
   import { flushSync, onDestroy, tick } from "svelte";
@@ -652,7 +653,7 @@
     onblur={closeCompletions} onfocus={completeCommand}
     onbeforeinput={(event) => { if (current(event)) beforeEdit = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }}
     oninput={(event) => {
-      if (current(event)) { recalled = undefined; publishDraft(draft.input(event.currentTarget.value, beforeEdit)); beforeEdit = undefined; }
+      if (current(event)) { quiet.edited(); recalled = undefined; publishDraft(draft.input(event.currentTarget.value, beforeEdit)); beforeEdit = undefined; }
     }}
     oncopy={(event) => copySelection(event, false)} oncut={(event) => copySelection(event, true)}
     oncompositionstart={(event) => { if (current(event)) { composing = true; closeCompletions(); } }}

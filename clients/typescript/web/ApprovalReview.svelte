@@ -3,7 +3,7 @@
   import type { ApprovalAction, ApprovalSelection } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
   import { allowLabel, auditRows, escapeAction, escapeLabel, escapeTitle, fieldOwnsEscape, nextSelection, queueItems, queuePosition, reviewKey, textFields, scopedEscapeLabel, scopedEscapeTitle, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
-  import { reviewTrigger } from "./approval-focus.ts";
+  import { quiet, reviewTrigger } from "./approval-focus.ts";
 
   /** The approval review at reading width: the whole request, scope as text tabs, direct keys for the decision. */
   let { view, review, dismiss, issue, escape }: {
@@ -54,15 +54,19 @@
       ownField: fieldOwnsEscape(target),
     });
     if (!key) return;
+    // A letter that lands right after the review opened was most likely typed for the message box. Esc is never text.
+    if (key !== "cancel" && !opening.keyReady()) return;
     event.preventDefault();
     run(key);
   }
   function hide() { scope = undefined; dismiss(view); }
   // The review opens by itself, so it must not take the keys of someone who is typing: a letter there would be a decision.
+  // It also stays out of the way for 2 s after the message box was edited, and ignores a decision key for 700 ms (approval-focus.ts).
+  const opening = quiet.opened();
   onMount(() => {
     const active = document.activeElement;
     const typing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement ? active.value !== "" : false;
-    if (!typing) heading?.focus({ preventScroll: true });
+    if (!typing && quiet.mayFocus()) heading?.focus({ preventScroll: true });
   });
   // After the decision focus goes back to where the person works: the row that opened the review, else the message box
   // (the terminal keeps editing focus in the composer). Focus that was already elsewhere stays there.
