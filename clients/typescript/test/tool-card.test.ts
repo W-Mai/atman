@@ -227,3 +227,12 @@ test("a failed file tool is an error card named by its path, with the tool on th
   expect(card).toMatchObject({ kind: "summary", glyph: "✗", heading: "error", subject: "/w/none.txt", failed: true });
   expect(card.kind === "summary" && card.right[0]?.text).toBe("fs.read");
 });
+
+test("a one-file diff card does not repeat the file in its --- and +++ lines; a git diff keeps them", () => {
+  const diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n-hi\n+hello\n+world\n";
+  const edit = buildCard("fs.edit", ok({ path: "/w/a.txt", diff }));
+  expect(edit.kind === "diff" && edit.title).toBe("/w/a.txt");
+  expect(edit.kind === "diff" && edit.lines.map(line => line.kind)).toEqual(["hunk", "del", "add", "add"]);
+  const git = buildCard("git.diff", ok({ diff }));
+  expect(git.kind === "diff" && git.lines.some(line => line.kind === "meta")).toBe(true);
+});

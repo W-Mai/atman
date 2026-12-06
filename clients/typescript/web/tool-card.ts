@@ -472,7 +472,10 @@ function diffCard(tool: string, parsed: Json): Card | undefined {
   const diff = str(parsed.diff);
   if (!diff || !DIFF_TOOLS.test(tool)) return undefined;
   const title = tool === "git.diff" ? "git diff" : tool === "git.show" ? `git show ${cleanText(str(parsed.sha) ?? "")}`.trim() : cleanText(str(parsed.path) ?? tool);
-  return { kind: "diff", title, lines: parseDiff(diff), failed: false };
+  // A card for one file names it in the title; the --- and +++ lines would say it again, so the terminal's diff card leaves them out.
+  const oneFile = !tool.startsWith("git.");
+  const lines = parseDiff(diff).filter(line => !(oneFile && line.kind === "meta" && /^(---|\+\+\+)/.test(line.text)));
+  return { kind: "diff", title, lines, failed: false };
 }
 
 // ---------- tables ----------

@@ -102,7 +102,8 @@
     </div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The bounded diff region supports keyboard scrolling.) -->
     <div class="diff-lines" bind:this={region} role="region" aria-label="Unified diff" aria-busy={!!pending} tabindex="0">
-      {#each page?.lines ?? [] as line}
+      <!-- The summary above names the file, so its --- and +++ header lines are not drawn again (the terminal's diff card leaves them out). -->
+      {#each (page?.lines ?? []).filter(line => line.kind !== "header") as line}
         <div class="diff-line" data-kind={line.kind}>
           <span class="number" title="Before">{line.before ?? ""}</span>
           <span class="number" title="After">{line.after ?? ""}</span>
