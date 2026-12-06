@@ -505,7 +505,7 @@ mod tests {
     fn a_wrong_format_or_voice_in_config_is_not_registered() {
         let build = |extra: &str| {
             let cfg: AudioConfig = toml::from_str(&format!(
-                "base_url = \"http://h.example/v1\"\nmodel = \"m\"\n{extra}"
+                "base_url = \"https://h.example/v1\"\nmodel = \"m\"\n{extra}"
             ))
             .unwrap();
             AudioGenerate::build(&cfg, &[], &|_| None, Arc::new(Ledger::default())).is_ok()

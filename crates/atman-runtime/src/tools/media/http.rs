@@ -17,6 +17,10 @@ pub(super) fn validate_base_url(base_url: &str) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err("base URL must be an HTTP or HTTPS URL".into());
     }
+    // The key travels with every request, so it must not cross a network in clear text.
+    if url.scheme() == "http" && !is_loopback_host(url.host_str().unwrap_or_default()) {
+        return Err("base URL must use https unless the host is this computer (localhost)".into());
+    }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("base URL must not contain credentials".into());
     }
@@ -24,6 +28,17 @@ pub(super) fn validate_base_url(base_url: &str) -> Result<(), String> {
         return Err("base URL must not contain a query or fragment".into());
     }
     Ok(())
+}
+
+/// `localhost` (and its subdomains, RFC 6761) or a loopback address.
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.parse::<std::net::IpAddr>()
+        .map(|address| address.is_loopback())
+        .unwrap_or_else(|_| {
+            let host = host.to_ascii_lowercase();
+            host == "localhost" || host.ends_with(".localhost")
+        })
 }
 
 /// The key as it may come back in an upstream message: as is, percent-encoded (both hex cases,
@@ -369,6 +384,32 @@ mod tests {
         assert!(validate_base_url("https://user:pw@api.example/v1").is_err());
         assert!(validate_base_url("https://api.example/v1?key=1").is_err());
         assert!(validate_base_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn plain_http_is_allowed_only_for_this_computer() {
+        for ok in [
+            "https://api.example/v1",
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:9000",
+            "http://127.1.2.3/v1",
+            "http://[::1]:8080/v1",
+            "http://media.localhost/v1",
+        ] {
+            assert!(validate_base_url(ok).is_ok(), "{ok}");
+        }
+        for refused in [
+            "http://api.example/v1",
+            "http://192.168.1.5/v1",
+            "http://10.0.0.1",
+            "http://localhost.example.com/v1",
+            "http://notlocalhost/v1",
+            "http://[2001:db8::1]/v1",
+            "HTTP://API.EXAMPLE/v1",
+        ] {
+            let error = validate_base_url(refused).unwrap_err();
+            assert!(error.contains("https"), "{refused}: {error}");
+        }
     }
 
     /// A server that answers one request with 64 bytes in chunks and no `Content-Length`.

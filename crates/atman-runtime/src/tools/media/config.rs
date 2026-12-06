@@ -319,10 +319,10 @@ mod tests {
         let providers = [provider(
             "openai-compat",
             Some("k"),
-            Some("http://h.example/v1/"),
+            Some("https://h.example/v1/"),
         )];
         let connection = resolve_connection(spec(Some("gateway")), &providers, &|_| None).unwrap();
-        assert_eq!(connection.base_url, "http://h.example/v1");
+        assert_eq!(connection.base_url, "https://h.example/v1");
         assert_eq!(connection.key.unwrap().expose(), "k");
     }
 
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn missing_key_variable_is_an_error_not_a_keyless_call() {
         let mut own = spec(None);
-        own.base_url = Some("http://h.example/v1");
+        own.base_url = Some("https://h.example/v1");
         own.api_key_env = Some("MEDIA_KEY");
         assert!(resolve_connection(own, &[], &|_| None).is_err());
     }

@@ -203,8 +203,8 @@ mod tests {
     #[test]
     fn each_configured_kind_registers_only_itself() {
         let config = parse(
-            "[image]\nbase_url = \"http://h.example/v1\"\nmodel = \"m\"\n\
-             [video]\nbase_url = \"http://h.example/v1\"\nmodel = \"m\"\nurl_field = \"url\"\n",
+            "[image]\nbase_url = \"https://h.example/v1\"\nmodel = \"m\"\n\
+             [video]\nbase_url = \"https://h.example/v1\"\nmodel = \"m\"\nurl_field = \"url\"\n",
         );
         let reg = ToolRegistry::new();
         register_media_with(&reg, &config, &[], &|_| None);
@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn a_key_variable_that_is_not_set_leaves_the_tool_out() {
         let config = parse(
-            "[audio]\nbase_url = \"http://h.example/v1\"\nmodel = \"m\"\napi_key_env = \"MEDIA_KEY\"\n",
+            "[audio]\nbase_url = \"https://h.example/v1\"\nmodel = \"m\"\napi_key_env = \"MEDIA_KEY\"\n",
         );
         let reg = ToolRegistry::new();
         register_media_with(&reg, &config, &[], &|_| None);
@@ -231,7 +231,7 @@ mod tests {
             name: "gateway".into(),
             kind: "openai-compat".into(),
             api_key: Some("k".into()),
-            base_url: Some("http://h.example/v1".into()),
+            base_url: Some("https://h.example/v1".into()),
             ..Default::default()
         };
         let config = parse("[image]\nprovider = \"gateway\"\nmodel = \"m\"\n");

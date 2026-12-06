@@ -8,7 +8,7 @@ The model does not see what it makes. The tool result lists each file with its p
 
 Image and speech use the OpenAI-compatible endpoints `POST {base_url}/images/generations` and `POST {base_url}/audio/speech`. Video uses a generic submit, poll and download shape that the configuration describes, so no service is built in.
 
-A section takes its connection from a configured `[providers.*]` entry (`provider = "name"`, an `openai` or `openai-compat` entry) or from its own `base_url` with `api_key_env` or `api_key`. An own `base_url` or key wins over the provider's. A section whose connection does not resolve is left out, and a warning says why. A misspelled key is an error and turns media generation off.
+A section takes its connection from a configured `[providers.*]` entry (`provider = "name"`, an `openai` or `openai-compat` entry) or from its own `base_url` with `api_key_env` or `api_key`. An own `base_url` or key wins over the provider's. The base URL must use `https`. Plain `http` is accepted only for this computer (`localhost`, a `*.localhost` name or a loopback address such as `127.0.0.1`), because the key is sent with every request. A section whose connection does not resolve is left out, and a warning says why. A misspelled key is an error and turns media generation off.
 
 ```toml
 [media.image]

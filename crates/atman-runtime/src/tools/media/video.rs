@@ -1406,7 +1406,7 @@ mod tests {
     fn a_config_that_cannot_find_the_file_or_has_bad_paths_is_rejected() {
         let build = |extra: &str| {
             let cfg: VideoConfig = toml::from_str(&format!(
-                "base_url = \"http://h.example\"\nmodel = \"m\"\n{extra}"
+                "base_url = \"https://h.example\"\nmodel = \"m\"\n{extra}"
             ))
             .unwrap();
             VideoGenerate::build(&cfg, &[], &|_| None, Arc::new(Ledger::default())).is_ok()
