@@ -26,6 +26,11 @@ test("sending a message brings the conversation to its tail, as the terminal's s
   expect(source.slice(sent, sent + 400)).toContain("if (owner === draft && !closed.aborted) { readingAnchor = undefined; tail.start(); }");
 });
 
+test("queue controls are at least 27px square in px, not rem (a rem was 22px at the 13px root)", () => {
+  const css = read("InboxQueue.svelte");
+  expect(css).toMatch(/\.queue-actions button \{ min-inline-size: (2[7-9]|[3-9]\d)px; min-block-size: (2[7-9]|[3-9]\d)px;/);
+});
+
 test("a project path keeps its last characters and gives the rest to the ellipsis", () => {
   const [head, tail] = cutPath("/private/tmp/home/Projects/atman-long");
   expect(tail).toBe("cts/atman-long");

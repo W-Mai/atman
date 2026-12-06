@@ -210,7 +210,8 @@
   .meta, .count { color: var(--muted); }
   .queue-actions { flex: none; }
   /* Each control is a 24px square at least, so the glyphs can be hit; the label is its title. */
-  .queue-actions button { min-inline-size: 1.7rem; min-block-size: 1.7rem; font-size: var(--fs); }
+  /* At least 27px square in any root size (a rem here gave 22px at the 13px root). */
+  .queue-actions button { min-inline-size: 28px; min-block-size: 28px; font-size: var(--fs); }
   button { border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; padding: .23rem .45rem; }
   button:disabled { opacity: .55; }
   button:not(:disabled):hover, button:focus-visible { background: var(--hover); color: var(--fg); }
