@@ -563,7 +563,7 @@
       </div>
     {/each}
     {#if readingImages}<span class="attachment-state" role="status">Reading images…</span>{/if}
-    {#if view.attachmentsMemoryOnly}<span class="attachment-state" role="status">Draft with attachments is only available in this tab</span>{/if}
+    {#if view.attachmentsMemoryOnly}<span class="attachment-state" role="status" aria-label="Draft with attachments is only available in this tab" title="Draft with attachments is only available in this tab">tab only</span>{/if}
   </div>
 {/if}
 {#if zoom}
