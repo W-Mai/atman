@@ -22,6 +22,7 @@ pub(super) fn parse(tool: &str, input: Option<&Value>, parsed: &Value) -> Option
         "bash.list" => bash_list(parsed),
         "term.list" => term_list(parsed),
         "task.list" => task_list(parsed),
+        "image.generate" | "audio.generate" | "video.generate" => media(parsed),
         "memory.history.search" => history_search(input, parsed),
         "memory.fetch_confessions" => confessions(parsed),
         "git.status" => git_status(parsed),
@@ -623,6 +624,92 @@ fn task_list(parsed: &Value) -> Option<TableData> {
         rows,
         "(no background tasks)",
         "ids and sources",
+    ))
+}
+
+/// `image.generate`, `audio.generate` and `video.generate`: the files that were saved, or the video
+/// job that was started. The terminal shows no media, so the card names the file: the folder is
+/// cut first and the file name stays whole. `bytes` is a number of bytes the tool counted.
+fn media(parsed: &Value) -> Option<TableData> {
+    let kind = text(parsed, "kind")?;
+    let model = text(parsed, "model");
+    let mut rows = Vec::new();
+    if let Some(files) = parsed.get("files").and_then(Value::as_array) {
+        for file in files {
+            let path = text(file, "path")?;
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let mut details = vec![Field::new("path", one_line(path))];
+            if let Some(model) = model {
+                details.push(Field::new("model", one_line(model)));
+            }
+            if let Some(characters) = parsed.get("characters").and_then(Value::as_u64) {
+                details.push(Field::new("text", format!("{characters} characters")));
+            }
+            rows.push(Row {
+                cells: vec![
+                    plain(text(file, "mime").unwrap_or(kind), Tone::Meta),
+                    vec![
+                        seg(format!("{}/", short_path(folder)), Tone::Meta).shrink(),
+                        seg(one_line(name), Tone::Value),
+                    ],
+                    file.get("bytes")
+                        .and_then(Value::as_u64)
+                        .map_or_else(dash, |bytes| {
+                            plain(
+                                &crate::history::summary::size_label(bytes as usize),
+                                Tone::Meta,
+                            )
+                        }),
+                ],
+                details,
+            });
+        }
+    } else if text(parsed, "status") == Some("running") {
+        let handle = text(parsed, "handle")?;
+        let mut details = vec![Field::new("task", one_line(text(parsed, "task_id")?))];
+        if let Some(model) = model {
+            details.push(Field::new("model", one_line(model)));
+        }
+        rows.push(Row {
+            cells: vec![
+                plain(kind, Tone::Meta),
+                badge("◐", Tone::Accent, &format!("running · {handle}")),
+                parsed
+                    .get("seconds")
+                    .and_then(Value::as_u64)
+                    .map_or_else(dash, |seconds| plain(&format!("{seconds} s"), Tone::Meta)),
+            ],
+            details,
+        });
+    } else {
+        return None;
+    }
+    let running = parsed.get("files").is_none();
+    let long = if running {
+        "started · result follows".to_owned()
+    } else {
+        plural(rows.len(), "file saved", "files saved")
+    };
+    Some(table(
+        match kind {
+            "image" => "image",
+            "audio" => "audio",
+            _ => "video",
+        },
+        headers(
+            None,
+            &long,
+            if running { "started" } else { "saved" },
+            rows.len(),
+        ),
+        vec![
+            column("type", Sizing::Fixed(12), Align::Left, 1),
+            flex("file", 1, 16),
+            column("size", Sizing::Fixed(8), Align::Right, 0),
+        ],
+        rows,
+        "(nothing saved)",
+        "path and model",
     ))
 }
 
@@ -1666,6 +1753,55 @@ mod tests {
         assert_eq!(none.headers[0].1, "0 results");
         assert_eq!(rendered(&none, 60, false).len(), 1);
         assert!(parse("web.search", None, &json!([{"title": "t"}])).is_none());
+    }
+
+    #[test]
+    fn media_cards_name_the_saved_file_and_the_started_video() {
+        let saved = json!({
+            "kind": "image", "model": "img-1", "shown_to_model": false,
+            "files": [{"path": "/Users/a/.atman/sessions/s1/media/0123abcd.png",
+                       "mime": "image/png", "bytes": 245_760}],
+            "note": "Saved."});
+        let data = parse("image.generate", None, &saved).expect("table");
+        assert_eq!(data.heading, "image");
+        assert_eq!(data.headers[0].1, "1 file saved");
+        assert_eq!(cell_text(&data.rows[0].cells[0]), "image/png");
+        assert_eq!(cell_text(&data.rows[0].cells[1]), "…/s1/media/0123abcd.png");
+        assert_eq!(cell_text(&data.rows[0].cells[2]), "240 KB");
+        assert_eq!(
+            data.rows[0].details[0].value,
+            "/Users/a/.atman/sessions/s1/media/0123abcd.png"
+        );
+        assert_widths(&data);
+        // A narrow card cuts the folder and keeps the file name.
+        assert!(
+            rendered(&data, 40, false)
+                .join("\n")
+                .contains("0123abcd.png")
+        );
+
+        let speech = json!({"kind": "audio", "model": "tts-1", "characters": 11,
+            "files": [{"path": "/s/media/a.mp3", "mime": "audio/mpeg", "bytes": 900}]});
+        let data = parse("audio.generate", None, &speech).unwrap();
+        assert_eq!(data.heading, "audio");
+        assert_eq!(data.rows[0].details.last().unwrap().value, "11 characters");
+
+        let started = json!({"kind": "video", "status": "running", "model": "vid-1",
+            "seconds": 5, "handle": "media_ab12cd34", "task_id": "t-1"});
+        let data = parse("video.generate", None, &started).unwrap();
+        assert_eq!(data.headers[0].1, "started · result follows");
+        assert_eq!(
+            cell_text(&data.rows[0].cells[1]),
+            "◐ running · media_ab12cd34"
+        );
+        assert_eq!(cell_text(&data.rows[0].cells[2]), "5 s");
+        assert_widths(&data);
+
+        // Text from the tool is one clean line, and another shape keeps the plain card.
+        let rude = json!({"kind": "image", "files": [{"path": "/s/media/a\u{1b}[31m\nb.png", "mime": "image/png"}]});
+        let shown = format!("{:?}", parse("image.generate", None, &rude).unwrap());
+        assert!(!shown.contains('\u{1b}'));
+        assert!(parse("image.generate", None, &json!({"kind": "image"})).is_none());
     }
 
     #[test]
