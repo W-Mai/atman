@@ -195,3 +195,82 @@ async fn saved_media_is_read_in_chunks_and_nothing_else_is() {
     .await;
     assert!(other.error.is_some());
 }
+
+#[tokio::test]
+async fn the_default_chunk_is_one_mebibyte_and_a_second_name_for_another_file_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let permissions = Arc::new(PermissionClients::default());
+    let host = RuntimeHost::with_services(HostServices {
+        permission_clients: Arc::downgrade(&permissions),
+        ..HostServices::default()
+    });
+    let state = Arc::new(DaemonState::with_shared_host(
+        directory.path().to_path_buf(),
+        host.generation().to_string(),
+        SharedHostServices {
+            host: host.clone(),
+            permissions,
+            operator: Uuid::now_v7(),
+            prompts: None,
+        },
+    ));
+    let session_id = Uuid::now_v7();
+    let session = host
+        .create_session(
+            directory.path(),
+            SessionDescriptor {
+                id: session_id,
+                title: "Media fixture".into(),
+                project: None,
+                configuration: SessionConfiguration::HostProvided,
+            },
+        )
+        .await
+        .unwrap();
+    let flow = create_flow(&session, session_id).await;
+    let media = flow
+        .context()
+        .storage_directory()
+        .expect("a persistent Flow has a storage directory")
+        .join("media");
+    std::fs::create_dir_all(&media).unwrap();
+
+    // Length 0 is the default chunk of 1 MiB, not "everything".
+    let large = "fedcba9876543210fedcba9876543211.mp4";
+    std::fs::write(media.join(large), vec![7u8; 1_048_576 + 10]).unwrap();
+    let reply = call(
+        &state,
+        json!({"flow": address(&flow), "name": large, "offset": 0, "length": 0}),
+    )
+    .await;
+    let chunk = reply.result.expect("the default length is allowed");
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(chunk["data_base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(data.len(), 1_048_576);
+    assert_eq!(chunk["eof"], false);
+    assert_eq!(chunk["size"], 1_048_576 + 10);
+
+    // A second name for a file somewhere else is not served, even with a valid media name.
+    #[cfg(unix)]
+    {
+        let secret = directory.path().join("outside-secret");
+        std::fs::write(&secret, b"private").unwrap();
+        let alias = "00000000000000000000000000000000.png";
+        std::fs::hard_link(&secret, media.join(alias)).unwrap();
+        let refused = call(
+            &state,
+            json!({"flow": address(&flow), "name": alias, "offset": 0, "length": 10}),
+        )
+        .await;
+        assert!(refused.error.is_some());
+        // The same name for a file that has no other name is served.
+        std::fs::remove_file(&secret).unwrap();
+        let served = call(
+            &state,
+            json!({"flow": address(&flow), "name": alias, "offset": 0, "length": 10}),
+        )
+        .await;
+        assert!(served.error.is_none(), "{:?}", served.error);
+    }
+}

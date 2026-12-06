@@ -35,13 +35,46 @@ pub(super) fn mime_of(name: &str) -> Option<&'static str> {
         .map(|(_, mime)| *mime)
 }
 
+/// Open for reading without following a link in the last name, and without waiting on a pipe.
+fn open_plain(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    // shortcut: Windows has no O_NOFOLLOW here; a link is refused by the check below only after
+    // it was opened. Upgrade when the daemon needs a hardened Windows read path.
+    #[cfg(not(unix))]
+    refuse_link(path)?;
+    options.open(path)
+}
+
+#[cfg(not(unix))]
+fn refuse_link(path: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path)?.is_file() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("not a plain file"))
+    }
+}
+
 /// Up to `length` bytes of the file from `offset`, and the size of the whole file.
 fn read_chunk(path: &std::path::Path, offset: u64, length: usize) -> Result<(u64, Vec<u8>)> {
-    // A link could point anywhere, so only a plain file in the folder is read.
-    let meta = std::fs::symlink_metadata(path).context("Media file is unavailable")?;
+    let unavailable = || anyhow::anyhow!("Media file is unavailable");
+    let mut file = open_plain(path).map_err(|_| unavailable())?;
+    // Judge the file that was opened, not the name: the name can change after any earlier check.
+    let meta = file.metadata().map_err(|_| unavailable())?;
     anyhow::ensure!(meta.is_file(), "Media file is unavailable");
-    let mut file = std::fs::File::open(path).context("Media file is unavailable")?;
-    let size = file.metadata()?.len();
+    // The tools write each file under one name. A second name for it is a hard link that
+    // someone made to a file elsewhere, which this folder must not give away.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        anyhow::ensure!(meta.nlink() == 1, "Media file is unavailable");
+    }
+    let size = meta.len();
     file.seek(SeekFrom::Start(offset.min(size)))?;
     let mut bytes = Vec::new();
     file.take(length as u64).read_to_end(&mut bytes)?;
@@ -130,5 +163,51 @@ mod tests {
             assert!(read_chunk(&link, 0, 4).is_err());
         }
         assert!(read_chunk(&dir.path().join("none"), 0, 4).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_a_pipe_and_a_folder_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret");
+        std::fs::write(&secret, b"private").unwrap();
+        // A second name for a file elsewhere.
+        let planted = dir.path().join("planted");
+        std::fs::hard_link(&secret, &planted).unwrap();
+        assert!(read_chunk(&planted, 0, 10).is_err());
+        // The same file once the other name is gone is a plain file again.
+        std::fs::remove_file(&secret).unwrap();
+        assert_eq!(read_chunk(&planted, 0, 10).unwrap().1, b"private");
+        // A pipe is refused at once and does not wait for a writer.
+        let pipe = dir.path().join("pipe");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(read_chunk(&pipe, 0, 10).is_err());
+        // Even with bytes waiting in it, a pipe is not a media file.
+        let mut writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap();
+        std::io::Write::write_all(&mut writer, b"waiting").unwrap();
+        assert!(read_chunk(&pipe, 0, 10).is_err());
+        assert!(read_chunk(dir.path(), 0, 10).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_became_a_link_is_refused_by_the_open_itself() {
+        // The check and the open are one step, so a link put in place of the file is not followed
+        // even though the name looked like a plain file a moment before.
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"secret").unwrap();
+        let name = dir.path().join("name");
+        std::fs::write(&name, b"plain").unwrap();
+        assert!(std::fs::symlink_metadata(&name).unwrap().is_file());
+        std::fs::remove_file(&name).unwrap();
+        std::os::unix::fs::symlink(&target, &name).unwrap();
+        assert!(open_plain(&name).is_err());
     }
 }
