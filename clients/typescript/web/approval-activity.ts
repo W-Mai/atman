@@ -9,7 +9,7 @@ import type {
   ScopedApprovalCommand,
 } from "../src/approvals.ts";
 import { maxPendingApprovals, type ApprovalReceipts } from "./approval-receipts.ts";
-import { escapeMessage, nextDenial, type EscapeOutcome } from "./approval-review.ts";
+import { escapeMessage, nextDenial, queueItems, type EscapeOutcome } from "./approval-review.ts";
 
 type Flow = Pick<FlowClient, "address" | "approvals">;
 export type ApprovalTarget = Readonly<{ flow: Flow; label: string }>;
@@ -83,6 +83,8 @@ export class ApprovalActivity {
   #snapshot: ApprovalSnapshot | undefined;
   #retiredSnapshot: ApprovalSnapshot | undefined;
   #review: Seal | undefined;
+  /** Requests the person hid with × Hide; the review opens again only for a new request. */
+  #hidden = new Set<string>();
   #failed = false;
   #command = false;
   #receipts: ApprovalReceipts | undefined;
@@ -123,6 +125,7 @@ export class ApprovalActivity {
     this.#snapshot = undefined;
     this.#retiredSnapshot = undefined;
     this.#review = undefined;
+    this.#hidden.clear();
     this.#failed = false;
     if (!target) { this.#show(); return; }
     const command = this.#receipts?.get(target.flow.address);
@@ -172,6 +175,8 @@ export class ApprovalActivity {
 
   dismiss(view: ApprovalView): void {
     if (view !== this.#view || !this.#review) return;
+    // Hide means "not now" for everything queued at this moment; only a request that arrives later opens it again.
+    for (const { id } of this.#snapshot?.requests ?? this.#review.requests) this.#hidden.add(id);
     this.#review = undefined;
     this.#show();
   }
@@ -361,6 +366,21 @@ export class ApprovalActivity {
     this.present(this.#view);
   }
 
+  /**
+   * A pending request opens its review at once, as the terminal opens its approval bar: the first queued group or
+   * request that was not hidden. Nothing opens again for a queue the person already hid.
+   */
+  #firstUnseen(snapshot: ApprovalSnapshot): Seal | undefined {
+    if (snapshot.state !== "ready") return undefined;
+    const present = new Set(snapshot.requests.map(({ id }) => id));
+    for (const id of this.#hidden) if (!present.has(id)) this.#hidden.delete(id);
+    for (const selection of queueItems(snapshot)) {
+      const sealed = seal(snapshot, selection);
+      if (sealed?.requests.some(({ id }) => !this.#hidden.has(id))) return sealed;
+    }
+    return undefined;
+  }
+
   async #inspect(target: ApprovalTarget): Promise<void> {
     const read = new AbortController();
     this.#read = read;
@@ -375,6 +395,7 @@ export class ApprovalActivity {
         const replacement = snapshot.state === "ready" ? seal(snapshot, this.#review.selection) : undefined;
         this.#review = replacement?.revisionKey === this.#review.revisionKey ? replacement : undefined;
       }
+      this.#review ??= this.#firstUnseen(snapshot);
     } catch {
       if (this.#read !== read) return;
       this.#snapshot = undefined;

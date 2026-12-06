@@ -16,7 +16,7 @@
   import ApprovalActivity from "./ApprovalActivity.svelte";
   import ApprovalReview from "./ApprovalReview.svelte";
   import ApprovalReceipt from "./ApprovalReceipt.svelte";
-  import { decisionFeedback } from "./approval-review.ts";
+  import { decisionFeedback, queueItems } from "./approval-review.ts";
   import TerminalPanel from "./TerminalPanel.svelte";
   import type { FlowClient } from "../src/index.ts";
   import WorkUsage from "./WorkUsage.svelte";
@@ -146,7 +146,11 @@
       presentLogs: (observation) => { logs = observation; },
       bindActivityActions: (actions) => { activityActions = actions; },
       openApprovals: (view, trigger) => {
-        if (approvals === view && view.attention) void focusRail?.openActivity(trigger);
+        if (approvals !== view || !view.attention) return;
+        // A hidden review comes back above the composer; with one already shown, the queue is in Activity.
+        const first = queueItems(view.snapshot)[0];
+        if (!view.review && first && approvalActions?.review(view, first)) return;
+        void focusRail?.openActivity(trigger);
       },
       openApprovalQueue: async (view) => {
         await tick();

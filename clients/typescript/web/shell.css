@@ -7,13 +7,12 @@
  */
 .shell { --bar-height: 44px; --projects-width: clamp(24ch, 20vw, 32ch); --focus-width: 44px; --window-width: clamp(48ch, 44vw, 88ch); background: var(--bg); }
 
-/* Approval review: a block at reading width over the top of the conversation, above the composer. */
-.approval-dock { position: absolute; inset: 0 0 auto 0; max-block-size: 100%; overflow: auto; z-index: 3; display: grid; justify-items: center; gap: 12px; padding: 16px; pointer-events: none; }
+/* Approval review: a block at reading width in its own row between the conversation and the composer (the terminal draws its approval bar there). */
+.approval-dock { grid-row: 2; position: relative; z-index: 3; max-block-size: 50dvh; overflow: auto; display: grid; justify-items: center; gap: 12px; padding: 12px clamp(1rem, 3vw, 2rem) 0; }
 
 /* Panel window (OperatorPanels): beside the conversation when wide, over everything when narrow. */
 @media (min-width: 936px) {
   .shell.has-panel-window .workspace { padding-inline-end: var(--window-width); }
-  .shell.has-panel-window .approval-dock { inset-inline-end: var(--window-width); }
 }
 @media (width < 936px) {
   .shell.has-panel-window .workspace { z-index: 5; }

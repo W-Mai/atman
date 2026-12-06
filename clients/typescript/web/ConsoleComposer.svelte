@@ -49,7 +49,9 @@
     hasEarlierView: false,
   });
   let approvals = $state.raw<ApprovalView>();
-  let pendingApprovals = $derived(approvals?.attention ? approvals.snapshot?.requests.length ?? 0 : 0);
+  // The review block sits above the composer by itself; the chip stays for what it does not show (a hidden review, more queued requests).
+  let pendingApprovals = $derived(!approvals?.attention ? 0
+    : Math.max(0, (approvals.snapshot?.requests.length ?? 0) - (approvals.review?.requests.length ?? 0)));
 
   export function updateApprovals(next: ApprovalView | undefined): void {
     approvals = next;

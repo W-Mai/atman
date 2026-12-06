@@ -194,7 +194,7 @@ h2 {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(0, 1fr) auto auto auto;
 }
 .flow-tabs {
   display: flex;
@@ -284,7 +284,7 @@ h2 {
   padding-block: 0.35rem;
 }
 .status-line {
-  grid-row: 2;
+  grid-row: 3;
   width: min(calc(100% - 2rem), var(--read-width));
   margin-inline: auto;
   min-width: 0;
@@ -296,7 +296,7 @@ h2 {
   padding-block: 0.35rem;
 }
 .status-line.in-place {
-  grid-row: 3;
+  grid-row: 4;
   align-self: center;
   text-align: center;
 }
@@ -491,7 +491,7 @@ dialog {
 }
 .composer-slot {
   --console-control-overhang: calc(1rem + 5px);
-  grid-row: 3;
+  grid-row: 4;
   min-width: 0;
   padding-block: var(--console-control-overhang)
     calc(var(--console-control-overhang) + env(safe-area-inset-bottom, 0px));
@@ -614,7 +614,7 @@ dialog {
   color: var(--muted);
 }
 .workspace.flow-console-motion {
-  grid-template-rows: minmax(0, 1fr) auto var(--panel-console-height);
+  grid-template-rows: minmax(0, 1fr) auto auto var(--panel-console-height);
 }
 .composer-slot.flow-console-positioned {
   position: absolute;

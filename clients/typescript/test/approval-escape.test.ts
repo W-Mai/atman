@@ -186,3 +186,19 @@ test("a group is allowed as a whole, with its size, by the same call as before",
   expect(allowLabel(single, "allow_tool")).toBe("Allow same tool");
   expect(allowLabel(single, "allow_path")).toBe("Allow same path");
 });
+
+test("a pending request opens its review by itself; Hide keeps the queue closed until a new request arrives", async () => {
+  const h = harness();
+  await settle();
+  expect(h.latest().review?.selection).toEqual({ kind: "group", id: "g1" });
+  expect(h.latest().canDecide).toBe(true);
+  h.activity.dismiss(h.latest());
+  expect(h.latest().review).toBeUndefined();
+  h.activity.refresh();
+  await settle();
+  expect(h.latest().review).toBeUndefined();
+  h.world.queue = { ...h.world.queue, requests: [...h.world.queue.requests, "r9"] };
+  h.activity.refresh();
+  await settle();
+  expect(h.latest().review?.selection).toEqual({ kind: "requests", ids: ["r9"] });
+});

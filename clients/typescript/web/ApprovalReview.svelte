@@ -57,7 +57,12 @@
     run(key);
   }
   function hide() { scope = undefined; dismiss(view); }
-  onMount(() => heading?.focus({ preventScroll: true }));
+  // The review opens by itself, so it must not take the keys of someone who is typing: a letter there would be a decision.
+  onMount(() => {
+    const active = document.activeElement;
+    const typing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement ? active.value !== "" : false;
+    if (!typing) heading?.focus({ preventScroll: true });
+  });
   onDestroy(() => {
     const button = reviewTrigger.element;
     if (button?.isConnected && !button.closest("[hidden], [inert]")) button.focus({ preventScroll: true });
