@@ -1,0 +1,106 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { buildCard } from "../web/tool-card.ts";
+import { cutPath } from "../web/path-cut.ts";
+import { settleDialogFocus } from "../web/dialog-focus.ts";
+
+const read = (name: string) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
+
+// Behaviours the browser shows and a unit test had not pinned yet (found by mutation in the fix 4 review).
+
+test("fs.list says 'entry' for one name and 'entries' for none, several, or a cut list", () => {
+  const flat = (card: unknown) => JSON.stringify(card);
+  const ok = (value: unknown) => ({ failed: false, preview: JSON.stringify(value), clipped: false });
+  expect(flat(buildCard("fs.list", ok(["/w/a"]), { path: "/w" }))).toContain("1 entry");
+  expect(flat(buildCard("fs.list", ok(["/w/a"]), { path: "/w" }))).not.toContain("1 entries");
+  expect(flat(buildCard("fs.list", ok(["/w/a", "/w/b"]), { path: "/w" }))).toContain("2 entries");
+  expect(flat(buildCard("fs.list", { failed: false, preview: '["/w/a","/w/b', clipped: true }, { path: "/w" }))).toContain("1+ entries");
+});
+
+test("sending a message brings the conversation to its tail, as the terminal's submit does", () => {
+  const source = read("conversation.ts");
+  // After the accepted send, the line that drops the reading anchor and starts the scroll to the tail.
+  const sent = source.indexOf("else await flow.submit(request);");
+  expect(sent).toBeGreaterThan(0);
+  expect(source.slice(sent, sent + 400)).toContain("accept(owner, original);");
+  expect(source.slice(sent, sent + 400)).toContain("if (owner === draft && !closed.aborted) { readingAnchor = undefined; tail.start(); }");
+});
+
+test("a project path keeps its last characters and gives the rest to the ellipsis", () => {
+  const [head, tail] = cutPath("/private/tmp/home/Projects/atman-long");
+  expect(tail).toBe("cts/atman-long");
+  expect(head + tail).toBe("/private/tmp/home/Projects/atman-long");
+  expect(tail.length).toBeGreaterThan(0);
+  expect(cutPath("/a/b")).toEqual(["", "/a/b"]);
+  expect(cutPath("")).toEqual(["", ""]);
+});
+
+// A small DOM for settleDialogFocus: it only reads the active element, the dialog's controls and their visibility.
+class FakeButton {
+  focused = false;
+  constructor(readonly label: string, readonly text = label) {}
+  getAttribute(name: string) { return name === "aria-label" ? this.label : null; }
+  get textContent() { return this.text; }
+  getClientRects() { return [{}]; }
+  focus() { this.focused = true; fake.active = this; }
+}
+class FakeInput {
+  focused = false;
+  getClientRects() { return [{}]; }
+  focus() { this.focused = true; fake.active = this; }
+}
+const fake: { active: unknown } = { active: undefined };
+const globals = globalThis as unknown as Record<string, unknown>;
+// The fake page exists only while one of these tests runs: other test files see no `document`.
+const saved = { button: globals.HTMLButtonElement, document: globals.document };
+beforeEach(() => {
+  globals.HTMLButtonElement = FakeButton;
+  globals.document = { get activeElement() { return fake.active; } };
+});
+afterEach(() => {
+  fake.active = undefined;
+  globals.HTMLButtonElement = saved.button;
+  globals.document = saved.document;
+  if (saved.button === undefined) delete globals.HTMLButtonElement;
+  if (saved.document === undefined) delete globals.document;
+});
+
+function dialog(close: FakeButton, field: FakeInput | undefined, other?: FakeButton) {
+  const all = [close, ...(field ? [field] : []), ...(other ? [other] : [])];
+  return {
+    open: true,
+    contains: (node: unknown) => all.includes(node as never),
+    querySelectorAll: (selector: string) => selector.startsWith("input:not") ? (field ? [field] : []) : selector.startsWith("button.primary") ? [] : other ? [close, other] : [close],
+  } as unknown as HTMLDialogElement;
+}
+
+test("a dialog that opened on Close moves its focus to the first field", () => {
+  const close = new FakeButton("Close");
+  const field = new FakeInput();
+  fake.active = close;
+  expect(settleDialogFocus(dialog(close, field))).toBe(true);
+  expect(field.focused).toBe(true);
+  expect(fake.active).toBe(field);
+});
+
+test("without a field it moves to another control, never back to Close; with only Close it reports that it could not", () => {
+  const close = new FakeButton("Close dialog", "×");
+  const other = new FakeButton("Save");
+  fake.active = close;
+  expect(settleDialogFocus(dialog(close, undefined, other))).toBe(true);
+  expect(fake.active).toBe(other);
+  fake.active = close;
+  expect(settleDialogFocus(dialog(close, undefined))).toBe(false);
+  expect(close.focused).toBe(false);
+});
+
+test("a dialog whose own code already moved the focus is left alone", () => {
+  const close = new FakeButton("Close");
+  const field = new FakeInput();
+  const mine = new FakeInput();
+  fake.active = mine;
+  const dlg = dialog(close, field);
+  (dlg as unknown as { contains: (n: unknown) => boolean }).contains = () => true;
+  expect(settleDialogFocus(dlg)).toBe(true);
+  expect(field.focused).toBe(false);
+});

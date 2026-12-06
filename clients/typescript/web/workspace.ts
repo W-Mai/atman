@@ -43,6 +43,7 @@ import { PreferenceReceipts } from "./preference-editor.ts";
 import { bindDraft, ConversationDrafts, tabStorage, type DraftContent } from "./tab-drafts.ts";
 import { QuestionWindow, questionImageMethod, questionKeepMethods, questionLiveMethod, questionMethods, questionModelMethods, questionRefreshMethods, questionStopMethods } from "./question-window.ts";
 import { QuestionDrafts } from "./question-drafts.ts";
+import { cutPath } from "./path-cut.ts";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -948,10 +949,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         const path = element("span", "project-path");
         // Cut in the middle, as the terminal does (project_sidebar.rs:1710 `middle_truncate`): the head gives way
         // with an ellipsis and the last characters, which name the project, always stay.
-        const letters = Array.from(project.root);
-        const keep = Math.min(letters.length, 14);
-        path.append(element("span", "project-path-head", letters.slice(0, letters.length - keep).join("")),
-          element("span", "project-path-tail", letters.slice(letters.length - keep).join("")));
+        const [head, tail] = cutPath(project.root);
+        path.append(element("span", "project-path-head", head), element("span", "project-path-tail", tail));
         name.append(path);
       }
       const total = project.count ?? project.sessions.length;
