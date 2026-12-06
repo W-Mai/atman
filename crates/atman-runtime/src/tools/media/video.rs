@@ -19,7 +19,7 @@ use crate::watch::{WatchEvent, WatchHub, WatchMode, WatchSource, WatcherId};
 
 use super::config::{ConnectionSpec, VideoConfig, resolve_connection};
 use super::http::{self, Failure, Http, SMALL_JSON_BYTES, clean, encode_segment};
-use super::store::{Ledger, Meter, media_dir, store};
+use super::store::{Ledger, Meter, PART_PREFIX, media_dir, store};
 use super::{
     Generated, MediaBackend, MediaRequest, Outcome, Payload, card_text, check_text, failed,
     file_entry, parse_args,
@@ -495,7 +495,10 @@ impl GenericVideo {
         tokio::fs::create_dir_all(stage_dir)
             .await
             .map_err(|error| format!("saving the file failed: {error}"))?;
-        let path = stage_dir.join(format!(".part-{}", uuid::Uuid::new_v4()));
+        let path = stage_dir.join(format!("{PART_PREFIX}{}", uuid::Uuid::new_v4()));
+        // Removes the file when this future ends any way but success, including when it is
+        // dropped by a kill, a timeout or a closing Flow.
+        let mut part = PartFile(Some(path.clone()));
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -543,12 +546,19 @@ impl GenericVideo {
         }
         .await;
         drop(file);
-        match result {
-            Ok(item) => Ok(Outcome::Done(vec![item])),
-            Err(reason) => {
-                let _ = tokio::fs::remove_file(&path).await;
-                Err(reason)
-            }
+        let item = result?;
+        part.0 = None;
+        Ok(Outcome::Done(vec![item]))
+    }
+}
+
+/// A download being written. Dropping it deletes the file unless the path was taken out.
+struct PartFile(Option<std::path::PathBuf>);
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -1168,6 +1178,166 @@ mod tests {
         }
         assert!(!f.hub.has_active_watchers());
         assert!(!f.hub.has_pending_events());
+    }
+
+    /// A server for the file download. It records each raw request and sends the first 16 bytes
+    /// of `MP4` as a chunked body; then it either stalls for good or sends the rest.
+    async fn raw_video_server(
+        stall: bool,
+    ) -> (std::net::SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 4096];
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    log.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buffer[..read]).into_owned());
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-type: video/mp4\r\ntransfer-encoding: chunked\r\n\r\n10\r\n",
+                        )
+                        .await;
+                    let _ = socket.write_all(&MP4[..16]).await;
+                    let _ = socket.write_all(b"\r\n").await;
+                    if stall {
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                        return;
+                    }
+                    let rest = &MP4[16..];
+                    let _ = socket
+                        .write_all(format!("{:x}\r\n", rest.len()).as_bytes())
+                        .await;
+                    let _ = socket.write_all(rest).await;
+                    let _ = socket.write_all(b"\r\n0\r\n\r\n").await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (address, seen)
+    }
+
+    fn part_files(f: &Fixture) -> Vec<String> {
+        std::fs::read_dir(f.dir.path().join("media"))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with(".part-"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    async fn wait_for(mut done: impl FnMut() -> bool) {
+        for _ in 0..250 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the condition was not reached in time");
+    }
+
+    async fn serve_done_with_url(f: &Fixture, url: String) {
+        submit_ok(&f.server).await;
+        status(
+            &f.server,
+            serde_json::json!({"status": "completed", "result": {"url": url}}),
+            None,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_killed_download_leaves_no_part_file() {
+        let f = fixture().await;
+        let (address, _) = raw_video_server(true).await;
+        serve_done_with_url(&f, format!("http://{address}/v.mp4")).await;
+        let started = tool(&f, "download_hosts = [\"127.0.0.1\"]\n")
+            .call(prompt("a boat", None), &f.ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        wait_for(|| !part_files(&f).is_empty()).await;
+        let task = f
+            .registry
+            .lookup_by_handle(started["handle"].as_str().unwrap())
+            .unwrap();
+        f.registry.kill_from_operator(&task.id);
+        wait_for(|| f.registry.lookup(&task.id).unwrap().status == TaskStatus::Killed).await;
+        assert_eq!(part_files(&f), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_job_that_times_out_mid_download_leaves_no_part_file() {
+        let f = fixture().await;
+        let (address, _) = raw_video_server(true).await;
+        serve_done_with_url(&f, format!("http://{address}/v.mp4")).await;
+        tool(
+            &f,
+            "download_hosts = [\"127.0.0.1\"]\njob_timeout_secs = 1\n",
+        )
+        .call(prompt("a boat", None), &f.ctx)
+        .await
+        .unwrap();
+        assert!(event_text(&f).await.contains("timed out"));
+        assert_eq!(part_files(&f), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_listed_download_host_is_used_and_never_gets_the_key() {
+        let f = fixture().await;
+        let (address, seen) = raw_video_server(false).await;
+        serve_done_with_url(&f, format!("http://{address}/v.mp4")).await;
+        tool(&f, "download_hosts = [\"127.0.0.1\"]\n")
+            .call(prompt("a boat", None), &f.ctx)
+            .await
+            .unwrap();
+        assert!(event_text(&f).await.contains("is ready"));
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("GET /v.mp4 "), "{}", requests[0]);
+        assert!(
+            !requests[0].to_ascii_lowercase().contains("authorization")
+                && !requests[0].contains(KEY),
+            "{}",
+            requests[0]
+        );
+        // The key does go to the configured host.
+        let submit = f.server.received_requests().await.unwrap();
+        assert!(submit[0].headers.contains_key("authorization"));
+    }
+
+    #[tokio::test]
+    async fn a_host_that_is_not_listed_is_refused_even_on_the_configured_port() {
+        let f = fixture().await;
+        // Same scheme and port as the configured server, other host name: not the same origin.
+        let port = f.server.address().port();
+        serve_done_with_url(&f, format!("http://localhost:{port}/v.mp4")).await;
+        tool(&f, "download_hosts = [\"cdn.example\"]\n")
+            .call(prompt("a boat", None), &f.ctx)
+            .await
+            .unwrap();
+        assert!(event_text(&f).await.contains("download_hosts"));
+        let paths: Vec<_> = f
+            .server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.url.path().to_string())
+            .collect();
+        assert!(!paths.contains(&"/v.mp4".to_string()), "{paths:?}");
     }
 
     #[tokio::test]
