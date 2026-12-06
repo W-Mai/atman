@@ -457,6 +457,71 @@ mod tests {
         assert!(error.contains("not mp3 audio"), "{error}");
     }
 
+    #[test]
+    fn each_format_is_recognised_by_its_first_bytes_and_error_pages_are_not() {
+        assert!(looks_like("mp3", b"ID3\x04"));
+        assert!(looks_like("mp3", &[0xFF, 0xFB, 0x90]));
+        assert!(!looks_like("mp3", &[0xFF, 0x1B]));
+        assert!(!looks_like("mp3", b"<html>"));
+        assert!(!looks_like("mp3", b""));
+        assert!(!looks_like("mp3", &[0xFF]));
+        assert!(looks_like("wav", b"RIFF....WAVE"));
+        assert!(!looks_like("wav", b"OggS"));
+        assert!(looks_like("opus", b"OggS\0"));
+        assert!(!looks_like("opus", b"RIFF"));
+        assert!(looks_like("flac", b"fLaC"));
+        assert!(!looks_like("flac", b"fLaX"));
+        assert!(looks_like("aac", &[0xFF, 0xF1]));
+        assert!(!looks_like("aac", b"{\"error\":1}"));
+        assert!(!looks_like("aac", b"<html>"));
+        assert!(!looks_like("aac", b"[1]"));
+        assert!(!looks_like("aac", b""));
+    }
+
+    #[tokio::test]
+    async fn an_error_page_sent_without_a_content_type_is_not_saved_as_audio() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(&b"<html>quota</html>"[..]))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = tool(&server, "")
+            .call(speak("hi"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not mp3 audio"), "{error}");
+        assert!(
+            !std::fs::read_dir(dir.path().join("media"))
+                .unwrap()
+                .any(|entry| entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".mp3"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_text_limit_cannot_be_raised_past_the_tool_maximum() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(
+            &server,
+            "max_chars_per_call = 100000\nmax_chars_per_session = 100000\n",
+        );
+        let error = tool
+            .call(speak(&"a".repeat(MAX_PROMPT_CHARS + 1)), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("8000"), "{error}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn only_an_error_status_gives_the_characters_back() {
         let dir = tempfile::tempdir().unwrap();

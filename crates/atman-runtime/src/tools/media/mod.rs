@@ -247,6 +247,42 @@ mod tests {
     }
 
     #[test]
+    fn every_tool_needs_network_approval() {
+        let config = parse(
+            "[image]\nbase_url = \"https://h.example/v1\"\nmodel = \"m\"\n\
+             [audio]\nbase_url = \"https://h.example/v1\"\nmodel = \"m\"\n\
+             [video]\nbase_url = \"https://h.example/v1\"\nmodel = \"m\"\nurl_field = \"url\"\n",
+        );
+        let reg = ToolRegistry::new();
+        register_media_with(&reg, &config, &[], &|_| None);
+        let ctx = crate::tool::ToolCtx::new();
+        for name in ["image.generate", "audio.generate", "video.generate"] {
+            let tool = reg.get(name).unwrap();
+            assert!(matches!(tool.tier(), crate::tool::Tier::Three), "{name}");
+            let provenance = tool
+                .invocation_provenance(&crate::tool::ToolArgs::default(), &ctx)
+                .unwrap();
+            assert!(provenance.network, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_is_limited_to_the_tool_maximum_and_may_not_be_blank() {
+        assert!(check_text("t", "prompt", &"a".repeat(MAX_PROMPT_CHARS)).is_ok());
+        let error = check_text("t", "prompt", &"a".repeat(MAX_PROMPT_CHARS + 1))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("8001 characters") && error.contains("8000"),
+            "{error}"
+        );
+        // Characters, not bytes.
+        assert!(check_text("t", "prompt", &"é".repeat(MAX_PROMPT_CHARS)).is_ok());
+        assert!(check_text("t", "prompt", " \n\t").is_err());
+        assert!(check_text("t", "prompt", "").is_err());
+    }
+
+    #[test]
     fn unknown_keys_are_a_config_error_not_a_silent_default() {
         assert!(
             toml::from_str::<MediaConfig>("[image]\nmodel = \"m\"\nmax_imagess = 3\n").is_err()

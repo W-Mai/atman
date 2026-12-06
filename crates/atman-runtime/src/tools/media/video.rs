@@ -1342,6 +1342,63 @@ mod tests {
         assert!(!paths.contains(&"/v.mp4".to_string()), "{paths:?}");
     }
 
+    #[tokio::test]
+    async fn a_chunked_video_over_the_limit_fails_the_job_and_the_limit_itself_is_kept() {
+        let f = fixture().await;
+        let (address, _) = raw_video_server(false).await;
+        serve_done_with_url(&f, format!("http://{address}/v.mp4")).await;
+        let hosts = "download_hosts = [\"127.0.0.1\"]\n";
+        // The raw server sends no Content-Length, so only the running count can stop it.
+        tool(&f, &format!("{hosts}max_video_bytes = {}\n", MP4.len() - 1))
+            .call(prompt("a boat", None), &f.ctx)
+            .await
+            .unwrap();
+        let text = event_text(&f).await;
+        assert!(text.contains("larger than the"), "{text}");
+        assert_eq!(part_files(&f), Vec::<String>::new());
+        let published = |f: &Fixture| {
+            std::fs::read_dir(f.dir.path().join("media"))
+                .unwrap()
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .ends_with(".mp4")
+                })
+                .count()
+        };
+        assert_eq!(published(&f), 0);
+        tool(&f, &format!("{hosts}max_video_bytes = {}\n", MP4.len()))
+            .call(prompt("a boat", None), &f.ctx)
+            .await
+            .unwrap();
+        assert!(event_text(&f).await.contains("is ready"));
+        assert_eq!(published(&f), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_saved_video_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture().await;
+        let (address, _) = raw_video_server(false).await;
+        serve_done_with_url(&f, format!("http://{address}/v.mp4")).await;
+        tool(&f, "download_hosts = [\"127.0.0.1\"]\n")
+            .call(prompt("a boat", None), &f.ctx)
+            .await
+            .unwrap();
+        assert!(event_text(&f).await.contains("is ready"));
+        let saved = std::fs::read_dir(f.dir.path().join("media"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "mp4"))
+            .unwrap();
+        let mode = std::fs::metadata(saved).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
     #[test]
     fn a_job_id_must_be_short_printable_and_not_a_dot_segment() {
         assert!(valid_job_id("job_1-a.b"));
