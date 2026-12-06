@@ -354,7 +354,7 @@
     <ToolOutput {part} tool={resultTools.get(part)} {anchor} {visible} active={artifactActive}
       target={view.artifacts?.targets.get(part)} read={view.artifacts?.read} />
   {:else if part.kind === "image"}
-    <ConversationImage {anchor} {visible} active={artifactActive}
+    <ConversationImage {visible} active={artifactActive}
       target={view.images?.(part)} />
   {/if}
 {/snippet}

@@ -1,15 +1,25 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { imageBlob, type ImageObservation } from "./conversation-image.ts";
+  import { formatBytes } from "./composer-images.ts";
+  import ImageZoom from "./ImageZoom.svelte";
 
-  let { target, active, visible, anchor }: {
+  let { target, active, visible }: {
     target: ImageObservation | undefined;
     active: boolean;
     visible: boolean;
-    anchor: (node: HTMLElement) => void;
   } = $props();
 
+  // The thumbnail is read once the tile scrolls into view, so a long history does not fetch every image at open.
   let open = $state(false);
+  let zoom = $state(false);
+  let opener: HTMLElement | undefined;
+  let size = $state(0);
+  function watch(node: HTMLElement) {
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) open = true; });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }
   let url = $state<string>();
   let pending = $state(false);
   let notice = $state<{ text: string; retry: boolean }>();
@@ -31,7 +41,9 @@
       if (!isCurrent()) return;
       switch (result.state) {
         case "ready":
-          owned = URL.createObjectURL(imageBlob(result));
+          const blob = imageBlob(result);
+          size = blob.size;
+          owned = URL.createObjectURL(blob);
           url = owned;
           break;
         case "byte_limit":
@@ -81,57 +93,39 @@
 </script>
 
 {#if target}
-  <details class="conversation-image" bind:open>
-    <summary onclick={(event) => anchor(event.currentTarget)}>Image</summary>
-    {#if open && visible}
-      <div class="image-frame" aria-busy={pending}>
-        {#if url}
-          <img src={url} alt="Conversation attachment" decoding="async" onerror={(event) => decodeError(event.currentTarget)} />
-          <a href={url} target="_blank" rel="noopener noreferrer" aria-label="Open original image" title="Open original image">↗</a>
-        {:else if notice}
-          <div class="image-status">
-            <span role="status">{notice.text}</span>
-            {#if notice.retry}<button type="button" onclick={() => attempts += 1}>Retry</button>{/if}
-          </div>
-        {:else if pending}
-          <span role="status">Reading image…</span>
-        {/if}
-      </div>
-    {/if}
-  </details>
+  <div class="image-tile" aria-busy={pending} {@attach watch}>
+    <button type="button" class="tile-open" disabled={!url} aria-haspopup="dialog" aria-label="Enlarge image" title="Enlarge"
+      onclick={(event) => { opener = event.currentTarget; zoom = true; }}>
+      {#if url}
+        <img src={url} alt="Conversation attachment" decoding="async" onerror={(event) => decodeError(event.currentTarget)} />
+      {:else}
+        <span class="thumb-empty" aria-hidden="true">▣</span>
+      {/if}
+      <span class="tile-text">
+        <span class="tile-name">[image]</span>
+        <span class="tile-size" role="status">{#if notice}{notice.text}{:else if pending}Reading image…{:else if size}{formatBytes(size)}{:else}Image{/if}</span>
+      </span>
+    </button>
+    {#if notice?.retry}<button type="button" class="tile-action" onclick={() => attempts += 1}>Retry</button>{/if}
+    {#if url}<a class="tile-action" href={url} target="_blank" rel="noopener noreferrer" aria-label="Open original image" title="Open original image">↗</a>{/if}
+  </div>
+  {#if zoom && url}
+    <ImageZoom src={url} title="Image" onclose={() => { zoom = false; opener?.focus(); }} />
+  {/if}
 {:else}
   <p class="entry-muted">Image attachment</p>
 {/if}
 
 <style>
-  .entry-muted, summary, .image-frame { color: var(--muted); }
-  .conversation-image { padding: 0.2rem 0.75rem; border-inline-start: 1px dashed var(--line); }
-  summary { cursor: pointer; padding: 0.2rem 0.35rem; font: var(--fs-xs)/1.45 var(--atman-mono); }
-  summary:hover { background: var(--hover); }
-  .image-frame {
-    position: relative;
-    display: grid;
-    place-items: center;
-    block-size: clamp(8rem, 30dvh, 14rem);
-    min-inline-size: 0;
-    margin-block: 0.2rem 0.4rem;
-    padding: 0.55rem 0.65rem;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    font-size: var(--fs-xs);
-  }
-  img { inline-size: 100%; block-size: 100%; min-block-size: 0; object-fit: contain; }
-  a {
-    position: absolute;
-    inset-block-start: 0.35rem;
-    inset-inline-end: 0.35rem;
-    padding: 0.2rem 0.5rem;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--fg);
-    text-decoration: none;
-  }
-  a:hover { background: var(--hover); }
-  .image-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.4rem; }
-  .image-status button { padding: 0.2rem 0.55rem; }
+  .entry-muted { color: var(--muted); }
+  /* The same flat tile as in the composer: thumbnail, number, size, then the actions. */
+  .image-tile { display: flex; align-items: stretch; inline-size: fit-content; max-inline-size: min(34ch, 100%); background: var(--band); color: var(--muted); font: var(--fs-xs)/1.45 var(--atman-mono); }
+  .tile-open { display: flex; align-items: center; gap: 1ch; min-inline-size: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; }
+  .tile-open:disabled { color: var(--muted); }
+  .tile-open img, .thumb-empty { flex: none; inline-size: 48px; block-size: 48px; object-fit: cover; background: var(--code-bg); }
+  .thumb-empty { display: grid; place-items: center; color: var(--faint); }
+  .tile-text { display: grid; min-inline-size: 0; padding-inline-end: 1ch; }
+  .tile-size { color: var(--faint); }
+  .tile-action { display: grid; place-items: center; padding-inline: 1.5ch; border: 0; border-radius: 0; background: transparent; color: var(--accent); font: inherit; text-decoration: none; }
+  .tile-open:not(:disabled):is(:hover, :focus-visible), .tile-action:is(:hover, :focus-visible) { background: var(--work-hover); }
 </style>

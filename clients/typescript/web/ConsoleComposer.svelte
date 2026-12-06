@@ -10,7 +10,8 @@
   import InboxQueue from "./InboxQueue.svelte";
   import type { InboxAction } from "./inbox.ts";
   import ComposerSettings from "./ComposerSettings.svelte";
-  import { clipboardImages, imageMimeTypes, readComposerImages } from "./composer-images.ts";
+  import { clipboardImages, droppedImages, formatBytes, imageByteSize, imageDataUrl, imageMimeTypes, readComposerImages } from "./composer-images.ts";
+  import ImageZoom from "./ImageZoom.svelte";
   import { projectReasoning, reasoningLabel, type ConsoleSettings } from "./composer-settings.ts";
   import type { ConsoleSnapshot } from "./conversation.ts";
 
@@ -57,6 +58,10 @@
   let editor = $state<HTMLTextAreaElement>();
   let filePicker = $state<HTMLInputElement>();
   let readingImages = $state(false);
+  // The picker, the paste and the drop all end in `attach`, so there is one list of images and one set of limits.
+  let dragging = $state(false);
+  let zoom = $state.raw<Dtos["InlineImage"]>();
+  let zoomOpener: HTMLElement | undefined;
   const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
   let composing = false;
@@ -447,6 +452,27 @@
     void attach(files);
   }
 
+  const hasFiles = (event: DragEvent) => !!event.dataTransfer && Array.from(event.dataTransfer.types).includes("Files");
+  function dragOver(event: DragEvent): void {
+    if (!hasFiles(event)) return;
+    // A file dropped outside a handler would navigate the tab away from the draft.
+    event.preventDefault();
+    dragging = current(event) && view.editable && canAttachImages;
+  }
+  function dragLeave(event: DragEvent): void {
+    if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return;
+    dragging = false;
+  }
+  function drop(event: DragEvent): void {
+    dragging = false;
+    if (!hasFiles(event) || !event.dataTransfer) return;
+    event.preventDefault();
+    if (!current(event) || !view.editable || !canAttachImages) return;
+    const files = droppedImages(event.dataTransfer);
+    if (files.length) void attach(files);
+    else imageFeedback = "Choose a PNG, JPEG, GIF, or WebP image.";
+  }
+
   function chooseFiles(event: Event & { currentTarget: HTMLInputElement }): void {
     if (!current(event)) return;
     const files = Array.from(event.currentTarget.files ?? []);
@@ -501,7 +527,8 @@
   </div>
 {/if}
 {#if view.attachments || readingImages}
-  <div class="attachment-strip" role="group" aria-label="Attachments">
+  <div class="attachment-strip" role="group" aria-label="Attachments" data-binding={binding}
+    ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}>
     {#if view.attachments?.quote !== undefined}
       <span class="quote-attachment">
         <button type="button" class="console-button attachment" data-command="quote" aria-label="Edit quote" title="Edit quote" aria-haspopup="dialog"
@@ -511,16 +538,28 @@
       </span>
       {#if quoteExpanded}<blockquote class="quote-preview" bind:this={quotePreview}>{view.attachments.quote}</blockquote>{/if}
     {/if}
-    {#each view.attachments?.images ?? [] as image (image)}
-      <button type="button" class="console-button attachment" aria-label={"Remove " + (image.name ?? "image")}
-        title={"Remove " + (image.name ?? "image")} disabled={!view.editable || view.hasPending} data-binding={binding}
-        onclick={(event) => remove(event, image)}><span>{image.name ?? "Image"}</span><span aria-hidden="true">×</span></button>
+    {#each view.attachments?.images ?? [] as image, index (image)}
+      {@const name = image.name ?? "Image"}
+      <div class="image-tile">
+        <button type="button" class="tile-open" aria-label={"Enlarge " + name} title="Enlarge" aria-haspopup="dialog" data-binding={binding}
+          onclick={(event) => { if (current(event)) { zoomOpener = event.currentTarget; zoom = image; } }}>
+          <img src={imageDataUrl(image)} alt="" />
+          <span class="tile-text"><span class="tile-name">{name}</span><span class="tile-size">[image {index + 1}] · {formatBytes(imageByteSize(image.data_base64))}</span></span>
+        </button>
+        <button type="button" class="tile-remove" aria-label={"Remove " + name} title={"Remove " + name}
+          disabled={!view.editable || view.hasPending} data-binding={binding}
+          onclick={(event) => remove(event, image)}>×</button>
+      </div>
     {/each}
     {#if readingImages}<span class="attachment-state" role="status">Reading images…</span>{/if}
     {#if view.attachmentsMemoryOnly}<span class="attachment-state" role="status">Draft with attachments is only available in this tab</span>{/if}
   </div>
 {/if}
-<form class="input-console" data-binding={binding} data-trust={trust?.color}
+{#if zoom}
+  <ImageZoom src={imageDataUrl(zoom)} title={zoom.name ?? "Image"} onclose={() => { zoom = undefined; zoomOpener?.focus(); }} />
+{/if}
+<form class="input-console" data-binding={binding} data-trust={trust?.color} data-dropping={dragging || undefined}
+  ondragover={dragOver} ondragleave={dragLeave} ondrop={drop}
   onpointerdowncapture={() => { returnToEditor = document.activeElement === editor; }} onsubmit={(event) => {
   event.preventDefault();
   if (current(event) && view.canSend && !readingImages) {
@@ -731,14 +770,18 @@
     font: inherit;
   }
 
-  .attachment span:first-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .attachment span:last-child { color: var(--accent); }
   .attachment-state { padding-inline: .45rem; }
   .attachment-strip .attachment { background: var(--band); }
+  /* An attached image: a flat tile with a thumbnail, its number, name and size, and a remove cell. */
+  .image-tile { display: inline-flex; align-items: stretch; min-inline-size: 0; max-inline-size: min(40ch, 100%); background: var(--band); }
+  .tile-open { display: flex; align-items: center; gap: 1ch; min-inline-size: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; }
+  .tile-open img { flex: none; inline-size: 48px; block-size: 48px; object-fit: cover; background: var(--code-bg); }
+  .tile-text { display: grid; min-inline-size: 0; padding-inline-end: 1ch; line-height: 1.45; }
+  .tile-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile-size { color: var(--faint); }
+  .tile-remove { flex: none; inline-size: var(--row-h); border: 0; border-radius: 0; background: transparent; color: var(--accent); font: inherit; font-size: var(--fs-m); }
+  .tile-open:is(:hover, :focus-visible), .tile-remove:not(:disabled):is(:hover, :focus-visible) { background: var(--work-hover); }
+  .input-console[data-dropping] { outline: 2px dashed var(--accent); outline-offset: 2px; }
   .input-console,
   .approval-strip,
   .attachment-strip,

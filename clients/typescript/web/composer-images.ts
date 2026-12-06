@@ -125,3 +125,28 @@ export async function readComposerImages(
   }
   return images;
 }
+
+/** The media type of a base64 image by its first bytes: the formats `format` accepts. */
+export function imageMime(base64Data: string): string {
+  return base64Data.startsWith("iVBOR") ? "image/png" : base64Data.startsWith("/9j/") ? "image/jpeg"
+    : base64Data.startsWith("R0lGOD") ? "image/gif" : base64Data.startsWith("UklGR") ? "image/webp" : "image/png";
+}
+
+/** A source for `<img>` that needs no cleanup, unlike an object URL. */
+export const imageDataUrl = (image: Dtos["InlineImage"]): string => `data:${imageMime(image.data_base64)};base64,${image.data_base64}`;
+
+export function imageByteSize(base64Data: string): number {
+  const padding = base64Data.endsWith("==") ? 2 : base64Data.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor(base64Data.length * 3 / 4) - padding);
+}
+
+/** 512 B, 84 KB, 1.4 MB: the unit stays quiet and short, like the terminal's counts. */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The dropped files that are images; a drag of text or links carries none. */
+export const droppedImages = (transfer: DataTransfer): File[] =>
+  Array.from(transfer.files).filter(file => file.type.startsWith("image/"));
