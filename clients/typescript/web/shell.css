@@ -1,11 +1,15 @@
 /*
  * Shell: header, right panel and reading width.
  * Breakpoints are terminal columns at 13px monospace (one column = 7.8px), kept in shell-layout.ts:
- *   at least 120 columns (936px): rail and right panel are docked;
- *   80 to 119 columns: the right panel sits behind text tabs above the conversation;
- *   under 80 columns (624px): the rail is a drawer.
+ *   at least 120 columns (936px): rail and right panel are docked, as in the terminal (layout.rs SIDEBAR_MIN_TOTAL_WIDTH);
+ *   under 120 columns: the right panel sits behind text tabs above the conversation and the rail is a drawer that starts closed;
+ *   under 80 columns (624px): the header drops its brand chip and goal line.
  */
 .shell { --bar-height: 44px; --projects-width: clamp(24ch, 20vw, 32ch); --focus-width: 44px; --window-width: clamp(48ch, 44vw, 88ch); background: var(--bg); }
+/* Under 120 columns the rail is a drawer over the conversation: it keeps no column. */
+@media (width < 936px) {
+  .shell { --projects-width: 0rem; }
+}
 
 /* Approval review: a block at reading width in its own row between the conversation and the composer (the terminal draws its approval bar there). */
 .approval-dock { grid-row: 2; position: relative; z-index: 3; max-block-size: 50dvh; overflow: auto; display: grid; justify-items: center; gap: 12px; padding: 12px clamp(1rem, 3vw, 2rem) 0; }
@@ -28,6 +32,7 @@
 }
 /* With the rail collapsed to one narrow column the brand takes the room it needs instead of overflowing it. */
 .shell.projects-collapsed .topbar { grid-template-columns: auto minmax(0, 1fr) auto; }
+@media (width < 936px) { .topbar { grid-template-columns: auto minmax(0, 1fr) auto; } }
 .brand, .connection { display: flex; align-items: center; white-space: nowrap; }
 .brand { align-self: stretch; gap: 1ch; padding-inline: 1ch 2ch; background: var(--rail); }
 .brand-chip { background: var(--accent); color: var(--on-accent); padding-inline: 1ch; font-weight: 700; line-height: 24px; }

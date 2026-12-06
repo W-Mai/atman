@@ -408,7 +408,7 @@ dialog {
 .projects-reveal {
   display: none;
 }
-@media (min-width: 624px) {
+@media (min-width: 936px) {
   .shell.projects-collapsed {
     --projects-width: 2.85rem;
   }
@@ -449,7 +449,7 @@ dialog {
 .drawer-scrim:hover {
   background: var(--scrim);
 }
-@media (width < 624px) {
+@media (width < 936px) {
   .shell {
     --projects-width: 0rem;
   }
@@ -469,6 +469,8 @@ dialog {
   .sidebar-open .projects-scrim {
     display: block;
   }
+}
+@media (width < 624px) {
   .content {
     padding: .45rem .5rem 1rem;
     scrollbar-gutter: auto;

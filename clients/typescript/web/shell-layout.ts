@@ -4,7 +4,11 @@
  */
 export const columnPx = 7.8;
 export const panelColumns = 120;
-export const railColumns = 80;
+/** The rail is docked from 120 columns, as in the terminal (layout.rs SIDEBAR_MIN_TOTAL_WIDTH); below that it is a drawer. */
+export const railColumns = 120;
+/** Phones: the header gives up its brand chip and goal line. */
+export const phoneColumns = 80;
+export const phoneBreakpoint = Math.round(phoneColumns * columnPx);
 export const panelBreakpoint = Math.round(panelColumns * columnPx);
 export const railBreakpoint = Math.round(railColumns * columnPx);
 
