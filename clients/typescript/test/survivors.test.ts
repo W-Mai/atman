@@ -37,6 +37,12 @@ test("↓ N new counts the text rows below the view, as the terminal's pending_b
   expect(read("ConsoleComposer.svelte")).toContain("${view.rowsBelow} new");
 });
 
+test("the Approval heading's focus ring has room around the ⚑ glyph", () => {
+  const css = read("ApprovalReview.svelte");
+  expect(css).toMatch(/h3 \{[^}]*padding-inline: 1ch;/);
+  expect(css).toContain("h3:focus-visible { outline-offset: 0; }");
+});
+
 test("queue controls are at least 27px square in px, not rem (a rem was 22px at the 13px root)", () => {
   const css = read("InboxQueue.svelte");
   expect(css).toMatch(/\.queue-actions button \{ min-inline-size: (2[7-9]|[3-9]\d)px; min-block-size: (2[7-9]|[3-9]\d)px;/);

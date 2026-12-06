@@ -145,7 +145,9 @@
   .approval-wide { inline-size: min(100%, var(--read-width)); max-block-size: 100%; overflow: auto; pointer-events: auto; display: grid; gap: 12px; align-content: start;
     padding: 12px; background: var(--panel); border-inline-start: 3px solid var(--warn); font-size: var(--fs); }
   header { display: flex; align-items: center; gap: 2ch; min-block-size: var(--row-h); background: var(--band); margin: -12px -12px 0; padding-inline: 12px 0; }
-  h3 { margin: 0; font-size: var(--fs); }
+  /* The heading takes the focus when the review opens; its ring gets 1ch of room so it does not touch the ⚑ glyph or the word. */
+  h3 { margin: 0 0 0 -1ch; padding-inline: 1ch; font-size: var(--fs); }
+  h3:focus-visible { outline-offset: 0; }
   h3 span { color: var(--warn); margin-inline-end: 1ch; }
   .title { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
   .hide { min-block-size: var(--row-h); background: transparent; color: var(--muted); }
