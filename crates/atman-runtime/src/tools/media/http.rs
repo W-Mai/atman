@@ -26,11 +26,64 @@ pub(super) fn validate_base_url(base_url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The key as it may come back in an upstream message: as is, percent-encoded (both hex cases,
+/// with and without the dot kept), and as the text of its base64 form wherever it sits in a
+/// longer string (the three alignments, standard and URL-safe alphabets, unpadded).
+///
+/// shortcut: a key that the service changes in other ways (case, other encodings) is not found.
+/// Services normally mask keys themselves, and the exact match plus these forms cover echoes of
+/// the request. Extend the list if a service is seen to echo another form.
+fn key_forms(key: &str) -> Vec<String> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    let percent = |keep: &dyn Fn(u8) -> bool, upper: bool| {
+        let mut out = String::new();
+        for &byte in key.as_bytes() {
+            if byte.is_ascii_alphanumeric() || keep(byte) {
+                out.push(byte as char);
+            } else if upper {
+                out.push_str(&format!("%{byte:02X}"));
+            } else {
+                out.push_str(&format!("%{byte:02x}"));
+            }
+        }
+        out
+    };
+    let mut forms = vec![key.to_string()];
+    for upper in [true, false] {
+        forms.push(percent(&|b| matches!(b, b'-' | b'_' | b'.' | b'~'), upper));
+        forms.push(percent(&|b| matches!(b, b'-' | b'_'), upper));
+    }
+    let encoders: [fn(&[u8]) -> String; 2] = [
+        |bytes| STANDARD_NO_PAD.encode(bytes),
+        |bytes| URL_SAFE_NO_PAD.encode(bytes),
+    ];
+    for encode in encoders {
+        for offset in 0..3usize {
+            let mut bytes = vec![0u8; offset];
+            bytes.extend_from_slice(key.as_bytes());
+            let encoded = encode(&bytes);
+            // Only the characters made wholly of key bytes are the same wherever the key sits.
+            let (start, end) = ((offset * 8).div_ceil(6), bytes.len() * 8 / 6);
+            if end >= start + 8 {
+                forms.push(encoded[start..end].to_string());
+            }
+        }
+    }
+    forms.retain(|form| form.len() >= 4);
+    forms.sort();
+    forms.dedup();
+    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+    forms
+}
+
 /// Printable, single-line, bounded, with the key removed.
 pub(super) fn clean(text: &str, max_chars: usize, key: Option<&Secret>) -> String {
     let mut text = text.to_string();
     if let Some(key) = key.map(Secret::expose).filter(|key| key.len() >= 4) {
-        text = text.replace(key, "[redacted]");
+        for form in key_forms(key) {
+            text = text.replace(&form, "[redacted]");
+        }
     }
     let mut out = String::new();
     let mut space = true;
@@ -175,16 +228,17 @@ pub(super) async fn status_error(response: Response, key: Option<&Secret>) -> St
     let status = response.status();
     let body = read_limited(response, 16 * 1024).await.unwrap_or_default();
     let text = String::from_utf8_lossy(&body);
-    // Prefer the common `{"error": {"message": ...}}` shape; fall back to the raw text.
-    let detail = serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|json| {
-            json.pointer("/error/message")
-                .or_else(|| json.get("error"))
-                .or_else(|| json.get("message"))
-                .and_then(|value| value.as_str().map(str::to_string))
-        })
-        .unwrap_or_else(|| text.to_string());
+    // A JSON answer gives only its message field (`{"error": {"message": ...}}` and the like),
+    // never the rest of the object. Text that is not JSON is shown cleaned and bounded.
+    let detail = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(json) => json
+            .pointer("/error/message")
+            .or_else(|| json.get("error"))
+            .or_else(|| json.get("message"))
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        Err(_) => text.to_string(),
+    };
     let detail = clean(&detail, ERROR_SNIPPET_CHARS, key);
     if detail.is_empty() {
         format!("the service answered {status}")
@@ -255,6 +309,58 @@ mod tests {
         let long = clean(&"a".repeat(500), 10, None);
         assert_eq!(long.chars().count(), 11);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn clean_also_removes_the_percent_encoded_and_base64_forms_of_the_key() {
+        use base64::Engine as _;
+        let raw = "ab+cd/ef==xyz-0123";
+        let key = Secret::new(raw.into());
+        let std = base64::engine::general_purpose::STANDARD_NO_PAD;
+        let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let echoes = [
+            raw.to_string(),
+            "ab%2Bcd%2Fef%3D%3Dxyz-0123".to_string(),
+            "ab%2bcd%2fef%3d%3dxyz-0123".to_string(),
+            std.encode(raw),
+            url_safe.encode(raw),
+        ];
+        for echo in echoes {
+            let text = clean(&format!("bad key: {echo} end"), 200, Some(&key));
+            assert_eq!(text, "bad key: [redacted] end", "{echo}");
+        }
+        // Inside a longer text the base64 of the key is the same only where whole key bytes
+        // fill the characters, at each of the three alignments. A trace of at most one
+        // character at each side may stay.
+        let stable = std.encode(raw)[..12].to_string();
+        for echo in [
+            std.encode(format!("{raw} tail")),
+            std.encode(format!("x{raw} tail")),
+            std.encode(format!("xy{raw} tail")),
+            url_safe.encode(format!("Bearer {raw}")),
+        ] {
+            let text = clean(&format!("bad key: {echo} end"), 200, Some(&key));
+            assert!(text.contains("[redacted]"), "{echo} -> {text}");
+            assert!(!text.contains(&stable), "{echo} -> {text}");
+        }
+        // Text that only looks alike stays.
+        assert_eq!(clean("ab%2Bcd and abc", 200, Some(&key)), "ab%2Bcd and abc");
+    }
+
+    #[tokio::test]
+    async fn a_json_error_without_a_message_does_not_dump_the_object() {
+        let key = Secret::new("sk-secret-value".into());
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(
+                wiremock::ResponseTemplate::new(400)
+                    .set_body_json(serde_json::json!({"debug": {"headers": "token=zzz"}})),
+            )
+            .mount(&server)
+            .await;
+        let response = reqwest::get(server.uri()).await.unwrap();
+        let text = status_error(response, Some(&key)).await;
+        assert!(text.contains("400") && !text.contains("zzz"), "{text}");
     }
 
     #[test]
