@@ -66,7 +66,11 @@
 .rail-action[aria-disabled="true"] { opacity: .55; }
 /* The footer line of the rail: what the control under the pointer does. */
 .rail-hint { min-block-size: 2lh; margin: 0; padding: 4px 2ch; color: var(--project-meta); font-size: var(--fs-xs); line-height: 18px; }
-.project-session-sort, .project-session-more { border: 0; background: var(--band); }
+.project-session-more { border: 0; background: var(--band); }
+.project-session-sort { display: flex; gap: 1ch; padding: 0; border: 0; background: transparent; }
+.sort-tab { min-block-size: var(--row-h); padding-inline: 1ch; border: 0; background: transparent; color: var(--project-meta); font: var(--fs-xs) var(--atman-mono); }
+.sort-tab[aria-pressed="true"] { color: var(--accent); background: var(--band); }
+.sort-tab:is(:hover, :focus-visible) { background: var(--hover); }
 
 /* Session row: the bar, the title, the latest output and the age. */
 .project-session-actions { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-block: 1px; }

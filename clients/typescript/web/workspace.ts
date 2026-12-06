@@ -946,7 +946,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const name = element("span", "project-name", project.label);
       if (project.root) {
         const path = element("span", "project-path");
-        // Cut in the middle, as the terminal does (project_sidebar.rs:1710 \`middle_truncate\`): the head gives way
+        // Cut in the middle, as the terminal does (project_sidebar.rs:1710 `middle_truncate`): the head gives way
         // with an ellipsis and the last characters, which name the project, always stay.
         const letters = Array.from(project.root);
         const keep = Math.min(letters.length, 14);
@@ -978,17 +978,18 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
           ? [...project.sessions.filter(isOpen), ...project.sessions.filter((row) => !isOpen(row))]
           : opened === undefined || searching ? project.sessions : sidebarSessionRows(project.sessions, isOpen);
         if (modern && project.count !== 0) {
-          const sort = element("select", "project-session-sort");
+          // Text tabs, not a native menu: the one that is on is marked [x], as the terminal draws its filters.
+          const sort = element("div", "project-session-sort");
+          sort.setAttribute("role", "group");
           sort.dataset.project = project.root;
           sort.dataset.action = "sort-sessions";
           sort.setAttribute("aria-label", `Sort Sessions in ${project.label}`);
+          const current = projectDirectory.sort(project.root);
           for (const [value, label] of [["newest_first", "Recent"], ["oldest_first", "Oldest"], ["name_ascending", "Name"]] as const) {
-            const choice = element("option", "", label);
-            choice.value = value;
+            const choice = button(label, `Sort by ${label}`, () => projectDirectory.setSort(project.root, value as ProjectSort), "sort-tab");
+            choice.setAttribute("aria-pressed", String(current === value));
             sort.append(choice);
           }
-          sort.value = projectDirectory.sort(project.root);
-          sort.addEventListener("change", () => projectDirectory.setSort(project.root, sort.value as ProjectSort));
           const controls = element("div", "project-session-controls");
           controls.append(sort);
           if (page?.read) {
