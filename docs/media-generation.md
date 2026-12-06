@@ -1,0 +1,71 @@
+# Media generation
+
+The agent can make images, speech and video with three tools: `image.generate`, `audio.generate` and `video.generate`. Each tool exists only when its section is present in `config.toml` and its connection resolves. They need network approval, like `web.fetch`, and every call goes through the normal approval prompt, which shows the model, the size or length and the start of the prompt.
+
+The model does not see what it makes. The tool result lists each file with its path, MIME type and size. `image.generate` takes `show = true` to attach the images to the next model call, the same way `image.read` does. Only the images of that turn are sent to the model.
+
+## Configuration
+
+Image and speech use the OpenAI-compatible endpoints `POST {base_url}/images/generations` and `POST {base_url}/audio/speech`. Video uses a generic submit, poll and download shape that the configuration describes, so no service is built in.
+
+A section takes its connection from a configured `[providers.*]` entry (`provider = "name"`, an `openai` or `openai-compat` entry) or from its own `base_url` with `api_key_env` or `api_key`. An own `base_url` or key wins over the provider's. A section whose connection does not resolve is left out, and a warning says why. A misspelled key is an error and turns media generation off.
+
+```toml
+[media.image]
+provider = "gateway"             # reuse the key and base URL of [providers.gateway]
+model = "image-model"
+size = "1024x1024"               # default; the tool accepts WxH or auto
+# response_format = "b64_json"   # only when the service needs the field
+max_images_per_call = 4          # at most 10
+max_images_per_session = 20
+max_image_bytes = 20971520       # at most 20 MiB
+timeout_secs = 120
+
+[media.audio]
+base_url = "https://speech.example/v1"
+api_key_env = "SPEECH_API_KEY"
+model = "speech-model"
+voice = "calm"
+format = "mp3"                   # mp3, wav, opus, aac or flac
+max_chars_per_call = 4096
+max_chars_per_session = 20000
+max_audio_bytes = 16777216
+
+[media.video]
+base_url = "https://video.example/v1"
+api_key_env = "VIDEO_API_KEY"
+model = "video-model"
+submit_path = "/videos"          # POST {model, prompt, seconds}
+status_path = "/videos/{id}"     # GET; {id} is the job id
+id_field = "id"                  # dot path in the submit response
+status_field = "status"          # dot path in the status response
+done_values = ["completed"]
+failed_values = ["failed", "error", "cancelled"]
+error_field = "error"
+url_field = "result.url"         # dot path to the file; or:
+# download_path = "/videos/{id}/content"
+# download_hosts = ["cdn.example"]   # other hosts a file URL may use
+poll_interval_ms = 5000
+job_timeout_secs = 900
+default_seconds = 5
+max_seconds_per_call = 30
+max_seconds_per_session = 60
+max_concurrent = 2
+max_video_bytes = 268435456
+```
+
+## Limits
+
+Each limit is per Flow: the counters live in `usage.json` beside the files, in the Flow's own `media` folder, so they survive a restart. A call that would pass a limit is refused before anything is sent, with the numbers and the config key to raise. A call that fails before the service accepts it gives its amount back. A video job that the service accepted keeps its seconds counted, because the service may charge for it.
+
+Responses are size limited. A reply larger than the limit is an error, never a cut file. Redirects are not followed. The key is sent only to the configured host. A download URL on another host is refused unless the host is in `download_hosts`, and the key is never sent to such a host.
+
+## Files
+
+Files are saved in `<Flow storage directory>/media/`, named by content (`<32 hex digits>.<extension>`). The same bytes are stored once.
+
+The terminal shows a card with the type, the file name and the size. Expanding it shows the full path. The web workbench shows the same card. A small PNG, JPEG, GIF or WebP (at most 4 MiB, the limit of images in the conversation) is also drawn as a tile that opens full size. Audio, video and larger images offer a Download button. The browser reads the file through `flow.media`, which returns at most 1 MiB per request and is available to operator tokens only.
+
+## Video
+
+`video.generate` returns at once with a task handle. The job appears in `task.list` as kind `media` and `task.kill` cancels it. When the file is saved or the job fails, the agent receives a notice in the same inbox as watcher notifications, and a watcher entry stands for the running job in `watcher.list`. A job does not survive a restart of the host: the service may still finish it, but nothing downloads the result.
