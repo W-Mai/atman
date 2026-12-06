@@ -206,6 +206,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let historicalRecordedText = false;
   let workDiffsSupported = false;
   let toolInputSupported = false;
+  let mediaSupported = false;
   let workLogsSupported = false;
   let workUsageSupported = false;
   let knowledgeSupported = false;
@@ -2037,6 +2038,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       images: imagesSupported, messagePages: messagePagesSupported, recordedText,
       workDiffs: workDiffsSupported,
       toolInput: toolInputSupported,
+      media: mediaSupported,
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
@@ -2354,6 +2356,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       imagesSupported = conversationSupported && available("flow.conversation_image");
       workDiffsSupported = conversationSupported && available("flow.conversation_diff");
       toolInputSupported = conversationSupported && !!negotiated.methods["flow.conversation"]?.features?.includes("tool_input");
+      mediaSupported = available("flow.media");
       workLogsSupported = conversationSupported && available("flow.conversation_log");
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
       knowledgeSupported = available("flow.knowledge");

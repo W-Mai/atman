@@ -146,6 +146,8 @@ type ConversationOptions = {
   workWorkflow?: boolean;
   /** The daemon sends the audited input fields of each tool call (operator tokens only). */
   toolInput?: boolean;
+  /** The daemon has `flow.media`. Without it a media tile would only show a failed read. */
+  media?: boolean;
   operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "providers" | "providerLogin" | "providerAccount" | "providerTest" | "definitions" | "modelTest" | "storage" | "workspace" | "worktrees" | "changeWorktree" | "inboxHistory" | "links" | "management" | "directory" | "watchers" | "cancelWatcher" | "saveWatcher" | "timers" | "cancelTimer" | "flowAt" | "navigateTo" | "suggest" | "goalReceipts" | "refreshed">;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
@@ -760,7 +762,7 @@ export function showConversation(
       ...((options.artifacts || options.recordedText) && verified ? { artifacts: { targets: artifactTargets, read: readArtifact } } : {}),
       ...(options.messagePages && verified ? {messages: {targets:messageTargets, read:readMessage}} : {}),
       // Generated files are read by name from this Flow's own media folder. Only operator tokens may.
-      ...(options.operator && verified ? { media: (name, offset, length, signal) =>
+      ...(options.operator && options.media && verified ? { media: (name, offset, length, signal) =>
         flow.media(name, offset, length, { signal: AbortSignal.any([closed, signal]) }) } : {}),
       ...(options.images && verified ? { images: part => {
         const target = imageTargets.get(part);
