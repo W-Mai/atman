@@ -116,6 +116,9 @@ pub struct ToolCtx {
     pub goal_control: Option<Arc<crate::goal::GoalController>>,
     pub(crate) goal_resume_allowed: bool,
     pub cancel: CancellationToken,
+    /// Cancelled when the persistent Flow that runs this call closes. Background work that
+    /// outlives one call (such as a video job) ties itself to it so closing the Flow stops it.
+    pub(crate) instance_lifetime: Option<CancellationToken>,
     pub turn_id: Option<crate::event::TurnId>,
     pub flow_run_id: Option<crate::event::FlowRunId>,
     pub history_segment: HistorySegment,

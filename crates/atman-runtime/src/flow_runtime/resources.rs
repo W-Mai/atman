@@ -75,6 +75,7 @@ impl InstanceResources {
         ctx.bg_registry = Some(self.background.clone());
         ctx.term_registry = Some(self.terminals.clone());
         ctx.task_registry = Some(self.tasks.clone());
+        ctx.instance_lifetime = Some(self.lifetime.clone());
     }
 
     pub(super) fn close(&self) {
@@ -114,5 +115,68 @@ pub(super) struct ResourceOwner(pub Arc<InstanceResources>);
 impl Drop for ResourceOwner {
     fn drop(&mut self) {
         self.0.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task_registry::TaskStatus;
+    use crate::tool::{ToolArgs, ToolCtx, ToolRegistry};
+    use crate::value::Value;
+    use std::time::Duration;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// A running video job must not hold the Flow open: shutdown cancels it, returns promptly,
+    /// and the task ends as killed with no notice queued.
+    #[tokio::test]
+    async fn shutdown_cancels_a_running_video_job_and_leaves_no_notice() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "j1"})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": "running"})),
+            )
+            .mount(&server)
+            .await;
+        let config: crate::tools::media::MediaConfig = toml::from_str(&format!(
+            "[video]\nbase_url = \"{}\"\nmodel = \"v\"\nurl_field = \"url\"\n\
+             poll_interval_ms = 20\njob_timeout_secs = 600\n",
+            server.uri()
+        ))
+        .unwrap();
+        let registry = ToolRegistry::new();
+        crate::tools::media::register_media(&registry, &config, &[]);
+        let tool = registry.get("video.generate").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let resources = InstanceResources::default();
+        let hub = Arc::new(crate::watch::WatchHub::new());
+        let mut ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        ctx.watch_hub = Some(hub.clone());
+        resources.bind(&mut ctx);
+        let args = ToolArgs {
+            positional: Vec::new(),
+            named: vec![("prompt".into(), Value::Str("a boat".into()))],
+        };
+        tool.call(args, &ctx).await.unwrap();
+        let running = resources.tasks().list(&TaskFilter::all());
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].status, TaskStatus::Running);
+
+        tokio::time::timeout(Duration::from_secs(5), resources.shutdown())
+            .await
+            .expect("shutdown must not wait for the video job");
+        let ended = resources.tasks().list(&TaskFilter::all());
+        assert_eq!(ended[0].status, TaskStatus::Killed);
+        assert!(
+            hub.take_pending_prompt().is_none(),
+            "a closed Flow gets no notice"
+        );
+        assert!(resources.handoff_ready());
     }
 }

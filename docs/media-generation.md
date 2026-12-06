@@ -68,4 +68,4 @@ The terminal shows a card with the type, the file name and the size. Expanding i
 
 ## Video
 
-`video.generate` returns at once with a task handle. The job appears in `task.list` as kind `media` and `task.kill` cancels it. When the file is saved or the job fails, the agent receives a notice in the same inbox as watcher notifications, and a watcher entry stands for the running job in `watcher.list`. A job does not survive a restart of the host: the service may still finish it, but nothing downloads the result.
+`video.generate` returns at once with a task handle. The job appears in `task.list` as kind `media` and `task.kill` cancels it. When the file is saved or the job fails, the agent receives a notice in the same inbox as watcher notifications, and a watcher entry stands for the running job in `watcher.list`. Closing the Flow or shutting the host down cancels a running job at once and sends no notice. A job does not survive a restart of the host: the service may still finish it, but nothing downloads the result.

@@ -248,7 +248,12 @@ impl Tool for VideoGenerate {
             // The service has accepted the job, so its seconds stay counted whatever happens next.
             reservation.commit(u64::from(seconds));
             let handle = format!("media_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-            let cancel = CancellationToken::new();
+            // A child of the Flow's lifetime: closing the Flow or shutting the host down stops the
+            // job at once, and `task.kill` cancels only this job.
+            let cancel = ctx
+                .instance_lifetime
+                .as_ref()
+                .map_or_else(CancellationToken::new, CancellationToken::child_token);
             let task = registry.register(
                 TaskKind::Media,
                 TaskDisplay {
