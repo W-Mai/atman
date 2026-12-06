@@ -27,31 +27,43 @@
 .rail-band { display: flex; align-items: center; min-block-size: var(--row-h); padding-inline: 2ch; background: var(--band); color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.05em; }
 .project-tree > .rail-band:not(:first-child) { margin-block-start: 12px; }
 
-/* Project row: name, grey path, count and a +/− fold marker on the right. */
-.project-group + .project-group, .project-entry + .project-entry { margin-top: 0; }
+/*
+ * Project row, as the terminal sidebar draws it (project_sidebar.rs, Action::Expand): the bold name over a grey
+ * path on the left, the +/− fold marker on the right with the session count under it, one block, one click target.
+ * The actions of a project are one strip below its sessions (.project-actions), never on top of this row.
+ */
+.project-group + .project-group { margin-top: 0; }
 .project-summary {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: start;
   column-gap: 1ch;
   min-block-size: var(--session-row-h);
-  padding: 4px 2ch;
+  padding: 8px 2ch;
   list-style: none;
   cursor: pointer;
 }
 .project-summary::-webkit-details-marker { display: none; }
 .project-summary:hover { background: var(--hover); }
-.project-summary.with-project-actions { padding-inline-end: 6ch; }
-.with-project-pin > .project-summary.with-project-actions { padding-inline-end: 12ch; }
-.project-name { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--project-title); font-weight: 600; }
-.project-name .session-meta { display: block; font-weight: 400; }
-.project-count { color: var(--project-meta); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
-.project-chevron { order: 3; inline-size: 2ch; text-align: center; color: var(--project-meta); }
+.project-name { grid-area: 1 / 1 / 3 / 2; display: block; min-inline-size: 0; color: var(--project-title); font-weight: 600; line-height: 20px; }
+.project-name, .project-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-path { display: block; font-weight: 400; font-size: var(--fs-xs); line-height: 18px; color: var(--project-meta); text-align: end; }
+.project-path bdi { unicode-bidi: isolate; direction: ltr; }
+.project-chevron { grid-area: 1 / 2; inline-size: 2ch; text-align: center; color: var(--project-meta); line-height: 20px; }
 .project-chevron::before { content: "+"; }
 .project-group[open] > .project-summary .project-chevron::before { content: "−"; }
-.project-summary.contains-current .project-chevron { color: var(--accent); }
+.project-count { grid-area: 2 / 2; justify-self: end; color: var(--project-meta); font-size: var(--fs-xs); line-height: 18px; font-variant-numeric: tabular-nums; }
 .project-rows { margin: 0; padding: 0; border: 0; }
 .project-session-controls { padding-inline: 2ch; }
+/* Equal cells, one centred symbol each, the whole cell is the target (Action::Hub / New / Pin in the terminal). */
+.project-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-block: 1px 4px; }
+.rail-action { min-block-size: var(--row-h); border: 0; background: transparent; color: var(--project-meta); font-size: var(--fs-m); }
+.rail-action:is(:hover, :focus-visible) { background: var(--hover); }
+.rail-action[aria-busy="true"] { color: var(--accent); }
+.rail-action[aria-disabled="true"] { opacity: .55; }
+/* The footer line of the rail: what the control under the pointer does. */
+.rail-hint { min-block-size: 2lh; margin: 0; padding: 4px 2ch; color: var(--project-meta); font-size: var(--fs-xs); line-height: 18px; }
 .project-session-sort, .project-session-more { border: 0; background: var(--band); }
 
 /* Session row: the bar, the title, the latest output and the age. */

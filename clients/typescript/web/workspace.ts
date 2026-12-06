@@ -590,6 +590,15 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   deleteGuide.append(element("span", "", "Choose a closed Session to delete"),
     button("Cancel", "Cancel Session selection", focusProjectSearch));
   sessions.before(deleteGuide);
+  // The description of the control under the pointer or focus, in the rail footer like the terminal sidebar's hint line.
+  const railHint = element("p", "rail-hint");
+  railHint.setAttribute("aria-hidden", "true");
+  sessions.after(railHint);
+  const hintFor = (event: Event) => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-hint]") : null;
+    railHint.textContent = event.type === "pointerover" || event.type === "focusin" ? target?.dataset.hint ?? "" : "";
+  };
+  for (const type of ["pointerover", "pointerout", "focusin", "focusout"]) sessions.addEventListener(type, hintFor);
   function chooseDeletion(enabled: boolean) {
     if (choosingDeletion === enabled) return;
     choosingDeletion = enabled;
@@ -761,6 +770,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       showConversationTarget(content);
     }, "session-row");
     node.setAttribute("aria-current", String(isCurrentSession(row)));
+    node.dataset.hint = "Open conversation";
     node.dataset.session = `${row.id}/${row.persistent == null ? "legacy" : "native"}`;
     const copy = element("span", "session-title", label);
     if (row.persistent == null) {
@@ -798,6 +808,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const edit = button("⋯", `Manage ${label}`, () => openAction("rename"), "session-panel-launch");
       edit.dataset.session = node.dataset.session;
       edit.dataset.action = "manage";
+      edit.dataset.hint = "Rename, move or delete this session";
       edit.setAttribute("aria-haspopup", "dialog");
       actions.append(edit);
       node.addEventListener("contextmenu", event => { event.preventDefault(); openAction("rename"); });
@@ -811,6 +822,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const panel = button("▣", `Open ${label} in panel`, () => void openSessionPanel(row.id, label), "session-panel-launch");
       panel.dataset.session = node.dataset.session;
       panel.dataset.action = "open-panel";
+      panel.dataset.hint = "Open as panel";
       if (pending && pending.error === undefined) panel.setAttribute("aria-busy", "true");
       actions.append(panel);
     }
@@ -818,6 +830,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const close = button("×", `Close ${label} (execution continues)`, () => closeSession(row.id), "session-panel-launch");
       close.dataset.session = node.dataset.session;
       close.dataset.action = "close-session";
+      close.dataset.hint = "Close session · execution continues";
       actions.append(close);
     }
     item.append(node, actions);
@@ -926,15 +939,22 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const summary = element("summary", "project-summary");
       summary.title = project.root || project.label;
       summary.dataset.project = project.root;
+      // Name and grey path on the left, the +/− fold marker on the right with the session count under it, as in
+      // the terminal sidebar's project row (project_sidebar.rs: Action::Expand). Nothing else shares this row.
       const marker = element("span", "project-chevron");
       marker.setAttribute("aria-hidden", "true");
       const name = element("span", "project-name", project.label);
-      if (project.root) name.append(element("span", "session-meta", project.root));
-      summary.append(
-        marker,
-        name,
-        element("span", "project-count", String(project.count ?? project.sessions.length)),
-      );
+      if (project.root) {
+        const path = element("span", "project-path");
+        path.append(element("bdi", "", project.root));
+        path.dir = "rtl";
+        name.append(path);
+      }
+      const total = project.count ?? project.sessions.length;
+      const count = element("span", "project-count", String(total));
+      count.title = `${total} ${total === 1 ? "Session" : "Sessions"}`;
+      summary.dataset.hint = "Expand or collapse project";
+      summary.append(name, marker, count);
       const list = element("div", "project-rows");
       const current = project.sessions.some(isCurrentSession);
       summary.classList.toggle("contains-current", current);
@@ -998,34 +1018,34 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       });
       group.append(summary, list);
       if (project.record && opened !== undefined && !choosingDeletion) {
+        // One strip under the sessions: equal cells, one centred symbol each, the description in the rail footer
+        // on hover or focus (project_sidebar.rs: Action::New and Action::Pin).
         const record = project.record;
         const actions = element("div", "project-actions");
-        const create = button("+", `New Session in ${project.label}`, () => openCreateSession(project.root));
-        create.dataset.project = project.root;
-        create.dataset.action = "create";
-        actions.append(create);
+        actions.setAttribute("role", "group");
+        actions.setAttribute("aria-label", `Actions for ${project.label}`);
+        const cell = (symbol: string, label: string, hint: string, action: string, run: () => void) => {
+          const node = button(symbol, label, run, "rail-action");
+          node.dataset.hint = hint;
+          node.dataset.project = project.root;
+          node.dataset.action = action;
+          return node;
+        };
+        actions.append(cell("+", `New Session in ${project.label}`, "New session in this project", "create",
+          () => openCreateSession(project.root)));
         if (projectPinSupported) {
-          const pin = button(record.pinned ? "◆" : "◇", `Pin ${project.label}`,
-            () => void setProjectPinned(record, !record.pinned));
-          pin.title = `${record.pinned ? "Unpin" : "Pin"} ${project.label}`;
-          pin.dataset.project = project.root;
-          pin.dataset.action = "pin";
-          pin.setAttribute("aria-pressed", String(record.pinned));
+          const pin = cell(record.pinned ? "×" : "◇", `${record.pinned ? "Unpin" : "Pin"} ${project.label}`,
+            record.pinned ? "Unpin project" : "Pin project", "pin", () => void setProjectPinned(record, !record.pinned));
           pin.setAttribute("aria-disabled", String(pinWrite !== undefined));
           if (pinWrite?.fingerprint === record.fingerprint) pin.setAttribute("aria-busy", "true");
-          actions.prepend(pin);
+          actions.append(pin);
         }
-        summary.classList.toggle("with-project-actions", true);
-        group.classList.toggle("with-project-pin", projectPinSupported);
-        const stack = element("div", "project-entry");
-        stack.append(group, actions);
+        group.append(actions);
         if (pinError?.fingerprint === record.fingerprint) {
           const feedback = element("p", "sidebar-message error", pinError.message);
           feedback.setAttribute("role", "status");
-          stack.append(feedback);
+          group.append(feedback);
         }
-        tree.append(stack);
-        continue;
       }
       tree.append(group);
     }
