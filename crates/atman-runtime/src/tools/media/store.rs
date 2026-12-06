@@ -52,12 +52,9 @@ pub(super) fn store(dir: &Path, item: Generated) -> Result<Stored, String> {
         } => {
             let name = format!("{}.{ext}", &blake3[..32]);
             let destination = dir.join(&name);
-            if destination.exists() {
-                let _ = std::fs::remove_file(&path);
-            } else if let Err(error) = std::fs::rename(&path, &destination) {
-                let _ = std::fs::remove_file(&path);
-                return Err(io(error));
-            }
+            let result = publish_staged(&path, &destination, &blake3, bytes);
+            let _ = std::fs::remove_file(&path);
+            result.map_err(io)?;
             (name, bytes)
         }
     };
@@ -66,6 +63,41 @@ pub(super) fn store(dir: &Path, item: Generated) -> Result<Stored, String> {
         mime,
         bytes,
     })
+}
+
+/// Publish a finished download the way `retained_file::publish` publishes bytes: flush it, link
+/// it into place without replacing anything, and check what is at the destination, which may
+/// be an older file of the same name. The caller removes the staged file.
+fn publish_staged(
+    staged: &Path,
+    destination: &Path,
+    blake3: &str,
+    bytes: u64,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(staged)?
+        .sync_all()?;
+    match std::fs::hard_link(staged, destination) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let differs = || Error::other("stored resource differs from expected contents");
+    if !std::fs::symlink_metadata(destination)?.is_file() {
+        return Err(Error::other("resource destination is not a regular file"));
+    }
+    let file = std::fs::File::open(destination)?;
+    if !file.metadata()?.is_file() || file.metadata()?.len() != bytes {
+        return Err(differs());
+    }
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut std::io::Read::take(&file, bytes + 1), &mut hasher)?;
+    if hasher.finalize().to_hex().as_str() != blake3 {
+        return Err(differs());
+    }
+    crate::event_log::journal::sync_parent(destination)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -382,6 +414,65 @@ mod tests {
         assert!(!old_part.exists() && !old_tmp.exists());
         assert!(live_part.exists() && live_tmp.exists());
         assert!(media.exists() && other.exists());
+    }
+
+    /// A staged file holding `content`, and the item that stands for it.
+    fn staged(dir: &Path, content: &[u8]) -> (PathBuf, Generated, PathBuf) {
+        let hash = blake3::hash(content).to_hex().to_string();
+        let path = dir.join(".part-test");
+        std::fs::write(&path, content).unwrap();
+        let destination = dir.join(format!("{}.mp4", &hash[..32]));
+        let item = Generated {
+            payload: Payload::Staged {
+                path: path.clone(),
+                blake3: hash,
+                bytes: content.len() as u64,
+            },
+            mime: "video/mp4".into(),
+            ext: "mp4",
+        };
+        (path, item, destination)
+    }
+
+    #[test]
+    fn a_staged_download_is_published_and_the_staged_file_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, item, destination) = staged(dir.path(), b"video bytes");
+        let stored = store(dir.path(), item).unwrap();
+        assert_eq!(stored.path, destination);
+        assert_eq!(stored.bytes, 11);
+        assert_eq!(std::fs::read(&destination).unwrap(), b"video bytes");
+        assert!(!path.exists());
+        // The same video again finds its own file and checks it.
+        let (path, item, _) = staged(dir.path(), b"video bytes");
+        store(dir.path(), item).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_staged_download_is_refused_when_the_destination_holds_something_else() {
+        for planted in [&b"other bytes"[..], b"video byte", b""] {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, item, destination) = staged(dir.path(), b"video bytes");
+            std::fs::write(&destination, planted).unwrap();
+            let error = store(dir.path(), item).err().unwrap();
+            assert!(error.contains("differs"), "{error}");
+            assert_eq!(std::fs::read(&destination).unwrap(), planted);
+            assert!(!path.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_download_is_refused_when_the_destination_is_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("secret");
+        std::fs::write(&target, b"video bytes").unwrap();
+        let (_, item, destination) = staged(dir.path(), b"video bytes");
+        std::os::unix::fs::symlink(&target, &destination).unwrap();
+        let error = store(dir.path(), item).err().unwrap();
+        assert!(error.contains("not a regular file"), "{error}");
     }
 
     #[test]
