@@ -310,7 +310,10 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
       const row = getWork(activeWork.lease);
       displayed(workUnits, row.units);
       displayed(provisional.filter(unit => !unit.final), row.units);
-      if (visibleFinal.length && final) {
+      // Like the terminal UI (flow_view/live.rs, final_start): Work exists from the first non-empty final preview.
+      if (final && visibleFinal.some(unit => unit.parts.some(part => part.kind === "text" && part.text !== ""))) {
+        const previewing = old && [...old.displayed.values()].some(unit => unit.final && unit.lease === lease);
+        if (old && !previewing && !row.folded) row.arriving = true;
         row.folded = true;
         displayed(visibleFinal, getFinal(activeWork.lease, final.id).units);
       }

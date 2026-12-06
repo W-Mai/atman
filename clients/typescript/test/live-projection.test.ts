@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { Dtos } from "../src/index.ts";
 import { leaseKey, project, type DraftCall, type DraftSnapshot, type Input, type Item, type Lease } from "../web/live-projection.ts";
 
@@ -207,4 +208,73 @@ test("tool output links require an unambiguous preceding call in the same Work",
   expect(work.results?.get("second")?.part.preview).toBe("second");
   expect(work.results?.get("first")?.unit).toBe(work.units[1]!.key);
   for (const key of ["duplicate", "other", "late"]) expect(work.results?.get(key)).toBeUndefined();
+});
+
+// Work placement, as in the terminal UI (flow_view/live.rs): steps stream flat; Work exists from the first non-empty final preview.
+const turnTwo: Lease = { ...lease, turn: "turn-2", run: "run-2", epoch: 11 };
+const finalCall = (text: string, id = "final-1") => call(id, [{ id: draftId(id, 0), body: { kind: "final_answer", value: value(text) } }]);
+const works = (rows: { kind: string }[]) => rows.filter(row => row.kind === "work") as Extract<ReturnType<typeof project>["rows"][number], { kind: "work" }>[];
+
+test("before the final answer the steps are an unfolded Work with no final row and no fold animation", () => {
+  const streaming = project(input(1, snapshot(1, { calls: [toolCall] })));
+  const [work] = works(streaming.rows);
+  expect(work!.folded).toBe(false);
+  expect(work!.arriving).toBeUndefined();
+  expect(streaming.rows.some(row => row.kind === "final")).toBe(false);
+  // The pane draws an unfolded Work with steps as a flat group, not as a Work block.
+  const pane = readFileSync(new URL("../web/ConversationPane.svelte", import.meta.url), "utf8");
+  expect(pane).toContain('row.kind === "work" && !row.folded && row.units.length > 0');
+});
+
+test("an empty final preview does not create Work; the first non-empty one folds it and arrives with the fold animation", () => {
+  const streaming = project(input(1, snapshot(1, { calls: [toolCall] })));
+  const empty = project(input(1, snapshot(1, { revision: 2, calls: [toolCall], final_answer: finalCall("") })), streaming.state);
+  expect(works(empty.rows)[0]!.folded).toBe(false);
+  expect(empty.rows.some(row => row.kind === "final")).toBe(false);
+  const first = project(input(1, snapshot(1, { revision: 3, calls: [toolCall], final_answer: finalCall("Do") })), empty.state);
+  expect(works(first.rows)[0]).toMatchObject({ folded: true, arriving: true });
+  expect(first.rows.filter(row => row.kind === "final")).toHaveLength(1);
+  // Later tokens keep the same Work and do not ask for the animation again.
+  const later = project(input(1, snapshot(1, { revision: 4, calls: [toolCall], final_answer: finalCall("Done") })), first.state);
+  expect(works(later.rows)[0]!.key).toBe(works(first.rows)[0]!.key);
+  expect(works(later.rows)[0]!.arriving).toBeUndefined();
+});
+
+test("a page opened after the final preview began folds Work at once, without the animation", () => {
+  const opened = project(input(1, snapshot(1, { calls: [toolCall], final_answer: finalCall("Done") })));
+  expect(works(opened.rows)[0]).toMatchObject({ folded: true });
+  expect(works(opened.rows)[0]!.arriving).toBeUndefined();
+});
+
+test("two turns each keep their own Work: the finished one folded, the streaming one flat", () => {
+  const finalItem: Item = {
+    id: itemId(3), body: { kind: "message", role: "assistant", turn: lease.turn, parts: [{ kind: "text", text: "Answer one" }] },
+    work: { role: "final_answer", lease, publication: "final-1" }, source_parts: [0],
+  };
+  const second: Item = {
+    id: itemId(4), body: { kind: "message", role: "user", turn: turnTwo.turn, parts: [{ kind: "text", text: "Next" }] },
+    work: { role: "invocation", lease: turnTwo, publication: null },
+  };
+  const secondCall: DraftCall = { ...call("provider-call-2", [
+    { id: draftId("provider-call-2", 0), body: { kind: "thinking", value: value("More") } },
+    { id: draftId("provider-call-2", 1), body: { kind: "tool", index: 0, call_id: value("c"), name: value("read") } },
+  ]), lease: turnTwo, run: "run-2" };
+  const rows = project(input(4, snapshot(4, { active: turnTwo, work: { lease: turnTwo, admission: cursor(1), latest_final: null }, calls: [secondCall] }),
+    [authored, storedTools, finalItem, second])).rows;
+  const found = works(rows);
+  expect(found).toHaveLength(2);
+  expect(found.map(work => work.folded)).toEqual([true, false]);
+  expect(found[0]!.key).not.toBe(found[1]!.key);
+  expect(rows.filter(row => row.kind === "final")).toHaveLength(1);
+});
+
+test("restored history shows each finished turn as folded Work with its final answer", () => {
+  const finalItem: Item = {
+    id: itemId(3), body: { kind: "message", role: "assistant", turn: lease.turn, parts: [{ kind: "text", text: "Answer" }] },
+    work: { role: "final_answer", lease, publication: "final-1" }, source_parts: [0],
+  };
+  const rows = project(input(3, undefined, [authored, storedTools, finalItem])).rows;
+  expect(rows.map(row => row.kind)).toEqual(["item", "work", "final"]);
+  expect(works(rows)[0]).toMatchObject({ folded: true });
+  expect(works(rows)[0]!.arriving).toBeUndefined();
 });

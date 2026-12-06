@@ -13,9 +13,9 @@
   import { workFoldMotion } from "./work-fold-motion.ts";
   import { redact } from "./tool-safe.ts";
 
-  let { row, open, active, patches, logs, usage, workflow, workflowReview, readDiff, readLog, anchor, toggle, children }: {
+  let { row, open, active, failed = 0, patches, logs, usage, workflow, workflowReview, readDiff, readLog, anchor, toggle, children }: {
     row: Extract<Row, { kind: "work" }>;
-    open: boolean; active: boolean;
+    open: boolean; active: boolean; failed?: number;
     patches: readonly DiffTarget[]; logs: readonly LogTarget[];
     workflow: WorkflowObservation | undefined; workflowReview: WorkflowReview;
     usage: UsageObservation | undefined; readDiff: ReadDiff | undefined; readLog: ReadLog | undefined;
@@ -48,6 +48,7 @@
 <article bind:this={block} data-conversation-item data-reading-key={row.key} class="entry work">
   <button class="work-toggle" type="button" aria-expanded={open} aria-keyshortcuts="Alt+O" onclick={() => toggle(block)}>
     <span class="title"><span class="mark" aria-hidden="true">∴</span><span>work{row.folded && row.completeStart ? ` · ${meta.steps}/${meta.steps}` : ""}</span>
+      {#if failed > 0}<span class="failed" title="Failed tool calls">✗ {failed}</span>{/if}
       {#if edits?.applied}<span class="stats">{edits.files} {edits.files === 1 ? "file" : "files"} · +{edits.insertions} −{edits.deletions}</span>{/if}
     </span>
     {#if meta.summary}<span class="summary">{meta.summary}</span>{/if}
@@ -81,6 +82,8 @@
   .title { display: flex; align-items: baseline; column-gap: 2ch; }
   .mark { color: var(--accent); }
   .stats, .summary { color: var(--work-meta); }
+  .failed { color: var(--danger); margin-inline-start: auto; }
+  .failed + .stats { margin-inline-start: 2ch; }
   .stats { margin-inline-start: auto; text-align: end; }
   .summary { display: block; padding-inline-start: 3ch; margin-block-start: 1lh; overflow-wrap: anywhere; }
   .work-fold { position: relative; height: 0; overflow: clip; }

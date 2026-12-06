@@ -77,8 +77,10 @@ test("the pane wires the filter, the count and the key, and a failed row sits fi
   expect(pane).toContain('{#if filter === "all" || status.tone === "bad"}');
   expect(pane).toContain('{#if filter === "all" || summary.failures > 0}');
   expect(pane).toContain('filter === "problems" && !problemRows.has(row.key)');
-  // The filter bar comes before every other control of the transcript, so Tab reaches it first.
-  expect(pane.indexOf('class="problem-filter"')).toBeLessThan(pane.indexOf("<TranscriptReader bind:this"));
+  // The filter bar belongs to the Work (or the flat steps before it) that holds problems, not to the top of the transcript:
+  // it is drawn first inside each, so Tab reaches it before the steps.
+  expect(pane).toContain("{#if problemRows.has(row.key)}{@render problemBar(row.key)}{/if}");
+  expect(pane.slice(pane.indexOf('<div class="transcript-nav">'), pane.indexOf("</section>"))).not.toContain('class="problem-filter"');
 });
 
 test("a long result cut at the preview limit is still counted as a problem, and its card is red", async () => {
@@ -93,7 +95,8 @@ test("a long result cut at the preview limit is still counted as a problem, and 
 
 test("the problems filter says when nothing failed and does not force tool groups open", () => {
   const pane = readFileSync(new URL("../web/ConversationPane.svelte", import.meta.url), "utf8");
-  expect(pane).toContain('{#if filter === "problems" && problems.length === 0}<small role="status">No failed tool results.</small>{/if}');
+  expect(pane).toContain('<small role="status">No failed tool results.</small>');
+  expect(pane).toContain('{#if filter === "problems" && problems.length === 0}');
   expect(pane).toContain('<details class="tool-group">');
   expect(pane).not.toContain('open={filter === "problems"}');
 });

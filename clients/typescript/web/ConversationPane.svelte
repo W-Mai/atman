@@ -165,7 +165,7 @@
   export function toggleLatestWork(): void {
     for (let i = view.rows.length - 1; i >= 0; i--) {
       const row = view.rows[i]!;
-      if (row.kind !== "work") continue;
+      if (row.kind !== "work" || (!row.folded && row.units.length > 0)) continue;
       toggle(row, root.querySelector<HTMLElement>(`[data-reading-key="${CSS.escape(row.key)}"]`));
       return;
     }
@@ -325,6 +325,15 @@
 
 </script>
 
+{#snippet problemBar(rowKey?: string)}
+  {@const here = rowKey === undefined ? problems.length : problems.filter(problem => problem.row === rowKey).length}
+  <div class="problem-filter" role="group" aria-label="Show tool results">
+    <button type="button" class="tab" aria-pressed={filter === "all"} onclick={() => { filter = "all"; }}>all</button>
+    <button type="button" class="tab" aria-pressed={filter === "problems"} onclick={() => { filter = "problems"; }}>problems <span class="count">{here}</span></button>
+    <button type="button" aria-keyshortcuts="n" disabled={problems.length === 0} onclick={() => gotoProblem(1)}>[n] next problem</button>
+  </div>
+{/snippet}
+
 {#snippet mark(running: boolean)}
   <WorkMark {running} />
 {/snippet}
@@ -427,14 +436,6 @@
 <section bind:this={root} class="transcript" onmousedowncapture={readUnit} onclickcapture={readUnit} oncontextmenu={reviewTurn} aria-label="Conversation" aria-busy={view.loading}>
   {#if selection}<div class="selection-tools"><button type="button" onmousedown={e => e.preventDefault()} onclick={quoteSelection}>Quote selection</button></div>{/if}
   <div class="transcript-nav">
-    {#if view.rows.length && (problems.length > 0 || filter === "problems")}
-      <div class="problem-filter" role="group" aria-label="Show tool results">
-        <button type="button" class="tab" aria-pressed={filter === "all"} onclick={() => { filter = "all"; }}>all</button>
-        <button type="button" class="tab" aria-pressed={filter === "problems"} onclick={() => { filter = "problems"; }}>problems <span class="count">{problems.length}</span></button>
-        <button type="button" aria-keyshortcuts="n" disabled={problems.length === 0} onclick={() => gotoProblem(1)}>[n] next problem</button>
-      </div>
-    {/if}
-    {#if filter === "problems" && problems.length === 0}<small role="status">No failed tool results.</small>{/if}
     {#if toolNotice}<small role="status">{toolNotice}</small>{/if}
     {#if view.rows.length}<TranscriptReader bind:this={reader} rows={view.rows} active={artifactActive} artifacts={view.artifacts} />{/if}
     {#if view.history}<button type="button" class="command-action" data-command="revert" onclick={openTurns}>Revert to a user turn</button>{/if}
@@ -473,6 +474,9 @@
     {#if view.diffs?.clipped}<p class="entry-muted" role="status">Some Work diffs are outside the read limit.</p>{/if}
     {#if view.logs?.clipped}<p class="entry-muted" role="status">Some Work logs are outside the read limit.</p>{/if}
     <div class="transcript-items">
+      {#if filter === "problems" && problems.length === 0}
+        <div class="entry">{@render problemBar()}<small role="status">No failed tool results.</small></div>
+      {/if}
       {#if view.inheritedLogs}
         {@const logs = view.inheritedLogs}
         <details class="fork-logs" data-conversation-item bind:open={inheritedLogsOpen} aria-busy={logs.loading}>
@@ -500,13 +504,19 @@
           </aside>
         {/if}
         {#if row.kind === "work" && filter === "problems" && !problemRows.has(row.key)}
+        {:else if row.kind === "work" && !row.folded && row.units.length > 0}
+          <!-- Before the first final-answer preview the steps stream flat, in order; Work appears with the answer (flow_view/live.rs). -->
+          <article data-conversation-item data-reading-key={row.key} class="entry work-flat">
+            {#if problemRows.has(row.key)}{@render problemBar(row.key)}{/if}
+            {@render units(row.units, true, undefined, row.running, row.results)}
+          </article>
         {:else if row.kind === "work"}
           {@const lease = leaseKey(row.lease)}
-          <WorkFold {row} open={isOpen(row)} active={artifactActive}
+          <WorkFold {row} open={isOpen(row)} active={artifactActive} failed={problems.filter(problem => problem.row === row.key).length}
             patches={view.diffs?.targets.get(lease) ?? []} readDiff={view.diffs?.read}
             logs={view.logs?.targets.get(lease) ?? []} readLog={view.logs?.read} usage={view.usage?.(row.lease)} workflow={view.workflow?.(row.lease)}
             {anchor} {workflowReview} toggle={(node) => toggle(row, node)}>
-            {#snippet children(visible)}{@render units(row.units, visible, undefined, row.running, row.results)}{/snippet}
+            {#snippet children(visible)}{#if problemRows.has(row.key)}{@render problemBar(row.key)}{/if}{@render units(row.units, visible, undefined, row.running, row.results)}{/snippet}
           </WorkFold>
         {:else if row.kind === "final"}
           {@const answer = view.bring ? completeAnswer(row) : ""}
@@ -603,9 +613,11 @@
   }
 
   .earlier { margin-inline-end: auto; }
-  .problem-filter { display: flex; gap: 12px; margin-inline-end: auto; }
-  .transcript-nav .problem-filter button { min-block-size: var(--row-h); padding-inline: 2ch; }
+  .problem-filter { display: flex; flex-wrap: wrap; gap: 1ch; margin-block-end: .5lh; font: var(--fs-xs) var(--atman-mono); }
+  .problem-filter button { border: 0; border-radius: 0; min-block-size: var(--row-h); padding-inline: 2ch; color: var(--muted); font: inherit; }
+  .problem-filter button:not(:disabled):hover { color: var(--fg); }
   .problem-filter .count { margin-inline-start: 1ch; color: var(--danger); }
+  .work-flat { display: grid; gap: .4rem; }
 
   .earlier span {
     margin-inline-end: 0.2ch;
