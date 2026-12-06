@@ -656,6 +656,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_redirect_is_not_followed_so_the_key_stays_on_its_own_host() {
+        let elsewhere = MockServer::start().await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/taken", elsewhere.uri()).as_str()),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = tool(&server, "")
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("307"), "{error}");
+        assert!(elsewhere.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn bad_arguments_are_rejected_before_any_request() {
         let server = MockServer::start().await;
         let dir = tempfile::tempdir().unwrap();

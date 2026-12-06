@@ -1081,6 +1081,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_job_id_cannot_add_path_segments_or_a_query_to_the_status_request() {
+        let f = fixture().await;
+        Mock::given(method("POST"))
+            .and(path("/videos"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "a/../b?x=1"})),
+            )
+            .mount(&f.server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": "running"})),
+            )
+            .mount(&f.server)
+            .await;
+        tool(&f, "")
+            .call(prompt("a boat", None), &f.ctx)
+            .await
+            .unwrap();
+        let polled = loop {
+            let requests = f.server.received_requests().await.unwrap();
+            if let Some(request) = requests
+                .iter()
+                .find(|request| request.method.as_str() == "GET")
+            {
+                break request.url.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(polled.path(), "/videos/a%2F%2E%2E%2Fb%3Fx%3D1");
+        assert_eq!(polled.query(), None);
+    }
+
+    #[tokio::test]
     async fn killing_the_task_stops_polling_and_sends_no_notice() {
         let f = fixture().await;
         submit_ok(&f.server).await;
