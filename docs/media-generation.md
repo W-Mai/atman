@@ -58,6 +58,8 @@ max_video_bytes = 268435456
 
 Each limit is per Flow: the counters live in `usage.json` beside the files, in the Flow's own `media` folder, so they survive a restart. A call that would pass a limit is refused before anything is sent, with the numbers and the config key to raise. A call gives its amount back only when the service clearly did not accept the work: the connection, name lookup or TLS handshake failed before anything was sent, or the service answered with an HTTP error status (4xx or 5xx). Once the request was sent and the service answered 2xx, even with data that cannot be used, the amount stays counted. So does a request that timed out or was cancelled after it was sent, because the service may still charge for it. A video job that the service accepted keeps its seconds counted too.
 
+An image answer is read up to 64 MiB. When `n` images of the configured maximum size would not fit, the tool sends one request per image, and a failure after the first request keeps the whole amount counted.
+
 Responses are size limited. A reply larger than the limit is an error, never a cut file. Redirects are not followed. The key is sent only to the configured host. A download URL on another host is refused unless the host is in `download_hosts`, and the key is never sent to such a host.
 
 ## Files

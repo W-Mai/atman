@@ -296,81 +296,106 @@ struct OpenAiImages {
     max_bytes: usize,
 }
 
-impl MediaBackend for OpenAiImages {
-    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, Failure>> {
-        Box::pin(async move {
-            let mut body = serde_json::json!({
-                "model": self.model,
-                "prompt": request.prompt,
-                "n": request.count,
-            });
-            if let Some(size) = &request.size {
-                body["size"] = size.clone().into();
-            }
-            if let Some(format) = &self.response_format {
-                body["response_format"] = format.clone().into();
-            }
-            let response = self
-                .http
-                .request(Method::POST, "/images/generations")
-                .json(&body)
-                .send()
-                .await
-                .map_err(|error| self.http.send_failure(error))?;
-            if !response.status().is_success() {
-                return Err(http::status_failure(response, self.http.key()).await);
-            }
-            // Base64 is a third larger than the bytes it carries.
-            let cap = (self.max_bytes / 3 + 1) * 4 * request.count as usize + 64 * 1024;
-            let json = http::read_json(response, cap).await?;
-            let data = json
-                .get("data")
-                .and_then(|data| data.as_array())
-                .filter(|data| !data.is_empty())
-                .ok_or("the service returned no images")?;
-            let mut out = Vec::new();
-            for item in data.iter().take(request.count as usize) {
-                let bytes = if let Some(encoded) = item.get("b64_json").and_then(|v| v.as_str()) {
-                    if encoded.len() / 4 * 3 > self.max_bytes + 3 {
-                        return Err(format!(
-                            "an image is larger than the {} byte limit",
-                            self.max_bytes
-                        )
-                        .into());
-                    }
-                    base64::engine::general_purpose::STANDARD
-                        .decode(encoded.trim())
-                        .map_err(|_| "an image is not valid base64".to_string())?
-                } else if let Some(url) = item.get("url").and_then(|v| v.as_str()) {
-                    let url =
-                        Url::parse(url).map_err(|_| "the image URL is invalid".to_string())?;
-                    let response = self
-                        .http
-                        .download(&url, &[])?
-                        .send()
-                        .await
-                        .map_err(|error| self.http.send_error(error))?;
-                    if !response.status().is_success() {
-                        return Err(http::status_error(response, self.http.key()).await.into());
-                    }
-                    http::read_limited(response, self.max_bytes).await?
-                } else {
-                    return Err("an image has neither `b64_json` nor `url`".into());
-                };
-                if bytes.len() > self.max_bytes {
+impl OpenAiImages {
+    /// One request for `count` images.
+    async fn generate(
+        &self,
+        request: &MediaRequest,
+        count: u32,
+    ) -> Result<Vec<Generated>, Failure> {
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "prompt": request.prompt,
+            "n": count,
+        });
+        if let Some(size) = &request.size {
+            body["size"] = size.clone().into();
+        }
+        if let Some(format) = &self.response_format {
+            body["response_format"] = format.clone().into();
+        }
+        let response = self
+            .http
+            .request(Method::POST, "/images/generations")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| self.http.send_failure(error))?;
+        if !response.status().is_success() {
+            return Err(http::status_failure(response, self.http.key()).await);
+        }
+        let cap = response_cap(self.max_bytes, count);
+        let json = http::read_json(response, cap).await?;
+        let data = json
+            .get("data")
+            .and_then(|data| data.as_array())
+            .filter(|data| !data.is_empty())
+            .ok_or("the service returned no images")?;
+        let mut out = Vec::new();
+        for item in data.iter().take(count as usize) {
+            let bytes = if let Some(encoded) = item.get("b64_json").and_then(|v| v.as_str()) {
+                if encoded.len() / 4 * 3 > self.max_bytes + 3 {
                     return Err(format!(
                         "an image is larger than the {} byte limit",
                         self.max_bytes
                     )
                     .into());
                 }
-                let (mime, ext) = sniff(&bytes)
-                    .ok_or("the service returned data that is not PNG, JPEG, GIF or WebP")?;
-                out.push(Generated {
-                    payload: Payload::Bytes(bytes),
-                    mime: mime.into(),
-                    ext,
-                });
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded.trim())
+                    .map_err(|_| "an image is not valid base64".to_string())?
+            } else if let Some(url) = item.get("url").and_then(|v| v.as_str()) {
+                let url = Url::parse(url).map_err(|_| "the image URL is invalid".to_string())?;
+                let response = self
+                    .http
+                    .download(&url, &[])?
+                    .send()
+                    .await
+                    .map_err(|error| self.http.send_error(error))?;
+                if !response.status().is_success() {
+                    return Err(http::status_error(response, self.http.key()).await.into());
+                }
+                http::read_limited(response, self.max_bytes).await?
+            } else {
+                return Err("an image has neither `b64_json` nor `url`".into());
+            };
+            if bytes.len() > self.max_bytes {
+                return Err(
+                    format!("an image is larger than the {} byte limit", self.max_bytes).into(),
+                );
+            }
+            let (mime, ext) = sniff(&bytes)
+                .ok_or("the service returned data that is not PNG, JPEG, GIF or WebP")?;
+            out.push(Generated {
+                payload: Payload::Bytes(bytes),
+                mime: mime.into(),
+                ext,
+            });
+        }
+        Ok(out)
+    }
+}
+
+impl MediaBackend for OpenAiImages {
+    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, Failure>> {
+        Box::pin(async move {
+            let batch = batch_size(self.max_bytes, request.count);
+            let mut out = Vec::new();
+            let mut left = request.count;
+            while left > 0 {
+                let count = left.min(batch);
+                match self.generate(request, count).await {
+                    Ok(items) => out.extend(items),
+                    // An earlier request was accepted, so the service may have charged for it.
+                    Err(failure) if left != request.count => {
+                        return Err(Failure {
+                            refund: false,
+                            ..failure
+                        });
+                    }
+                    Err(failure) => return Err(failure),
+                }
+                left -= count;
             }
             Ok(Outcome::Done(out))
         })
@@ -382,6 +407,24 @@ impl MediaBackend for OpenAiImages {
         _request: &'a MediaRequest,
     ) -> BoxFut<'a, Result<Outcome, String>> {
         Box::pin(async { Err("images are not generated in the background".into()) })
+    }
+}
+
+/// The most JSON one image response may carry. Base64 images are decoded from it in memory.
+const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const RESPONSE_SLACK: usize = 64 * 1024;
+
+/// Base64 is a third larger than the bytes it carries.
+fn response_cap(max_bytes: usize, count: u32) -> usize {
+    (max_bytes / 3 + 1) * 4 * count as usize + RESPONSE_SLACK
+}
+
+/// Images per request: all of them when the answer fits the cap, else one request per image.
+fn batch_size(max_bytes: usize, count: u32) -> u32 {
+    if response_cap(max_bytes, count) <= MAX_RESPONSE_BYTES {
+        count
+    } else {
+        1
     }
 }
 
@@ -843,6 +886,92 @@ mod tests {
         assert!(text.contains("img-1") && text.contains("1024x1024"));
         let provenance = tool.invocation_provenance(&args, &ToolCtx::new()).unwrap();
         assert!(provenance.network);
+    }
+
+    #[test]
+    fn no_response_is_allowed_to_pass_the_cap_whatever_the_count_and_image_size() {
+        let largest = crate::attachment_store::MAX_IMAGE_BYTES;
+        for max_bytes in [1, 1024, 1 << 20, largest / 2, largest] {
+            for count in 1..=MAX_PER_CALL {
+                let batch = batch_size(max_bytes, count);
+                assert!((1..=count).contains(&batch));
+                assert!(
+                    response_cap(max_bytes, batch) <= MAX_RESPONSE_BYTES,
+                    "{max_bytes} x {count}"
+                );
+            }
+        }
+        // Small images still go in one request; the largest are asked for one by one.
+        assert_eq!(batch_size(1024, 10), 10);
+        assert_eq!(batch_size(largest, 2), 2);
+        assert_eq!(batch_size(largest, 3), 1);
+        assert_eq!(batch_size(largest, 10), 1);
+    }
+
+    #[tokio::test]
+    async fn large_images_are_asked_for_one_per_request_and_small_ones_together() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"b64_json": b64(PNG)}]})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let four = || named(&[("prompt", Value::Str("a".into())), ("n", Value::Int(4))]);
+        let result = tool(&server, "").call(four(), &ctx).await.unwrap();
+        assert_eq!(
+            result.to_json().unwrap()["files"].as_array().unwrap().len(),
+            4
+        );
+        let bodies: Vec<serde_json::Value> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 4);
+        assert!(bodies.iter().all(|body| body["n"] == 1), "{bodies:?}");
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"b64_json": b64(PNG)}, {"b64_json": b64(PNG)}, {"b64_json": b64(PNG)}, {"b64_json": b64(PNG)}]
+            })))
+            .mount(&server)
+            .await;
+        tool(&server, "max_image_bytes = 1024\n")
+            .call(four(), &ctx)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["n"], 4);
+    }
+
+    #[tokio::test]
+    async fn a_failure_after_the_first_request_keeps_the_amount_counted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"b64_json": b64(PNG)}]})),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let args = named(&[("prompt", Value::Str("a".into())), ("n", Value::Int(3))]);
+        assert!(tool(&server, "").call(args, &ctx).await.is_err());
+        assert_eq!(used(dir.path()), 3);
     }
 
     #[test]
