@@ -38,7 +38,8 @@
       {/if}
     </header>
     {#if failure}<p class="feedback" role="status">{failure}</p>{/if}
-    <p class="feedback" class:visually-hidden={!feedback} role="status">{feedback ?? ""}</p>
+    <!-- The receipt strip above the composer (ApprovalReceipt) shows the decision line once. -->
+
     {#if empty}<p class="feedback">No pending approvals.</p>{/if}
     {#if view.pending && !view.sending && !view.checking}
       <div class="decision-bar">

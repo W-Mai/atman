@@ -63,9 +63,15 @@
     const typing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement ? active.value !== "" : false;
     if (!typing) heading?.focus({ preventScroll: true });
   });
+  // After the decision focus goes back to where the person works: the row that opened the review, else the message box
+  // (the terminal keeps editing focus in the composer). Focus that was already elsewhere stays there.
   onDestroy(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && !root?.contains(active)) return;
     const button = reviewTrigger.element;
-    if (button?.isConnected && !button.closest("[hidden], [inert]")) button.focus({ preventScroll: true });
+    const target = button?.isConnected && !button.closest("[hidden], [inert]") ? button
+      : document.querySelector<HTMLTextAreaElement>(".composer-slot textarea:not(:disabled)");
+    target?.focus({ preventScroll: true });
   });
 </script>
 
