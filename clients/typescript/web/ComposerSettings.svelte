@@ -46,11 +46,23 @@
   };
 
   onMount(() => {
-    dialog.showModal();
+    // A menu anchored above the composer, as the terminal draws its compact menus (input_console.rs): not modal, no dimming.
+    // A press outside it closes it, except on the composer's own controls, which switch it to their setting.
+    dialog.show();
+    const outside = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || dialog.contains(target) || target.closest(".input-console") || (sent && preference?.busy)) return;
+      dismiss();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    onCleanup = () => document.removeEventListener("pointerdown", outside, true);
     if (search) search.focus();
     else (dialog.querySelector<HTMLButtonElement>('.choices button[aria-pressed="true"]:enabled') ??
       dialog.querySelector<HTMLButtonElement>(".choices button:enabled"))?.focus();
   });
+
+  let onCleanup: (() => void) | undefined;
+  onDestroy(() => onCleanup?.());
 
   let previousModelRevision: string | undefined;
   let initialized = false;
@@ -326,6 +338,7 @@
 
 <style>
   .model-browser {
+    position: fixed; z-index: 6; background: var(--panel); color: var(--fg); border: 1px solid var(--line); inset: auto auto 6rem 50%; translate: -50% 0;
     inline-size: min(34rem, calc(100vw - 2rem));
     max-block-size: min(32rem, calc(100dvh - 2rem));
     padding: 1rem;
@@ -337,17 +350,16 @@
   .model-browser[open] { display: grid; gap: 0.7rem; }
   @supports (position-area: top) {
     @media (min-height: 36rem) and (min-width: 624px) {
-      .model-browser { position-anchor: --active-console; position-area: top; inset: auto; margin: 0 auto .85rem; max-block-size: min(32rem, 100%); }
+      .model-browser { position-anchor: --active-console; position-area: top; inset: auto; translate: none; margin: 0 auto .85rem; max-block-size: min(32rem, 100%); }
     }
   }
   .model-browser.full {
-    position-area: none; inset: 0; margin: auto;
+    position-area: none; inset: 0; translate: none; margin: auto;
     inline-size: min(52rem, calc(100vw - 2rem)); max-block-size: calc(100dvh - 2rem);
   }
   .model-browser.full .results { block-size: min(27rem, 50dvh); }
   .heading-actions { display: flex; gap: .3rem; }
   .heading-actions button { padding: .15rem .55rem; }
-  .model-browser::backdrop { background: var(--scrim); }
   .setting-details { color: var(--muted); }
   .setting-details summary { cursor: pointer; padding: .3rem .45rem; }
   .setting-details summary:hover { background: var(--hover); }
