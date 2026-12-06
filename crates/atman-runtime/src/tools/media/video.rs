@@ -350,6 +350,7 @@ async fn run_job(job: Job) {
             () = tokio::time::sleep(job.interval) => {}
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
+        // The wrapper below also stops a slow poll, but it polls an instantly ready future first.
         if remaining.is_zero() {
             break Ended::Failed(format!("timed out after {} s", job.timeout.as_secs()));
         }
@@ -1140,6 +1141,14 @@ mod tests {
             f.registry.lookup(&snapshot.id).unwrap().status,
             TaskStatus::Killed
         );
+        // The watcher that stood for the job is gone too, and nothing was queued.
+        for _ in 0..100 {
+            if !f.hub.has_active_watchers() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!f.hub.has_active_watchers());
         assert!(!f.hub.has_pending_events());
     }
 

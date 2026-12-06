@@ -224,6 +224,40 @@ mod tests {
         assert!(validate_base_url("file:///etc/passwd").is_err());
     }
 
+    /// A server that answers one request with 64 bytes in chunks and no `Content-Length`.
+    async fn chunked_server() -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+                .await;
+            for _ in 0..4 {
+                let _ = socket.write_all(b"10\r\n0123456789abcdef\r\n").await;
+            }
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_body_with_no_declared_length_is_cut_at_the_limit_not_after_it() {
+        let response = reqwest::get(format!("http://{}/", chunked_server().await))
+            .await
+            .unwrap();
+        assert_eq!(response.content_length(), None);
+        let error = read_limited(response, 40).await.unwrap_err();
+        assert!(error.contains("larger than the 40 byte limit"), "{error}");
+        let response = reqwest::get(format!("http://{}/", chunked_server().await))
+            .await
+            .unwrap();
+        assert_eq!(read_limited(response, 64).await.unwrap().len(), 64);
+    }
+
     #[test]
     fn job_ids_cannot_escape_their_path_segment() {
         assert_eq!(encode_segment("../x/y"), "%2E%2E%2Fx%2Fy");

@@ -618,6 +618,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_byte_over_the_limit_is_refused_and_the_limit_itself_is_kept() {
+        let server = MockServer::start().await;
+        let image = |length: usize| {
+            let mut bytes = PNG.to_vec();
+            bytes.resize(length, 0);
+            serde_json::json!({"data": [{"b64_json": b64(&bytes)}]})
+        };
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(image(1025)))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(image(1024)))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "max_image_bytes = 1024\n");
+        let error = tool
+            .call(generate("a"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("larger than the 1024 byte limit"), "{error}");
+        tool.call(generate("a"), &ctx).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn data_that_is_not_an_image_is_refused() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
