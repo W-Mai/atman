@@ -14659,3 +14659,82 @@ async fn session_removal_serializes_new_flow_creation() {
         assert!(RuntimeStore::inspect_session(data.path(), info.id).is_err());
     }
 }
+
+#[tokio::test]
+async fn workbench_drafts_carry_streamed_text_before_the_model_call_ends() {
+    use atman_runtime::flow_runtime::live::ObservedDraftPartBody;
+    let _registry =
+        common::ModelRegistryGuard::acquire(common::config([common::model_for_provider(
+            "draft-test",
+            "draft-test",
+            8192,
+            None,
+        )]))
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = RuntimeStore::open(dir.path()).unwrap();
+    let host = RuntimeHost::default();
+    let info = session_descriptor();
+    let session = host
+        .attach_session(root.create_session(info.clone()).unwrap())
+        .unwrap();
+    let child = session
+        .create_flow(program_descriptor(
+            info.id,
+            r#"
+            flow main() -> string {
+                reply = llm.call(model: "draft-test", context: "session", prompt: "Describe progress", record: false)
+                return final.answer(message: reply)
+            }
+        "#
+            .to_owned(),
+        ))
+        .await
+        .unwrap();
+    change(&child, FlowTransition::Activated).await;
+    let answer = "visible stream ".repeat(40);
+    let executor = Executor::new();
+    executor.providers.register(Arc::new(
+        atman_runtime::providers::mock::MockProvider::new("draft-test")
+            .with_fallback(atman_runtime::Value::Str(answer.clone()))
+            .with_chunk_delay(Duration::from_millis(20)),
+    ));
+    let mut drafts = child.observe_workbench_drafts().unwrap();
+    let running = child.clone();
+    let task = tokio::spawn(async move { invoke(&running, executor).await });
+    // Text lengths seen while the provider call is still streaming.
+    let mut seen = std::collections::BTreeSet::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(snapshot) = drafts.snapshot() {
+                for call in &snapshot.calls {
+                    let text: usize = call
+                        .parts
+                        .iter()
+                        .map(|part| match &part.body {
+                            ObservedDraftPartBody::Text(value) => value.text.len(),
+                            _ => 0,
+                        })
+                        .sum();
+                    if text > 0 && text < answer.len() {
+                        seen.insert(text);
+                    }
+                }
+                if seen.len() >= 2 || snapshot.final_answer.is_some() {
+                    break;
+                }
+            }
+            if !drafts.changed().await {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        seen.len() >= 2,
+        "the draft must grow in at least two partial steps before the call ends, saw {seen:?}"
+    );
+    task.await.unwrap().result.unwrap();
+    host.shutdown().await.unwrap();
+}
