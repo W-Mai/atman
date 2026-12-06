@@ -30,6 +30,27 @@ pub(super) fn validate_base_url(base_url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Characters that reorder the text around them, so a prompt or an upstream message could make
+/// an approval line read differently from what it says.
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// `host` or `host:port` of a base URL, for the approval line.
+pub(super) fn host_label(base_url: &str) -> String {
+    let Ok(url) = Url::parse(base_url) else {
+        return String::new();
+    };
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    }
+}
+
 /// `localhost` (and its subdomains, RFC 6761) or a loopback address.
 fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -104,6 +125,9 @@ pub(super) fn clean(text: &str, max_chars: usize, key: Option<&Secret>) -> Strin
     let mut space = true;
     let mut count = 0;
     for ch in text.chars() {
+        if is_bidi_control(ch) {
+            continue;
+        }
         let ch = if ch.is_whitespace() || ch.is_control() {
             ' '
         } else {
@@ -376,6 +400,23 @@ mod tests {
         let response = reqwest::get(server.uri()).await.unwrap();
         let text = status_error(response, Some(&key)).await;
         assert!(text.contains("400") && !text.contains("zzz"), "{text}");
+    }
+
+    #[test]
+    fn clean_drops_characters_that_reorder_text() {
+        let text = clean(
+            "pay\u{202E}1.00 \u{2066}ok\u{2069}\u{200F}\u{061C} now",
+            100,
+            None,
+        );
+        assert_eq!(text, "pay1.00 ok now");
+    }
+
+    #[test]
+    fn host_label_keeps_a_port() {
+        assert_eq!(host_label("https://api.example/v1"), "api.example");
+        assert_eq!(host_label("http://127.0.0.1:9000/v1"), "127.0.0.1:9000");
+        assert_eq!(host_label("nonsense"), "");
     }
 
     #[test]

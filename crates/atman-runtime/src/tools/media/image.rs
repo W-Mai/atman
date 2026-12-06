@@ -17,7 +17,7 @@ use super::http::{self, Failure, Http};
 use super::store::{Ledger, Meter, media_dir, store};
 use super::{
     Generated, MediaBackend, MediaRequest, Outcome, Payload, card_text, check_text, failed,
-    file_entry, parse_args,
+    file_entry, parse_args, prompt_text, spend_text,
 };
 
 const NAME: &str = "image.generate";
@@ -32,6 +32,7 @@ pub(super) struct ImageGenerate {
     max_per_call: u32,
     max_per_session: u64,
     ledger: Arc<Ledger>,
+    host: String,
 }
 
 impl ImageGenerate {
@@ -69,6 +70,7 @@ impl ImageGenerate {
         let max_bytes = cfg
             .max_image_bytes
             .clamp(1, crate::attachment_store::MAX_IMAGE_BYTES);
+        let host = http::host_label(&connection.base_url);
         let backend = OpenAiImages {
             http: Http::new(connection, cfg.timeout_secs),
             model: cfg.model.clone(),
@@ -82,6 +84,7 @@ impl ImageGenerate {
             max_per_call: cfg.max_images_per_call,
             max_per_session: u64::from(cfg.max_images_per_session),
             ledger,
+            host,
         })
     }
 
@@ -173,7 +176,7 @@ impl Tool for ImageGenerate {
     fn preview_call<'a>(
         &'a self,
         args: &'a ToolArgs,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> BoxFut<'a, Option<String>> {
         Box::pin(async move {
             let text = |name: &str| match args.named(name) {
@@ -186,10 +189,18 @@ impl Tool for ImageGenerate {
             };
             let size = text("size").unwrap_or_else(|| self.default_size.clone());
             Some(format!(
-                "{count} image(s) · {} · {} · {}",
+                "{count} image(s) · {} · {} · {} · {}",
                 card_text(&self.model),
                 card_text(&size),
-                card_text(&text("prompt").unwrap_or_default())
+                spend_text(
+                    &self.ledger,
+                    ctx,
+                    Meter::Images,
+                    self.max_per_session,
+                    "images",
+                    &self.host
+                ),
+                prompt_text(&text("prompt").unwrap_or_default())
             ))
         })
     }
@@ -972,6 +983,48 @@ mod tests {
         let args = named(&[("prompt", Value::Str("a".into())), ("n", Value::Int(3))]);
         assert!(tool(&server, "").call(args, &ctx).await.is_err());
         assert_eq!(used(dir.path()), 3);
+    }
+
+    #[tokio::test]
+    async fn the_approval_line_names_the_host_the_spend_and_a_cut_prompt() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"b64_json": b64(PNG)}]})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "max_images_per_session = 7\n");
+        let host = server.uri().trim_start_matches("http://").to_string();
+        let args = generate("short prompt");
+        let before = tool.preview_call(&args, &ctx).await.unwrap();
+        assert!(
+            before.contains(&format!("{host} · 0/7 images used")),
+            "{before}"
+        );
+        assert!(before.ends_with("short prompt"), "{before}");
+        tool.call(generate("a"), &ctx).await.unwrap();
+        let after = tool.preview_call(&args, &ctx).await.unwrap();
+        assert!(after.contains("1/7 images used"), "{after}");
+        // Without a session folder the limit is still shown.
+        let bare = tool.preview_call(&args, &ToolCtx::new()).await.unwrap();
+        assert!(bare.contains(&format!("{host} · limit 7 images")), "{bare}");
+        // A long prompt shows its start, an ellipsis and its length; direction marks are gone.
+        let long = format!("\u{202E}{}", "z".repeat(1000));
+        let cut = tool.preview_call(&generate(&long), &ctx).await.unwrap();
+        assert!(
+            cut.contains(&format!("{}… (1001 characters)", "z".repeat(160))),
+            "{cut}"
+        );
+        assert!(!cut.contains('\u{202E}'), "{cut}");
+        let exact = tool
+            .preview_call(&generate(&"y".repeat(160)), &ctx)
+            .await
+            .unwrap();
+        assert!(exact.ends_with(&"y".repeat(160)), "{exact}");
     }
 
     #[test]

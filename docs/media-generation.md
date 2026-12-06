@@ -1,6 +1,6 @@
 # Media generation
 
-The agent can make images, speech and video with three tools: `image.generate`, `audio.generate` and `video.generate`. Each tool exists only when its section is present in `config.toml` and its connection resolves. They need network approval, like `web.fetch`, and every call goes through the normal approval prompt, which shows the model, the size or length and the start of the prompt.
+The agent can make images, speech and video with three tools: `image.generate`, `audio.generate` and `video.generate`. Each tool exists only when its section is present in `config.toml` and its connection resolves. They need network approval, like `web.fetch`, and every call goes through the normal approval prompt, which shows the model, the size or length, the host the request goes to, how much of the limit this Flow has used (`used/limit`) and the start of the prompt. A prompt that is cut after 160 characters ends in `…` and gives its full length. Characters that reorder text, such as right-to-left overrides, are removed from that line.
 
 The model does not see what it makes. The tool result lists each file with its path, MIME type and size. `image.generate` takes `show = true` to attach the images to the next model call, the same way `image.read` does. Only the images of that turn are sent to the model.
 

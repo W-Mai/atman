@@ -181,6 +181,16 @@ impl Ledger {
 
     /// A refund that cannot be written is not given: the counters on disk and in memory stay
     /// at the higher value, so a failure never lowers what was spent.
+    /// What this Flow has used so far, for the approval line. `None` when it cannot be read.
+    pub(super) fn used(&self, dir: &Path, meter: Meter) -> Option<u64> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let usage = match sessions.entry(dir.to_path_buf()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(load(dir).ok()?),
+        };
+        Some(*usage.slot(meter))
+    }
+
     fn adjust(&self, dir: &Path, meter: Meter, give_back: u64) {
         let mut sessions = self.sessions.lock().unwrap();
         if let Some(usage) = sessions.get_mut(dir) {

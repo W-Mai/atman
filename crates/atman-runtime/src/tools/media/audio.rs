@@ -15,7 +15,7 @@ use super::http::{self, Failure, Http};
 use super::store::{Ledger, Meter, media_dir, store};
 use super::{
     Generated, MAX_PROMPT_CHARS, MediaBackend, MediaRequest, Outcome, Payload, card_text,
-    check_text, failed, file_entry, parse_args,
+    check_text, failed, file_entry, parse_args, prompt_text, spend_text,
 };
 
 const NAME: &str = "audio.generate";
@@ -29,6 +29,7 @@ pub(super) struct AudioGenerate {
     max_chars_per_call: usize,
     max_chars_per_session: u64,
     ledger: Arc<Ledger>,
+    host: String,
 }
 
 /// `(format, MIME type, file extension)`
@@ -81,6 +82,7 @@ impl AudioGenerate {
             providers,
             read_env,
         )?;
+        let host = http::host_label(&connection.base_url);
         let backend = OpenAiSpeech {
             http: Http::new(connection, cfg.timeout_secs),
             model: cfg.model.clone(),
@@ -97,6 +99,7 @@ impl AudioGenerate {
             max_chars_per_call: cfg.max_chars_per_call.min(MAX_PROMPT_CHARS),
             max_chars_per_session: cfg.max_chars_per_session,
             ledger,
+            host,
         })
     }
 }
@@ -148,7 +151,7 @@ impl Tool for AudioGenerate {
     fn preview_call<'a>(
         &'a self,
         args: &'a ToolArgs,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> BoxFut<'a, Option<String>> {
         Box::pin(async move {
             let text = match args.named("text") {
@@ -160,13 +163,21 @@ impl Tool for AudioGenerate {
                 _ => self.voice.as_deref(),
             };
             Some(format!(
-                "{} characters · {} · {}{}",
+                "{} characters · {} · {} · {}{}",
                 text.chars().count(),
                 card_text(&self.model),
+                spend_text(
+                    &self.ledger,
+                    ctx,
+                    Meter::AudioChars,
+                    self.max_chars_per_session,
+                    "characters",
+                    &self.host
+                ),
                 voice
                     .map(|voice| format!("{} · ", card_text(voice)))
                     .unwrap_or_default(),
-                card_text(text)
+                prompt_text(text)
             ))
         })
     }
@@ -501,6 +512,29 @@ mod tests {
                     .file_name()
                     .to_string_lossy()
                     .ends_with(".mp3"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_approval_line_shows_length_host_spend_and_a_cut_text() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let tool = tool(&server, "max_chars_per_session = 500\n");
+        let host = server.uri().trim_start_matches("http://").to_string();
+        let line = tool
+            .preview_call(&speak(&"w".repeat(300)), &ctx)
+            .await
+            .unwrap();
+        assert!(line.starts_with("300 characters · tts-1 · "), "{line}");
+        assert!(
+            line.contains(&format!("{host} · 0/500 characters used")),
+            "{line}"
+        );
+        assert!(line.contains("calm · "), "{line}");
+        assert!(
+            line.ends_with(&format!("{}… (300 characters)", "w".repeat(160))),
+            "{line}"
         );
     }
 

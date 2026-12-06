@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 
 use crate::error::RuntimeError;
 use crate::model_registry::ProviderEntry;
-use crate::tool::{BoxFut, ToolArgs, ToolRegistry};
+use crate::tool::{BoxFut, ToolArgs, ToolCtx, ToolRegistry};
 use crate::value::{Value, ValueJson};
 
 mod audio;
@@ -137,9 +137,41 @@ fn check_text(tool: &str, field: &str, text: &str) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-/// Text for the approval card: one line, bounded, control characters removed.
+const CARD_CHARS: usize = 160;
+
+/// Text for the approval card: one line, bounded, control and direction-changing characters
+/// removed.
 fn card_text(text: &str) -> String {
-    http::clean(text, 160, None)
+    http::clean(text, CARD_CHARS, None)
+}
+
+/// The prompt for the approval card. A prompt that is cut ends in `…` and says how long it is,
+/// so the user knows that the model asked for more than the line shows.
+fn prompt_text(text: &str) -> String {
+    let shown = card_text(text);
+    if shown.chars().count() > CARD_CHARS {
+        format!("{shown} ({} characters)", text.chars().count())
+    } else {
+        shown
+    }
+}
+
+/// Where the money goes and how much is left: `host · used/limit unit`.
+fn spend_text(
+    ledger: &store::Ledger,
+    ctx: &ToolCtx,
+    meter: store::Meter,
+    limit: u64,
+    unit: &str,
+    host: &str,
+) -> String {
+    let used = store::media_dir(ctx, "")
+        .ok()
+        .and_then(|dir| ledger.used(&dir, meter));
+    match used {
+        Some(used) => format!("{} · {used}/{limit} {unit} used", card_text(host)),
+        None => format!("{} · limit {limit} {unit}", card_text(host)),
+    }
 }
 
 /// Ask the service to take the work. The reserved amount stays counted unless the service clearly

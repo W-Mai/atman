@@ -22,7 +22,7 @@ use super::http::{self, Failure, Http, SMALL_JSON_BYTES, clean, encode_segment};
 use super::store::{Ledger, Meter, PART_PREFIX, media_dir, store};
 use super::{
     Generated, MediaBackend, MediaRequest, Outcome, Payload, card_text, check_text, failed,
-    file_entry, parse_args,
+    file_entry, parse_args, prompt_text, spend_text,
 };
 
 const NAME: &str = "video.generate";
@@ -41,6 +41,7 @@ pub(super) struct VideoGenerate {
     job_timeout: Duration,
     ledger: Arc<Ledger>,
     running: Arc<AtomicUsize>,
+    host: String,
 }
 
 impl VideoGenerate {
@@ -101,6 +102,7 @@ impl VideoGenerate {
             providers,
             read_env,
         )?;
+        let host = http::host_label(&connection.base_url);
         let backend = GenericVideo {
             http: Http::new(connection, cfg.timeout_secs),
             cfg: cfg.clone(),
@@ -116,6 +118,7 @@ impl VideoGenerate {
             job_timeout: Duration::from_secs(cfg.job_timeout_secs.max(1)),
             ledger,
             running: Arc::new(AtomicUsize::new(0)),
+            host,
         })
     }
 }
@@ -167,7 +170,7 @@ impl Tool for VideoGenerate {
     fn preview_call<'a>(
         &'a self,
         args: &'a ToolArgs,
-        _ctx: &'a ToolCtx,
+        ctx: &'a ToolCtx,
     ) -> BoxFut<'a, Option<String>> {
         Box::pin(async move {
             let seconds = match args.named("seconds") {
@@ -179,9 +182,17 @@ impl Tool for VideoGenerate {
                 _ => "",
             };
             Some(format!(
-                "{seconds} s video · {} · {}",
+                "{seconds} s video · {} · {} · {}",
                 card_text(&self.model),
-                card_text(prompt)
+                spend_text(
+                    &self.ledger,
+                    ctx,
+                    Meter::VideoSeconds,
+                    self.max_seconds_per_session,
+                    "seconds",
+                    &self.host
+                ),
+                prompt_text(prompt)
             ))
         })
     }
@@ -1397,6 +1408,26 @@ mod tests {
             .unwrap();
         let mode = std::fs::metadata(saved).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[tokio::test]
+    async fn the_approval_line_shows_seconds_host_spend_and_a_cut_prompt() {
+        let f = fixture().await;
+        let tool = tool(&f, "max_seconds_per_session = 60\n");
+        let host = f.server.uri().trim_start_matches("http://").to_string();
+        let line = tool
+            .preview_call(&prompt(&"v".repeat(200), Some(8)), &f.ctx)
+            .await
+            .unwrap();
+        assert!(line.starts_with("8 s video · vid-1 · "), "{line}");
+        assert!(
+            line.contains(&format!("{host} · 0/60 seconds used")),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(&format!("{}… (200 characters)", "v".repeat(160))),
+            "{line}"
+        );
     }
 
     #[test]
