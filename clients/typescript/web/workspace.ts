@@ -43,7 +43,7 @@ import { PreferenceReceipts } from "./preference-editor.ts";
 import { bindDraft, ConversationDrafts, tabStorage, type DraftContent } from "./tab-drafts.ts";
 import { QuestionWindow, questionImageMethod, questionKeepMethods, questionLiveMethod, questionMethods, questionModelMethods, questionRefreshMethods, questionStopMethods } from "./question-window.ts";
 import { QuestionDrafts } from "./question-drafts.ts";
-import { cutPath } from "./path-cut.ts";
+import { showCutPath } from "./path-cut.ts";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -946,11 +946,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       marker.setAttribute("aria-hidden", "true");
       const name = element("span", "project-name", project.label);
       if (project.root) {
+        // Cut in the middle to the cells that fit, half and half, as the terminal does (project_sidebar.rs:1710 calling
+        // width.rs:82-96 `middle_truncate`), so the cut leaves no gap after the ellipsis.
         const path = element("span", "project-path");
-        // Cut in the middle, as the terminal does (project_sidebar.rs:1710 `middle_truncate`): the head gives way
-        // with an ellipsis and the last characters, which name the project, always stay.
-        const [head, tail] = cutPath(project.root);
-        path.append(element("span", "project-path-head", head), element("span", "project-path-tail", tail));
+        showCutPath(path, project.root);
         name.append(path);
       }
       const total = project.count ?? project.sessions.length;

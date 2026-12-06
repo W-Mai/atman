@@ -48,9 +48,8 @@
 .project-summary:hover { background: var(--hover); }
 .project-name { grid-area: 1 / 1 / 3 / 2; display: block; min-inline-size: 0; color: var(--project-title); font-weight: 600; line-height: 20px; }
 .project-name, .project-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-path { display: flex; font-weight: 400; font-size: var(--fs-xs); line-height: 18px; color: var(--project-meta); }
-.project-path-head { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-path-tail { flex: none; white-space: pre; }
+/* The path is cut in the middle by path-cut.ts to the cells that fit, so no CSS ellipsis is wanted here. */
+.project-path { display: block; text-overflow: clip; white-space: pre; font-weight: 400; font-size: var(--fs-xs); line-height: 18px; color: var(--project-meta); }
 .project-chevron { grid-area: 1 / 2; inline-size: 2ch; text-align: center; color: var(--project-meta); line-height: 20px; }
 .project-chevron::before { content: "+"; }
 .project-group[open] > .project-summary .project-chevron::before { content: "−"; }

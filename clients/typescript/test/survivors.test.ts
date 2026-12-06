@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { buildCard } from "../web/tool-card.ts";
-import { cutPath } from "../web/path-cut.ts";
+import { buildCard, chars } from "../web/tool-card.ts";
+import { middleTruncate } from "../web/path-cut.ts";
 import { settleDialogFocus } from "../web/dialog-focus.ts";
 
 const read = (name: string) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
@@ -31,13 +31,20 @@ test("queue controls are at least 27px square in px, not rem (a rem was 22px at 
   expect(css).toMatch(/\.queue-actions button \{ min-inline-size: (2[7-9]|[3-9]\d)px; min-block-size: (2[7-9]|[3-9]\d)px;/);
 });
 
-test("a project path keeps its last characters and gives the rest to the ellipsis", () => {
-  const [head, tail] = cutPath("/private/tmp/home/Projects/atman-long");
-  expect(tail).toBe("cts/atman-long");
-  expect(head + tail).toBe("/private/tmp/home/Projects/atman-long");
-  expect(tail.length).toBeGreaterThan(0);
-  expect(cutPath("/a/b")).toEqual(["", "/a/b"]);
-  expect(cutPath("")).toEqual(["", ""]);
+test("a project path is cut in the middle, half and half, and keeps its last characters (width.rs middle_truncate)", () => {
+  const path = "/private/tmp/home/Projects/atman-long";
+  expect(middleTruncate(path, 100)).toBe(path);
+  const cut = middleTruncate(path, 20);
+  expect(chars(cut)).toBe(20);
+  const [head, tail] = cut.split("…") as [string, string];
+  expect(head).toBe(path.slice(0, 9));              // (20 - 1) / 2 cells for the start
+  expect(tail).toBe(path.slice(path.length - 10));  // the rest for the end: the project name stays
+  expect(tail.endsWith("atman-long")).toBe(true);
+  expect(chars(middleTruncate("a/b/c/d/e/f/g", 11))).toBe(11);
+  expect(middleTruncate("abcdef", 1)).toBe("…");
+  // A wide character is never split: the cut may leave a cell empty but never overflows.
+  expect(chars(middleTruncate("你好世界测试代码", 8))).toBeLessThanOrEqual(8);
+  expect(middleTruncate("你好世界测试代码", 8)).toContain("…");
 });
 
 // A small DOM for settleDialogFocus: it only reads the active element, the dialog's controls and their visibility.
