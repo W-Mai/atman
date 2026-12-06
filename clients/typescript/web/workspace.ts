@@ -1036,7 +1036,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
           return node;
         };
         actions.append(cell("+", `New Session in ${project.label}`, "New session in this project", "create",
-          () => openCreateSession(project.root)));
+          () => openCreateSession(project.root, true)));
         if (projectPinSupported) {
           const pin = cell(record.pinned ? "×" : "◇", `${record.pinned ? "Unpin" : "Pin"} ${project.label}`,
             record.pinned ? "Unpin project" : "Pin project", "pin", () => void setProjectPinned(record, !record.pinned));
@@ -2461,10 +2461,21 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     creation.error,
     createButton,
   );
-  function openCreateSession(project?: string): void {
+  /**
+   * New Session. The directory starts as the project asked for, else the selected Session's project. From a project's own
+   * + nothing is left to ask, so the Session is created at once, as in the terminal (new_session.rs: no form when the
+   * project is already the right one); a failure opens the form with the reason. Otherwise the Title field has the focus.
+   */
+  function openCreateSession(project?: string, immediate = false): void {
     if (api === undefined) return;
-    if (!pendingCreate) directory.input.value = project ?? "";
+    if (!pendingCreate) directory.input.value = project ?? selected?.project_root ?? "";
+    if (immediate && project && !pendingCreate && !createDialog.open) {
+      title.input.value = "";
+      creation.form.requestSubmit();
+      return;
+    }
     if (!createDialog.open) createDialog.showModal();
+    title.input.focus();
   }
   let pendingCreate:
     | {
@@ -2515,6 +2526,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       .catch((error: unknown) => {
         if (api !== source || pendingCreate !== original) return;
         creation.error.textContent = message(error);
+        if (!createDialog.open) createDialog.showModal();
         if (error instanceof ClientError && error.outcome === "not_sent") {
           pendingCreate = undefined;
           title.input.readOnly = false;

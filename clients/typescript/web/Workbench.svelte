@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import { connectionTone, mediaPanelDocked, mediaPanelTabs, mediaRailDrawer } from "./shell-layout.ts";
   import { goalLine as goalLineText } from "./goal-line.ts";
+  import { installDialogFocus } from "./dialog-focus.ts";
   import FormulaSettings from "./FormulaSettings.svelte";
   import CommandMenu from "./CommandMenu.svelte";
   import { usable, type CommandId } from "./command-menu.ts";
@@ -129,6 +130,7 @@
 
 
   onMount(() => {
+    const stopDialogFocus = installDialogFocus();
     window.addEventListener("keydown", commandKeys, true);
     shell.addEventListener("atman-command", localCommand as EventListener);
     const cleanup = onReady({
@@ -207,6 +209,7 @@
     panelObserver.observe(content);
     panelBottom();
     return () => {
+      stopDialogFocus();
       panelObserver.disconnect();
       observer.disconnect();
       tone.disconnect();
