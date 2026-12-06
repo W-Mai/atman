@@ -30,7 +30,7 @@ impl Tool for TaskList {
 
     fn description(&self) -> Option<&str> {
         Some(
-            "List all background tasks (bash, terminal, flow). Returns array of {id, kind, label, status, elapsed_ms, source_handle}. Filter by kind/status. Default: running only; pass all=true to include completed.",
+            "List all background tasks (bash, terminal, flow, media). Returns array of {id, kind, label, status, elapsed_ms, source_handle}. Filter by kind/status. Default: running only; pass all=true to include completed.",
         )
     }
 
@@ -38,7 +38,7 @@ impl Tool for TaskList {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "kind": {"type": "string", "description": "Filter by kind: bash|terminal|flow"},
+                "kind": {"type": "string", "description": "Filter by kind: bash|terminal|flow|media"},
                 "status": {"type": "string", "description": "Filter by status: running|ok|err|killed"},
                 "all": {"type": "boolean", "description": "Include completed tasks (default false)"}
             }
@@ -162,6 +162,7 @@ fn parse_kind(s: &str) -> Option<crate::task_registry::TaskKind> {
         "bash" => Some(TaskKind::Bash),
         "terminal" => Some(TaskKind::Terminal),
         "flow" => Some(TaskKind::Flow),
+        "media" => Some(TaskKind::Media),
         _ => None,
     }
 }
@@ -183,6 +184,7 @@ fn kind_to_str(k: crate::task_registry::TaskKind) -> &'static str {
         TaskKind::Bash => "bash",
         TaskKind::Terminal => "terminal",
         TaskKind::Flow => "flow",
+        TaskKind::Media => "media",
     }
 }
 

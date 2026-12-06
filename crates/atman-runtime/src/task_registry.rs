@@ -29,6 +29,7 @@ pub enum TaskKind {
     Bash,
     Terminal,
     Flow,
+    Media,
 }
 
 impl TaskKind {
@@ -37,6 +38,7 @@ impl TaskKind {
             TaskKind::Bash => "Bash",
             TaskKind::Terminal => "Terminal",
             TaskKind::Flow => "Flow",
+            TaskKind::Media => "Media",
         }
     }
 }

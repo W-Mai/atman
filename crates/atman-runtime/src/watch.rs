@@ -17,9 +17,19 @@ pub type WatcherId = String;
 
 #[derive(Debug, Clone)]
 pub enum WatchSource {
-    Terminal { handle: String },
-    Bash { handle: String },
-    Agent { handle: String },
+    Terminal {
+        handle: String,
+    },
+    Bash {
+        handle: String,
+    },
+    Agent {
+        handle: String,
+    },
+    /// A generated-media job. It only announces its end.
+    Media {
+        handle: String,
+    },
 }
 
 impl WatchSource {
@@ -28,12 +38,16 @@ impl WatchSource {
             Self::Terminal { .. } => "terminal",
             Self::Bash { .. } => "bash",
             Self::Agent { .. } => "agent",
+            Self::Media { .. } => "media",
         }
     }
 
     pub fn handle(&self) -> &str {
         match self {
-            Self::Terminal { handle } | Self::Bash { handle } | Self::Agent { handle } => handle,
+            Self::Terminal { handle }
+            | Self::Bash { handle }
+            | Self::Agent { handle }
+            | Self::Media { handle } => handle,
         }
     }
 }
@@ -466,6 +480,9 @@ pub async fn handle_watch_result(
 pub fn format_watch_event_text(evt: &WatchEvent) -> String {
     let kind = evt.source.kind_str();
     let handle = evt.source.handle();
+    if matches!(evt.source, WatchSource::Media { .. }) {
+        return format!("[media {handle}] {}", evt.text);
+    }
     if evt.exited {
         format!(
             "[watcher {}] {} '{}' has already exited. Pattern '{}' will never match.",
@@ -688,6 +705,12 @@ impl Tool for Watch {
                 crate::task_registry::TaskKind::Flow => WatchSource::Agent {
                     handle: handle.clone(),
                 },
+                crate::task_registry::TaskKind::Media => {
+                    return Err(RuntimeError::ToolFailed(
+                        "watch: a media task announces its own end; there is nothing to watch"
+                            .into(),
+                    ));
+                }
             };
 
             let watchable: Arc<dyn Watchable> = match snapshot.kind {
@@ -709,6 +732,7 @@ impl Tool for Watch {
                     })?;
                     reg.lookup(&handle)?
                 }
+                crate::task_registry::TaskKind::Media => unreachable!("rejected above"),
             };
             let timeout = Duration::from_millis(timeout_ms);
             let watcher_id = watch_hub.register(source.clone(), pattern.clone(), mode, timeout);
@@ -1861,5 +1885,37 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         assert_eq!(count.load(Ordering::Relaxed), observed);
+    }
+
+    #[test]
+    fn media_notices_are_queued_with_the_media_text_and_cannot_be_watched_as_output() {
+        let hub = Arc::new(WatchHub::new());
+        let source = WatchSource::Media {
+            handle: "media_1".into(),
+        };
+        let id = hub.register(
+            source.clone(),
+            "media".into(),
+            WatchMode::Once,
+            Duration::ZERO,
+        );
+        hub.enqueue_event(WatchEvent {
+            watcher_id: id,
+            source,
+            pattern: "media".into(),
+            row: None,
+            col: None,
+            text: "Video media_1 is ready: /s/media/a.mp4".into(),
+            timestamp: chrono::Utc::now(),
+            timed_out: false,
+            exited: false,
+            timeout: Duration::ZERO,
+        });
+        let prompt = hub.take_pending_prompt().unwrap();
+        assert!(prompt.contains("[media media_1] Video media_1 is ready: /s/media/a.mp4"));
+        assert!(
+            !hub.has_active_watchers(),
+            "a Once watcher leaves with its event"
+        );
     }
 }

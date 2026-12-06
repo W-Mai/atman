@@ -2227,6 +2227,8 @@ impl AppState {
         };
 
         let content: Box<dyn crate::wm::WindowComponent> = match kind {
+            // A media job has no stream to show; its result arrives as a card in the conversation.
+            atman_runtime::TaskKind::Media => return false,
             atman_runtime::TaskKind::Bash => Box::new(
                 crate::window::bash_panel::BashPanelContent::new(handle.to_string())
                     .with_log_source((!self.session_dir.is_empty()).then(|| {

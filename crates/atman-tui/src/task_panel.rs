@@ -316,7 +316,12 @@ pub(crate) fn render<'a>(
     lines.extend(flow_lines);
 
     // --- Lower: Background tasks grouped by TaskKind ---
-    let kinds = [TaskKind::Bash, TaskKind::Terminal, TaskKind::Flow];
+    let kinds = [
+        TaskKind::Bash,
+        TaskKind::Terminal,
+        TaskKind::Flow,
+        TaskKind::Media,
+    ];
 
     let mut first_group = true;
     for kind in kinds {
@@ -942,6 +947,8 @@ pub fn compute_content_lines<'a>(
         TaskKind::Bash | TaskKind::Terminal => item
             .map(|item| crate::app::task_detail_tail_lines(item, 3))
             .unwrap_or_default(),
+        // A media job has no output stream. Its result is a card in the conversation.
+        TaskKind::Media => Vec::new(),
     }
 }
 

@@ -452,7 +452,7 @@ impl FlowWorker {
                         incarnation: task.id.0,
                         handle: task.source_handle,
                     },
-                    TaskKind::Flow => return None,
+                    TaskKind::Flow | TaskKind::Media => return None,
                 };
                 Some(ProcessWatchSource {
                     source,
@@ -611,6 +611,7 @@ impl FlowWorker {
                 )
             }
             TaskKind::Flow => return Err(invalid("flow events require a flow subscription")),
+            TaskKind::Media => return Err(invalid("media tasks announce their own end")),
         };
         Ok((source, feed))
     }

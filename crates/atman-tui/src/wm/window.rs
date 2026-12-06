@@ -96,6 +96,7 @@ impl WindowContent {
                 atman_runtime::TaskKind::Bash => "$",
                 atman_runtime::TaskKind::Terminal => "▶",
                 atman_runtime::TaskKind::Flow => "⬡",
+                atman_runtime::TaskKind::Media => "▣",
             },
             WindowContent::History => "⊞",
             WindowContent::Timers => "◔",
