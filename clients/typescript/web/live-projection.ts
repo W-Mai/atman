@@ -158,6 +158,14 @@ function exactPreview(live: DraftUnit, durable: DurableUnit, ordinals: readonly 
     });
 }
 
+const hostEntryLead = "Runtime entry invocation.";
+/** The runtime's own entry message: a user-role invocation row that is not a user turn and starts with the fixed lead-in. */
+export function hostEntry(item: Item): boolean {
+  const part = item.body.kind === "message" ? item.body.parts[0] : undefined;
+  return item.body.kind === "message" && item.body.role === "user" && !item.user_turn && item.work?.role === "invocation" &&
+    part?.kind === "text" && part.text.startsWith(hostEntryLead);
+}
+
 export function project(input: Input | TemporaryInput, previous?: State): { rows: Row[]; state: State } {
   const { flow, items } = input;
   const hasDetails = "temporary" in input ? undefined : input.workDetails;
@@ -283,7 +291,9 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
       if (old && item.id.commit > old.sequence) row.arriving = true;
       getFinal(owner.lease, owner.publication).units.push(...units.filter(unit => unit.final));
     } else {
-      rows.push({ kind: "item", key: stableId, item, units });
+      // The host's own entry message is not something the person said; the terminal drops Internal-origin messages
+      // (history.rs:1044). The page carries no origin, so it is told by its fixed lead-in and by not being a user turn.
+      if (!hostEntry(item)) rows.push({ kind: "item", key: stableId, item, units });
       if (owner?.role === "invocation" && hasDetails?.has(leaseKey(owner.lease))) getWork(owner.lease);
     }
   }
