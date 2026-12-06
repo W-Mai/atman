@@ -60,6 +60,8 @@ Each limit is per Flow: the counters live in `usage.json` beside the files, in t
 
 An image answer is read up to 64 MiB. When `n` images of the configured maximum size would not fit, the tool sends one request per image, and a failure after the first request keeps the whole amount counted.
 
+The counters are advisory against anyone who can write the `media` folder. An unreadable `usage.json` refuses the call, but a deleted file or `{}` starts the count again at zero, so the limits bound what the agent spends through the tools, not what a person or program with write access to the folder does. The file is flushed to disk on every change, and a failed write refuses the call.
+
 Responses are size limited. A reply larger than the limit is an error, never a cut file. Redirects are not followed. The key is sent only to the configured host. A download URL on another host is refused unless the host is in `download_hosts`, and the key is never sent to such a host.
 
 ## Files
