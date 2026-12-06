@@ -7,16 +7,29 @@ export type ReviewKey = "allow" | "deny" | "next" | "cancel";
 
 type KeyLike = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing">;
 
+/** The selector of every text field whose letters and own Esc belong to the field. */
+export const textFields = "input, textarea, select, [contenteditable]";
+
+/**
+ * True when the focus is in a text field that is not the message box: the rail search, a filter, a form field.
+ * Its Esc clears or leaves that field; it never denies an approval or stops the turn. This differs from the terminal
+ * on purpose: there no other field has the focus while the approval bar is up (key_handler.rs:252), the web has many.
+ */
+export function fieldOwnsEscape(target: Pick<Element, "closest"> | null | undefined): boolean {
+  return !!target?.closest(textFields) && !target.closest(".composer-slot");
+}
+
 /**
  * `inside`: the key was pressed with the focus inside the review block.
  * `editable`: the focus is in a text field, where letters belong to the field.
- * Esc counts anywhere (it is never text); the letters never count in a field.
+ * `ownField`: the focus is in a text field other than the message box (see `fieldOwnsEscape`).
+ * Esc counts from the message box, the review and the page (it is never text), not from another field.
  */
-export function reviewKey(event: KeyLike, context: { inside: boolean; editable: boolean }): ReviewKey | undefined {
+export function reviewKey(event: KeyLike, context: { inside: boolean; editable: boolean; ownField?: boolean }): ReviewKey | undefined {
   if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return undefined;
-  // Esc decides from anywhere the key reaches, as in the terminal (key_handler.rs:252 lists Escape among the approval keys,
+  // Esc decides from the message box and the page, as in the terminal (key_handler.rs:252 lists Escape among the approval keys,
   // :494 denies every queued group and request). A popup or dialog that took the key has already prevented it.
-  if (event.key === "Escape") return "cancel";
+  if (event.key === "Escape") return context.ownField ? undefined : "cancel";
   if (context.editable) return undefined;
   return event.key === "a" ? "allow" : event.key === "d" ? "deny" : event.key === "n" ? "next" : undefined;
 }

@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import type { ApprovalAction, ApprovalSelection } from "../src/approvals.ts";
   import type { ApprovalView } from "./approval-activity.ts";
-  import { allowLabel, auditRows, escapeAction, escapeLabel, escapeTitle, nextSelection, queueItems, queuePosition, reviewKey, scopedEscapeLabel, scopedEscapeTitle, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
+  import { allowLabel, auditRows, escapeAction, escapeLabel, escapeTitle, fieldOwnsEscape, nextSelection, queueItems, queuePosition, reviewKey, textFields, scopedEscapeLabel, scopedEscapeTitle, scopeTabs, tabText, type ReviewKey } from "./approval-review.ts";
   import { reviewTrigger } from "./approval-focus.ts";
 
   /** The approval review at reading width: the whole request, scope as text tabs, direct keys for the decision. */
@@ -50,7 +50,8 @@
     if (target?.closest("dialog")) return;
     const key = reviewKey(event, {
       inside: !!target && !!root?.contains(target),
-      editable: !!target?.closest("input, textarea, select, [contenteditable]"),
+      editable: !!target?.closest(textFields),
+      ownField: fieldOwnsEscape(target),
     });
     if (!key) return;
     event.preventDefault();
