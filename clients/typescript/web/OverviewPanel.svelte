@@ -7,6 +7,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { safeText } from "./tool-safe.ts";
+  import { contextRows } from "./context-rows.ts";
 
   let { view, refresh, flows }: {
     view: OverviewView | undefined;
@@ -15,7 +16,7 @@
   } = $props();
 
   const todoMark = {
-    pending: "○", in_progress: "◐", done: "✓", cancelled: "×",
+    pending: "○", in_progress: "⚡", done: "✓", cancelled: "✗",
   } satisfies Record<Dtos["OverviewTodoStatus"], string>;
   const todoState = {
     pending: "Pending", in_progress: "In progress", done: "Done", cancelled: "Cancelled",
@@ -29,9 +30,13 @@
     disabled: "Disabled", pending: "Pending", connecting: "Connecting", connected: "Connected",
     error: "Error", disconnected: "Disconnected", timeout: "Timed out",
   } satisfies Record<Dtos["OverviewMcpState"], string>;
-  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+  // The MCP row glyphs and colours of the terminal sidebar (sidebar.rs, MCP section).
+  const mcpGlyph = {
+    disabled: "◌", pending: "○", connecting: "◐", connected: "●", error: "✗", disconnected: "⏏", timeout: "⏱",
+  } satisfies Record<Dtos["OverviewMcpState"], string>;
   let snapshot = $derived(view?.snapshot);
   let context = $derived(view?.resources?.context);
+  let rows = $derived(context ? contextRows(context) : []);
   let mcp = $derived(view?.resources?.mcp);
   let plan = $derived(snapshot?.planning.plan);
   let count = $derived(snapshot?.planning.todo_counts);
@@ -120,20 +125,10 @@
     <details class="overview-section overview-resource" open>
       <summary><span>Context</span></summary>
       <dl class="context-metrics">
-        {#if context.model}<dt>Model</dt><dd>{@render text(context.model)}</dd>{/if}
-        {#if context.window_tokens != null}
-          <dt>Window</dt>
-          <dd>{number.format(context.window_tokens)}{#if context.window_budget != null} / {number.format(context.window_budget)}{/if} tokens</dd>
-        {/if}
-        {#if context.tokens_in || context.tokens_out}
-          <dt>Input / output</dt><dd>{number.format(context.tokens_in)} / {number.format(context.tokens_out)} tokens</dd>
-        {/if}
-        {#if context.cache_read || context.cache_write}
-          <dt>Cache read / write</dt><dd>{number.format(context.cache_read)} / {number.format(context.cache_write)} tokens</dd>
-        {/if}
-        {#if context.last_ttft_ms != null}<dt>First token</dt><dd>{number.format(context.last_ttft_ms)} ms</dd>{/if}
-        {#if context.last_tokens_per_sec != null}<dt>Rate</dt><dd>{number.format(context.last_tokens_per_sec)} tokens/s</dd>{/if}
-        {#if context.memory_recent_count}<dt>Recent memory</dt><dd>{number.format(context.memory_recent_count)}</dd>{/if}
+        {#each rows as row (row.key)}
+          <dt>{row.key}</dt>
+          <dd>{#each row.parts as part}<span data-tone={part.tone} class:bar={part.bar}>{part.text}</span>{/each}</dd>
+        {/each}
       </dl>
     </details>
   {:else if view?.resourcesOnly && view.resources}
@@ -147,8 +142,12 @@
       <summary><span>MCP</span><span class="meter" aria-label={mcp.connected + " of " + mcp.total + " connected"}>{mcp.connected}/{mcp.total}</span></summary>
       <ul class="mcp-servers">
         {#each mcp.servers as server}
-          <li><span>{@render text(server.name)}</span><span class="muted">{server.transport} · {mcpState[server.state]}{#if server.tool_count != null} · {server.tool_count} tools{/if}</span>
-            {#if server.message}<span class="reason" title="Why this server is not connected">{safeText(server.message.text)}{#if server.message.truncated}…{/if}</span>{/if}</li>
+          <li data-state={server.state}>
+            <span class="mcp-glyph" aria-hidden="true">{mcpGlyph[server.state]}</span>
+            <span class="mcp-name">{@render text(server.name)}</span>
+            <span class="mcp-detail">{server.transport}{#if server.tool_count != null && server.state === "connected"}{" · "}{server.tool_count} tools{/if}<span class="sr-only"> · {mcpState[server.state]}</span></span>
+            {#if server.message}<span class="reason" title="Why this server is not connected">{safeText(server.message.text)}{#if server.message.truncated}…{/if}</span>{/if}
+          </li>
         {/each}
       </ul>
       {#if mcp.servers.length < mcp.total}<p class="muted limit">Showing {mcp.servers.length} of {mcp.total} servers</p>{/if}
@@ -176,56 +175,84 @@
 {/if}
 
 <style>
-  .goal-edit { color: var(--accent); padding: .15lh 1ch; }
+  /*
+   * The right panel as the terminal sidebar draws it (sidebar.rs): a section is its header (› closed, ⌄ open, in the
+   * accent colour, a count on the right) over rows indented two columns. Text is --fg, labels and counts --muted,
+   * glyphs and units --faint. Context is a key column and a value column that never wraps.
+   */
+  .goal-edit { color: var(--accent); margin-inline: 4ch 2ch; padding: 0 1ch; min-block-size: var(--row-h); }
   .overview-planning { display: grid; }
-  .overview-section, .workspace-summary { min-inline-size: 0; }
+  .overview-section, .workspace-summary { min-inline-size: 0; font: var(--fs-xs)/1.6 var(--atman-mono); }
   summary { list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
   summary:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
   summary:hover { background: var(--hover); }
   .overview-section > summary {
     display: grid;
-    grid-template-columns: .65rem minmax(0, 1fr) auto;
-    align-items: center;
-    gap: .35rem;
-    padding: .65rem .65rem .4rem;
+    grid-template-columns: 2ch minmax(0, 1fr) auto;
+    align-items: baseline;
+    padding: .5lh 2ch;
     color: var(--accent);
-    font-size: var(--fs-xs);
-    font-weight: 600;
+    font-weight: 700;
   }
-  .overview-section > summary::before { content: "+"; text-align: center; }
-  .overview-section[open] > summary::before { content: "−"; }
-  .meter, .muted, .step-index, dt { color: var(--muted); }
+  .overview-section > summary::before { content: "›"; }
+  .overview-section[open] > summary::before { content: "⌄"; }
+  .meter, .muted, .step-index { color: var(--muted); }
   .meter { font-weight: 400; font-variant-numeric: tabular-nums; text-align: end; }
   .meter.active { color: var(--accent); }
   p { margin: 0; }
-  .overview-resource { margin-block: .3rem; }
-  .context-metrics, .mcp-servers { margin: 0; padding: .15rem .65rem .5rem 1.65rem; font-size: var(--fs-xs); }
-  .context-metrics { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .6rem; }
-  .context-metrics dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .overview-resource { margin-block: 0; }
+
+  /* Context: "key:" column as wide as the longest key, then the value; nothing wraps. */
+  .context-metrics, .mcp-servers { margin: 0; padding: 0 2ch .5lh 4ch; font-size: var(--fs-xs); }
+  .context-metrics { display: grid; grid-template-columns: 8ch minmax(0, 1fr); container-type: inline-size; }
+  .context-metrics dt { color: var(--faint); white-space: nowrap; }
+  .context-metrics dt::after { content: ":"; }
+  .context-metrics dd { margin: 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .context-metrics [data-tone="dim"] { color: var(--faint); }
+  .context-metrics [data-tone="ok"] { color: var(--success); }
+  .context-metrics [data-tone="warn"] { color: var(--warn); }
+  .context-metrics [data-tone="bad"] { color: var(--danger); }
+  /* The bar is the first thing to go in a narrow panel, then the budget (window_parts). */
+  @container (max-width: 31ch) { .context-metrics .bar { display: none; } }
+
+  /* MCP: glyph, name, transport and tool count, one row each. */
   .mcp-servers { list-style: none; }
-  .mcp-servers li { display: grid; gap: .15rem; padding-block: .16rem; }
-  .mcp-servers .reason { color: var(--danger); }
-  .goal-text, .plan-title, .limit { padding: .15rem .65rem .5rem 1.65rem; }
-  .goal-text, .plan-title, li, .workspace-summary, .overview-feedback, .limit { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+  .mcp-servers li { display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto; column-gap: 1ch; align-items: baseline; }
+  .mcp-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+  .mcp-detail { color: var(--faint); white-space: nowrap; }
+  .mcp-servers [data-state="connected"] .mcp-glyph { color: var(--success); }
+  .mcp-servers :is([data-state="connecting"], [data-state="timeout"]) .mcp-glyph { color: var(--warn); }
+  .mcp-servers :is([data-state="error"], [data-state="disconnected"]) .mcp-glyph { color: var(--danger); }
+  .mcp-servers :is([data-state="disabled"], [data-state="pending"]) .mcp-glyph { color: var(--faint); }
+  .mcp-servers .reason { grid-column: 2 / -1; color: var(--danger); overflow-wrap: anywhere; }
+
+  .goal-text, .plan-title, .limit { padding: 0 2ch .5lh 4ch; }
+  .goal-text, .plan-title, li, .workspace-summary, .overview-feedback, .limit { overflow-wrap: anywhere; }
   .goal-text, li, dd { white-space: pre-wrap; }
-  .plan-title { font-weight: 600; }
-  .steps, .todos { list-style: none; padding: 0 .65rem .35rem 1.65rem; margin: 0; }
-  .steps li { display: grid; grid-template-columns: .9rem max-content minmax(0, 1fr); align-items: baseline; gap: .25rem; padding: .14rem 0; }
+  .plan-title { font-weight: 700; }
+  .steps, .todos { list-style: none; padding: 0 2ch .5lh 4ch; margin: 0; }
+  .steps li { display: grid; grid-template-columns: 2ch 2ch 3ch minmax(0, 1fr); column-gap: 1ch; align-items: baseline; padding: 0; }
+  .steps li::before { content: "│"; color: var(--faint); }
+  .steps li:only-child::before { content: " "; }
   .steps li.done { color: var(--muted); }
-  .mark { text-align: center; color: var(--muted); }
-  .done .mark, .mark[data-status="done"] { color: var(--success, var(--accent)); }
-  .mark[data-status="in_progress"] { color: var(--warn, var(--accent)); }
-  .todo-label { display: grid; grid-template-columns: .9rem minmax(0, 1fr); gap: .35rem; align-items: baseline; }
-  .todos summary { display: grid; grid-template-columns: minmax(0, 1fr) .65rem; gap: .2rem; align-items: baseline; padding: .18rem .25rem; margin-inline: -.25rem; }
-  .todos summary::after { content: "+"; color: var(--muted); text-align: center; }
+  .mark { text-align: center; color: var(--faint); }
+  .done .mark, .mark[data-status="done"] { color: var(--success); }
+  .mark[data-status="in_progress"] { color: var(--warn); font-weight: 700; }
+  .mark[data-status="cancelled"] { color: var(--faint); }
+  .step-index { text-align: end; }
+  .todo-label { display: grid; grid-template-columns: 2ch minmax(0, 1fr); column-gap: 1ch; align-items: baseline; }
+  .todos summary { display: grid; grid-template-columns: minmax(0, 1fr) 2ch; align-items: baseline; padding: 0; }
+  .todos summary::after { content: "+"; color: var(--faint); text-align: center; }
   .todos details[open] > summary::after { content: "−"; }
-  .todos dl { display: grid; gap: .15rem; margin: .25rem 0 .45rem 1.25rem; }
-  .todos dd { margin: 0 0 .14rem; }
-  .workspace-summary { display: grid; gap: .32rem; padding: .7rem .65rem; margin-block: .3rem; line-height: 1.5; }
-  .workspace-summary h3 { margin: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--heading); }
+  .todos [data-status="cancelled"] ~ span { text-decoration: line-through; color: var(--faint); }
+  .todos dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 2ch; margin: 0 0 .5lh 3ch; }
+  .todos dt { color: var(--faint); }
+  .todos dd { margin: 0; }
+  .workspace-summary { display: grid; gap: 0; padding: .5lh 2ch; margin-block: 0; }
+  .workspace-summary h3 { margin: 0; font-size: var(--fs-xs); font-weight: 700; color: var(--accent); }
   .workspace-path { font-family: var(--atman-mono, monospace); }
-  .overview-feedback { display: flex; align-items: center; gap: .4rem; padding: .45rem .65rem; color: var(--muted); }
-  .overview-feedback button { padding: .18rem .42rem; }
+  .overview-feedback { display: flex; align-items: center; gap: 1ch; padding: .5lh 2ch; color: var(--muted); font-size: var(--fs-xs); }
+  .overview-feedback button { padding: 0 1ch; }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
