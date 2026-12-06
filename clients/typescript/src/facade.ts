@@ -2625,6 +2625,22 @@ export class FlowClient {
     return result;
   }
 
+  /**
+   * One chunk of a file that image.generate, audio.generate or video.generate saved for this Flow, at most 1 MiB.
+   * `name` is the file name in the tool result. Operator tokens only.
+   */
+  async media(name: string, offset = 0, length = 0, options: RequestOptions = {}) {
+    source(/^[0-9a-f]{32}\.[a-z0-9]{2,4}$/.test(name), "Invalid media file name");
+    source(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(length) && length >= 0 && length <= 1024 * 1024,
+      "Invalid media range");
+    const chunk = await this.#transport.request(methods["flow.media"], { flow: this.#address, name, offset, length }, options);
+    sameFlow(this.#address, chunk.flow);
+    source(chunk.name === name && Number.isSafeInteger(chunk.size) && chunk.size >= 0 &&
+      chunk.offset === Math.min(offset, chunk.size) && chunk.data_base64.length <= Math.ceil(1024 * 1024 / 3) * 4,
+      "Media chunk belongs to another file");
+    return chunk;
+  }
+
   /** Operator tokens only. */
   async cancelTimer(id: string, options: RequestOptions = {}) {
     const timer = canonicalUuid(id);
