@@ -325,7 +325,7 @@
       <span class="header-goal" title={goalLine}>{goalLine}</span>
     </div>
     <div class="connection" inert={projectsDrawer}>
-      <button type="button" class="icon" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
+      <button type="button" class="icon labeled" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘<span class="top-label">palette</span></button>
       <button type="button" class="theme-switch" aria-label={"Theme: " + themeChoice + ". Activate to change."} title={"Theme: " + themeChoice}
         onclick={() => chooseTheme(nextChoice(themeChoice))}>◐ {themeChoice}</button>
       <FormulaSettings/>
@@ -335,25 +335,25 @@
           onclick={e => interactions && startCompact(interactions, e.currentTarget)}>Compact context</button>
       {/if}
       {#if map || hubConnection}
-        <button bind:this={mapToggle} data-command="flows" type="button" class="icon map-toggle" aria-pressed={mapOpen}
+        <button bind:this={mapToggle} data-command="flows" type="button" class="icon labeled map-toggle" aria-pressed={mapOpen}
           aria-controls="flow-map-workspace" aria-label={mapOpen ? "Show Transcript" : "Show Flow Hub"}
           title={mapOpen ? "Show Transcript" : "Show Flow Hub"}
           inert={projectsDrawer || (overviewOpen && compactFocus)} onclick={toggleFlowMap}>
           <svg viewBox="0 0 18 18" aria-hidden="true">
             {#if mapOpen}<path d="M4 5h10M4 9h10M4 13h7" />
             {:else}<path d="M5 4H3v9h2m0-4H3m4-5h7M7 9h7m-7 4h7" />{/if}
-          </svg>
+          </svg><span class="top-label">{mapOpen ? "transcript" : "flows"}</span>
         </button>
       {/if}
       <span bind:this={connectionState} class="connection-state">Disconnected</span>
       <button bind:this={forkStatusButton} type="button" class="icon workspace-pending" aria-label="Resume Session Fork"
         title="Resume Session Fork" aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>⑂</button>
-      <button bind:this={settingsButton} data-command="settings" type="button" class="icon settings-toggle" aria-label="Settings" title="Settings"
+      <button bind:this={settingsButton} data-command="settings" type="button" class="icon labeled settings-toggle" aria-label="Settings" title="Settings"
         aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>
-        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12M6 3.5v3M12 7.5v3M8 11.5v3"/></svg>
+        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12M6 3.5v3M12 7.5v3M8 11.5v3"/></svg><span class="top-label">settings</span>
       </button>
-      <button bind:this={disconnectButton} type="button" class="icon" aria-label="Disconnect" title="Disconnect">
-        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M8 3.5H3.5v11H8m1-5.5h6m-2.5-2.5L15 9l-2.5 2.5"/></svg>
+      <button bind:this={disconnectButton} type="button" class="icon labeled" aria-label="Disconnect" title="Disconnect">
+        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M8 3.5H3.5v11H8m1-5.5h6m-2.5-2.5L15 9l-2.5 2.5"/></svg><span class="top-label">disconnect</span>
       </button>
     </div>
   </header>
