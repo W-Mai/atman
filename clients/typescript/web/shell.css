@@ -50,8 +50,8 @@
 .header-goal::before { content: "goal "; color: var(--faint); }
 .header-goal:empty { display: none; }
 
-/* Right panel: flat blocks separated by the darkest shade. */
-.focus-rail { grid-column: 3; grid-row: 2; display: grid; grid-template-rows: auto minmax(0, 1fr); min-block-size: 0; min-inline-size: 0; background: var(--gap); }
+/* Right panel: flat blocks on the page colour, so the pane is not a black column next to the page. */
+.focus-rail { grid-column: 3; grid-row: 2; display: grid; grid-template-rows: auto minmax(0, 1fr); min-block-size: 0; min-inline-size: 0; background: var(--bg); }
 .focus-controls { display: grid; grid-auto-flow: row; gap: 4px; padding: 4px; }
 .focus-controls button {
   position: relative;
@@ -92,7 +92,7 @@
   .focus-controls button { flex: 0 1 auto; min-inline-size: 14ch; }
   .focus-label { display: inline; }
   .focus-initial { display: none; }
-  .overview { grid-area: 3 / 2; z-index: 1; background: var(--gap); padding: 12px; }
+  .overview { grid-area: 3 / 2; z-index: 1; background: var(--bg); padding: 12px; }
 }
 @media (width < 624px) {
   .topbar { grid-template-columns: auto minmax(0, 1fr) auto; }
