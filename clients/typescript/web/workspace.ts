@@ -819,7 +819,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       });
     }
     if (canOpenPanel) {
-      const panel = button("▣", `Open ${label} in panel`, () => void openSessionPanel(row.id, label), "session-panel-launch");
+      const panel = button("↗", `Open ${label} in panel`, () => void openSessionPanel(row.id, label), "session-panel-launch");
       panel.dataset.session = node.dataset.session;
       panel.dataset.action = "open-panel";
       panel.dataset.hint = "Open as panel";
@@ -1414,7 +1414,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       node.setAttribute("aria-pressed", String(currentId === id));
       if (!conversationSupported || view.session_id !== selected?.session_id || activeFlow?.address.instance_id === id || currentId === id) return node;
       const row = element("span", "flow-row");
-      const panel = button("▣", `Open ${label} in panel`, () => {
+      const panel = button("↗", `Open ${label} in panel`, () => {
         if (!tabs.inert) openFlowPanel(flow, label, true, view);
       }, "flow-panel-launch");
       panel.dataset.flowAction = `panel:${id}`;
