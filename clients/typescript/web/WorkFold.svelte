@@ -13,8 +13,9 @@
   import { workFoldMotion } from "./work-fold-motion.ts";
   import { redact } from "./tool-safe.ts";
 
-  let { row, open, active, failed = 0, patches, logs, usage, workflow, workflowReview, readDiff, readLog, anchor, toggle, children }: {
+  let { row, hideSummary = false, open, active, failed = 0, patches, logs, usage, workflow, workflowReview, readDiff, readLog, anchor, toggle, children }: {
     row: Extract<Row, { kind: "work" }>;
+    hideSummary?: boolean;
     open: boolean; active: boolean; failed?: number;
     patches: readonly DiffTarget[]; logs: readonly LogTarget[];
     workflow: WorkflowObservation | undefined; workflowReview: WorkflowReview;
@@ -51,7 +52,7 @@
       {#if failed > 0}<span class="failed" title="Failed tool calls">✗ {failed}</span>{/if}
       {#if edits?.applied}<span class="stats">{edits.files} {edits.files === 1 ? "file" : "files"} · +{edits.insertions} −{edits.deletions}</span>{/if}
     </span>
-    {#if meta.summary}<span class="summary">{meta.summary}</span>{/if}
+    {#if meta.summary && !(hideSummary && !open)}<span class="summary">{meta.summary}</span>{/if}
   </button>
   <div class="work-fold work-clip" class:open data-expanded={open} inert={!open} use:fold={open}>
     <div class="work-body">

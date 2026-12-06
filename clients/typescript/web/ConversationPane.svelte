@@ -318,6 +318,13 @@
     anchor(node);
   }
 
+  /** A Work whose summary is the answer drawn right below it does not say it twice. */
+  function sayingAnswer(row: Extract<Row, { kind: "work" }>, next: Row | undefined): boolean {
+    if (next?.kind !== "final" || !row.summary) return false;
+    const text = next.units.flatMap(({ parts }) => parts.flatMap(part => part.kind === "text" ? [part.text] : [])).join("\n\n");
+    return text.replace(/\s+/g, " ").trim() === row.summary.replace(/\s+/g, " ").trim();
+  }
+
   function completeAnswer(row: Extract<Row, { kind: "final" }>): string {
     if (row.units.some(({ origin, truncated }) => origin !== "durable" || truncated)) return "";
     return row.units.flatMap(({ parts }) => parts.flatMap(part => part.kind === "text" ? [part.text] : [])).join("\n\n");
@@ -512,7 +519,7 @@
           </article>
         {:else if row.kind === "work"}
           {@const lease = leaseKey(row.lease)}
-          <WorkFold {row} open={isOpen(row)} active={artifactActive} failed={problems.filter(problem => problem.row === row.key).length}
+          <WorkFold {row} hideSummary={sayingAnswer(row, view.rows[index + 1])} open={isOpen(row)} active={artifactActive} failed={problems.filter(problem => problem.row === row.key).length}
             patches={view.diffs?.targets.get(lease) ?? []} readDiff={view.diffs?.read}
             logs={view.logs?.targets.get(lease) ?? []} readLog={view.logs?.read} usage={view.usage?.(row.lease)} workflow={view.workflow?.(row.lease)}
             {anchor} {workflowReview} toggle={(node) => toggle(row, node)}>
