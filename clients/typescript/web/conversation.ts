@@ -1297,6 +1297,8 @@ export function showConversation(
       else if (command === "redirect") await flow.redirect(request);
       else await flow.submit(request);
       accept(owner, original);
+      // Sending brings the conversation to its tail, as the terminal's submit does (`scroll_to_tail`).
+      if (owner === draft && !closed.aborted) { readingAnchor = undefined; tail.start(); }
     } catch (error) {
       const oversized = options.deviceInput && error instanceof ClientError && error.status === 413;
       const rejected = oversized ||
@@ -1331,8 +1333,16 @@ export function showConversation(
   let previousTop = content.scrollTop;
   content.addEventListener("scroll", () => {
     const top = content.scrollTop;
-    const nearingStart = top < previousTop && top < Math.min(180, content.clientHeight / 3);
+    const movedUp = top < previousTop;
+    const nearingStart = movedUp && top < Math.min(180, content.clientHeight / 3);
     previousTop = top;
+    // Following the tail: rows that grew after the last pin (markdown, Work, images) leave the end below the view
+    // without the reader moving. Only an upward move lets go of the tail; anything else pins it again.
+    if (followingTail && !movedUp && !tail.running && !readingAnchor?.manual && !atTranscriptEnd(content)) {
+      content.scrollTop = content.scrollHeight;
+      previousTop = content.scrollTop;
+      return;
+    }
     const keep = readingAnchor?.node.isConnected &&
       (readingAnchor.manual || Math.abs(readingAnchor.node.getBoundingClientRect().top - readingAnchor.top) < 1);
     if (!keep) readingAnchor = undefined;
