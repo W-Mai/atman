@@ -386,8 +386,8 @@
 
 <style>
   .nav-action { padding: 0 1ch; color: var(--work-meta); background: transparent; border: 0; font: inherit; }
-  /* A window beside the conversation on wide screens, the whole screen on narrow ones. shell.css reserves the room. */
-  dialog.panel-window { position: fixed; margin: 0; padding: 0; inset: var(--bar-height) var(--focus-width) 0 auto; inline-size: var(--window-width); block-size: auto; max-block-size: none;
+  /* A window floating over the right of the conversation on wide screens, the whole screen on narrow ones. */
+  dialog.panel-window { position: fixed; margin: 0; padding: 0; inset: var(--bar-height) 0 var(--panel-bottom, 0px) auto; inline-size: var(--window-width); block-size: auto; max-block-size: none;
     background: var(--panel); color: var(--fg); border: 0; border-inline-start: 3px solid var(--accent); font: inherit; z-index: 4; }
   dialog.panel-window[open] { display: flex; flex-direction: column; }
   .window-body { flex: 1 1 auto; min-block-size: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; display: grid; gap: 12px; align-content: start; }

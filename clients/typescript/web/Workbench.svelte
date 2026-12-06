@@ -201,7 +201,13 @@
     projectsMedia.addEventListener("change", syncLayout);
     focusMedia.addEventListener("change", syncLayout);
     syncLayout();
+    // Panel windows float over the conversation but end above the composer and the approval review.
+    const panelBottom = () => shell.style.setProperty("--panel-bottom", Math.max(0, innerHeight - content.getBoundingClientRect().bottom) + "px");
+    const panelObserver = new ResizeObserver(panelBottom);
+    panelObserver.observe(content);
+    panelBottom();
     return () => {
+      panelObserver.disconnect();
       observer.disconnect();
       tone.disconnect();
       projectsMedia.removeEventListener("change", syncLayout);
