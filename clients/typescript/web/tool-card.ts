@@ -597,6 +597,45 @@ function webSearchTable(parsed: unknown): Card | undefined {
   return table("web search", header(count), [fixed("#", 2, "right", 3), flex("title", 2, 14), fixed("site", 16, "left", 1), { ...flex("snippet", 3, 16), drop: 2 }], rows, "(no results)");
 }
 
+/**
+ * `image.generate`, `audio.generate`, `video.generate`: the saved files, or the video job that was started.
+ * A port of `media` in crates/atman-tui/src/history/table/lists.rs.
+ * shortcut: a cell is cut at its end here, so the file name is the cell and the folder is a detail line.
+ */
+function mediaTable(parsed: unknown): Card | undefined {
+  if (!isObject(parsed) || !str(parsed.kind)) return undefined;
+  const kind = str(parsed.kind)!;
+  const model = str(parsed.model);
+  const rows: TableRow[] = [];
+  const running = !Array.isArray(parsed.files);
+  if (Array.isArray(parsed.files)) {
+    for (const file of parsed.files) {
+      if (!isObject(file) || !str(file.path)) return undefined;
+      const path = str(file.path)!;
+      const details: Field[] = [{ label: "path", value: oneLine(path) }];
+      if (model) details.push({ label: "model", value: oneLine(model) });
+      if (typeof parsed.characters === "number") details.push({ label: "text", value: `${parsed.characters} characters` });
+      rows.push({
+        cells: [cell(str(file.mime) ?? kind, "meta"), cell(path.slice(path.lastIndexOf("/") + 1), "value"),
+          typeof file.bytes === "number" ? cell(sizeLabel(file.bytes), "meta") : dash],
+        details,
+      });
+    }
+  } else if (str(parsed.status) === "running" && str(parsed.handle) && str(parsed.task_id)) {
+    const details: Field[] = [{ label: "task", value: oneLine(str(parsed.task_id)!) }];
+    if (model) details.push({ label: "model", value: oneLine(model) });
+    rows.push({
+      cells: [cell(kind, "meta"), [seg("◐", "accent"), meta(" "), seg(oneLine(`running · ${str(parsed.handle)}`), "accent")],
+        typeof parsed.seconds === "number" ? cell(`${parsed.seconds} s`, "meta") : dash],
+      details,
+    });
+  } else return undefined;
+  const long = running ? "started · result follows" : plural(rows.length, "file saved", "files saved");
+  return table(kind === "image" || kind === "audio" ? kind : "video",
+    [{ count: long }, { count: running ? "started" : "saved" }, { count: String(rows.length) }],
+    [fixed("type", 12, "left", 1), flex("file", 1, 16), fixed("size", 8, "right")], rows, "(nothing saved)");
+}
+
 function todoTable(parsed: unknown): Card | undefined {
   if (!Array.isArray(parsed)) return undefined;
   let done = 0, active = 0;
@@ -894,6 +933,7 @@ function tableFor(tool: string, parsed: unknown): Card | undefined {
     case "git.remote.list": return gitRemoteTable(parsed);
     case "git.log": return isObject(parsed) ? gitLogTable(parsed) : undefined;
     case "web.search": return webSearchTable(parsed);
+    case "image.generate": case "audio.generate": case "video.generate": return mediaTable(parsed);
     case "memory.todo.list": case "todo.list": return todoTable(parsed);
     case "mcp.status": return mcpStatusTable(parsed);
     case "mcp.tools": return isObject(parsed) ? mcpToolsTable(parsed) : undefined;

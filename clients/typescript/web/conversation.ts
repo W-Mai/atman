@@ -759,6 +759,9 @@ export function showConversation(
       ...(!loading && readError && (!page || earlierReadFailed) ? { readProblem: readError } : {}),
       ...((options.artifacts || options.recordedText) && verified ? { artifacts: { targets: artifactTargets, read: readArtifact } } : {}),
       ...(options.messagePages && verified ? {messages: {targets:messageTargets, read:readMessage}} : {}),
+      // Generated files are read by name from this Flow's own media folder. Only operator tokens may.
+      ...(options.operator && verified ? { media: (name, offset, length, signal) =>
+        flow.media(name, offset, length, { signal: AbortSignal.any([closed, signal]) }) } : {}),
       ...(options.images && verified ? { images: part => {
         const target = imageTargets.get(part);
         return target && { key: target.key, read: signal => readImage(target, signal) };

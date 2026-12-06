@@ -5,12 +5,14 @@
   import { buildCard, resolveTool } from "./tool-card.ts";
   import { resultStatus } from "./tool-status.ts";
   import ToolCard from "./ToolCard.svelte";
+  import MediaFile from "./MediaFile.svelte";
+  import { mediaFiles, type ReadMedia } from "./media-files.ts";
   import { describeArtifact, type ArtifactTarget, type OutputPage, type ReadArtifact } from "./tool-output.ts";
 
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
   type Notice = { text: string; retry: boolean };
 
-  let { part, tool, input, target, read, active, visible, anchor }: {
+  let { part, tool, input, target, read, media, active, visible, anchor }: {
     part: Extract<Dtos["ConversationPart"], { kind: "tool_result" }>;
     /** Name of the call this result belongs to, when the transcript links them. */
     tool?: string | undefined;
@@ -18,6 +20,8 @@
     input?: Readonly<Record<string, unknown>> | undefined;
     target: ArtifactTarget | undefined;
     read: ReadArtifact | undefined;
+    /** Reads a saved media file. Only operator tokens have it. */
+    media?: ReadMedia | undefined;
     active: boolean;
     visible: boolean;
     anchor: (node: HTMLElement) => void;
@@ -28,6 +32,7 @@
   const name = $derived(resolveTool(tool, part.preview, part.tool));
   const status = $derived(resultStatus(name, part));
   const card = $derived(part.preview ? buildCard(name, { failed: part.failed, preview: part.preview, clipped: part.preview_truncated === true, tool: part.tool, soft_failed: part.soft_failed }, input as Record<string, unknown> | undefined) : undefined);
+  const files = $derived(media ? mediaFiles(name, part.preview) : []);
   let full = $state(false);
   let page = $state.raw<OutputPage>();
   let notice = $state.raw<Notice>();
@@ -174,6 +179,7 @@
     {/if}
     {#if card && !full}
       <ToolCard {card} />
+      {#if media}{#each files as file (file.name)}<MediaFile {file} read={media} {active} {visible} />{/each}{/if}
     {:else if full || !part.preview}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (The bounded output region supports keyboard scrolling.) -->
       <div bind:this={region} class="tool-preview-text" class:full role="region"

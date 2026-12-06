@@ -236,3 +236,30 @@ test("a one-file diff card does not repeat the file in its --- and +++ lines; a 
   const git = buildCard("git.diff", ok({ diff }));
   expect(git.kind === "diff" && git.lines.some(line => line.kind === "meta")).toBe(true);
 });
+
+test("media tools show the saved file or the started video as the terminal card does", () => {
+  const saved = buildCard("image.generate", ok({
+    kind: "image", model: "img-1", shown_to_model: false,
+    files: [{ path: "/Users/a/.atman/s1/media/0123456789abcdef0123456789abcdef.png", mime: "image/png", bytes: 245760 }],
+  }));
+  expect(saved).toMatchObject({ kind: "table", heading: "image" });
+  if (saved.kind !== "table") throw new Error();
+  expect(saved.headers[0]!.count).toBe("1 file saved");
+  expect(flat(saved)).toContain("image/png|0123456789abcdef0123456789abcdef.png|240 KB");
+  expect(saved.rows[0]!.details[0]).toEqual({ label: "path", value: "/Users/a/.atman/s1/media/0123456789abcdef0123456789abcdef.png" });
+
+  const speech = buildCard("audio.generate", ok({ kind: "audio", model: "tts", characters: 11, files: [{ path: "/s/media/a.mp3", mime: "audio/mpeg", bytes: 900 }] }));
+  if (speech.kind !== "table") throw new Error();
+  expect(speech.heading).toBe("audio");
+  expect(speech.rows[0]!.details.at(-1)).toEqual({ label: "text", value: "11 characters" });
+
+  const started = buildCard("video.generate", ok({ kind: "video", status: "running", model: "v", seconds: 5, handle: "media_ab12cd34", task_id: "t-1" }));
+  if (started.kind !== "table") throw new Error();
+  expect(started.headers[0]!.count).toBe("started · result follows");
+  expect(flat(started)).toContain("video|◐ running · media_ab12cd34|5 s");
+
+  // Text from the result stays on one clean line; another shape keeps the generic card.
+  const rude = buildCard("image.generate", ok({ kind: "image", files: [{ path: "/s/\u001b[31m\nb.png", mime: "image/png" }] }));
+  expect(flat(rude)).not.toContain("\u001b");
+  expect(buildCard("image.generate", ok({ kind: "image" })).kind).not.toBe("table");
+});
