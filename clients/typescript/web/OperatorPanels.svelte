@@ -391,8 +391,10 @@
     background: var(--panel); color: var(--fg); border: 0; border-inline-start: 3px solid var(--accent); font: inherit; z-index: 4; }
   dialog.panel-window[open] { display: flex; flex-direction: column; }
   .window-body { flex: 1 1 auto; min-block-size: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; display: grid; gap: 12px; align-content: start; }
+  /* Narrow: the window takes the whole width but still ends above the composer and the approval review, as the terminal's windows do
+     (render_window_layers keeps the input box on top). */
   @media (width < 936px) {
-    dialog.panel-window { inset: 0; inline-size: auto; border-inline-start: 0; }
+    dialog.panel-window { inset: var(--bar-height) 0 var(--panel-bottom, 0px) 0; inline-size: auto; border-inline-start: 0; }
   }
   header, form, .actions { display: flex; align-items: center; gap: 1ch; }
   header { background: var(--band); min-block-size: var(--row-h); padding-inline: 12px 0; flex: none; }

@@ -72,8 +72,8 @@ test("the page Esc leaves fields and modal dialogs alone, and the panel window k
   expect(read("Workbench.svelte")).toContain('document.querySelector("dialog[open]:not(.panel-window)")');
 });
 
-test("a narrow screen turns the panel window into a full-screen layer over the workspace", () => {
+test("a narrow screen gives the panel window the full width but keeps the composer and the approval review visible below it", () => {
   const css = read("shell.css");
   expect(css).toMatch(/^\.shell\.has-panel-window \.workspace \{ z-index: 5; \}/m);
-  expect(read("OperatorPanels.svelte")).toMatch(/@media \(width < 936px\) \{\s*dialog\.panel-window \{ inset: 0;/);
+  expect(read("OperatorPanels.svelte")).toMatch(/@media \(width < 936px\) \{\s*dialog\.panel-window \{ inset: var\(--bar-height\) 0 var\(--panel-bottom, 0px\) 0; inline-size: auto;/);
 });
