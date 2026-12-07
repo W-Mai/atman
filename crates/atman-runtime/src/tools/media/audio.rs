@@ -882,6 +882,55 @@ mod tests {
         }
     }
 
+    /// The JSON answer may be twice the audio limit (hex) plus 64 KiB of other fields, and no more.
+    #[tokio::test]
+    async fn minimax_json_answer_is_cut_at_twice_the_audio_limit_plus_64_kib() {
+        // With `max_audio_bytes = 1000` the cap is 2000 + 65536 = 67536 bytes. Without the factor
+        // of two it would be 66536, so a body of 67500 tells the two apart.
+        let body_of = |total: usize| {
+            let mut json = serde_json::json!({
+                "data": {"audio": hex(MP3)},
+                "base_resp": {"status_code": 0},
+                "pad": "",
+            });
+            let empty = serde_json::to_vec(&json).unwrap().len();
+            json["pad"] = "x".repeat(total - empty).into();
+            let bytes = serde_json::to_vec(&json).unwrap();
+            assert_eq!(bytes.len(), total);
+            bytes
+        };
+        for (total, fits) in [
+            (67_500, true),
+            (67_536, true),
+            (67_537, false),
+            (200_000, false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw(body_of(total), "application/json"),
+                )
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+            let result = minimax_tool(&server, "max_audio_bytes = 1000\n")
+                .call(speak("hello"), &ctx)
+                .await;
+            if fits {
+                result.unwrap_or_else(|error| panic!("{total}: {error}"));
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("larger than the 67536 byte limit"),
+                    "{total}: {error}"
+                );
+                // A 200 answer was accepted by the service, so the amount stays counted.
+                assert_eq!(used(dir.path()), 5, "{total}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn minimax_text_over_its_limit_is_refused_before_any_request() {
         let server = MockServer::start().await;
