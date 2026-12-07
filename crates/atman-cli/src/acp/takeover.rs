@@ -43,7 +43,7 @@ pub(crate) async fn connect_native(root: &Path, target: AttachTarget) -> Result<
     })
     .await??;
     let url = reqwest::Url::parse(&format!("http://{}{PATH}", record.endpoint))?;
-    let client = reqwest::Client::builder()
+    let client = atman_runtime::tls::client_builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))

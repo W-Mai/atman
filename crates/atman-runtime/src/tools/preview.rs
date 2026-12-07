@@ -38,7 +38,7 @@ pub struct PreviewPush {
 
 impl PreviewPush {
     pub fn new(config: PreviewConfig) -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::tls::client_builder()
             .timeout(Duration::from_millis(config.timeout_ms))
             .build()
             .expect("build reqwest client");
@@ -287,7 +287,7 @@ impl Tool for PreviewPush {
 }
 
 pub async fn ping(base_url: &str, timeout_ms: u64) -> PingResult {
-    let client = match reqwest::Client::builder()
+    let client = match crate::tls::client_builder()
         .timeout(Duration::from_millis(timeout_ms))
         .build()
     {

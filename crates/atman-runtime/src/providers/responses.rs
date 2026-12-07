@@ -93,7 +93,7 @@ impl ResponsesProvider {
             name,
             api_key,
             endpoint: format!("{}/responses", base_url.trim_end_matches('/')),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
             max_tokens: None,
             prompt_cache_key: true,
             max_tools: None,

@@ -121,7 +121,7 @@ impl Channels {
 }
 
 pub(super) fn https_client() -> ClientBuilder {
-    Client::builder()
+    atman_runtime::tls::client_builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

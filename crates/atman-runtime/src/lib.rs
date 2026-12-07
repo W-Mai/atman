@@ -107,6 +107,7 @@ pub mod submission_queue;
 pub mod suggest;
 pub mod task_registry;
 pub mod templates;
+pub mod tls;
 pub mod tool;
 pub mod tool_naming;
 mod tool_schedule;

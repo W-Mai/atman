@@ -264,7 +264,7 @@ mod tests {
             },
         );
         let finishing = tokio::spawn(login.finish());
-        let page = reqwest::Client::new()
+        let page = crate::tls::client()
             .get(format!("http://{addr}/auth/callback"))
             .query(&[("code", "fixture-code"), ("state", "fixture-state")])
             .send()

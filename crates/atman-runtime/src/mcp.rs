@@ -786,7 +786,7 @@ impl McpHttpTransport {
             auth_token,
             headers: configured_http_headers(&[]).expect("static MCP HTTP headers"),
             session: std::sync::Mutex::new(HttpSession::default()),
-            client: reqwest::Client::builder()
+            client: crate::tls::client_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("build MCP HTTP client"),

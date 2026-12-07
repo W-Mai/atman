@@ -1211,7 +1211,7 @@ pub(crate) fn render_notify_modal(
 
 pub(crate) async fn check_latest_release() -> Option<String> {
     let url = "https://api.github.com/repos/W-Mai/atman/releases/latest";
-    let client = match reqwest::Client::builder()
+    let client = match atman_runtime::tls::client_builder()
         .timeout(std::time::Duration::from_secs(5))
         .user_agent("atman")
         .build()

@@ -38,7 +38,7 @@ impl AnthropicProvider {
             name: name.into(),
             api_key: api_key.into(),
             base_url: "https://api.anthropic.com".into(),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
             max_tokens: DEFAULT_MAX_TOKENS,
             max_tools: None,
             anthropic_version: "2023-06-01".into(),

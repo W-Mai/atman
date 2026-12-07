@@ -87,7 +87,7 @@ pub fn build_connection_provider(
     } else {
         None
     };
-    let client = reqwest::Client::builder()
+    let client = crate::tls::client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .default_headers(supplied)
         .build()
@@ -212,7 +212,7 @@ fn build_config_provider_with(
         entry,
         resolve_base_url(entry, &read_env),
         api_key,
-        reqwest::Client::new(),
+        crate::tls::client(),
         None,
     )
 }

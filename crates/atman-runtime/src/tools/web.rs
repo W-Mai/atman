@@ -187,7 +187,7 @@ impl TavilySearch {
             api_key,
             base_url,
             max_results: max_results.max(1),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
         }
     }
 }
@@ -274,7 +274,7 @@ impl SearxngSearch {
         Self {
             base_url,
             max_results: max_results.max(1),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
         }
     }
 }
@@ -348,7 +348,7 @@ impl ParallelSearch {
             api_key,
             base_url,
             max_results: max_results.max(1),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
         }
     }
 }
@@ -442,7 +442,7 @@ impl BraveSearch {
         Self {
             api_key: api_key.into(),
             endpoint: endpoint.into(),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
         }
     }
 }
@@ -568,7 +568,7 @@ impl WebFetch {
     pub fn new(config: WebConfig) -> Self {
         Self {
             config: Arc::new(config),
-            client: reqwest::Client::builder()
+            client: crate::tls::client_builder()
                 .redirect(reqwest::redirect::Policy::limited(5))
                 .build()
                 .expect("build reqwest client"),
@@ -702,7 +702,7 @@ mod tests {
         let ctx = ToolCtx::default();
         let fetch = WebFetch {
             config: Arc::new(WebConfig::default()),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
         };
         let args = ToolArgs {
             named: vec![("url".into(), Value::Str("https://example.invalid/x".into()))],

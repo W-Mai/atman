@@ -678,7 +678,7 @@ async fn cmd_daemon_run(
     let cfg = atman_runtime::config_hub::ConfigHub::from_daemon_config_path(&cfg_path)
         .load_or_init_daemon_config()?;
     let base = format!("http://127.0.0.1:{port}");
-    let client = reqwest::Client::new();
+    let client = atman_runtime::tls::client();
 
     let abs = if file.is_absolute() {
         file.clone()
@@ -861,7 +861,7 @@ async fn cmd_daemon_stop() -> Result<()> {
     let cfg_path = atman_daemon::config::default_config_path()?;
     let cfg = atman_runtime::config_hub::ConfigHub::from_daemon_config_path(&cfg_path)
         .load_or_init_daemon_config()?;
-    let client = reqwest::Client::builder()
+    let client = atman_runtime::tls::client_builder()
         .timeout(std::time::Duration::from_secs(5))
         .build()?;
     let request = atman_proto::JsonRpcRequest::new(
@@ -3124,7 +3124,7 @@ enum ProviderHealth {
 }
 
 async fn probe_provider(base_url: &str, timeout_ms: u64) -> ProviderHealth {
-    let client = match reqwest::Client::builder()
+    let client = match atman_runtime::tls::client_builder()
         .timeout(std::time::Duration::from_millis(timeout_ms))
         .build()
     {
@@ -5138,7 +5138,7 @@ async fn cmd_logs_stream(
     let cfg = atman_runtime::config_hub::ConfigHub::from_daemon_config_path(&cfg_path)
         .load_or_init_daemon_config()?;
     let base = format!("http://127.0.0.1:{port}");
-    let client = reqwest::Client::new();
+    let client = atman_runtime::tls::client();
     let source = if let Some(instance_id) = instance {
         let session_id = atman_proto::SessionId(uuid::Uuid::parse_str(&sid)?);
         let response = client

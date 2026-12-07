@@ -174,7 +174,7 @@ impl HostCatalog {
             !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()),
             "Host {name} has an invalid operator credential"
         );
-        let transport = reqwest::Client::builder()
+        let transport = atman_runtime::tls::client_builder()
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())

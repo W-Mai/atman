@@ -178,7 +178,7 @@ pub(super) struct Http {
 
 impl Http {
     pub(super) fn new(connection: Connection, timeout_secs: u64) -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::tls::client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("build reqwest client");

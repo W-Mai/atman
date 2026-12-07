@@ -260,7 +260,7 @@ impl DaemonState {
             state: Arc::downgrade(self),
             identity: identity.clone(),
             credential: Credential(credential),
-            client: reqwest::Client::builder()
+            client: atman_runtime::tls::client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(3))
@@ -2757,7 +2757,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = atman_runtime::tls::client();
         let source_generation = source.runtime_host().generation();
         let missing = atman_proto::hosts::HandoffSessionRequest {
             session_id: atman_proto::SessionId(session),

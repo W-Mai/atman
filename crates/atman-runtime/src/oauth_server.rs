@@ -439,7 +439,7 @@ mod tests {
             exchange,
             Duration::from_secs(30),
         ));
-        let client = reqwest::Client::new();
+        let client = crate::tls::client();
         let callback_url = format!("http://{address}/auth/callback?state=expected&code=code");
         let first_client = client.clone();
         let first_url = callback_url.clone();

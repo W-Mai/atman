@@ -86,7 +86,7 @@ impl CodexProvider {
                 access_token: access_token.into(),
                 account_id: account_id.into(),
             },
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
             responses_url: format!("{CODEX_BASE}/responses"),
             models_url: CODEX_MODELS_URL.into(),
             turn_states: Default::default(),
@@ -102,7 +102,7 @@ impl CodexProvider {
             credentials: CodexCredentialSource::Managed(crate::oauth::OAuthCredentialLease::new::<
                 Self,
             >(&stored.id, hub)),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
             responses_url: format!("{CODEX_BASE}/responses"),
             models_url: CODEX_MODELS_URL.into(),
             turn_states: Default::default(),
@@ -465,7 +465,7 @@ impl Provider for CodexProvider {
                 .acquire()
                 .await
                 .map_err(|error| format!("credentials unavailable — {error}"))?;
-            let client = reqwest::Client::builder()
+            let client = crate::tls::client_builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
                 .map_err(|e| e.to_string())?;
@@ -553,7 +553,7 @@ impl crate::oauth::OAuthProvider for CodexProvider {
         let code = code.to_string();
         let verifier = verifier.to_string();
         Box::pin(async move {
-            let client = reqwest::Client::new();
+            let client = crate::tls::client();
             let resp = client
                 .post(CODEX_TOKEN_URL)
                 .form(&[
@@ -604,7 +604,7 @@ impl crate::oauth::OAuthProvider for CodexProvider {
     > {
         let token = token.to_string();
         Box::pin(async move {
-            let client = reqwest::Client::new();
+            let client = crate::tls::client();
             let resp = client
                 .post(CODEX_TOKEN_URL)
                 .form(&[
@@ -851,7 +851,7 @@ mod tests {
         let provider = CodexProvider {
             name: "oauth-account".into(),
             credentials: CodexCredentialSource::Managed(lease),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
             responses_url: String::new(),
             models_url: String::new(),
             turn_states: Default::default(),

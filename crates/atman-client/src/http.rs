@@ -130,7 +130,7 @@ pub struct HttpClient {
 
 impl HttpClient {
     pub fn new(endpoint: &str, token: impl Into<Arc<str>>) -> Result<Self> {
-        let client = reqwest::Client::builder()
+        let client = atman_runtime::tls::client_builder()
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;

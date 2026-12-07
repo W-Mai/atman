@@ -66,7 +66,7 @@ impl OpenAiModerationClassifier {
         Self {
             api_key: api_key.into(),
             base_url: "https://api.openai.com/v1".to_string(),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
             model: "omni-moderation-latest".to_string(),
             timeout: std::time::Duration::from_secs(5),
         }

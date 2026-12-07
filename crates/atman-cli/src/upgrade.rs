@@ -74,7 +74,7 @@ pub(crate) async fn run(options: UpgradeOptions) -> Result<()> {
         }
     }
 
-    let client = reqwest::Client::builder()
+    let client = atman_runtime::tls::client_builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(60))
         .build()

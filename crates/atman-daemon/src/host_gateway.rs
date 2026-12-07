@@ -36,7 +36,7 @@ impl HostRouting {
             ));
         }
         let client = || {
-            reqwest::Client::builder()
+            atman_runtime::tls::client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(3))

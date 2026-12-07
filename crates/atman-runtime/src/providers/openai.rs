@@ -75,7 +75,7 @@ impl OpenAiProvider {
             name: name.into(),
             api_key: api_key.into(),
             base_url: "https://api.openai.com/v1".into(),
-            client: reqwest::Client::new(),
+            client: crate::tls::client(),
             max_tokens: None,
             max_tools: None,
             reasoning_format: OpenAiReasoningFormat::default(),
