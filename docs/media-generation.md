@@ -85,7 +85,7 @@ When one request of a batch fails, MiniMax still answers 200 and puts an `error`
 
 ## Secure connections
 
-HTTPS calls trust the certificate roots that ship with the program and also the roots of the computer (the system store). `SSL_CERT_FILE` and `SSL_CERT_DIR` add more roots. This matters on a company network whose gateway re-signs HTTPS traffic with a company CA: that CA is in the system store, so media calls (and the other direct HTTPS calls of the host, such as model providers and notification delivery) connect. The same rule means a CA that someone installed in the system store is trusted too, as it is by a browser on that computer. Redirects are still not followed, and plain `http` is still accepted only for this computer.
+HTTPS calls trust the certificate roots that ship with the program and also the roots of the computer (the system store). If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, the system store is not read at all: the roots come from those variables, and only the roots that ship with the program stay. So a PEM file named there must contain the company CA itself, and a global `SSL_CERT_FILE` left by another tool (conda, nix, some CI images) can hide a company CA that the system store has. Unset the variable to use the system store again. This matters on a company network whose gateway re-signs HTTPS traffic with a company CA: that CA is in the system store, so media calls (and the other direct HTTPS calls of the host, such as model providers and notification delivery) connect. The same rule means a CA that someone installed in the system store is trusted too, as it is by a browser on that computer. Media calls still do not follow redirects, and plain `http` is still accepted only for this computer.
 
 ## Limits
 

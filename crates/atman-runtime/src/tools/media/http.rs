@@ -514,7 +514,7 @@ mod tests {
     }
 
     /// A company gateway signs the certificates of every site with a CA that only the system
-    /// store (or `SSL_CERT_FILE`) knows. A test CA stands in for it: only the new root path can
+    /// store (or `SSL_CERT_FILE`, which replaces the system store) knows. A test CA stands in for it: only the new root path can
     /// make the client trust it.
     #[tokio::test]
     async fn a_ca_in_ssl_cert_file_is_trusted_and_otherwise_refused() {
