@@ -19,8 +19,6 @@ mod audio;
 mod config;
 mod http;
 mod image;
-// The tools that use it follow in the next commits.
-#[allow(dead_code)]
 mod options;
 mod settings;
 mod store;
