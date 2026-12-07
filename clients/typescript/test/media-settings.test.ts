@@ -59,6 +59,10 @@ test("an edit carries the revision it was read at and its receipt must match the
     return { flow, scope, kind: "audio" };
   });
   expect((await good.editMediaSettings(scope, revision, change)).kind).toBe("audio");
+  // A save that went through but would not start the tool here brings its warnings back.
+  const warned = client(() => ({ flow, scope, kind: "audio", warnings: ["The audio tool will not start until this is fixed."] }));
+  expect((await warned.editMediaSettings(scope, revision, change)).warnings).toEqual(["The audio tool will not start until this is fixed."]);
+  expect((await good.editMediaSettings(scope, revision, change)).warnings).toBeUndefined();
   const wrong = client(() => ({ flow, scope, kind: "image" }));
   await expect(wrong.editMediaSettings(scope, revision, change)).rejects.toThrow();
 });
@@ -90,4 +94,7 @@ test("the page is offered only when the daemon has both methods, and a paired de
   const panel = read("MediaSettings.svelte");
   expect(panel).not.toContain("api_key:");
   expect(panel).toContain("section.has_api_key");
+  // The warnings of a save are shown, as text.
+  expect(panel).toContain("receipt.warnings");
+  expect(panel).toContain("{#each warnings as text}");
 });

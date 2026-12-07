@@ -1,8 +1,8 @@
 //! Read and edit the `[media.*]` sections of config.toml with one shared, validated path.
 use super::*;
 use crate::tools::media::{
-    MediaChange, MediaConfig, MediaKind, MediaSection, apply_media_change, check_media, media_text,
-    read_sections,
+    MediaChange, MediaConfig, MediaKind, MediaSection, apply_media_change, check_media,
+    check_media_with, media_text, read_sections,
 };
 use std::collections::BTreeMap;
 
@@ -62,13 +62,27 @@ impl ConfigHub {
 
     /// Fenced by the revision the caller read. The new section must pass the checks that decide
     /// whether its tool registers, or nothing is written.
+    ///
+    /// The returned warnings say why the saved tool would not start in this environment, such as
+    /// a key variable that is not set. They never stop the save, because the daemon that runs the
+    /// tool may live in another environment.
     pub fn edit_media(
         &self,
         expected_revision: &str,
         change: &MediaChange,
-    ) -> Result<(), ConfigError> {
+    ) -> Result<Vec<String>, ConfigError> {
+        self.edit_media_with(expected_revision, change, &|name| std::env::var(name).ok())
+    }
+
+    fn edit_media_with(
+        &self,
+        expected_revision: &str,
+        change: &MediaChange,
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Vec<String>, ConfigError> {
         let invalid = |message: String| ConfigError::Invalid(message);
         self.update_config_toml(|doc| {
+            let mut warnings = Vec::new();
             if revision(doc) != expected_revision {
                 return Err(invalid(
                     "Media settings changed. Reload the page.".to_owned(),
@@ -86,8 +100,14 @@ impl ConfigHub {
                     .map_err(|message| invalid(format!("Invalid media settings: {message}")))?;
                 let providers = providers(&doc.to_string(), doc)?;
                 check_media(&config, *kind, &providers).map_err(invalid)?;
+                if let Err(reason) = check_media_with(&config, *kind, &providers, env) {
+                    warnings.push(format!(
+                        "Saved, but the {} tool will not start until this is fixed: {reason}.",
+                        kind.key()
+                    ));
+                }
             }
-            Ok(())
+            Ok(warnings)
         })
     }
 }
@@ -188,9 +208,59 @@ mod tests {
             std::fs::read_to_string(hub.config_toml_path()).unwrap(),
             original
         );
-        hub.edit_media(&first, &good).unwrap();
+        assert!(hub.edit_media(&first, &good).unwrap().is_empty());
         // The old revision is spent once the file changed.
         assert!(hub.edit_media(&first, &good).is_err());
+    }
+
+    #[test]
+    fn a_save_that_cannot_start_here_is_kept_and_comes_back_with_a_warning() {
+        let (_dir, hub) = hub("[providers.p]\nkind = \"openai\"\n");
+        let none = |_: &str| None;
+        let set = |name: &str| (name == "MEDIA_KEY").then(|| "value".to_owned());
+        let read = hub.media_settings().unwrap();
+        // The variable is not set in this environment: saved, with a plain warning.
+        let own = save(
+            MediaKind::Audio,
+            &[
+                ("model", text("tts")),
+                ("base_url", text("https://s.example/v1")),
+                ("api_key_env", text("MEDIA_KEY")),
+            ],
+        );
+        let warnings = hub.edit_media_with(&read.revision, &own, &none).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("`MEDIA_KEY` is not set"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[0].contains("audio tool will not start"),
+            "{warnings:?}"
+        );
+        assert!(
+            hub.media_settings()
+                .unwrap()
+                .sections
+                .contains_key(&MediaKind::Audio)
+        );
+        // The same section with the variable set has nothing to warn about.
+        let read = hub.media_settings().unwrap();
+        assert!(
+            hub.edit_media_with(&read.revision, &own, &set)
+                .unwrap()
+                .is_empty()
+        );
+        // A provider with no key at all: saved, with a warning.
+        let read = hub.media_settings().unwrap();
+        let by_provider = save(
+            MediaKind::Image,
+            &[("model", text("img")), ("provider", text("p"))],
+        );
+        let warnings = hub
+            .edit_media_with(&read.revision, &by_provider, &none)
+            .unwrap();
+        assert!(warnings[0].contains("no API key"), "{warnings:?}");
     }
 
     #[cfg(unix)]

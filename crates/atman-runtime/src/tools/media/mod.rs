@@ -29,7 +29,8 @@ pub use settings::{
     FieldSpec, FieldType, MediaChange, MediaKind, MediaSection, MediaValue, video_example,
 };
 pub(crate) use settings::{
-    apply as apply_media_change, check as check_media, media_text, read_sections,
+    apply as apply_media_change, check as check_media, check_with as check_media_with, media_text,
+    read_sections,
 };
 
 /// The longest prompt or text a tool accepts, in characters.

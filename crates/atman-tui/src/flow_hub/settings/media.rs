@@ -320,7 +320,7 @@ impl MediaEditor {
                 Some(Button::ClearKey) => {
                     "Removes the plain api_key stored in this section when you save. Its value is never shown.".into()
                 }
-                _ => "Saving checks the section the way the tool does at start.".into(),
+                _ => "Saving checks the section. A missing key variable is reported after the save, not refused.".into(),
             };
         };
         let mut help = format!("{} · {}", field.group, field.help);
@@ -577,6 +577,49 @@ mod tests {
                 .all(|row| matches!(row.action, Action::EditHostMedia(_)))
         );
         assert!(page.next().is_none());
+    }
+
+    #[test]
+    fn problems_and_save_warnings_show_as_notice_rows_after_the_sections() {
+        use super::super::SettingsPage;
+        use atman_proto::{
+            hosts::{HostSettingsPage, HostSettingsSection},
+            media_settings::MediaCatalog,
+        };
+        let page = SettingsPage::Catalog {
+            host: SettingsHost::Local,
+            request: ReadHostSettingsRequest {
+                section: HostSettingsSection::Media,
+                query: String::new(),
+                offset: 0,
+            },
+            page: HostSettingsPage::Media {
+                catalog: MediaCatalog {
+                    scope: "s".repeat(64),
+                    revision: "r".repeat(64),
+                    problems: vec!["first".into(), "second".into()],
+                    providers: vec![],
+                    sections: vec![selection(false, false).section],
+                    video_example: BTreeMap::new(),
+                },
+            },
+        };
+        let rows = page.rows();
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(rows[0].action, Action::EditHostMedia(_)));
+        assert_eq!(
+            (rows[1].title.as_str(), rows[1].detail.as_str()),
+            ("Notice", "first")
+        );
+        assert_eq!(
+            (rows[2].title.as_str(), rows[2].detail.as_str()),
+            ("Notice 2", "second")
+        );
+        assert!(
+            rows[1..]
+                .iter()
+                .all(|row| matches!(row.action, Action::None))
+        );
     }
 
     #[test]

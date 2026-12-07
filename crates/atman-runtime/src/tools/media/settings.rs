@@ -708,6 +708,17 @@ pub(crate) fn check(
         (!matches!(name, "OPENAI_BASE_URL" | "ANTHROPIC_BASE_URL"))
             .then(|| "placeholder".to_owned())
     };
+    check_with(config, kind, providers, &env)
+}
+
+/// The same checks against a given environment. With the real one, an error means the tool is
+/// left out at the next start.
+pub(crate) fn check_with(
+    config: &MediaConfig,
+    kind: MediaKind,
+    providers: &[(String, ProviderEntry)],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<(), String> {
     let ledger = std::sync::Arc::new(Ledger::default());
     match kind {
         MediaKind::Image => config

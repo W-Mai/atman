@@ -116,6 +116,34 @@ async fn the_page_has_every_field_and_never_the_stored_key() {
 }
 
 #[tokio::test]
+async fn a_key_variable_that_is_not_set_is_saved_with_a_warning_that_names_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let hub = hub(directory.path());
+    let read = catalog(&hub).await;
+    let variable = "ATMAN_MEDIA_TEST_VARIABLE_THAT_IS_NOT_SET";
+    assert!(std::env::var_os(variable).is_none());
+    let receipt = edit_host_media(
+        hub.clone(),
+        EditHostMediaRequest {
+            scope: read.scope.clone(),
+            revision: read.revision.clone(),
+            change: save(&[
+                ("model", "tts"),
+                ("base_url", "https://s.example/v1"),
+                ("api_key_env", variable),
+            ]),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.warnings.len(), 1, "{:?}", receipt.warnings);
+    assert!(receipt.warnings[0].contains(variable));
+    assert!(receipt.warnings[0].contains("audio tool will not start"));
+    // The save happened.
+    assert!(hub.media_config().unwrap().audio.is_some());
+}
+
+#[tokio::test]
 async fn an_edit_is_fenced_validated_and_keeps_other_text() {
     let directory = tempfile::tempdir().unwrap();
     let hub = hub(directory.path());
@@ -152,6 +180,7 @@ async fn an_edit_is_fenced_validated_and_keeps_other_text() {
         .await
         .unwrap();
     assert_eq!(receipt.kind, MediaKind::Audio);
+    assert!(receipt.warnings.is_empty(), "{:?}", receipt.warnings);
     let after = std::fs::read_to_string(hub.config_toml_path()).unwrap();
     assert!(after.starts_with("# mine\n") && after.contains("max_bytes = 10"));
     assert!(

@@ -109,22 +109,36 @@ pub(crate) async fn save_mcp(save: SaveHostMcp) -> Result<Box<FlowHubPage>> {
     })))
 }
 
+/// The page after a save lists what the save left unusable, so the user sees it without a form.
+fn with_media_warnings(
+    mut page: atman_proto::hosts::HostSettingsPage,
+    warnings: Vec<String>,
+) -> atman_proto::hosts::HostSettingsPage {
+    if let atman_proto::hosts::HostSettingsPage::Media { catalog } = &mut page {
+        catalog.problems.extend(warnings);
+    }
+    page
+}
+
 pub(crate) async fn save_media(save: SaveHostMedia) -> Result<Box<FlowHubPage>> {
     let request = save.edit;
     let read = save.read;
     let page = match &save.host {
         SettingsHost::Local => {
             let hub = atman_runtime::config_hub::ConfigHub::global()?;
-            atman_daemon::edit_host_media(hub.clone(), request).await?;
-            atman_daemon::read_host_settings(hub, read.clone()).await
+            let receipt = atman_daemon::edit_host_media(hub.clone(), request).await?;
+            atman_daemon::read_host_settings(hub, read.clone())
+                .await
+                .map(|page| with_media_warnings(page, receipt.warnings))
         }
         SettingsHost::Remote(target) => {
             let catalog = HostCatalog::load()?;
             let (client, _, _) = connect(&catalog, &target.alias, Some(target.profile)).await?;
-            client.edit_host_media(request).await?;
+            let receipt = client.edit_host_media(request).await?;
             client
                 .host_settings(read.clone())
                 .await
+                .map(|page| with_media_warnings(page, receipt.warnings))
                 .map_err(anyhow::Error::from)
         }
     }

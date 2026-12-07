@@ -426,6 +426,21 @@ impl SettingsPage {
                             })),
                         )
                     })
+                    // After the sections, so the first row stays the first thing to open.
+                    .chain(
+                        catalog
+                            .problems
+                            .iter()
+                            .enumerate()
+                            // The title is also the row key, so each notice needs its own.
+                            .map(|(at, problem)| {
+                                let title = match at {
+                                    0 => "Notice".to_owned(),
+                                    n => format!("Notice {}", n + 1),
+                                };
+                                item(title, problem.clone(), Action::None)
+                            }),
+                    )
                     .collect(),
             },
         }

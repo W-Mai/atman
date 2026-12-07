@@ -116,6 +116,9 @@ pub struct MediaSettingsReceipt {
     pub flow: FlowAddress,
     pub scope: String,
     pub kind: MediaKind,
+    /// Why the saved tool would not start in the daemon's environment. The save has happened.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
@@ -130,6 +133,9 @@ pub struct EditHostMediaRequest {
 pub struct HostMediaReceipt {
     pub scope: String,
     pub kind: MediaKind,
+    /// Why the saved tool would not start in the daemon's environment. The save has happened.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 impl MediaChange {

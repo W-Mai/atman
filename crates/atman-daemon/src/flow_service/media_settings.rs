@@ -121,7 +121,7 @@ pub(super) async fn apply_edit(
     hub: ConfigHub,
     revision: String,
     change: wire::MediaChange,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let change = match change {
         wire::MediaChange::Save {
             kind,
@@ -139,9 +139,10 @@ pub(super) async fn apply_edit(
             kind: runtime_kind(kind),
         },
     };
-    tokio::task::spawn_blocking(move || hub.edit_media(&revision, &change))
+    let warnings = tokio::task::spawn_blocking(move || hub.edit_media(&revision, &change))
         .await?
-        .map_err(config_error)
+        .map_err(config_error)?;
+    Ok(warnings.iter().map(|w| masked(w)).collect())
 }
 
 pub(super) async fn page(
@@ -163,11 +164,12 @@ pub(super) async fn edit(
     let (hub, scope, _) = config_scope(service, &request.flow).await?;
     anyhow::ensure!(scope == request.scope, "Configuration source changed");
     let kind = request.change.kind();
-    apply_edit(hub, request.revision, request.change).await?;
+    let warnings = apply_edit(hub, request.revision, request.change).await?;
     Ok(serde_json::to_value(wire::MediaSettingsReceipt {
         flow: request.flow,
         scope,
         kind,
+        warnings,
     })?)
 }
 

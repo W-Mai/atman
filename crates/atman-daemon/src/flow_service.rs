@@ -238,8 +238,12 @@ pub async fn edit_host_media(
     let scope = config_binding(&hub)?;
     anyhow::ensure!(scope == request.scope, "Configuration source changed");
     let kind = request.change.kind();
-    media_settings::apply_edit(hub, request.revision, request.change).await?;
-    Ok(atman_proto::media_settings::HostMediaReceipt { scope, kind })
+    let warnings = media_settings::apply_edit(hub, request.revision, request.change).await?;
+    Ok(atman_proto::media_settings::HostMediaReceipt {
+        scope,
+        kind,
+        warnings,
+    })
 }
 
 pub async fn edit_host_model_definitions(

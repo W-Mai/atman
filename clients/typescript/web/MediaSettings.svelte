@@ -13,6 +13,8 @@
   let removing = $state(false);
   let review = $state(false);
   let busy = $state(false), problem = $state(""), notice = $state("");
+  // What the host says about a save that went through but would not start the tool here.
+  let warnings = $state<string[]>([]);
   let snapshot: unknown;
   let discard: (() => void) | undefined;
   let active: AbortController | undefined;
@@ -48,7 +50,7 @@
     const next = page?.sections.find(s => s.kind === kind);
     if (!next || busy) return;
     texts = Object.fromEntries(next.fields.map(f => [f.key, mediaText(next.values[f.key])]));
-    clearKey = false; removing = false; review = false; problem = notice = "";
+    clearKey = false; removing = false; review = false; problem = notice = ""; warnings = [];
     editing = kind; snapshot = structuredClone($state.snapshot(fields()));
     void tick().then(() => form?.querySelector<HTMLElement>("input, select")?.focus());
   }
@@ -68,11 +70,11 @@
   async function apply(change: Dtos["MediaChange"], done: string): Promise<boolean> {
     if (!page || busy || !current()) return false;
     cancel();
-    const call = new AbortController(); active = call; busy = true; problem = notice = "";
+    const call = new AbortController(); active = call; busy = true; problem = notice = ""; warnings = [];
     try {
-      await flow.editMediaSettings(page.scope, page.revision, change, { signal: call.signal });
+      const receipt = await flow.editMediaSettings(page.scope, page.revision, change, { signal: call.signal });
       if (active !== call || !current()) return false;
-      editing = undefined; removing = false; review = false; notice = done;
+      editing = undefined; removing = false; review = false; notice = done; warnings = [...(receipt.warnings ?? [])];
       busy = false; active = undefined;
       await load();
       return true;
@@ -155,6 +157,7 @@
 {/if}
 {#if busy}<p role="status"><span class="loading-mark" aria-hidden="true"></span>{editing ? "Saving…" : "Loading media settings…"}</p>{/if}
 {#if problem}<p role="alert" bind:this={alertLine}>{problem}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
+{#each warnings as text}<p role="alert">{text}</p>{/each}
 
 <style>
   nav, .switch { display:flex; flex-wrap:wrap; align-items:center; gap:1ch; margin-block:.35lh; }
