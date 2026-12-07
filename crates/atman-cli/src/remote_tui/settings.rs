@@ -41,6 +41,17 @@ pub(crate) async fn browse(request: HubRequest) -> Result<Box<FlowHubPage>> {
                     let catalog = HostCatalog::load()?;
                     let (client, _, _) =
                         connect(&catalog, &target.alias, Some(target.profile)).await?;
+                    // An older daemon cannot read the media section and answers with a parser error.
+                    if request.section == atman_proto::hosts::HostSettingsSection::Media
+                        && !client
+                            .has_method(atman_proto::methods::Method::HostMediaEdit)
+                            .await?
+                    {
+                        bail!(
+                            "Host {} has no media settings. It needs a newer daemon.",
+                            target.alias
+                        );
+                    }
                     client.host_settings(request.clone()).await?
                 }
             };

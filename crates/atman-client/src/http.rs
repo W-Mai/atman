@@ -1971,6 +1971,15 @@ impl HttpClient {
         self.call(method, params).await
     }
 
+    /// Whether the daemon lists `method`. An older daemon does not know the methods added later.
+    pub async fn has_method(&self, method: Method) -> Result<bool> {
+        Ok(self
+            .negotiated_capabilities()
+            .await?
+            .methods
+            .contains_key(method.name()))
+    }
+
     async fn negotiated_capabilities(&self) -> Result<&CapabilitiesResponse> {
         self.capabilities
             .get_or_try_init(|| async {
