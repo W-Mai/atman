@@ -16,7 +16,9 @@
   let snapshot: unknown;
   let discard: (() => void) | undefined;
   let active: AbortController | undefined;
-  let detail = $state<HTMLElement>(), form = $state<HTMLFormElement>();
+  let detail = $state<HTMLElement>(), form = $state<HTMLFormElement>(), alertLine = $state<HTMLElement>();
+  // A refusal can land below a long form, so bring it into view.
+  $effect(() => { if (problem && alertLine) alertLine.scrollIntoView({ block: "nearest" }); });
   const section = $derived(page?.sections.find(s => s.kind === editing));
   const groups = $derived.by(() => {
     const out: { name: string; fields: Dtos["MediaField"][] }[] = [];
@@ -152,7 +154,7 @@
   </form>
 {/if}
 {#if busy}<p role="status"><span class="loading-mark" aria-hidden="true"></span>{editing ? "Saving…" : "Loading media settings…"}</p>{/if}
-{#if problem}<p role="alert">{problem}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
+{#if problem}<p role="alert" bind:this={alertLine}>{problem}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
 
 <style>
   nav, .switch { display:flex; flex-wrap:wrap; align-items:center; gap:1ch; margin-block:.35lh; }
