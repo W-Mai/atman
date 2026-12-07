@@ -850,6 +850,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn minimax_http_errors_show_the_service_text_cleaned_capped_and_without_the_key() {
+        let long = format!("long {}", "w".repeat(400));
+        for (status, body, expected) in [
+            (
+                401,
+                serde_json::json!({"base_resp": {"status_code": 1004, "status_msg": "invalid api key"}}),
+                "401 Unauthorized: invalid api key",
+            ),
+            (
+                500,
+                serde_json::json!({"base_resp": {"status_msg": format!("bad {KEY}\nnext")}}),
+                "500 Internal Server Error: bad [redacted] next",
+            ),
+            // An `error` that is not text must not hide the MiniMax message.
+            (
+                429,
+                serde_json::json!({"error": {"code": 1}, "base_resp": {"status_msg": "slow down"}}),
+                "429 Too Many Requests: slow down",
+            ),
+            (
+                403,
+                serde_json::json!({"error": "no access", "base_resp": {"status_msg": "other"}}),
+                "403 Forbidden: no access",
+            ),
+            (
+                400,
+                serde_json::json!({"base_resp": {"status_msg": long}}),
+                "…",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+            let error = minimax_tool(&server, "")
+                .call(speak("hello"), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(expected) && !error.contains(KEY),
+                "{status}: {error}"
+            );
+            // The refund rule is unchanged: an HTTP error status gives the characters back.
+            assert_eq!(used(dir.path()), 0, "{status}");
+            if status == 400 {
+                assert!(error.chars().count() < 400, "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn minimax_answers_that_are_not_audio_are_errors_and_stay_counted() {
         let ok = |audio: serde_json::Value| serde_json::json!({"data": {"audio": audio}, "base_resp": {"status_code": 0}});
         let long = "ab".repeat(10);

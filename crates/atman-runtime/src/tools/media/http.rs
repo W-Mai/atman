@@ -270,12 +270,17 @@ pub(super) async fn status_error(response: Response, key: Option<&Secret>) -> St
     // A JSON answer gives only its message field (`{"error": {"message": ...}}` and the like),
     // never the rest of the object. Text that is not JSON is shown cleaned and bounded.
     let detail = match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(json) => json
-            .pointer("/error/message")
-            .or_else(|| json.get("error"))
-            .or_else(|| json.get("message"))
-            .and_then(|value| value.as_str().map(str::to_string))
-            .unwrap_or_default(),
+        // `/base_resp/status_msg` is the shape MiniMax answers with.
+        Ok(json) => [
+            "/error/message",
+            "/error",
+            "/message",
+            "/base_resp/status_msg",
+        ]
+        .iter()
+        .find_map(|pointer| json.pointer(pointer).and_then(serde_json::Value::as_str))
+        .unwrap_or_default()
+        .to_string(),
         Err(_) => text.to_string(),
     };
     let detail = clean(&detail, ERROR_SNIPPET_CHARS, key);
