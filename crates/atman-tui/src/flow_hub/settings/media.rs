@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use atman_proto::{
     hosts::ReadHostSettingsRequest,
     media_settings::{
-        EditHostMediaRequest, MediaChange, MediaFieldType, MediaKind, MediaSectionView, MediaValue,
+        EditHostMediaRequest, MediaChange, MediaField, MediaFieldType, MediaKind, MediaSectionView,
+        MediaValue,
     },
 };
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -65,13 +66,77 @@ pub(in crate::flow_hub) struct MediaEditor {
     pending: bool,
 }
 
-fn show(value: Option<&MediaValue>) -> String {
+/// A whole number without a fraction, any other number as it is.
+fn number_text(number: f64) -> String {
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        (number as i64).to_string()
+    } else {
+        number.to_string()
+    }
+}
+
+/// The text of a field. A `key=value` list is one line, its items apart by `; `.
+fn show(value: Option<&MediaValue>, field_type: MediaFieldType) -> String {
     match value {
         None => String::new(),
-        Some(MediaValue::Number(number)) => number.to_string(),
+        Some(MediaValue::Number(number)) => number_text(*number),
+        Some(MediaValue::Bool(true)) => "on".into(),
+        Some(MediaValue::Bool(false)) => "off".into(),
         Some(MediaValue::Text(text)) => text.clone(),
+        Some(MediaValue::List(items)) if field_type == MediaFieldType::Map => items.join("; "),
         Some(MediaValue::List(items)) => items.join(", "),
     }
+}
+
+/// What a field cycles through besides "empty": its choices, or on and off.
+fn cycle_options(field: &MediaField) -> Option<Vec<&str>> {
+    match field.field_type {
+        MediaFieldType::Choice => Some(field.choices.iter().map(String::as_str).collect()),
+        MediaFieldType::Bool => Some(vec!["on", "off"]),
+        _ => None,
+    }
+}
+
+/// The number a field asks for, checked against its range.
+fn parse_number(field: &MediaField, text: &str) -> Result<f64, String> {
+    let whole = matches!(
+        field.field_type,
+        MediaFieldType::Number | MediaFieldType::Int
+    );
+    let number = if whole {
+        text.parse::<i64>().ok().map(|number| number as f64)
+    } else {
+        text.parse::<f64>().ok().filter(|number| number.is_finite())
+    };
+    let number = number.ok_or_else(|| {
+        format!(
+            "{} must be a {}",
+            field.label,
+            if whole { "whole number" } else { "number" }
+        )
+    })?;
+    if field.field_type == MediaFieldType::Number && number < 0.0 {
+        return Err(format!("{} must be a whole number", field.label));
+    }
+    match (field.min, field.max) {
+        (Some(min), _) if number < min => {}
+        (_, Some(max)) if number > max => {}
+        _ => return Ok(number),
+    }
+    Err(match (field.min, field.max) {
+        (Some(min), Some(max)) => format!(
+            "{} must be between {} and {}",
+            field.label,
+            number_text(min),
+            number_text(max)
+        ),
+        (Some(min), None) => format!("{} must be at least {}", field.label, number_text(min)),
+        (None, max) => format!(
+            "{} must be at most {}",
+            field.label,
+            number_text(max.unwrap_or_default())
+        ),
+    })
 }
 
 pub(in crate::flow_hub) fn title(kind: MediaKind) -> &'static str {
@@ -90,7 +155,10 @@ impl MediaEditor {
             .iter()
             .map(|field| {
                 let mut editor = InputEditor::default();
-                editor.replace_with(&show(source.section.values.get(&field.key)));
+                editor.replace_with(&show(
+                    source.section.values.get(&field.key),
+                    field.field_type,
+                ));
                 editor
             })
             .collect();
@@ -148,9 +216,20 @@ impl MediaEditor {
                 continue;
             }
             let value = match field.field_type {
-                MediaFieldType::Number => MediaValue::Number(
-                    text.parse()
-                        .map_err(|_| format!("{} must be a whole number", field.label))?,
+                MediaFieldType::Number | MediaFieldType::Int | MediaFieldType::Float => {
+                    MediaValue::Number(parse_number(field, text)?)
+                }
+                MediaFieldType::Bool => match text {
+                    "on" => MediaValue::Bool(true),
+                    "off" => MediaValue::Bool(false),
+                    _ => return Err(format!("{} must be on or off", field.label)),
+                },
+                MediaFieldType::Map => MediaValue::List(
+                    text.split(';')
+                        .map(str::trim)
+                        .filter(|item| !item.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                 ),
                 MediaFieldType::List => MediaValue::List(
                     text.split(',')
@@ -188,7 +267,8 @@ impl MediaEditor {
             },
             Button::Example => {
                 for (field, editor) in self.source.section.fields.iter().zip(&mut self.fields) {
-                    editor.replace_with(&show(self.source.example.get(&field.key)));
+                    editor
+                        .replace_with(&show(self.source.example.get(&field.key), field.field_type));
                 }
                 self.selected = 0;
                 Action::None
@@ -213,12 +293,10 @@ impl MediaEditor {
         let Some(field) = self.source.section.fields.get(index) else {
             return;
         };
-        if field.field_type != MediaFieldType::Choice {
+        let Some(choices) = cycle_options(field) else {
             return;
-        }
-        let options: Vec<&str> = std::iter::once("")
-            .chain(field.choices.iter().map(String::as_str))
-            .collect();
+        };
+        let options: Vec<&str> = std::iter::once("").chain(choices).collect();
         let at = options
             .iter()
             .position(|option| *option == self.fields[index].buf())
@@ -236,7 +314,7 @@ impl MediaEditor {
             .section
             .fields
             .get(index)
-            .is_some_and(|field| field.field_type == MediaFieldType::Choice)
+            .is_some_and(|field| cycle_options(field).is_some())
     }
 
     pub fn key(&mut self, key: KeyAction) -> Action {
@@ -383,6 +461,7 @@ impl MediaEditor {
             let placeholder = match (&spec.default, spec.field_type) {
                 (Some(default), _) => format!("default {default}"),
                 (None, MediaFieldType::List) => "comma separated".to_owned(),
+                (None, MediaFieldType::Map) => "key=value; key=value".to_owned(),
                 (None, _) if spec.required => "required".to_owned(),
                 _ => String::new(),
             };
@@ -398,7 +477,7 @@ impl MediaEditor {
                         focused: self.selected == index && !pending,
                         hovered: false,
                         cursor: Some(field.cursor_display_col()),
-                        selector: spec.field_type == MediaFieldType::Choice,
+                        selector: cycle_options(spec).is_some(),
                         locked: pending,
                     },
                     &theme,
@@ -464,6 +543,8 @@ mod tests {
             },
             required,
             default: None,
+            min: None,
+            max: None,
             help: "Help text.".into(),
         }
     }
@@ -502,7 +583,7 @@ mod tests {
                     "done_values".into(),
                     MediaValue::List(vec!["completed".into(), "done".into()]),
                 ),
-                ("poll_interval_ms".into(), MediaValue::Number(5000)),
+                ("poll_interval_ms".into(), MediaValue::Number(5000.0)),
             ]),
         }
     }
@@ -722,7 +803,7 @@ mod tests {
             values["done_values"],
             MediaValue::List(vec!["completed".into(), "done".into()])
         );
-        assert_eq!(values["poll_interval_ms"], MediaValue::Number(5000));
+        assert_eq!(values["poll_interval_ms"], MediaValue::Number(5000.0));
         assert!(!values.contains_key("format"));
         assert_eq!(save.edit.scope, "s".repeat(64));
     }
@@ -755,6 +836,114 @@ mod tests {
         assert_eq!(editor.fields[1].buf(), "wav");
         type_text(&mut editor, "ogg");
         assert_eq!(editor.fields[1].buf(), "wav");
+    }
+
+    fn typed_editor() -> MediaEditor {
+        let mut selection = selection(true, false);
+        for (key, label, field_type, min, max) in [
+            (
+                "speed",
+                "Speed",
+                MediaFieldType::Float,
+                Some(0.5),
+                Some(2.0),
+            ),
+            (
+                "pitch",
+                "Pitch",
+                MediaFieldType::Int,
+                Some(-12.0),
+                Some(12.0),
+            ),
+            ("flag", "Flag", MediaFieldType::Bool, None, None),
+            ("extra", "Extra", MediaFieldType::Map, None, None),
+        ] {
+            let mut spec = field(key, label, field_type, false);
+            spec.min = min;
+            spec.max = max;
+            selection.section.fields.push(spec);
+        }
+        selection.section.values = BTreeMap::from([
+            ("flag".into(), MediaValue::Bool(true)),
+            ("speed".into(), MediaValue::Number(1.5)),
+            ("pitch".into(), MediaValue::Number(-3.0)),
+            (
+                "extra".into(),
+                MediaValue::List(vec!["a=1".into(), "b=\"x\"".into()]),
+            ),
+        ]);
+        MediaEditor::new(selection)
+    }
+
+    #[test]
+    fn stored_flags_fractions_negatives_and_pairs_show_the_way_they_are_typed() {
+        let editor = typed_editor();
+        assert_eq!(editor.fields[4].buf(), "1.5");
+        assert_eq!(editor.fields[5].buf(), "-3");
+        assert_eq!(editor.fields[6].buf(), "on");
+        assert_eq!(editor.fields[7].buf(), "a=1; b=\"x\"");
+    }
+
+    #[test]
+    fn a_fraction_a_negative_step_a_flag_and_pairs_are_checked_and_sent_typed() {
+        let mut editor = typed_editor();
+        draw(&mut editor);
+        editor.fields[0].replace_with("m");
+        for (index, text, error) in [
+            (4, "3", "Speed must be between 0.5 and 2"),
+            (4, "fast", "Speed must be a number"),
+            (4, "NaN", "Speed must be a number"),
+            (5, "-13", "Pitch must be between -12 and 12"),
+            (5, "1.5", "Pitch must be a whole number"),
+        ] {
+            let before = editor.fields[index].buf().to_owned();
+            editor.fields[index].replace_with(text);
+            assert!(matches!(editor.key(KeyAction::Save), Action::None));
+            assert_eq!(editor.error.as_deref(), Some(error), "{text}");
+            // The draft stays so that it can be fixed.
+            assert_eq!(editor.fields[index].buf(), text);
+            editor.fields[index].replace_with(&before);
+        }
+        editor.fields[4].replace_with("0.5");
+        editor.fields[5].replace_with("-12");
+        // The flag cycles empty, on, off and takes no typing.
+        editor.selected = 6;
+        editor.key(KeyAction::CursorRight);
+        assert_eq!(editor.fields[6].buf(), "off");
+        type_text(&mut editor, "maybe");
+        assert_eq!(editor.fields[6].buf(), "off");
+        let Action::SaveHostMedia(save) = editor.key(KeyAction::Save) else {
+            panic!("save was not sent: {:?}", editor.error);
+        };
+        let MediaChange::Save { values, .. } = save.edit.change else {
+            panic!("not a save");
+        };
+        assert_eq!(values["speed"], MediaValue::Number(0.5));
+        assert_eq!(values["pitch"], MediaValue::Number(-12.0));
+        assert_eq!(values["flag"], MediaValue::Bool(false));
+        assert_eq!(
+            values["extra"],
+            MediaValue::List(vec!["a=1".into(), "b=\"x\"".into()])
+        );
+        // Cleared flag: not sent, so the service decides.
+        editor.key(KeyAction::CursorRight);
+        assert_eq!(editor.fields[6].buf(), "");
+        let Action::SaveHostMedia(save) = editor.key(KeyAction::Save) else {
+            panic!("save was not sent");
+        };
+        let MediaChange::Save { values, .. } = save.edit.change else {
+            panic!("not a save");
+        };
+        assert!(!values.contains_key("flag"));
+    }
+
+    #[test]
+    fn the_flag_is_drawn_as_a_selector_and_the_pairs_show_a_hint() {
+        let mut editor = typed_editor();
+        editor.fields[7].replace_with("");
+        let screen = draw(&mut editor);
+        assert!(screen.contains("key=value; key=value"), "{screen}");
+        assert!(screen.contains("Flag"), "{screen}");
     }
 
     #[test]

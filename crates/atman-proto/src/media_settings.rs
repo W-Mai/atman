@@ -15,11 +15,14 @@ pub enum MediaKind {
     Video,
 }
 
-/// A number, a text or a list of texts, as the field asks.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+/// A flag, a number, a text or a list of texts, as the field asks. A number is one JSON number
+/// whatever its kind: a count, a signed step or a fraction. The host reads a whole number as a
+/// count or a step and the rest as a fraction.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[serde(untagged)]
 pub enum MediaValue {
-    Number(u64),
+    Bool(bool),
+    Number(f64),
     Text(String),
     List(Vec<String>),
 }
@@ -28,15 +31,25 @@ pub enum MediaValue {
 #[serde(rename_all = "snake_case")]
 pub enum MediaFieldType {
     Text,
+    /// A whole number of zero or more.
     Number,
     /// Several texts. A form may take them comma separated.
     List,
     /// One of `choices`.
     Choice,
+    /// A whole number that may be negative.
+    Int,
+    /// A number with a fraction.
+    Float,
+    /// On or off. Empty means the service decides.
+    Bool,
+    /// `key=value` lines, sent as a list of those lines. A value is text, a number, true or
+    /// false, or a list in brackets. Text needs no quotes unless it looks like one of those.
+    Map,
 }
 
 /// One setting a section accepts. Every client builds its form from these.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 pub struct MediaField {
     pub key: String,
     pub label: String,
@@ -46,10 +59,16 @@ pub struct MediaField {
     pub required: bool,
     /// What the tool uses when the setting is empty.
     pub default: Option<String>,
+    /// The smallest value of a number field. A page checks it before it sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// The largest value of a number field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
     pub help: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 pub struct MediaSectionView {
     pub kind: MediaKind,
     pub fields: Vec<MediaField>,
@@ -60,7 +79,7 @@ pub struct MediaSectionView {
     pub has_api_key: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 pub struct MediaCatalog {
     pub scope: String,
     pub revision: String,

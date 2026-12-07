@@ -44,10 +44,16 @@ impl MediaKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One value of a setting. The numbers are three kinds so that a page can tell a count (`Number`)
+/// from a signed step (`Int`, such as a pitch) and a fraction (`Float`, such as a speed). A
+/// `Map` field travels as a `List` of `key=value` lines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MediaValue {
     Number(u64),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
     Text(String),
     List(Vec<String>),
 }
@@ -56,7 +62,18 @@ pub enum MediaValue {
 pub enum FieldType {
     Text,
     Number,
+    /// A signed whole number.
+    Int,
+    /// A number with a fraction.
+    Float,
+    /// On or off. Empty means the service decides.
+    Bool,
     List,
+    /// `key=value` lines. Each value is a TOML value (number, true or false, text in quotes, a
+    /// list in brackets) or bare text. Stored as a TOML table.
+    Map,
+    /// `Name=value` lines. Every value is text. Stored as a TOML table.
+    TextMap,
     Choice(&'static [&'static str]),
 }
 
@@ -69,6 +86,8 @@ pub struct FieldSpec {
     pub required: bool,
     /// What the tool uses when the key is absent.
     pub default: Option<&'static str>,
+    /// The smallest and largest value of a number field. Pages check it before they send.
+    pub range: Option<(f64, f64)>,
     pub help: &'static str,
 }
 
@@ -86,6 +105,7 @@ const fn text(
         field: FieldType::Text,
         required: false,
         default,
+        range: None,
         help,
     }
 }
@@ -104,6 +124,7 @@ const fn number(
         field: FieldType::Number,
         required: false,
         default: Some(default),
+        range: None,
         help,
     }
 }
@@ -122,6 +143,7 @@ const fn list(
         field: FieldType::List,
         required: false,
         default,
+        range: None,
         help,
     }
 }
@@ -133,6 +155,7 @@ const MODEL: FieldSpec = FieldSpec {
     field: FieldType::Text,
     required: true,
     default: None,
+    range: None,
     help: "The model name the service expects.",
 };
 
@@ -176,6 +199,7 @@ const IMAGE: [FieldSpec; 7] = [
         field: FieldType::Choice(&["b64_json", "url"]),
         required: false,
         default: None,
+        range: None,
         help: "Sent only when set. Leave empty unless the service needs the field.",
     },
     number(
@@ -216,6 +240,7 @@ const AUDIO: [FieldSpec; 8] = [
         field: FieldType::Choice(&["openai", "minimax"]),
         required: false,
         default: Some("openai"),
+        range: None,
         help: "openai posts to {base URL}/audio/speech. minimax posts to {base URL}/t2a_v2 (MiniMax speech; it needs a voice id and the format mp3, wav or flac).",
     },
     MODEL,
@@ -233,6 +258,7 @@ const AUDIO: [FieldSpec; 8] = [
         field: FieldType::Choice(&["mp3", "wav", "opus", "aac", "flac"]),
         required: false,
         default: Some("mp3"),
+        range: None,
         help: "The audio file type.",
     },
     number(
@@ -424,14 +450,14 @@ pub fn video_example() -> BTreeMap<String, MediaValue> {
     ])
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaSection {
     pub values: BTreeMap<String, MediaValue>,
     /// A plain `api_key` is stored in the section. Its value never leaves the config file.
     pub has_api_key: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MediaChange {
     Save {
         kind: MediaKind,
@@ -518,6 +544,28 @@ fn item_value(item: &Item, spec: &FieldSpec) -> Option<MediaValue> {
             .as_integer()
             .and_then(|value| u64::try_from(value).ok())
             .map(MediaValue::Number),
+        FieldType::Int => item.as_integer().map(MediaValue::Int),
+        FieldType::Float => item
+            .as_float()
+            .or_else(|| item.as_integer().map(|value| value as f64))
+            .map(MediaValue::Float),
+        FieldType::Bool => item.as_bool().map(MediaValue::Bool),
+        FieldType::Map | FieldType::TextMap => {
+            let table = item.as_table_like()?;
+            let text_only = spec.field == FieldType::TextMap;
+            table
+                .iter()
+                .map(|(key, value)| {
+                    let value = value.as_value()?;
+                    if text_only {
+                        Some(format!("{key}={}", value.as_str()?))
+                    } else {
+                        pair_text(key, value)
+                    }
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(MediaValue::List)
+        }
         FieldType::List => item
             .as_array()?
             .iter()
@@ -544,6 +592,70 @@ fn is_variable_name(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn in_range(spec: &FieldSpec, number: f64) -> Result<(), String> {
+    match spec.range {
+        Some((min, max)) if number < min || number > max => {
+            Err(format!("`{}` must be between {min} and {max}", spec.key))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A TOML value that a `Map` may hold: text, a number, a flag, or a list of those.
+fn is_plain(value: &Value) -> bool {
+    match value {
+        Value::String(_) | Value::Integer(_) | Value::Boolean(_) => true,
+        Value::Float(float) => float.value().is_finite(),
+        Value::Array(items) => items
+            .iter()
+            .all(|item| !matches!(item, Value::Array(_)) && is_plain(item)),
+        Value::Datetime(_) | Value::InlineTable(_) => false,
+    }
+}
+
+/// `key=value` of a stored table, the value shown the way it is written in the file.
+fn pair_text(key: &str, value: &Value) -> Option<String> {
+    if !is_plain(value) {
+        return None;
+    }
+    let mut value = value.clone();
+    *value.decor_mut() = toml_edit::Decor::default();
+    Some(format!("{key}={value}"))
+}
+
+/// One `key=value` line. A bare value that is not valid TOML is text (`hd`, `2K`, `1:1`). A
+/// value that starts like TOML text, a list or a table and is not valid is refused, so a typo in
+/// a list cannot become a string. The reasons never quote the value.
+fn parse_pair(line: &str, text_only: bool) -> Result<(String, Value), String> {
+    let (key, text) = line.split_once('=').ok_or("write each line as key=value")?;
+    let (key, text) = (key.trim(), text.trim());
+    if key.is_empty() {
+        return Err("a line has no key before the =".into());
+    }
+    if text.is_empty() {
+        return Err(format!("`{key}` has no value after the ="));
+    }
+    if text_only {
+        return Ok((key.to_owned(), Value::from(text)));
+    }
+    let value = match text.parse::<Value>() {
+        Ok(Value::Datetime(_)) => Value::from(text),
+        Ok(value) if is_plain(&value) => value,
+        Ok(_) => {
+            return Err(format!(
+                "`{key}` must be text, a number, true or false, or a list"
+            ));
+        }
+        Err(_) if text.starts_with(['"', '\'', '[', '{']) => {
+            return Err(format!(
+                "the value of `{key}` is not valid. Use text in quotes, a number, true or false, or a list in brackets"
+            ));
+        }
+        Err(_) => Value::from(text),
+    };
+    Ok((key.to_owned(), value))
 }
 
 fn toml_value(spec: &FieldSpec, value: &MediaValue) -> Result<Option<Value>, String> {
@@ -577,9 +689,54 @@ fn toml_value(spec: &FieldSpec, value: &MediaValue) -> Result<Option<Value>, Str
             }
             Ok(Some(Value::from(text)))
         }
-        (FieldType::Number, MediaValue::Number(number)) => i64::try_from(*number)
-            .map(|number| Some(Value::from(number)))
-            .map_err(|_| format!("`{}` is too large", spec.key)),
+        (FieldType::Number, MediaValue::Number(number)) => {
+            let number =
+                i64::try_from(*number).map_err(|_| format!("`{}` is too large", spec.key))?;
+            in_range(spec, number as f64)?;
+            Ok(Some(Value::from(number)))
+        }
+        (FieldType::Int, MediaValue::Number(_) | MediaValue::Int(_)) => {
+            let number = match value {
+                MediaValue::Number(number) => {
+                    i64::try_from(*number).map_err(|_| format!("`{}` is too large", spec.key))?
+                }
+                MediaValue::Int(number) => *number,
+                _ => return Err(wrong()),
+            };
+            in_range(spec, number as f64)?;
+            Ok(Some(Value::from(number)))
+        }
+        (FieldType::Float, MediaValue::Number(_) | MediaValue::Int(_) | MediaValue::Float(_)) => {
+            let number = match value {
+                MediaValue::Number(number) => *number as f64,
+                MediaValue::Int(number) => *number as f64,
+                MediaValue::Float(number) => *number,
+                _ => return Err(wrong()),
+            };
+            if !number.is_finite() {
+                return Err(wrong());
+            }
+            in_range(spec, number)?;
+            Ok(Some(Value::from(number)))
+        }
+        (FieldType::Bool, MediaValue::Bool(flag)) => Ok(Some(Value::from(*flag))),
+        (FieldType::Map | FieldType::TextMap, MediaValue::List(lines)) => {
+            let text_only = spec.field == FieldType::TextMap;
+            let mut table = toml_edit::InlineTable::new();
+            let lines = lines
+                .iter()
+                .map(|line| clean(line))
+                .collect::<Result<Vec<_>, _>>()?;
+            for line in lines.iter().filter(|line| !line.is_empty()) {
+                let (key, value) = parse_pair(line, text_only)
+                    .map_err(|reason| format!("`{}`: {reason}", spec.key))?;
+                if table.contains_key(&key) {
+                    return Err(format!("`{}` has `{key}` twice", spec.key));
+                }
+                table.insert(&key, value);
+            }
+            Ok((!table.is_empty()).then(|| Value::InlineTable(table)))
+        }
         (FieldType::List, MediaValue::List(items)) => {
             let items = items
                 .iter()
@@ -1013,6 +1170,169 @@ mod tests {
         for name in ["OPENAI_API_KEY", "MEDIA_KEY_2", "_X", &"A".repeat(64)] {
             save(name).unwrap();
         }
+    }
+
+    fn kind_spec(field: FieldType, range: Option<(f64, f64)>) -> FieldSpec {
+        FieldSpec {
+            key: "k",
+            label: "K",
+            group: "G",
+            field,
+            required: false,
+            default: None,
+            range,
+            help: "",
+        }
+    }
+
+    fn lines(items: &[&str]) -> MediaValue {
+        MediaValue::List(items.iter().map(|item| (*item).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_float_an_int_and_a_number_are_checked_against_the_range() {
+        let float = kind_spec(FieldType::Float, Some((0.5, 2.0)));
+        for ok in [
+            MediaValue::Float(0.5),
+            MediaValue::Float(2.0),
+            MediaValue::Number(1),
+            MediaValue::Int(2),
+        ] {
+            assert!(toml_value(&float, &ok).unwrap().is_some(), "{ok:?}");
+        }
+        for bad in [
+            MediaValue::Float(0.49),
+            MediaValue::Float(2.01),
+            MediaValue::Float(f64::NAN),
+            MediaValue::Float(f64::INFINITY),
+            MediaValue::Number(3),
+        ] {
+            assert!(toml_value(&float, &bad).is_err(), "{bad:?}");
+        }
+        assert!(
+            toml_value(&float, &MediaValue::Float(9.0))
+                .unwrap_err()
+                .contains("between 0.5 and 2")
+        );
+        let int = kind_spec(FieldType::Int, Some((-12.0, 12.0)));
+        for ok in [-12, 0, 12] {
+            assert!(toml_value(&int, &MediaValue::Int(ok)).unwrap().is_some());
+        }
+        assert!(toml_value(&int, &MediaValue::Int(-13)).is_err());
+        assert!(toml_value(&int, &MediaValue::Number(13)).is_err());
+        assert!(toml_value(&int, &MediaValue::Float(1.5)).is_err());
+        let number = kind_spec(FieldType::Number, Some((0.0, 100.0)));
+        assert!(toml_value(&number, &MediaValue::Number(100)).is_ok());
+        assert!(toml_value(&number, &MediaValue::Number(101)).is_err());
+    }
+
+    #[test]
+    fn a_flag_takes_only_a_flag_and_stored_values_read_back_in_their_kind() {
+        let flag = kind_spec(FieldType::Bool, None);
+        assert!(
+            toml_value(&flag, &MediaValue::Bool(false))
+                .unwrap()
+                .is_some()
+        );
+        assert!(toml_value(&flag, &text("true")).is_err());
+        let document = doc("a = false\nb = -3\nc = 1.5\nd = 2\n");
+        let read =
+            |key: &str, field: FieldType| item_value(&document[key], &kind_spec(field, None));
+        assert_eq!(read("a", FieldType::Bool), Some(MediaValue::Bool(false)));
+        assert_eq!(read("b", FieldType::Int), Some(MediaValue::Int(-3)));
+        assert_eq!(read("c", FieldType::Float), Some(MediaValue::Float(1.5)));
+        // A whole number is a fine float.
+        assert_eq!(read("d", FieldType::Float), Some(MediaValue::Float(2.0)));
+        assert_eq!(read("b", FieldType::Number), None);
+        assert_eq!(read("a", FieldType::Int), None);
+    }
+
+    #[test]
+    fn key_value_lines_become_a_table_and_read_back_as_the_same_lines() {
+        let map = kind_spec(FieldType::Map, None);
+        let value = toml_value(
+            &map,
+            &lines(&[
+                "count=3",
+                "ratio=1.5",
+                "on=true",
+                "label=\"two words\"",
+                "tier=2K",
+                "ids=[1, 2]",
+                "nested.field=hd",
+                "",
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        let mut document = doc("");
+        document.insert("m", Item::Value(value));
+        let Some(MediaValue::List(back)) = item_value(&document["m"], &map) else {
+            panic!("not a list");
+        };
+        assert_eq!(
+            back,
+            [
+                "count=3",
+                "ratio=1.5",
+                "on=true",
+                "label=\"two words\"",
+                "tier=\"2K\"",
+                "ids=[1, 2]",
+                "nested.field=\"hd\"",
+            ]
+        );
+        // The table form is plain TOML that the config parser reads as JSON values.
+        let json: serde_json::Value =
+            toml::from_str::<serde_json::Value>(&document.to_string()).unwrap()["m"].clone();
+        assert_eq!(json["count"], 3);
+        assert_eq!(json["nested.field"], "hd");
+        assert_eq!(json["ids"], serde_json::json!([1, 2]));
+    }
+
+    #[test]
+    fn a_bad_key_value_line_is_refused_without_quoting_its_value() {
+        let map = kind_spec(FieldType::Map, None);
+        for bad in [
+            "no equals sign ZZ9",
+            "=ZZ9",
+            "k=",
+            "k=[ZZ9, 2",
+            "k=\"ZZ9",
+            "k={ZZ9 = 1}",
+            "k=inf",
+            "k=[[ZZ9], [2]]",
+        ] {
+            let message = toml_value(&map, &lines(&["ok=1", bad])).unwrap_err();
+            assert!(!message.contains("ZZ9"), "{bad}: {message}");
+        }
+        assert!(
+            toml_value(&map, &lines(&["a=1", "a=2"]))
+                .unwrap_err()
+                .contains("twice")
+        );
+        assert!(toml_value(&map, &lines(&["a=\u{7}1"])).is_err());
+        assert!(toml_value(&map, &lines(&[])).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_text_map_keeps_every_value_as_text() {
+        let headers = kind_spec(FieldType::TextMap, None);
+        let value = toml_value(
+            &headers,
+            &lines(&["X-Async=enable", "X-Count=3", "X-Q=\"a\""]),
+        )
+        .unwrap()
+        .unwrap();
+        let mut document = doc("");
+        document.insert("h", Item::Value(value));
+        let json = toml::from_str::<serde_json::Value>(&document.to_string()).unwrap();
+        assert_eq!(json["h"]["X-Count"], "3");
+        assert_eq!(json["h"]["X-Q"], "\"a\"");
+        assert_eq!(
+            item_value(&document["h"], &headers),
+            Some(lines(&["X-Async=enable", "X-Count=3", "X-Q=\"a\""]))
+        );
     }
 
     #[test]

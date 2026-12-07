@@ -29,15 +29,31 @@ fn runtime_kind(kind: wire::MediaKind) -> media::MediaKind {
 
 fn value(value: media::MediaValue) -> wire::MediaValue {
     match value {
-        media::MediaValue::Number(number) => wire::MediaValue::Number(number),
+        media::MediaValue::Number(number) => wire::MediaValue::Number(number as f64),
+        media::MediaValue::Int(number) => wire::MediaValue::Number(number as f64),
+        media::MediaValue::Float(number) => wire::MediaValue::Number(number),
+        media::MediaValue::Bool(flag) => wire::MediaValue::Bool(flag),
         media::MediaValue::Text(text) => wire::MediaValue::Text(text),
         media::MediaValue::List(items) => wire::MediaValue::List(items),
     }
 }
 
+/// The largest whole number a JSON number holds exactly.
+const EXACT: f64 = 9_007_199_254_740_992.0;
+
+/// A whole number is a count (or a step when it is negative); anything else is a fraction.
 fn runtime_value(value: wire::MediaValue) -> media::MediaValue {
     match value {
-        wire::MediaValue::Number(number) => media::MediaValue::Number(number),
+        wire::MediaValue::Number(number)
+            if number.fract() == 0.0 && (0.0..=EXACT).contains(&number) =>
+        {
+            media::MediaValue::Number(number as u64)
+        }
+        wire::MediaValue::Number(number) if number.fract() == 0.0 && number.abs() <= EXACT => {
+            media::MediaValue::Int(number as i64)
+        }
+        wire::MediaValue::Number(number) => media::MediaValue::Float(number),
+        wire::MediaValue::Bool(flag) => media::MediaValue::Bool(flag),
         wire::MediaValue::Text(text) => media::MediaValue::Text(text),
         wire::MediaValue::List(items) => media::MediaValue::List(items),
     }
@@ -54,6 +70,10 @@ fn field(spec: media::FieldSpec) -> wire::MediaField {
         FieldType::Text => (wire::MediaFieldType::Text, vec![]),
         FieldType::Number => (wire::MediaFieldType::Number, vec![]),
         FieldType::List => (wire::MediaFieldType::List, vec![]),
+        FieldType::Int => (wire::MediaFieldType::Int, vec![]),
+        FieldType::Float => (wire::MediaFieldType::Float, vec![]),
+        FieldType::Bool => (wire::MediaFieldType::Bool, vec![]),
+        FieldType::Map | FieldType::TextMap => (wire::MediaFieldType::Map, vec![]),
         FieldType::Choice(choices) => (
             wire::MediaFieldType::Choice,
             choices.iter().map(|c| (*c).to_owned()).collect(),
@@ -67,6 +87,8 @@ fn field(spec: media::FieldSpec) -> wire::MediaField {
         choices,
         required: spec.required,
         default: spec.default.map(Into::into),
+        min: spec.range.map(|(min, _)| min),
+        max: spec.range.map(|(_, max)| max),
         help: spec.help.into(),
     }
 }
@@ -176,6 +198,27 @@ pub(super) async fn edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wire_number_is_a_count_a_step_or_a_fraction_and_comes_back_the_same() {
+        use media::MediaValue as Runtime;
+        for (wire_value, runtime) in [
+            (wire::MediaValue::Number(5000.0), Runtime::Number(5000)),
+            (wire::MediaValue::Number(0.0), Runtime::Number(0)),
+            (wire::MediaValue::Number(-3.0), Runtime::Int(-3)),
+            (wire::MediaValue::Number(1.25), Runtime::Float(1.25)),
+            (wire::MediaValue::Number(-0.5), Runtime::Float(-0.5)),
+            (wire::MediaValue::Bool(true), Runtime::Bool(true)),
+        ] {
+            assert_eq!(runtime_value(wire_value.clone()), runtime);
+            assert_eq!(value(runtime), wire_value);
+        }
+        // A number too large to be exact is not turned into a count.
+        assert!(matches!(
+            runtime_value(wire::MediaValue::Number(1e300)),
+            Runtime::Float(_)
+        ));
+    }
 
     #[test]
     fn messages_are_masked_and_bounded() {

@@ -49,7 +49,7 @@
   function open(kind: Kind) {
     const next = page?.sections.find(s => s.kind === kind);
     if (!next || busy) return;
-    texts = Object.fromEntries(next.fields.map(f => [f.key, mediaText(next.values[f.key])]));
+    texts = Object.fromEntries(next.fields.map(f => [f.key, mediaText(next.values[f.key], f)]));
     clearKey = false; removing = false; review = false; problem = notice = ""; warnings = [];
     editing = kind; snapshot = structuredClone($state.snapshot(fields()));
     void tick().then(() => form?.querySelector<HTMLElement>("input, select")?.focus());
@@ -64,7 +64,7 @@
   }
   function example() {
     if (!page || !section) return;
-    texts = Object.fromEntries(section.fields.map(f => [f.key, mediaText(page!.video_example[f.key])]));
+    texts = Object.fromEntries(section.fields.map(f => [f.key, mediaText(page!.video_example[f.key], f)]));
     problem = "";
   }
   async function apply(change: Dtos["MediaChange"], done: string): Promise<boolean> {
@@ -136,14 +136,22 @@
                 <option value="">{field.default ? "Default (" + field.default + ")" : "Not set"}</option>
                 {#each field.choices as choice}<option value={choice}>{choice}</option>{/each}
               </select>
+            {:else if field.field_type === "bool"}
+              <select bind:value={texts[field.key]}>
+                <option value="">{field.default ? "Default (" + field.default + ")" : "Not set: the service decides"}</option>
+                <option value="on">On</option>
+                <option value="off">Off</option>
+              </select>
+            {:else if field.field_type === "map"}
+              <textarea bind:value={texts[field.key]} rows="3" spellcheck="false" autocomplete="off" placeholder="key=value, one per line"></textarea>
             {:else if field.key === "provider"}
               <input bind:value={texts[field.key]} list="media-providers" spellcheck="false" placeholder="None"/>
             {:else}
               <input bind:value={texts[field.key]} spellcheck="false" autocomplete="off"
-                inputmode={field.field_type === "number" ? "numeric" : undefined}
+                inputmode={field.field_type === "number" || field.field_type === "int" ? "numeric" : field.field_type === "float" ? "decimal" : undefined}
                 placeholder={field.default ?? (field.field_type === "list" ? "comma separated" : field.required ? "Required" : "")}/>
             {/if}
-            <small>{field.help}{field.default ? " Default: " + field.default + "." : ""}</small>
+            <small>{field.help}{field.default ? " Default: " + field.default + "." : ""}{field.min != null && field.max != null ? " Range: " + field.min + " to " + field.max + "." : ""}</small>
           </label>
         {/each}
       {/each}
@@ -172,7 +180,7 @@
   nav, .switch { display:flex; flex-wrap:wrap; align-items:center; gap:1ch; margin-block:.35lh; }
   fieldset { border:0; padding:0; min-width:0; display:grid; gap:.4lh; }
   label:not(.switch) { display:grid; gap:.15lh; }
-  input, select { min-width:0; font:inherit; color:var(--fg); background:var(--bg); border-radius:0; }
+  input, select, textarea { min-width:0; font:inherit; color:var(--fg); background:var(--bg); border-radius:0; }
   small, .hint { color:var(--work-meta); }
   .group { margin-block:.6lh 0; color:var(--work-meta); text-transform:uppercase; border-block-end:1px dotted var(--work-rail); }
   .rows button { display:flex; flex-wrap:wrap; gap:1ch; justify-content:space-between; text-align:start; width:100%; border:0; padding:.35lh 1ch; }

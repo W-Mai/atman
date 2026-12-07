@@ -83,6 +83,31 @@ test("a draft sends typed values, leaves empty fields out and names the field th
   expect(mediaDraft(view, { model: "v" }, true)).toMatchObject({ clear_api_key: true });
 });
 
+test("a draft sends fractions, negative steps, flags and key=value lines typed, and checks the host's range", () => {
+  const ranged = (key: string, label: string, type: Dtos["MediaFieldType"], min?: number, max?: number): Dtos["MediaField"] =>
+    ({ ...field(key, label, type), ...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) });
+  const view: Dtos["MediaSectionView"] = {
+    kind: "audio", configured: true, has_api_key: false, values: {},
+    fields: [ranged("speed", "Speed", "float", 0.5, 2), ranged("pitch", "Pitch", "int", -12, 12), ranged("flag", "Flag", "bool"), ranged("extra", "Extra", "map"), ranged("count", "Count", "number", 0, 100)],
+  };
+  expect(mediaDraft(view, { speed: "1.25", pitch: "-12", flag: "off", extra: "a=1\n  b=\"x\" \n\n", count: "100" }, false)).toEqual({
+    action: "save", kind: "audio", clear_api_key: false,
+    values: { speed: 1.25, pitch: -12, flag: false, extra: ["a=1", "b=\"x\""], count: 100 },
+  });
+  expect(mediaDraft(view, { flag: "on" }, false)).toMatchObject({ values: { flag: true } });
+  expect(mediaDraft(view, { flag: "" }, false)).toMatchObject({ values: {} });
+  expect(() => mediaDraft(view, { speed: "2.01" }, false)).toThrow("Speed must be between 0.5 and 2.");
+  expect(() => mediaDraft(view, { speed: "0.49" }, false)).toThrow("between");
+  expect(() => mediaDraft(view, { speed: "fast" }, false)).toThrow("Speed must be a number.");
+  expect(() => mediaDraft(view, { speed: "NaN" }, false)).toThrow("must be a number");
+  expect(() => mediaDraft(view, { speed: "Infinity" }, false)).toThrow("must be a number");
+  expect(() => mediaDraft(view, { pitch: "-13" }, false)).toThrow("Pitch must be between -12 and 12.");
+  expect(() => mediaDraft(view, { pitch: "1.5" }, false)).toThrow("Pitch must be a whole number.");
+  expect(() => mediaDraft(view, { count: "101" }, false)).toThrow("Count must be between 0 and 100.");
+  expect(() => mediaDraft(view, { count: "-1" }, false)).toThrow("whole number");
+  expect(() => mediaDraft(view, { flag: "maybe" }, false)).toThrow("Flag must be on or off.");
+});
+
 test("a refused save because the revision is old asks for a reload and keeps the edits; other refusals do not", () => {
   const stale = afterRefusal(new Error("Media settings changed. Reload the page."));
   expect(stale.reload).toBe(true);
@@ -107,6 +132,10 @@ test("stored values show as the text of their inputs", () => {
   expect(mediaText(undefined)).toBe("");
   expect(mediaText(5000)).toBe("5000");
   expect(mediaText(["completed", "done"])).toBe("completed, done");
+  expect(mediaText(["a=1", "b=\"x\""], { field_type: "map" })).toBe("a=1\nb=\"x\"");
+  expect(mediaText(true)).toBe("on");
+  expect(mediaText(false)).toBe("off");
+  expect(mediaText(-0.5)).toBe("-0.5");
   expect(mediaText("x")).toBe("x");
   expect(mediaTitle("video")).toBe("Video");
 });
