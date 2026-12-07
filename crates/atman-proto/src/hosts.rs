@@ -15,6 +15,7 @@ pub enum HostSettingsSection {
     Models,
     Aliases,
     Mcp,
+    Media,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -40,6 +41,9 @@ pub enum HostSettingsPage {
     },
     Mcp {
         catalog: crate::mcp_browser::McpConfigCatalog,
+    },
+    Media {
+        catalog: crate::media_settings::MediaCatalog,
     },
 }
 

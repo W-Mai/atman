@@ -83,6 +83,7 @@ methods! {
     HostLinks, HOST_LINKS, "host.links", Query, Some("ReadHostLinks"), Some("HostLinksPage");
     HostModelDefinitionsEdit, HOST_MODEL_DEFINITIONS_EDIT, "host.model_definitions.edit", Command, Some("EditHostModelDefinitionsRequest"), Some("HostModelDefinitionReceipt");
     HostMcpEdit, HOST_MCP_EDIT, "host.mcp.edit", Command, Some("EditHostMcpRequest"), Some("HostMcpReceipt");
+    HostMediaEdit, HOST_MEDIA_EDIT, "host.media.edit", Command, Some("EditHostMediaRequest"), Some("HostMediaReceipt");
     HostProviderEdit, HOST_PROVIDER_EDIT, "host.provider.edit", Command, Some("EditHostProviderRequest"), Some("HostProviderReceipt");
     HostProviderAccount, HOST_PROVIDER_ACCOUNT, "host.provider.account", Command, Some("HostProviderAccountRequest"), Some("HostProviderAccountReceipt");
     HostProviderLogin, HOST_PROVIDER_LOGIN, "host.provider.login", Command, Some("HostProviderLoginRequest"), Some("HostProviderLoginReceipt");
@@ -138,6 +139,8 @@ methods! {
     FlowTimers, FLOW_TIMERS, "flow.timers", Query, Some("ReadFlowTimers"), Some("FlowTimersPage");
     FlowCancelTimer, FLOW_CANCEL_TIMER, "flow.cancel_timer", Command, Some("CancelTimerRequest"), Some("CancelTimerResponse");
     FlowMedia, FLOW_MEDIA, "flow.media", Query, Some("ReadFlowMedia"), Some("FlowMediaChunk");
+    FlowMediaSettings, FLOW_MEDIA_SETTINGS, "flow.media_settings", Query, Some("MediaSettingsQuery"), Some("MediaSettingsPage");
+    FlowMediaSettingsEdit, FLOW_MEDIA_SETTINGS_EDIT, "flow.media_settings_edit", Command, Some("MediaSettingsEdit"), Some("MediaSettingsReceipt");
     FlowProviderLogin, FLOW_PROVIDER_LOGIN, "flow.provider_login", Command, Some("StartProviderLogin"), Some("ProviderLoginReceipt");
     FlowProviderLoginStatus, FLOW_PROVIDER_LOGIN_STATUS, "flow.provider_login_status", Query, Some("ProviderLoginSource"), Some("ProviderLoginReceipt");
     FlowProviderAccount, FLOW_PROVIDER_ACCOUNT, "flow.provider_account", Command, Some("ProviderAccountRequest"), Some("ProviderAccountReceipt");

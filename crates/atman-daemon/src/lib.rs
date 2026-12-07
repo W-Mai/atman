@@ -109,8 +109,8 @@ pub use flow_service::activity::read_host_activity;
 pub use flow_service::directories::read_host_watch_directory;
 pub use flow_service::operator_session::OperatorSession;
 pub use flow_service::{
-    edit_host_mcp, edit_host_model_definitions, edit_host_provider, edit_host_provider_account,
-    read_host_settings,
+    edit_host_mcp, edit_host_media, edit_host_model_definitions, edit_host_provider,
+    edit_host_provider_account, read_host_settings,
 };
 pub use standalone::{serve_standalone, serve_standalone_with_routes};
 pub use state::{DaemonState, LiveSession};
@@ -368,6 +368,34 @@ async fn dispatch_with_routing(
                 }
             }
         }
+        Method::HostMediaEdit => {
+            if let Err(error) = flow_service::authorize_operator(principal_id) {
+                return JsonRpcResponse::err(id, error);
+            }
+            let request = match serde_json::from_value(req.params.unwrap_or(json!({}))) {
+                Ok(request) => request,
+                Err(error) => {
+                    return JsonRpcResponse::err(
+                        id,
+                        JsonRpcError::invalid_params(error.to_string()),
+                    );
+                }
+            };
+            let config_dir = state
+                .launcher()
+                .and_then(|launcher| launcher.config_dir.clone());
+            let result = async {
+                let hub = bootstrap::resolve_config_hub(config_dir.as_deref())?;
+                edit_host_media(hub, request).await
+            }
+            .await;
+            match result {
+                Ok(receipt) => typed_response(id, receipt),
+                Err(error) => {
+                    JsonRpcResponse::err(id, JsonRpcError::application(error.to_string()))
+                }
+            }
+        }
         Method::HostProviderEdit => {
             if let Err(error) = flow_service::authorize_operator(principal_id) {
                 return JsonRpcResponse::err(id, error);
@@ -492,6 +520,8 @@ async fn dispatch_with_routing(
         | Method::FlowTimers
         | Method::FlowCancelTimer
         | Method::FlowMedia
+        | Method::FlowMediaSettings
+        | Method::FlowMediaSettingsEdit
         | Method::FlowProviderLogin
         | Method::FlowProviderLoginStatus
         | Method::FlowProviderAccount

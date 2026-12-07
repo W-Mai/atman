@@ -64,6 +64,7 @@ use atman_proto::{
         McpBrowseTarget, McpConfigChange, McpConfigPage, McpConfigQuery, McpConfigTest,
         McpReloadReceipt, McpTestReceipt,
     },
+    media_settings::{EditHostMediaRequest, HostMediaReceipt},
     methods::Method,
     overview::{
         FlowGoalEdit, FlowGoalPanel, FlowGoalPanelRequest, FlowOverviewResourcesResponse,
@@ -338,6 +339,12 @@ impl HttpClient {
                 &catalog.query,
                 catalog.offset,
                 catalog.rows.len(),
+            ),
+            HostSettingsPage::Media { .. } => (
+                HostSettingsSection::Media,
+                &request.query,
+                request.offset,
+                0,
             ),
         };
         if section != request.section
@@ -1271,6 +1278,14 @@ impl HttpClient {
             || receipt.original != request.original
             || receipt.name.as_deref() != name
         {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(receipt)
+    }
+
+    pub async fn edit_host_media(&self, request: EditHostMediaRequest) -> Result<HostMediaReceipt> {
+        let receipt: HostMediaReceipt = self.typed(Method::HostMediaEdit, &request).await?;
+        if receipt.scope != request.scope || receipt.kind != request.change.kind() {
             return Err(ClientError::ResponseSource);
         }
         Ok(receipt)

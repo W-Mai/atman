@@ -54,6 +54,7 @@ mod management;
 mod mcp_browser;
 mod mcp_config;
 mod media;
+mod media_settings;
 mod model_definitions;
 pub(crate) mod operator_session;
 pub(crate) mod overview;
@@ -220,7 +221,25 @@ pub async fn read_host_settings(
         Section::Mcp => Page::Mcp {
             catalog: mcp_config::read_catalog(hub, scope, query, offset).await?,
         },
+        Section::Media => Page::Media {
+            catalog: media_settings::read_catalog(hub, scope).await?,
+        },
     })
+}
+
+pub async fn edit_host_media(
+    hub: atman_runtime::config_hub::ConfigHub,
+    request: atman_proto::media_settings::EditHostMediaRequest,
+) -> Result<atman_proto::media_settings::HostMediaReceipt> {
+    anyhow::ensure!(
+        request.scope.len() == 64 && request.revision.len() == 64,
+        "Invalid media settings revision"
+    );
+    let scope = config_binding(&hub)?;
+    anyhow::ensure!(scope == request.scope, "Configuration source changed");
+    let kind = request.change.kind();
+    media_settings::apply_edit(hub, request.revision, request.change).await?;
+    Ok(atman_proto::media_settings::HostMediaReceipt { scope, kind })
 }
 
 pub async fn edit_host_model_definitions(
@@ -689,6 +708,8 @@ enum Request {
     Timers(atman_proto::timers::ReadFlowTimers),
     CancelTimer(atman_proto::timers::CancelTimerRequest),
     Media(atman_proto::media::ReadFlowMedia),
+    MediaSettings(atman_proto::media_settings::MediaSettingsQuery),
+    MediaSettingsEdit(atman_proto::media_settings::MediaSettingsEdit),
     ProviderLogin(atman_proto::providers::StartProviderLogin),
     ProviderLoginStatus(atman_proto::providers::ProviderLoginSource),
     ProviderAccount(atman_proto::providers::ProviderAccountRequest),
@@ -885,6 +906,8 @@ impl Request {
             Method::FlowTimers => Self::Timers(decode(params)?),
             Method::FlowCancelTimer => Self::CancelTimer(decode(params)?),
             Method::FlowMedia => Self::Media(decode(params)?),
+            Method::FlowMediaSettings => Self::MediaSettings(decode(params)?),
+            Method::FlowMediaSettingsEdit => Self::MediaSettingsEdit(decode(params)?),
             Method::FlowProviderLogin => Self::ProviderLogin(decode(params)?),
             Method::FlowProviderLoginStatus => Self::ProviderLoginStatus(decode(params)?),
             Method::FlowProviderAccount => Self::ProviderAccount(decode(params)?),
@@ -1200,6 +1223,15 @@ impl Request {
             }
             Self::Media(r) => {
                 media::validate(r)?;
+                (r.flow.session_id.0, Some(r.flow.instance_id))
+            }
+            Self::MediaSettings(r) => (r.flow.session_id.0, Some(r.flow.instance_id)),
+            Self::MediaSettingsEdit(r) => {
+                if r.scope.len() != 64 || r.revision.len() != 64 {
+                    return Err(JsonRpcError::invalid_params(
+                        "Invalid media settings revision",
+                    ));
+                }
                 (r.flow.session_id.0, Some(r.flow.instance_id))
             }
             Self::ProviderLogin(request) => {
@@ -1955,6 +1987,8 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         Request::Timers(request) => timers::list(state, request).await,
         Request::CancelTimer(request) => timers::cancel(state, request).await,
         Request::Media(request) => media::read(state, request).await,
+        Request::MediaSettings(request) => media_settings::page(service, request).await,
+        Request::MediaSettingsEdit(request) => media_settings::edit(service, request).await,
         Request::ProviderLogin(request) => provider_login::start(state, service, request).await,
         Request::ProviderLoginStatus(request) => provider_login::status(service, request).await,
         Request::ProviderAccount(request) => providers::account(state, service, request).await,
