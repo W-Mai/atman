@@ -282,7 +282,7 @@ pub const PALETTE_ENTRIES: &[PaletteEntry] = &[
         group: "Settings",
         label: "Host Settings",
         hint: "Choose one Host to inspect its configuration",
-        keyword: "settings configuration host provider model aliases mcp",
+        keyword: "settings configuration host provider model aliases mcp media image audio video",
     },
     PaletteEntry {
         id: PaletteEntryId::SetGitCoAuthor,
@@ -919,6 +919,20 @@ mod tests {
             p.filtered
         );
         assert!(p.filtered.len() < PaletteEntryId::all().len());
+    }
+
+    #[test]
+    fn searching_for_media_finds_host_settings() {
+        let mut p = CommandPalette::default();
+        p.open();
+        for c in "media".chars() {
+            p.push_char(c);
+        }
+        assert!(
+            p.filtered.contains(&PaletteEntryId::OpenSettings),
+            "{:?}",
+            p.filtered
+        );
     }
 
     #[test]
