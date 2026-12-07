@@ -647,21 +647,31 @@ pub(crate) fn apply(doc: &mut DocumentMut, change: &MediaChange) -> Result<(), S
     }
 }
 
+#[derive(Deserialize, Default, Debug)]
+struct MediaFile {
+    #[serde(default)]
+    media: MediaConfig,
+}
+
 impl MediaConfig {
     /// The same parser the daemon uses at start. Only the parser's message is kept, because its
     /// full text quotes the offending line and that line may hold a key.
     pub fn from_toml(text: &str) -> Result<Self, String> {
-        #[derive(Deserialize, Default)]
-        struct File {
-            #[serde(default)]
-            media: MediaConfig,
-        }
         if text.trim().is_empty() {
             return Ok(Self::default());
         }
-        toml::from_str::<File>(text)
+        toml::from_str::<MediaFile>(text)
             .map(|file| file.media)
-            .map_err(|error| error.message().to_owned())
+            .map_err(|error| cut_at_quote(error.message()))
+    }
+}
+
+/// The parser quotes what it could not read: `invalid type: integer `123`, expected a string`.
+/// That may be a key, so the message ends before the first quote or backtick.
+fn cut_at_quote(message: &str) -> String {
+    match message.find(['"', '`', '\'']) {
+        Some(at) => format!("{} …", message[..at].trim_end()),
+        None => message.to_owned(),
     }
 }
 
@@ -720,8 +730,8 @@ mod tests {
         for kind in MediaKind::ALL {
             let fields = kind.fields();
             // The parser lists the keys it knows in its error message.
-            let probe = MediaConfig::from_toml(&format!("[media.{}]\nzzz = 1\n", kind.key()));
-            let message = probe.unwrap_err();
+            let probe = toml::from_str::<MediaFile>(&format!("[media.{}]\nzzz = 1\n", kind.key()));
+            let message = probe.unwrap_err().message().to_owned();
             let mut known: Vec<&str> = message.split('`').skip(3).step_by(2).collect();
             let mut ours: Vec<&str> = fields.iter().map(|f| f.key).collect();
             known.retain(|key| *key != "api_key");
@@ -834,6 +844,21 @@ mod tests {
             save(&[("model", text("m")), ("api_key_env", text("sk-live-1234"))])
                 .contains("name of an environment variable")
         );
+    }
+
+    #[test]
+    fn a_parser_message_never_quotes_a_value() {
+        for text in [
+            "[media.image]\nmodel = \"m\"\napi_key = 123456789012345\n",
+            "[media.image]\nmodel = 12345678901234\n",
+            "[media.image]\nmodel = \"m\"\nsk_leaky_key_0123456789 = 1\n",
+            "[media.image]\nmodel = \"m\"\nmax_images_per_call = \"sk-leaky-0123456789\"\n",
+        ] {
+            let message = MediaConfig::from_toml(text).unwrap_err();
+            for leak in ["123456789", "leaky", "\"", "`", "'"] {
+                assert!(!message.contains(leak), "{leak} in {message}");
+            }
+        }
     }
 
     #[test]
