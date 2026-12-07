@@ -94,10 +94,23 @@ pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         uuid::Uuid::new_v4().simple()
     ));
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // The replacement keeps the mode of the file it replaces, so a 0600 file that holds a key
+        // never becomes readable by others, not even for the moment before the rename.
+        #[cfg(unix)]
+        let kept = std::fs::metadata(path).ok().map(|meta| meta.permissions());
+        #[cfg(unix)]
+        if let Some(kept) = &kept {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(kept.mode() & 0o777);
+        }
+        let mut file = options.open(&temporary)?;
+        #[cfg(unix)]
+        if let Some(kept) = kept {
+            // The umask may have removed bits at creation. Put back exactly the old ones.
+            file.set_permissions(kept)?;
+        }
         use std::io::Write;
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -182,6 +195,22 @@ mod tests {
         let path = root.path().join("nested").join("value.txt");
         atomic_replace(&path, b"first").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_replace_keeps_the_mode_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        for mode in [0o600, 0o640, 0o644] {
+            let path = root.path().join(format!("f{mode:o}"));
+            std::fs::write(&path, "old").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            atomic_replace(&path, b"new").unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+            let kept = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(kept, mode, "{mode:o}");
+        }
     }
 
     #[test]

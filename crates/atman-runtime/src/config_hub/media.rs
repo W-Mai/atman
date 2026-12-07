@@ -193,6 +193,34 @@ mod tests {
         assert!(hub.edit_media(&first, &good).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_the_mode_of_a_config_file_that_may_hold_a_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, hub) = hub("[media.audio]\nmodel = \"m\"\napi_key = \"stored\"\n");
+        let path = hub.config_toml_path();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let read = hub.media_settings().unwrap();
+        hub.edit_media(
+            &read.revision,
+            &save(
+                MediaKind::Audio,
+                &[
+                    ("model", text("n")),
+                    ("base_url", text("https://s.example/v1")),
+                ],
+            ),
+        )
+        .unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("model = \"n\"")
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
     #[test]
     fn a_misspelled_key_is_reported_without_its_value_and_repaired_by_saving() {
         let (_dir, hub) = hub(
