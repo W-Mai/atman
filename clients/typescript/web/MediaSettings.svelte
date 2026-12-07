@@ -112,7 +112,7 @@
         <button disabled={busy} onclick={() => open(s.kind)}><strong>{mediaTitle(s.kind)}</strong><span>{summary(s)}</span></button>
       {/each}
     </div>
-    <p class="hint">A tool is offered only when its section is set up and its connection works. Settings are saved in config.toml.</p>
+    <p class="hint">A tool is offered only when its section is set up and its connection works. Settings are saved in config.toml and apply to new Sessions. Open Sessions keep their tools.</p>
   {/if}
 {:else if section}
   <nav><button disabled={busy} onclick={back}>‹ Media generation</button><strong tabindex="-1" bind:this={detail}>{mediaTitle(section.kind)}</strong></nav>

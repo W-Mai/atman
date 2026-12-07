@@ -320,7 +320,7 @@ impl MediaEditor {
                 Some(Button::ClearKey) => {
                     "Removes the plain api_key stored in this section when you save. Its value is never shown.".into()
                 }
-                _ => "Saving checks the section. A missing key variable is reported after the save, not refused.".into(),
+                _ => "Saving checks the section. A missing key variable is reported after the save, not refused. Applies to new Sessions. Open Sessions keep their tools.".into(),
             };
         };
         let mut help = format!("{} · {}", field.group, field.help);
@@ -619,6 +619,17 @@ mod tests {
             rows[1..]
                 .iter()
                 .all(|row| matches!(row.action, Action::None))
+        );
+    }
+
+    #[test]
+    fn the_save_help_says_when_a_saved_section_takes_effect() {
+        let mut editor = MediaEditor::new(selection(false, false));
+        editor.selected = editor.fields.len();
+        let help = editor.help();
+        assert!(
+            help.contains("new Sessions") && help.contains("Open Sessions keep"),
+            "{help}"
         );
     }
 
