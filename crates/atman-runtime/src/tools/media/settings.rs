@@ -156,7 +156,7 @@ const CONNECTION: [FieldSpec; 3] = [
         "API key variable",
         "Connection",
         None,
-        "The NAME of the environment variable that holds the key, not the key itself.",
+        "The NAME of the environment variable that holds the key, not the key itself. A-Z, 0-9 and _ only.",
     ),
 ];
 
@@ -507,6 +507,16 @@ pub(crate) fn media_text(doc: &DocumentMut) -> String {
     media.to_string()
 }
 
+/// The usual shape of an environment variable name. Real keys (Groq, Mistral, hex) are mostly
+/// letters, digits and `_` too, so mixed case and long values must not pass as names.
+fn is_variable_name(text: &str) -> bool {
+    text.len() <= 64
+        && !text.starts_with(|c: char| c.is_ascii_digit())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
 fn toml_value(spec: &FieldSpec, value: &MediaValue) -> Result<Option<Value>, String> {
     let wrong = || format!("`{}` has the wrong kind of value", spec.key);
     let clean = |text: &str| -> Result<String, String> {
@@ -519,13 +529,10 @@ fn toml_value(spec: &FieldSpec, value: &MediaValue) -> Result<Option<Value>, Str
     match (spec.field, value) {
         (FieldType::Text, MediaValue::Text(text)) => {
             let text = clean(text)?;
-            if spec.key == "api_key_env"
-                && !text.is_empty()
-                && (text.starts_with(|c: char| c.is_ascii_digit())
-                    || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-            {
+            if spec.key == "api_key_env" && !text.is_empty() && !is_variable_name(&text) {
                 return Err(
-                    "`api_key_env` is the name of an environment variable, not the key itself"
+                    "`api_key_env` is the name of an environment variable, not the key itself. \
+                     Use A-Z, 0-9 and _ only, not starting with a digit, at most 64 characters"
                         .into(),
                 );
             }
@@ -827,6 +834,48 @@ mod tests {
             save(&[("model", text("m")), ("api_key_env", text("sk-live-1234"))])
                 .contains("name of an environment variable")
         );
+    }
+
+    #[test]
+    fn api_key_env_takes_only_the_shape_of_a_variable_name() {
+        let save = |name: &str| {
+            apply(
+                &mut doc(""),
+                &MediaChange::Save {
+                    kind: MediaKind::Audio,
+                    values: values(&[("model", text("m")), ("api_key_env", text(name))]),
+                    clear_api_key: false,
+                },
+            )
+        };
+        let long = "A".repeat(65);
+        // A Groq key, a mixed case key, a hex key and a 65 character name are not names.
+        for pasted in [
+            "gsk_AbCdEf0123456789AbCdEf",
+            "MixedCase_Key",
+            "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "ABCDEF0123456789abcdef",
+            "9LIVES",
+            "MY-KEY",
+            long.as_str(),
+        ] {
+            let message = save(pasted).unwrap_err();
+            assert!(
+                message.contains("name of an environment variable"),
+                "{pasted}"
+            );
+            assert!(
+                message.contains("A-Z"),
+                "the rule is in the message: {message}"
+            );
+            assert!(
+                !message.contains(pasted),
+                "the value is never echoed: {message}"
+            );
+        }
+        for name in ["OPENAI_API_KEY", "MEDIA_KEY_2", "_X", &"A".repeat(64)] {
+            save(name).unwrap();
+        }
     }
 
     #[test]
