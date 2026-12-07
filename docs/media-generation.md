@@ -6,7 +6,7 @@ The model does not see what it makes. The tool result lists each file with its p
 
 ## Configuration
 
-Image and speech use the OpenAI-compatible endpoints `POST {base_url}/images/generations` and `POST {base_url}/audio/speech`. Video uses a generic submit, poll and download shape that the configuration describes, so no service is built in.
+Image and speech use the OpenAI-compatible endpoints `POST {base_url}/images/generations` and `POST {base_url}/audio/speech`. Speech also has a MiniMax mode, `api = "minimax"`, which posts to `{base_url}/t2a_v2` (see MiniMax below). Video uses a generic submit, poll and download shape that the configuration describes, so no service is built in.
 
 A section takes its connection from a configured `[providers.*]` entry (`provider = "name"`, an `openai` or `openai-compat` entry) or from its own `base_url` with `api_key_env` or `api_key`. An own `base_url` or key wins over the provider's. The base URL must use `https`. Plain `http` is accepted only for this computer (`localhost`, a `*.localhost` name or a loopback address such as `127.0.0.1`), because the key is sent with every request. A section whose connection does not resolve is left out, and a warning says why. A misspelled key is an error and turns media generation off.
 
@@ -58,9 +58,38 @@ max_concurrent = 2
 max_video_bytes = 268435456
 ```
 
+## MiniMax
+
+Images work with the OpenAI-compatible mode. Speech needs `api = "minimax"`, because MiniMax speech is not OpenAI-shaped: the request goes to `{base_url}/t2a_v2` with `voice_setting` and `audio_setting`, the audio comes back as a hex string inside a JSON answer, and a refusal can arrive with HTTP 200 and a non-zero `base_resp.status_code`. The tool treats such an answer as an error and gives the characters back. MiniMax speech takes at most 10,000 characters per request, and the formats mp3, wav and flac. It needs a voice id in `voice`.
+
+```toml
+[media.image]
+base_url = "https://api.minimaxi.com/v1"
+api_key_env = "MINIMAX_API_KEY"
+model = "MiniMax-H3-Image"
+response_format = "b64_json"     # the picture comes in the answer; `url` mode needs a download host the image section does not offer
+size = "1024x1024"               # MiniMax wants an area of at least 655,360 pixels, so do not go smaller
+
+[media.audio]
+api = "minimax"
+base_url = "https://api.minimaxi.com/v1"
+api_key_env = "MINIMAX_API_KEY"
+model = "speech-2.8-hd"
+voice = "male-qn-qingse"         # a MiniMax voice id
+format = "mp3"
+```
+
+A MiniMax key works only on the host of the account it was made for. A key from the China platform works on `api.minimaxi.com` and not on `api.minimax.io`, and the other way round. A wrong host answers 401 (`invalid api key`).
+
+When one request of a batch fails, MiniMax still answers 200 and puts an `error` in that item of `data`. The tool then fails with the service's own message.
+
+## Secure connections
+
+HTTPS calls trust the certificate roots that ship with the program and also the roots of the computer (the system store). `SSL_CERT_FILE` and `SSL_CERT_DIR` add more roots. This matters on a company network whose gateway re-signs HTTPS traffic with a company CA: that CA is in the system store, so media calls (and the other direct HTTPS calls of the host, such as model providers and notification delivery) connect. The same rule means a CA that someone installed in the system store is trusted too, as it is by a browser on that computer. Redirects are still not followed, and plain `http` is still accepted only for this computer.
+
 ## Limits
 
-Each limit is per Flow: the counters live in `usage.json` beside the files, in the Flow's own `media` folder, so they survive a restart. A call that would pass a limit is refused before anything is sent, with the numbers and the config key to raise. A call gives its amount back only when the service clearly did not accept the work: the connection, name lookup or TLS handshake failed before anything was sent, or the service answered with an HTTP error status (4xx or 5xx). Once the request was sent and the service answered 2xx, even with data that cannot be used, the amount stays counted. So does a request that timed out or was cancelled after it was sent, because the service may still charge for it. A video job that the service accepted keeps its seconds counted too.
+Each limit is per Flow: the counters live in `usage.json` beside the files, in the Flow's own `media` folder, so they survive a restart. A call that would pass a limit is refused before anything is sent, with the numbers and the config key to raise. A call gives its amount back only when the service clearly did not accept the work: the connection, name lookup or TLS handshake failed before anything was sent, or the service answered with an HTTP error status (4xx or 5xx). A MiniMax speech answer with a non-zero `base_resp.status_code` is a refusal too, even with HTTP 200. Once the request was sent and the service answered 2xx, even with data that cannot be used, the amount stays counted. So does a request that timed out or was cancelled after it was sent, because the service may still charge for it. A video job that the service accepted keeps its seconds counted too.
 
 An image answer is read up to 64 MiB. When `n` images of the configured maximum size would not fit, the tool sends one request per image, and a failure after the first request keeps the whole amount counted.
 
