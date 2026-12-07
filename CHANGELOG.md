@@ -16,6 +16,7 @@ All notable changes to atman are documented in this file.
 - Complete `@` paths from configured workspace roots on Windows drive paths. The host omits reparse points and hidden entries.
 - Build the explicit and wildcard tool declarations for a model call from the same registry snapshot during MCP changes.
 - Open `:inbox` in the Web workbench to browse the focused Flow’s received and sent delivery history.
+- Limit one generated image with `max_pixels` (default 4,194,304, which is 2048x2048). An existing `[media.image]` section whose `size` is larger than `max_pixels` stops loading, with a notice that names `max_pixels`, until `max_pixels` is raised in that section.
 
 ## [1.25.1] — 2026-12-02
 

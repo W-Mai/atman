@@ -1706,6 +1706,22 @@ mod option_tests {
         }
     }
 
+    #[test]
+    fn an_old_section_with_a_large_size_needs_max_pixels_raised() {
+        for size in ["4096x4096", "3840x2160"] {
+            let old = format!("size = \"{size}\"\n");
+            let reason = refused_at_save(&old);
+            assert!(reason.contains("max_pixels"), "{size}: {reason}");
+            let raised = config(
+                "https://h.example/v1",
+                &format!("{old}max_pixels = 16777216\n"),
+            );
+            ImageGenerate::build(&raised, &[], &|_| None, Arc::new(Ledger::default()))
+                .map_err(|reason| format!("not built: {reason}"))
+                .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn a_minimax_answer_with_status_zero_is_read_as_before() {
         let server = MockServer::start().await;
