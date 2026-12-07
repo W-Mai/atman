@@ -1893,6 +1893,16 @@ async fn control(
                 let _ = refresh.try_send(());
                 let _ = replies.send(TuiCommand::FlowCatalog { result });
             }
+            TuiControl::SaveHostMedia(save) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let result = settings::save_media(*save)
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                let _ = refresh.try_send(());
+                let _ = replies.send(TuiCommand::FlowCatalog { result });
+            }
             TuiControl::SaveHostProvider(save) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;

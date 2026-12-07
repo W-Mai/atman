@@ -12,6 +12,8 @@ mod definition;
 pub use definition::{HostDefinitionSelection, SaveHostDefinition};
 mod mcp;
 pub use mcp::{HostMcpSelection, SaveHostMcp};
+mod media;
+pub use media::{HostMediaSelection, SaveHostMedia};
 mod provider;
 pub use provider::{HostProviderSelection, SaveHostProvider};
 mod account;
@@ -22,6 +24,7 @@ pub use login::{HostLoginSource, StartHostLogin};
 pub(super) enum SettingsEditor {
     Model(Box<definition::DefinitionEditor>),
     Mcp(Box<mcp::McpEditor>),
+    Media(Box<media::MediaEditor>),
     Provider(Box<provider::ProviderEditor>),
     Account(Box<account::Editor>),
     Login(Box<login::Editor>),
@@ -34,6 +37,10 @@ impl SettingsEditor {
 
     pub fn mcp(source: HostMcpSelection) -> Self {
         Self::Mcp(Box::new(mcp::McpEditor::new(source)))
+    }
+
+    pub fn media(source: HostMediaSelection) -> Self {
+        Self::Media(Box::new(media::MediaEditor::new(source)))
     }
 
     pub fn provider(source: HostProviderSelection) -> Self {
@@ -58,6 +65,7 @@ impl SettingsEditor {
         match self {
             Self::Model(editor) => editor.key(key),
             Self::Mcp(editor) => editor.key(key),
+            Self::Media(editor) => editor.key(key),
             Self::Provider(editor) => editor.key(key),
             Self::Account(editor) => editor.key(key),
             Self::Login(editor) => editor.key(key),
@@ -68,6 +76,7 @@ impl SettingsEditor {
         match self {
             Self::Model(editor) => editor.paste(value),
             Self::Mcp(editor) => editor.paste(value),
+            Self::Media(editor) => editor.paste(value),
             Self::Provider(editor) => editor.paste(value),
             Self::Account(_) => {}
             Self::Login(editor) => editor.paste(value),
@@ -78,6 +87,7 @@ impl SettingsEditor {
         match self {
             Self::Model(editor) => editor.mouse(event),
             Self::Mcp(editor) => editor.mouse(event),
+            Self::Media(editor) => editor.mouse(event),
             Self::Provider(editor) => editor.mouse(event),
             Self::Account(editor) => editor.mouse(event),
             Self::Login(editor) => editor.mouse(event),
@@ -94,6 +104,7 @@ impl SettingsEditor {
         match self {
             Self::Model(editor) => editor.render(frame, area, pending, error),
             Self::Mcp(editor) => editor.render(frame, area, pending, error),
+            Self::Media(editor) => editor.render(frame, area, pending, error),
             Self::Provider(editor) => editor.render(frame, area, pending, error),
             Self::Account(editor) => editor.render(frame, area, pending, error),
             Self::Login(editor) => editor.render(frame, area, pending, error),
@@ -161,7 +172,7 @@ impl SettingsPage {
     pub(super) fn total(&self) -> usize {
         match self {
             Self::Hosts(hosts) => hosts.len() + 1,
-            Self::Sections { .. } => 4,
+            Self::Sections { .. } => 5,
             Self::Catalog { page, .. } => counts(page).1,
         }
     }
@@ -213,6 +224,7 @@ impl SettingsPage {
                 (Section::Models, "Models"),
                 (Section::Aliases, "Aliases"),
                 (Section::Mcp, "MCP servers"),
+                (Section::Media, "Media generation"),
             ]
             .into_iter()
             .map(|(section, label)| {
@@ -379,6 +391,42 @@ impl SettingsPage {
                         }))
                         .collect()
                 }
+                HostSettingsPage::Media { catalog } => catalog
+                    .sections
+                    .iter()
+                    .map(|section| {
+                        let value = |key: &str| {
+                            section.values.get(key).and_then(|value| match value {
+                                atman_proto::media_settings::MediaValue::Text(text) => {
+                                    Some(text.as_str())
+                                }
+                                _ => None,
+                            })
+                        };
+                        let detail = if section.configured {
+                            [value("model"), value("provider").or(value("base_url"))]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        } else {
+                            "Not set up".to_owned()
+                        };
+                        item(
+                            media::title(section.kind).into(),
+                            detail,
+                            Action::EditHostMedia(Box::new(HostMediaSelection {
+                                host: host.clone(),
+                                read: request.clone(),
+                                scope: catalog.scope.clone(),
+                                revision: catalog.revision.clone(),
+                                section: section.clone(),
+                                providers: catalog.providers.clone(),
+                                example: catalog.video_example.clone(),
+                            })),
+                        )
+                    })
+                    .collect(),
             },
         }
     }
@@ -391,5 +439,6 @@ fn counts(page: &HostSettingsPage) -> (usize, usize) {
             (catalog.rows.len(), catalog.total)
         }
         HostSettingsPage::Mcp { catalog } => (catalog.rows.len(), catalog.total),
+        HostSettingsPage::Media { catalog } => (catalog.sections.len(), catalog.sections.len()),
     }
 }

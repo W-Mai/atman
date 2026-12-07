@@ -4997,6 +4997,7 @@ fn dispatch_hub_action(
         crate::flow_hub::Action::Load(request) => TuiControl::BrowseFlows(request),
         crate::flow_hub::Action::SaveHostDefinition(edit) => TuiControl::SaveHostDefinition(edit),
         crate::flow_hub::Action::SaveHostMcp(edit) => TuiControl::SaveHostMcp(edit),
+        crate::flow_hub::Action::SaveHostMedia(edit) => TuiControl::SaveHostMedia(edit),
         crate::flow_hub::Action::SaveHostProvider(edit) => TuiControl::SaveHostProvider(edit),
         crate::flow_hub::Action::SaveHostAccount(edit) => TuiControl::SaveHostAccount(edit),
         crate::flow_hub::Action::StartHostLogin(login) => TuiControl::StartHostLogin(login),

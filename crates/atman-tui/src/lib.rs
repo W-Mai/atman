@@ -187,6 +187,7 @@ pub enum TuiControl {
     BrowseFlows(flow_hub::HubRequest),
     SaveHostDefinition(Box<flow_hub::SaveHostDefinition>),
     SaveHostMcp(Box<flow_hub::SaveHostMcp>),
+    SaveHostMedia(Box<flow_hub::SaveHostMedia>),
     SaveHostProvider(Box<flow_hub::SaveHostProvider>),
     SaveHostAccount(Box<flow_hub::SaveHostAccount>),
     StartHostLogin(Box<flow_hub::StartHostLogin>),
