@@ -253,6 +253,15 @@ pub(super) fn check_extra(
             )));
         }
     }
+    // Two keys where one holds the other would fail at call time: a value is not an object.
+    let keys: Vec<&String> = extra.keys().collect();
+    for (at, first) in keys.iter().enumerate() {
+        if let Some(second) = keys[at + 1..].iter().find(|second| overlaps(first, second)) {
+            return Err(format!(
+                "`extra` keys `{first}` and `{second}` overlap: one is inside the other"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -452,6 +461,37 @@ mod tests {
             ]),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn two_keys_where_one_is_a_dotted_prefix_of_the_other_are_refused() {
+        for pair in [
+            ["a", "a.b"],
+            ["a.b", "a.b.c"],
+            ["a", "a.b.c"],
+            ["x.y", "x.y.z"],
+        ] {
+            let message = refused(
+                MediaKind::Image,
+                "openai",
+                &[(pair[0], json!(1)), (pair[1], json!(2))],
+            );
+            assert!(
+                message.contains(pair[0]) && message.contains(pair[1]),
+                "{pair:?}: {message}"
+            );
+        }
+        // Names that only start alike, or share a parent, do not overlap.
+        let table = extra(&[
+            ("a", json!(1)),
+            ("ab", json!(2)),
+            ("b.c", json!(3)),
+            ("b.d", json!(4)),
+            ("a-b.c", json!(5)),
+        ]);
+        check_extra(MediaKind::Image, "openai", &table).unwrap();
+        // A table that passes the check always builds a body.
+        apply_extra(&mut json!({}), &table).unwrap();
     }
 
     #[test]
