@@ -22,9 +22,22 @@ pub enum MediaKind {
 #[serde(untagged)]
 pub enum MediaValue {
     Bool(bool),
-    Number(f64),
+    Number(#[serde(serialize_with = "whole_as_integer")] f64),
     Text(String),
     List(Vec<String>),
+}
+
+/// The largest whole number a JSON number holds exactly, plus one.
+const EXACT_LIMIT: f64 = 9_007_199_254_740_992.0;
+
+/// A whole number goes out as a JSON integer (`4`, not `4.0`), so that a client built before the
+/// number kinds were merged still decodes the counts it knows as `u64`.
+fn whole_as_integer<S: serde::Serializer>(number: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    if number.fract() == 0.0 && number.abs() < EXACT_LIMIT {
+        serializer.serialize_i64(*number as i64)
+    } else {
+        serializer.serialize_f64(*number)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -161,6 +174,36 @@ impl MediaChange {
     pub fn kind(&self) -> MediaKind {
         match self {
             Self::Save { kind, .. } | Self::Remove { kind } => *kind,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_number_goes_out_as_an_integer_and_a_fraction_as_a_fraction() {
+        let text = |number| serde_json::to_string(&MediaValue::Number(number)).unwrap();
+        assert_eq!(text(4.0), "4");
+        assert_eq!(text(0.0), "0");
+        assert_eq!(text(-3.0), "-3");
+        assert_eq!(text(5000.0), "5000");
+        assert_eq!(text(9_007_199_254_740_991.0), "9007199254740991");
+        assert_eq!(text(1.25), "1.25");
+        assert_eq!(text(-0.5), "-0.5");
+        // Beyond what an integer holds exactly the number stays a float.
+        assert!(text(9_007_199_254_740_992.0).contains(['.', 'e', 'E']));
+        assert!(text(1e300).contains(['.', 'e', 'E']));
+        // A client built before the change reads the count as `u64`.
+        let value: serde_json::Value = serde_json::from_str(&text(4.0)).unwrap();
+        assert_eq!(value.as_u64(), Some(4));
+        // And the new reader takes both spellings back.
+        for body in ["4", "4.0"] {
+            assert_eq!(
+                serde_json::from_str::<MediaValue>(body).unwrap(),
+                MediaValue::Number(4.0)
+            );
         }
     }
 }
