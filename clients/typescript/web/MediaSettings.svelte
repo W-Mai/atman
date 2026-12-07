@@ -3,7 +3,7 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import LeaveReview from "./LeaveReview.svelte";
   import { changed, saveShortcut } from "./edit-guard.ts";
-  import { mediaDraft, mediaText, mediaTitle } from "./media-settings.ts";
+  import { afterRefusal, mediaDraft, mediaText, mediaTitle } from "./media-settings.ts";
   type Kind = Dtos["MediaKind"];
   let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
   let page = $state.raw<Dtos["MediaSettingsPage"]>();
@@ -71,6 +71,7 @@
     if (!page || busy || !current()) return false;
     cancel();
     const call = new AbortController(); active = call; busy = true; problem = notice = ""; warnings = [];
+    let reload = false;
     try {
       const receipt = await flow.editMediaSettings(page.scope, page.revision, change, { signal: call.signal });
       if (active !== call || !current()) return false;
@@ -79,9 +80,16 @@
       await load();
       return true;
     } catch (e) {
-      if (active === call && current()) problem = e instanceof Error ? e.message : "Cannot save media settings";
+      if (active !== call || !current()) return false;
+      const refusal = afterRefusal(e);
+      problem = refusal.message;
+      // The revision is spent: read the page again so the next save can go through. The form keeps its edits.
+      reload = refusal.reload;
       return false;
-    } finally { if (active === call) { active = undefined; busy = false; } }
+    } finally {
+      if (active === call) { active = undefined; busy = false; }
+      if (reload && current()) { reload = false; const keep = problem; await load(); problem = problem || keep; }
+    }
   }
   function save(): Promise<boolean> {
     if (!section) return Promise.resolve(false);

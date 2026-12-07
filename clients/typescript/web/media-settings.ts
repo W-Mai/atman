@@ -35,3 +35,17 @@ export function mediaDraft(section: Dtos["MediaSectionView"], texts: Readonly<Re
   }
   return { action: "save", kind: section.kind, values, clear_api_key: clearKey };
 }
+
+/** The host's text when a save was fenced by a revision that is no longer current. */
+const STALE = "Media settings changed.";
+
+/**
+ * What the page does with a refused save. A stale revision cannot be saved again until the page is read
+ * again, so it asks for a reload and keeps the user's edits; any other refusal is only shown.
+ */
+export function afterRefusal(error: unknown): { message: string; reload: boolean } {
+  const message = error instanceof Error ? error.message : "Cannot save media settings";
+  return message.includes(STALE)
+    ? { message: "Media settings changed elsewhere. They were read again and your edits are kept. Save again to apply them.", reload: true }
+    : { message, reload: false };
+}

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { AtmanClient, contract, HttpClient, methods } from "../src/index.ts";
 import type { Dtos, Fetch, FlowSource } from "../src/index.ts";
-import { mediaDraft, mediaText, mediaTitle } from "../web/media-settings.ts";
+import { afterRefusal, mediaDraft, mediaText, mediaTitle } from "../web/media-settings.ts";
 
 const flow: FlowSource = {
   session_id: "11111111-1111-1111-1111-111111111111",
@@ -76,6 +76,19 @@ test("a draft sends typed values, leaves empty fields out and names the field th
   expect(() => mediaDraft(view, { model: "v", max_concurrent: "2.5" }, false)).toThrow("Jobs at once must be a whole number.");
   expect(() => mediaDraft(view, { model: "v", max_concurrent: "-1" }, false)).toThrow("whole number");
   expect(mediaDraft(view, { model: "v" }, true)).toMatchObject({ clear_api_key: true });
+});
+
+test("a refused save because the revision is old asks for a reload and keeps the edits; other refusals do not", () => {
+  const stale = afterRefusal(new Error("Media settings changed. Reload the page."));
+  expect(stale.reload).toBe(true);
+  expect(stale.message).toContain("your edits are kept");
+  expect(afterRefusal(new Error("Enter model")).reload).toBe(false);
+  expect(afterRefusal(new Error("Enter model")).message).toBe("Enter model");
+  expect(afterRefusal("odd").reload).toBe(false);
+  // The page acts on it: it reads the page again without closing the panel.
+  const panel = readFileSync(new URL("../web/MediaSettings.svelte", import.meta.url), "utf8");
+  expect(panel).toContain("afterRefusal(e)");
+  expect(panel).toMatch(/if \(reload && current\(\)\) \{[^}]*await load\(\)/);
 });
 
 test("stored values show as the text of their inputs", () => {
