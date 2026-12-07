@@ -351,7 +351,7 @@ const IMAGE: [FieldSpec; 15] = [
         "Extra request fields",
         "Advanced",
         FieldType::Map,
-        "key=value lines (separated by ; in the terminal page) for service fields that have no setting above. Values: text, a number, true or false, or a list in brackets. A key may be a path such as options.quality. Not for keys, addresses or the fields that atman sets itself. At most 32.",
+        "key=value lines (separated by ; in the terminal page, where a ; inside a value is written \\;) for service fields that have no setting above. Values: text, a number, true or false, or a list in brackets. A key may be a path such as options.quality. Not for keys, addresses or the fields that atman sets itself. At most 32.",
     ),
 ];
 
@@ -477,7 +477,7 @@ const AUDIO: [FieldSpec; 15] = [
         "Extra request fields",
         "Advanced",
         FieldType::Map,
-        "key=value lines (separated by ; in the terminal page) for service fields that have no setting above, such as voice_setting.vol for MiniMax. Values: text, a number, true or false, or a list in brackets. Not for keys, addresses or the fields that atman sets itself. At most 32.",
+        "key=value lines (separated by ; in the terminal page, where a ; inside a value is written \\;) for service fields that have no setting above, such as voice_setting.vol for MiniMax. Values: text, a number, true or false, or a list in brackets. Not for keys, addresses or the fields that atman sets itself. At most 32.",
     ),
 ];
 
@@ -495,7 +495,7 @@ const VIDEO: [FieldSpec; 25] = [
         "Headers",
         "Request",
         FieldType::TextMap,
-        "Name=value lines (separated by ; in the terminal page) sent with each request besides the key, such as X-DashScope-Async=enable. Not for keys: use the API key variable. At most 16.",
+        "Name=value lines (separated by ; in the terminal page, where a ; inside a value is written \\;) sent with each request besides the key, such as X-DashScope-Async=enable. Not for keys: use the API key variable. At most 16.",
     ),
     text(
         "aspect_ratio",
