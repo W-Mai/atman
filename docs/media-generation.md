@@ -1,6 +1,6 @@
 # Media generation
 
-The agent can make images, speech and video with three tools: `image.generate`, `audio.generate` and `video.generate`. Each tool exists only when its section is present in `config.toml` and its connection resolves. They need network approval, like `web.fetch`, and every call goes through the normal approval prompt, which shows the model, the size or length, the host the request goes to, how much of the limit this Flow has used (`used/limit`) and the start of the prompt. A prompt that is cut after 160 characters ends in `…` and gives its full length. Characters that reorder text, such as right-to-left overrides, are removed from that line.
+The agent can make images, speech and video with three tools: `image.generate`, `audio.generate` and `video.generate`. Each tool exists only when its section is present in `config.toml` and its connection resolves. They need network approval, like `web.fetch`, and every call goes through the normal approval prompt, which shows the model, the size or length, the host the request goes to, how much of the limit this Flow has used (`used/limit`), an `options:` line with every option that is set (see Options) and the start of the prompt. A prompt that is cut after 160 characters ends in `…` and gives its full length. Characters that reorder text, such as right-to-left overrides, are removed from that line.
 
 The model does not see what it makes. The tool result lists each file with its path, MIME type and size. `image.generate` takes `show = true` to attach the images to the next model call, the same way `image.read` does. Only the images of that turn are sent to the model.
 
@@ -18,12 +18,12 @@ Known limits of the pages: they cannot save while the `[providers]` block of `co
 [media.image]
 provider = "gateway"             # reuse the key and base URL of [providers.gateway]
 model = "image-model"
-size = "1024x1024"               # default; the tool accepts WxH or auto
+size = "1024x1024"               # default; the tool accepts WxH or auto (see Options for max_pixels)
 # response_format = "b64_json"   # only when the service needs the field
 max_images_per_call = 4          # at most 10
 max_images_per_session = 20
 max_image_bytes = 20971520       # at most 20 MiB
-timeout_secs = 120
+timeout_secs = 120                # 600 is the default for api = "minimax"
 
 [media.audio]
 base_url = "https://speech.example/v1"
@@ -60,17 +60,22 @@ max_video_bytes = 268435456
 
 ## MiniMax
 
-Images work with the OpenAI-compatible mode. Speech needs `api = "minimax"`, because MiniMax speech is not OpenAI-shaped: the request goes to `{base_url}/t2a_v2` with `voice_setting` and `audio_setting`, the audio comes back as a hex string inside a JSON answer, and a refusal can arrive with HTTP 200 and a non-zero `base_resp.status_code`. The tool treats such an answer as an error and gives the characters back. MiniMax speech takes at most 10,000 characters per request, and the formats mp3, wav and flac. It needs a voice id: set `voice` in the section, or let the caller give one in each call. Saving the section without `voice` is allowed, because the voice can come with the call. A call that has neither is refused before anything is sent, and its characters are given back.
+Images work with the OpenAI-compatible mode, and `api = "minimax"` adds the MiniMax options (see Options below). Speech needs `api = "minimax"`, because MiniMax speech is not OpenAI-shaped: the request goes to `{base_url}/t2a_v2` with `voice_setting` and `audio_setting`, the audio comes back as a hex string inside a JSON answer, and a refusal can arrive with HTTP 200 and a non-zero `base_resp.status_code`. The tool treats such an answer as an error and gives the characters back. MiniMax speech takes at most 10,000 characters per request, and the formats mp3, wav and flac. It needs a voice id: set `voice` in the section, or let the caller give one in each call. Saving the section without `voice` is allowed, because the voice can come with the call. A call that has neither is refused before anything is sent, and its characters are given back.
 
 The limits `max_chars_per_call` and `max_chars_per_session` count each character of the text once, the same for every language. MiniMax documents that it counts a Chinese character as 2 characters when it bills (its guide for long text says so), so for Chinese text the number MiniMax charges can be up to twice the number Atman counts. Set the limits with that in mind. The 10,000-character limit of one MiniMax request is checked against the text as Atman counts it.
 
 ```toml
 [media.image]
+api = "minimax"
 base_url = "https://api.minimaxi.com/v1"
 api_key_env = "MINIMAX_API_KEY"
 model = "MiniMax-H3-Image"
 response_format = "b64_json"     # the picture comes in the answer; `url` mode needs a download host the image section does not offer
-size = "1024x1024"               # MiniMax wants an area of at least 655,360 pixels, so do not go smaller
+resolution = "2K"                # about 2048x2048. 1K is about 1024x1024, which is soft. A 2K image costs about four times a 1K one.
+aspect_ratio = "1:1"             # with resolution the size is `auto`, so leave `size` out
+output_format = "jpeg"
+output_compression = 100         # MiniMax defaults to 95
+# timeout_secs = 600             # the default for minimax: it waits that long for a large image
 
 [media.audio]
 api = "minimax"
@@ -81,9 +86,95 @@ voice = "male-qn-qingse"         # a MiniMax voice id
 format = "mp3"
 ```
 
+With `api = "minimax"` the shape of an image is given either as a size such as `2048x2048`, or as `aspect_ratio` and `resolution` with the size `auto`. MiniMax does not take both at once, and Atman does not turn one into the other. A larger resolution gives a sharper picture and costs more. The answer's `revised_prompt` (the prompt MiniMax drew from, when it rewrote yours) is in the tool result as `revised_prompts`.
+
 A MiniMax key works only on the host of the account it was made for. A key from the China platform works on `api.minimaxi.com` and not on `api.minimax.io`, and the other way round. A wrong host answers 401 (`invalid api key`).
 
 When one request of a batch fails, MiniMax still answers 200 and puts an `error` in that item of `data`. The tool then fails with the service's own message.
+
+## Options
+
+Services share a few options, with different names, units and ranges. Atman has one name and one meaning for each, and the section's service type (`api`) maps it to the service's own field.
+
+The rule: **an option is sent only when it is set, and only to a service type that supports it.** An option that is not set is not sent, and the service's default applies. Saving a section that sets an option its service type does not support is refused, and the message names the service types that do support it. A call is refused before anything is sent, and nothing is counted, when it passes an option the type does not support, a value outside its range, or two things the service does not take together. Atman never drops an option silently, never rounds a value, and never turns a size into a ratio or a resolution. It converts only when the conversion is exact: `prompt_rewrite = false` becomes `disable_prompt_enhanced = true`, kbit/s become bit/s, an integer becomes a number in a body. Ranges that depend on the model (for example which ratios a model takes) are not checked here: the service's own message is shown.
+
+### What each service type supports
+
+| Kind | Option | Type | `openai` | `minimax` | The model may pass it |
+|---|---|---|---|---|---|
+| image | `aspect_ratio` | `X:Y` (1:3 to 3:1) or `auto` | no | `aspect_ratio` | yes |
+| image | `resolution` | `1K`, `2K`, `4K` | no | `area` | yes |
+| image | `output_format` | `png`, `jpeg`, `webp` | `output_format` | `output_format` | no |
+| image | `output_compression` | 0 to 100, for jpeg and webp | `output_compression` | `output_compression` | no |
+| image | `prompt_rewrite` | on or off | no | `disable_prompt_enhanced` (the other way round) | no |
+| image | `seed` | whole number | no | no | yes, once a type supports it |
+| image | `max_pixels` | pixels per image | a limit of Atman, not sent | the same | no |
+| speech | `speed` | 0.5 to 2 | `speed` | `voice_setting.speed` | yes |
+| speech | `pitch` | whole semitones, -12 to 12 | no | `voice_setting.pitch` | yes |
+| speech | `language` | MiniMax's names, or `auto` (not tags like `en-US`) | no | `language_boost` | yes |
+| speech | `style` | openai: a line of text. minimax: happy, sad, angry, fearful, disgusted, surprised, calm, fluent, whisper | `instructions` | `voice_setting.emotion` | yes |
+| speech | `sample_rate` | 8000, 16000, 22050, 24000, 32000, 44100 Hz | no | `audio_setting.sample_rate` (not set: 32000) | no |
+| speech | `bitrate` | 32, 64, 128, 256 kbit/s, format mp3 | no | `audio_setting.bitrate` | no |
+
+No image service type supports `seed` yet. The field exists so that a gateway type added later has a place, and a section that sets it is refused with that message. Alibaba, Google, Azure, ElevenLabs, Stability, Black Forest Labs and Seedream are not service types: one that offers an OpenAI-shaped endpoint works with `api = "openai"`, and `extra` reaches its own fields.
+
+Video has no service type. Its options are placeholders of the body template (below), and the support table is the template: a typed option that is set but has no placeholder in the body is refused at save, and a call that passes one the body has no place for is refused.
+
+An image size and the two other ways to ask for one (`aspect_ratio`, `resolution`) are checked together. With `api = "minimax"`:
+
+- A `size` of `WxH` cannot be combined with `aspect_ratio` or `resolution`. Saving such a section is refused, and so is a call that mixes them.
+- A `size` that is not set is `1024x1024`, or `auto` when a ratio or a resolution is set.
+- `prompt_rewrite = false` needs a size of `WxH`, or an `aspect_ratio` of the form `X:Y`.
+
+`max_pixels` (default 4,194,304, which is 2048x2048) limits one image. `WxH` counts as its product. For `api = "minimax"`, `auto` counts as 16,777,216 (4096x4096, the area MiniMax uses when none is given), and the resolutions count as 1,048,576, 4,194,304 and 16,777,216. For `api = "openai"`, `auto` counts as 1,572,864 (1536x1024). A section or a call over the limit is refused before anything is sent, so a `4K` image needs `max_pixels = 16777216` in the section.
+
+A request to MiniMax can take up to 600 seconds, and MiniMax charges for an image that it finishes after the client gave up. The default `timeout_secs` for `api = "minimax"` images is therefore 600 and for the other types 120. A request that times out may still be charged, and a retry is charged again.
+
+OpenAI has announced that the speech models `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` end on 2027-01-06. `api = "openai"` for speech stays: other services and local servers use the same shape.
+
+### Per call and per section
+
+The model may pass, in one call, only what changes the content or the shape of one result: `aspect_ratio`, `resolution` and `seed` for images, `speed`, `pitch`, `language`, `style` and `voice` for speech, `aspect_ratio`, `seed`, `negative_prompt` and `seconds` for video. The tool offers each of them only when its service type or body takes it. A value from a call is checked against the section's limits first, and it wins over the section's default. The owner alone sets what changes quality, cost or policy: `output_format`, `output_compression`, `prompt_rewrite`, `max_pixels`, `sample_rate`, `bitrate`, the video `resolution`, `audio` and `watermark`, `headers`, `body` and `extra`.
+
+The approval prompt has one more line, `options: …`, with every option that is set in the order of the tables above, for example `options: ratio 16:9, resolution 2K, jpeg q100, rewrite off, extra 1 key: steps=30`. A text that the model chose (a style or a negative prompt) shows its first 40 characters and its length. The line is bounded like the prompt, and the options of the section are in it too, so the owner sees the whole request.
+
+### The extra table
+
+`extra` carries request fields that have no option of their own, for example MiniMax's `voice_setting.vol`:
+
+```toml
+[media.audio.extra]
+"voice_setting.vol" = 2
+text_normalization_mode = "basic"
+```
+
+- It adds to the body of the request. Not to the headers and not to the address.
+- A value is text, a number, `true` or `false`, or a list of those. A key may be a path with dots, at most 3 parts of letters, digits, `_` and `-`. At most 32 keys, and a value of at most 256 bytes.
+- Only the owner sets it. The model cannot set or see it, and the approval line shows every key and value.
+- A key that a typed option sets is refused (`use that option`), and so is a key that Atman writes itself (`size`, `voice`, `audio_setting.format`, …). A key that another service type's option sets is free, which is how a gateway's own field is reached.
+- Refused keys: `model`, `prompt`, `input`, `text`, `content`, `n`, `stream`, `response_format`, `voice_setting.voice_id`, `user`, `safety_identifier`, `callback_url`, `webhook_url`, `webhook_secret`, any key that ends in `_url` or `_uri`, and any key that looks like a credential (`api_key`, `key`, `token`, `authorization`, `secret`, `password`, or ending in `_key`, `_token`, `_secret`). An address could send data to a host that is not configured, and a key does not belong in the file.
+- In the pages it is a list of `key=value` lines: one per line in the web page, separated by `;` in the terminal page. A bare value that is not valid TOML is text (`hd`); text in quotes, numbers, `true`, `false` and `[1, 2]` keep their type.
+
+### Video body and headers
+
+Without `body`, `video.generate` posts `{"model", "prompt", "seconds"}` as before. A `body` is a JSON object with placeholders: `{model}`, `{prompt}`, `{duration}`, `{aspect_ratio}`, `{resolution}`, `{seed}`, `{negative_prompt}`, `{audio}` and `{watermark}`. `{prompt}` and `{duration}` are needed. The tool argument stays `seconds`; `{duration}` is its value. The template is filled as a tree, so a prompt can never break the JSON. A value that is exactly one placeholder takes the type of its option, so `"{duration}"` becomes the number `5` and `"{audio}"` becomes `true`. `{model}`, `{prompt}` and `{duration}` may also sit inside a longer text. An option that is not set takes its field out of the body. `headers` are sent with each request to the service's own paths (submit, status and a file on its own address), besides the key. They are never sent to another host and never hold a key: `Authorization`, cookies and anything that looks like a credential are refused.
+
+```toml
+[media.video]
+base_url = "https://video.example/v1"
+api_key_env = "VIDEO_API_KEY"
+model = "video-model"
+url_field = "result.url"         # the paths and the answer fields are those of your service, as above
+body = '''{"model": "{model}", "content": [{"type": "text", "text": "{prompt}"}], "duration": "{duration}", "resolution": "{resolution}", "ratio": "{aspect_ratio}", "generate_audio": "{audio}"}'''
+resolution = "720p"              # the service's own word
+aspect_ratio = "16:9"            # the default; a call may pass its own
+audio = true
+
+[media.video.headers]
+X-Async = "enable"
+```
+
+The body above is the shape of services that take a `content` list; one that wants `input` and `parameters` objects is written the same way, with the placeholders in its own places. Image input for video (a first frame or a reference) is not supported yet.
 
 ## Secure connections
 
