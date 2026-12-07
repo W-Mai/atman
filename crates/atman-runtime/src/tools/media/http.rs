@@ -487,6 +487,128 @@ mod tests {
         assert_eq!(read_limited(response, 64).await.unwrap().len(), 64);
     }
 
+    /// Runs only as the child of `a_ca_in_ssl_cert_file_is_trusted_and_otherwise_refused`: the
+    /// root store is read when a client is built and the variable must not change under the other
+    /// tests of this process, so the check runs in a process of its own.
+    #[tokio::test]
+    async fn tls_probe_in_child_process() {
+        let Ok(url) = std::env::var("ATMAN_TLS_PROBE_URL") else {
+            return;
+        };
+        let http = Http::new(
+            Connection {
+                base_url: url,
+                key: None,
+            },
+            10,
+        );
+        let result = http.request(Method::GET, "/").send().await;
+        match std::env::var("ATMAN_TLS_PROBE_EXPECT").as_deref() {
+            Ok("trusted") => assert_eq!(result.unwrap().status(), 200),
+            Ok("refused") => {
+                let error = http.send_error(result.unwrap_err());
+                assert!(error.contains("could not connect"), "{error}");
+            }
+            other => panic!("unexpected probe mode {other:?}"),
+        }
+    }
+
+    /// A company gateway signs the certificates of every site with a CA that only the system
+    /// store (or `SSL_CERT_FILE`) knows. A test CA stands in for it: only the new root path can
+    /// make the client trust it.
+    #[tokio::test]
+    async fn a_ca_in_ssl_cert_file_is_trusted_and_otherwise_refused() {
+        use rcgen::{
+            BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose, SanType,
+        };
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(vec![]).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "atman test CA");
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let leaf_key = KeyPair::generate().unwrap();
+        let mut leaf_params = CertificateParams::new(vec![]).unwrap();
+        leaf_params.subject_alt_names = vec![SanType::IpAddress("127.0.0.1".parse().unwrap())];
+        let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    // A client that does not trust the CA fails the handshake; that is fine here.
+                    let Ok(mut tls) = acceptor.accept(socket).await else {
+                        return;
+                    };
+                    let mut request = [0u8; 1024];
+                    let _ = tls.read(&mut request).await;
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                        )
+                        .await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let ca_file = dir.path().join("ca.pem");
+        std::fs::write(&ca_file, ca.pem()).unwrap();
+        let probe = |expect: &str, ca_file: Option<&std::path::Path>| {
+            let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "tools::media::http::tests::tls_probe_in_child_process",
+                    "--nocapture",
+                ])
+                .env("ATMAN_TLS_PROBE_URL", format!("https://127.0.0.1:{port}"))
+                .env("ATMAN_TLS_PROBE_EXPECT", expect)
+                .env_remove("SSL_CERT_DIR")
+                .env_remove("SSL_CERT_FILE");
+            for proxy in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+                command.env_remove(proxy);
+            }
+            if let Some(file) = ca_file {
+                command.env("SSL_CERT_FILE", file);
+            }
+            async move { command.output().await.unwrap() }
+        };
+        for (expect, file) in [("refused", None), ("trusted", Some(ca_file.as_path()))] {
+            let output = probe(expect, file).await;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            // `1 passed` also proves that the child test was found and ran.
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{expect}: {stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        server.abort();
+    }
+
     #[test]
     fn job_ids_cannot_escape_their_path_segment() {
         assert_eq!(encode_segment("../x/y"), "%2E%2E%2Fx%2Fy");
