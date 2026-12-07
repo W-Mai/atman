@@ -665,7 +665,12 @@ pub(crate) fn check(
     kind: MediaKind,
     providers: &[(String, ProviderEntry)],
 ) -> Result<(), String> {
-    let env = |_: &str| Some("placeholder".to_owned());
+    // Every key variable reads as set. A base URL variable reads as unset, so a provider without
+    // its own address resolves to the default service address, never to the stand-in text.
+    let env = |name: &str| {
+        (!matches!(name, "OPENAI_BASE_URL" | "ANTHROPIC_BASE_URL"))
+            .then(|| "placeholder".to_owned())
+    };
     let ledger = std::sync::Arc::new(Ledger::default());
     match kind {
         MediaKind::Image => config
@@ -717,6 +722,24 @@ mod tests {
             ours.sort_unstable();
             assert_eq!(known, ours, "{kind:?}");
         }
+    }
+
+    fn provider_without_base_url() -> Vec<(String, ProviderEntry)> {
+        vec![(
+            "p".into(),
+            ProviderEntry {
+                name: "p".into(),
+                kind: "openai".into(),
+                ..Default::default()
+            },
+        )]
+    }
+
+    #[test]
+    fn a_provider_without_a_base_url_saves_with_the_default_service_address() {
+        let config =
+            MediaConfig::from_toml("[media.image]\nprovider = \"p\"\nmodel = \"m\"\n").unwrap();
+        check(&config, MediaKind::Image, &provider_without_base_url()).unwrap();
     }
 
     #[test]
