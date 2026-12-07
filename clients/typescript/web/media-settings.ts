@@ -49,3 +49,10 @@ export function afterRefusal(error: unknown): { message: string; reload: boolean
     ? { message: "Media settings changed elsewhere. They were read again and your edits are kept. Save again to apply them.", reload: true }
     : { message, reload: false };
 }
+
+/** The line after a save. A wrong section elsewhere in the file keeps media generation off, so say it beside "saved". */
+export function savedNotice(done: string, problems: readonly string[]): string {
+  return problems.some(problem => problem.startsWith("Media generation is off"))
+    ? `${done} Media generation is still off because of another problem. See the notices.`
+    : done;
+}

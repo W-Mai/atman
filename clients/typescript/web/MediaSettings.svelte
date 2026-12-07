@@ -3,7 +3,7 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import LeaveReview from "./LeaveReview.svelte";
   import { changed, saveShortcut } from "./edit-guard.ts";
-  import { afterRefusal, mediaDraft, mediaText, mediaTitle } from "./media-settings.ts";
+  import { afterRefusal, mediaDraft, mediaText, mediaTitle, savedNotice } from "./media-settings.ts";
   type Kind = Dtos["MediaKind"];
   let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
   let page = $state.raw<Dtos["MediaSettingsPage"]>();
@@ -78,6 +78,7 @@
       editing = undefined; removing = false; review = false; notice = done; warnings = [...(receipt.warnings ?? [])];
       busy = false; active = undefined;
       await load();
+      if (page) notice = savedNotice(done, page.problems);
       return true;
     } catch (e) {
       if (active !== call || !current()) return false;

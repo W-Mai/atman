@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { AtmanClient, contract, HttpClient, methods } from "../src/index.ts";
 import type { Dtos, Fetch, FlowSource } from "../src/index.ts";
-import { afterRefusal, mediaDraft, mediaText, mediaTitle } from "../web/media-settings.ts";
+import { afterRefusal, mediaDraft, mediaText, mediaTitle, savedNotice } from "../web/media-settings.ts";
 
 const flow: FlowSource = {
   session_id: "11111111-1111-1111-1111-111111111111",
@@ -89,6 +89,13 @@ test("a refused save because the revision is old asks for a reload and keeps the
   const panel = readFileSync(new URL("../web/MediaSettings.svelte", import.meta.url), "utf8");
   expect(panel).toContain("afterRefusal(e)");
   expect(panel).toMatch(/if \(reload && current\(\)\) \{[^}]*await load\(\)/);
+});
+
+test("the line after a save says when another problem keeps media generation off", () => {
+  expect(savedNotice("Audio settings saved.", [])).toBe("Audio settings saved.");
+  expect(savedNotice("Audio settings saved.", ["[media.image] has an unknown key. Saving the section removes it."])).toBe("Audio settings saved.");
+  expect(savedNotice("Audio settings saved.", ["Media generation is off: unknown field …"])).toContain("still off");
+  expect(readFileSync(new URL("../web/MediaSettings.svelte", import.meta.url), "utf8")).toContain("savedNotice(done, page.problems)");
 });
 
 test("stored values show as the text of their inputs", () => {
