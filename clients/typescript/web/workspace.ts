@@ -215,6 +215,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let mcpSupported = false;
   let mcpBrowser = false;
   let mcpConfig = false;
+  let mediaSettings = false;
   let providers = false;
   let providerTest = false;
   let providerAccount = false;
@@ -2042,7 +2043,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
-      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, worktrees: worktreesSupported, changeWorktree: changeWorktreeSupported, inboxHistory: inboxHistorySupported,
+      operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, mediaSettings, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, worktrees: worktreesSupported, changeWorktree: changeWorktreeSupported, inboxHistory: inboxHistorySupported,
         links: linksSupported, ...(managementSupported ? { management: source } : {}), ...(namesSupported ? { directory: source } : {}), watchers: watchersSupported, cancelWatcher: cancelWatcherSupported, saveWatcher: saveWatcherSupported, timers: timersSupported, cancelTimer: cancelTimerSupported,
         flowAt: address => source.session(address.session_id).flow(address.instance_id),
         navigateTo: (session, address) => {
@@ -2387,6 +2388,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       providers = available("flow.providers") && available("flow.provider_edit");
       definitions = available("flow.model_definitions") && available("flow.model_definition_edit");
       mcpConfig = available("flow.mcp_config") && available("flow.mcp_config_edit") && available("flow.mcp_test");
+      mediaSettings = available("flow.media_settings") && available("flow.media_settings_edit");
       mcpBrowser = available("flow.mcp_browse") && available("flow.mcp_reload");
       mcpSupported = available("flow.overview_resources");
       searchHistorySupported = available("flow.history_search");
@@ -2584,7 +2586,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     inboxHistorySupported = false;
     linksSupported = managementSupported = namesSupported = watchersSupported = cancelWatcherSupported = saveWatcherSupported = false;
     terminalStopSupported = timersSupported = cancelTimerSupported = false;
-    coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mediaSettings = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;
@@ -2703,7 +2705,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (settings.node.open) return;
     settingsLinks.replaceChildren();
     for (const command of collectCommands(shell)) {
-      if (!["storage", "formula", "providers", "models", "aliases", "mcp", "mode-theme"].includes(command.id)) continue;
+      if (!["storage", "formula", "providers", "models", "aliases", "media", "mcp", "mode-theme"].includes(command.id)) continue;
       settingsLinks.append(button(command.label, command.label, () => {
         settings.node.close();
         if (usable(shell, command.control)) command.control.click();

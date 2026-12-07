@@ -2727,6 +2727,22 @@ export class FlowClient {
     return result;
   }
 
+  /** The `[media.*]` settings. Operator tokens only. A stored plain key is reported as `has_api_key`, never as a value. */
+  async mediaSettings(options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.media_settings"], {flow:this.#address}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.sections.length === 3 && (["image", "audio", "video"] as const).every((kind, i) => result.sections[i]?.kind === kind),
+      "Media settings belong to another page");
+    return result;
+  }
+
+  async editMediaSettings(scope: string, revision: string, change: Dtos["MediaChange"], options: RequestOptions = {}) {
+    const result = await this.#transport.request(methods["flow.media_settings_edit"], {flow:this.#address, scope, revision, change}, options);
+    sameFlow(this.#address, result.flow);
+    source(result.scope === scope && result.kind === change.kind, "Media settings receipt belongs to another change");
+    return result;
+  }
+
   async mcpConfig(query = "", offset = 0, options: RequestOptions = {}) {
     const result = await this.#transport.request(methods["flow.mcp_config"], {flow:this.#address, query, offset}, options);
     sameFlow(this.#address, result.flow);

@@ -13,6 +13,7 @@ export const commands = {
   storage: ["Project Storage", "Settings"],
   models: ["Manage Models", "Settings"],
   providers: ["Manage Providers", "Settings"],
+  media: ["Media Generation", "Settings"],
   aliases: ["Manage Aliases", "Settings"],
   sessions: ["Switch Session", "Navigation"],
   projects: ["Find a Project", "Navigation", "Ctrl L"],

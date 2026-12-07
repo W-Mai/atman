@@ -10,6 +10,7 @@
     mcp: boolean;
     mcpBrowser: boolean;
     mcpConfig: boolean;
+    mediaSettings: boolean;
     providers: boolean;
     providerTest: boolean;
     providerAccount: boolean;
@@ -60,6 +61,7 @@
   import ProviderManager from "./ProviderManager.svelte";
   import ModelDefinitions from "./ModelDefinitions.svelte";
   import McpBrowser from "./McpBrowser.svelte";
+  import MediaSettings from "./MediaSettings.svelte";
   import AnswerText from "./AnswerText.svelte";
   import WorkMark from "./WorkMark.svelte";
   import LeaveReview from "./LeaveReview.svelte";
@@ -105,7 +107,7 @@
   }
   let field = $state<HTMLInputElement>();
   let observedHead = $state.raw<Dtos["HistoryHead"]>();
-  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", worktrees:"Worktrees", inbox:"Inbox History", links:"Links", management:"Management Session", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", worktrees:"Worktrees", inbox:"Inbox History", links:"Links", management:"Management Session", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", media:"Media generation", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let workspace = $state.raw<Dtos["WorkbenchWorkspace"] | null>();
@@ -271,6 +273,7 @@
   <button type="button" class="command-action" data-command="aliases" onclick={e => open("aliases", e.currentTarget)}>Manage aliases</button>
 {/if}
 {#if target.memory}<button type="button" class="command-action" data-command="memory" onclick={e => open("memory", e.currentTarget)}>Knowledge</button>{/if}
+{#if target.mediaSettings}<button type="button" class="command-action" data-command="media" onclick={e => open("media", e.currentTarget)}>Media generation</button>{/if}
 {#if target.mcp}<button type="button" class="command-action" data-command="mcp" onclick={e => open("mcp", e.currentTarget)}>MCP servers</button>{/if}
 {#if target.history}<button type="button" class="nav-action" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}>⌕</button>{/if}
 {#if target.goals}<button type="button" class="nav-action" data-command="goal" data-flow={target.flow.address.session_id + "/" + target.flow.address.instance_id} title="Manage goal (Ctrl Y)" aria-label="Manage goal" onclick={e => open("goal", e.currentTarget)}>◎</button>{/if}
@@ -340,6 +343,8 @@
     {#if visible}<ProviderManager bind:this={guarded} loginAvailable={target.providerLogin} accountAvailable={target.providerAccount} testAvailable={target.providerTest} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
   {:else if mode === "models" || mode === "aliases"}
     {#if visible}<ModelDefinitions bind:this={guarded} testAvailable={target.modelTest} initial={mode} flow={target.flow} current={target.current} refreshed={target.catalogChanged}/>{/if}
+  {:else if mode === "media"}
+    {#if visible}<MediaSettings bind:this={guarded} flow={target.flow} current={target.current}/>{/if}
   {:else if mode === "memory"}
     {#if visible}<KnowledgeBrowser bind:this={guarded} flow={target.flow} current={target.current} management={target.knowledgeEdit} organize={target.knowledgeOrganize}/>{/if}
   {:else if mode === "mcp" && target.mcpBrowser}
