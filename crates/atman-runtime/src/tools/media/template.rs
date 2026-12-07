@@ -361,6 +361,42 @@ mod tests {
     }
 
     #[test]
+    fn the_size_and_depth_limits_hold_to_the_last_byte_and_the_last_level() {
+        let head = r#"{"p": "{prompt}", "d": "{duration}", "x": ""#;
+        let pad = |total: usize| format!("{head}{}\"}}", "a".repeat(total - head.len() - 2));
+        assert_eq!(pad(MAX_BYTES).len(), MAX_BYTES);
+        Template::parse(&pad(MAX_BYTES)).unwrap();
+        assert!(
+            Template::parse(&pad(MAX_BYTES + 1))
+                .unwrap_err()
+                .contains("longer")
+        );
+        let nested = |levels: usize| {
+            format!(
+                r#"{{"p": "{{prompt}}", "d": "{{duration}}", "n": {}{}}}"#,
+                "[".repeat(levels),
+                "]".repeat(levels)
+            )
+        };
+        Template::parse(&nested(MAX_DEPTH)).unwrap();
+        assert!(
+            Template::parse(&nested(MAX_DEPTH + 1))
+                .unwrap_err()
+                .contains("deeper")
+        );
+    }
+
+    #[test]
+    fn an_object_whose_only_fields_are_left_out_stays_as_an_empty_object() {
+        let template = Template::parse(
+            r#"{"p": "{prompt}", "d": "{duration}", "extra": {"s": "{seed}", "n": "{negative_prompt}"}}"#,
+        )
+        .unwrap();
+        let body = template.render(&fill());
+        assert_eq!(body["extra"], serde_json::json!({}));
+    }
+
+    #[test]
     fn plain_braces_are_text_and_the_used_names_are_known() {
         let template = Template::parse(
             r#"{"p": "{prompt}", "d": "{duration}", "note": "json like {} or {a: 1} or {Upper}", "r": "{resolution}"}"#,
