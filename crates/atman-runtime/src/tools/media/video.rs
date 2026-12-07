@@ -2047,6 +2047,40 @@ mod tests {
         saved(&format!("[headers]\n{sixteen}"));
     }
 
+    #[test]
+    fn every_protected_header_and_every_credential_word_is_refused_on_its_own() {
+        for name in [
+            "Authorization",
+            "Proxy-Authorization",
+            "Cookie",
+            "Set-Cookie",
+            "Host",
+            "Content-Length",
+            "Content-Type",
+            "Transfer-Encoding",
+            "Connection",
+            "Upgrade",
+        ] {
+            let reason = refused_at_save(&format!("[headers]\n\"{name}\" = \"x\"\n"));
+            assert!(reason.contains("may not set"), "{name}: {reason}");
+        }
+        // Each word alone, so that dropping one from the list lets its header through.
+        for name in [
+            "X-Key",
+            "X-Token",
+            "X-Secret",
+            "X-Auth",
+            "X-Password",
+            "X-Credential",
+        ] {
+            let reason = refused_at_save(&format!("[headers]\n\"{name}\" = \"x\"\n"));
+            assert!(
+                reason.contains("looks like a credential"),
+                "{name}: {reason}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn the_approval_card_has_one_options_line_and_the_schema_offers_only_what_the_body_takes()
     {
