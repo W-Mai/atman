@@ -200,6 +200,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_reasons_of_the_options_are_not_hidden_by_the_mask() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = ConfigHub::from_config_dir(dir.path());
+        std::fs::write(hub.config_toml_path(), "").unwrap();
+        let revision = hub.media_settings().unwrap().revision;
+        let lines = |text: &str| media::MediaValue::List(vec![text.to_owned()]);
+        let text = |value: &str| media::MediaValue::Text(value.to_owned());
+        for (field, value, shown) in [
+            (
+                "headers",
+                lines("Authorization=x"),
+                "may not set `Authorization`",
+            ),
+            ("headers", lines("X-Api-Key=x"), "looks like a credential"),
+            ("extra", lines("api_key=x"), "looks like a credential"),
+        ] {
+            let mut values = std::collections::BTreeMap::from([
+                ("model".to_owned(), text("m")),
+                ("base_url".to_owned(), text("https://h.example/v1")),
+                (field.to_owned(), value),
+            ]);
+            let kind = if field == "headers" {
+                media::MediaKind::Video
+            } else {
+                media::MediaKind::Image
+            };
+            if kind == media::MediaKind::Video {
+                values.insert("url_field".to_owned(), text("result.url"));
+            }
+            let error = hub
+                .edit_media(
+                    &revision,
+                    &media::MediaChange::Save {
+                        kind,
+                        values,
+                        clear_api_key: false,
+                    },
+                )
+                .unwrap_err();
+            let shown_text = config_error(error).to_string();
+            assert!(
+                shown_text.contains(shown) && !shown_text.contains('•'),
+                "{shown_text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_field_carries_its_range_and_its_kind_to_the_pages() {
         let find = |kind: media::MediaKind, key: &str| {
             field(

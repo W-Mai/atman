@@ -100,8 +100,10 @@ fn check_headers(
         let parsed = reqwest::header::HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| "`headers` has a name that is not a header name".to_string())?;
         if PROTECTED_HEADERS.contains(&lower.as_str()) {
+            // The name comes last: a name followed by a colon reads as a header to the masking
+            // that every message passes, which then hides the next word.
             return Err(format!(
-                "`headers` may not set `{name}`: the key is sent by atman, from `api_key_env`"
+                "atman sends the key itself, from `api_key_env`, and sets the headers of the request, so `headers` may not set `{name}`"
             ));
         }
         if ["key", "token", "secret", "auth", "password", "credential"]
