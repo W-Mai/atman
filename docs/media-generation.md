@@ -60,7 +60,7 @@ max_video_bytes = 268435456
 
 ## MiniMax
 
-Images work with the OpenAI-compatible mode. Speech needs `api = "minimax"`, because MiniMax speech is not OpenAI-shaped: the request goes to `{base_url}/t2a_v2` with `voice_setting` and `audio_setting`, the audio comes back as a hex string inside a JSON answer, and a refusal can arrive with HTTP 200 and a non-zero `base_resp.status_code`. The tool treats such an answer as an error and gives the characters back. MiniMax speech takes at most 10,000 characters per request, and the formats mp3, wav and flac. It needs a voice id in `voice`.
+Images work with the OpenAI-compatible mode. Speech needs `api = "minimax"`, because MiniMax speech is not OpenAI-shaped: the request goes to `{base_url}/t2a_v2` with `voice_setting` and `audio_setting`, the audio comes back as a hex string inside a JSON answer, and a refusal can arrive with HTTP 200 and a non-zero `base_resp.status_code`. The tool treats such an answer as an error and gives the characters back. MiniMax speech takes at most 10,000 characters per request, and the formats mp3, wav and flac. It needs a voice id: set `voice` in the section, or let the caller give one in each call. Saving the section without `voice` is allowed, because the voice can come with the call. A call that has neither is refused before anything is sent, and its characters are given back.
 
 ```toml
 [media.image]

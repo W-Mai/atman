@@ -931,6 +931,42 @@ mod tests {
         }
     }
 
+    /// Saving a MiniMax section without a voice is allowed on purpose: the caller can give a voice
+    /// per call. A call with neither is refused before any request and the amount is given back.
+    #[tokio::test]
+    async fn minimax_without_a_configured_voice_works_with_a_voice_per_call() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": {"audio": hex(MP3)}, "base_resp": {"status_code": 0}
+            })))
+            .mount(&server)
+            .await;
+        let cfg: AudioConfig = toml::from_str(&format!(
+            "api = \"minimax\"\nbase_url = \"{}\"\napi_key = \"{KEY}\"\nmodel = \"speech-2.8-hd\"\n",
+            server.uri()
+        ))
+        .unwrap();
+        let tool = AudioGenerate::build(&cfg, &[], &|_| None, Arc::new(Ledger::default()))
+            .expect("a MiniMax section without a voice still registers");
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = tool
+            .call(speak("hello"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("needs a voice"), "{error}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(used(dir.path()), 0);
+        let with_voice = named(&[
+            ("text", Value::Str("hello".into())),
+            ("voice", Value::Str("calm".into())),
+        ]);
+        tool.call(with_voice, &ctx).await.unwrap();
+        assert_eq!(used(dir.path()), 5);
+    }
+
     #[tokio::test]
     async fn minimax_text_over_its_limit_is_refused_before_any_request() {
         let server = MockServer::start().await;

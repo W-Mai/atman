@@ -224,7 +224,7 @@ const AUDIO: [FieldSpec; 8] = [
         "Voice",
         "Defaults",
         None,
-        "Voice name of the service. Letters, digits and _ - . : only. MiniMax needs one (a voice id).",
+        "Voice name of the service. Letters, digits and _ - . : only. MiniMax needs a voice id: set it here, or the caller gives one in each call. Saving without one is allowed; a call with neither is refused before anything is sent and nothing is counted.",
     ),
     FieldSpec {
         key: "format",
