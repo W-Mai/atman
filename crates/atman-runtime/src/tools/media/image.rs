@@ -367,6 +367,20 @@ impl OpenAiImages {
                     return Err(http::status_error(response, self.http.key()).await.into());
                 }
                 http::read_limited(response, self.max_bytes).await?
+            } else if let Some(error) = item.get("error").filter(|error| !error.is_null()) {
+                // A batch that fails in part still answers 200, with an `error` item in `data`.
+                let message = error
+                    .pointer("/message")
+                    .or(Some(error))
+                    .and_then(|message| message.as_str())
+                    .unwrap_or_default();
+                let message = http::clean(message, 300, self.http.key());
+                return Err(if message.is_empty() {
+                    "the service could not make an image".to_string()
+                } else {
+                    format!("the service could not make an image: {message}")
+                }
+                .into());
             } else {
                 return Err("an image has neither `b64_json` nor `url`".into());
             };
@@ -578,6 +592,39 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("max_images_per_session"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_error_item_in_the_answer_shows_the_service_message_without_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        for (error, shown) in [
+            (
+                serde_json::json!({"code": 1026, "message": format!("prompt refused, key {KEY}")}),
+                "prompt refused, key [redacted]",
+            ),
+            (serde_json::json!("plain text reason"), "plain text reason"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"data": [{"error": error}]})),
+                )
+                .mount(&server)
+                .await;
+            let message = tool(&server, "")
+                .call(generate("x"), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                message.contains(&format!("the service could not make an image: {shown}"))
+                    && !message.contains(KEY)
+                    && !message.contains("neither"),
+                "{message}"
+            );
+        }
     }
 
     #[tokio::test]
