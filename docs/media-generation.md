@@ -10,6 +10,8 @@ Image and speech use the OpenAI-compatible endpoints `POST {base_url}/images/gen
 
 A section takes its connection from a configured `[providers.*]` entry (`provider = "name"`, an `openai` or `openai-compat` entry) or from its own `base_url` with `api_key_env` or `api_key`. An own `base_url` or key wins over the provider's. The base URL must use `https`. Plain `http` is accepted only for this computer (`localhost`, a `*.localhost` name or a loopback address such as `127.0.0.1`), because the key is sent with every request. A section whose connection does not resolve is left out, and a warning says why. A misspelled key is an error and turns media generation off.
 
+You can also set this up without editing `config.toml`. In the terminal, open Settings, pick a host, then choose Media generation, and open Image, Audio or Video. In the web client, open the command list of a conversation and choose Media generation. Both pages show the same fields with their help and defaults, and they check a section the way the tool does at start before anything is written. They keep your other settings and comments, and a key you stored with `api_key` stays in the file and is never shown: the page only says that one is set. For the connection, enter the name of the environment variable in `api_key_env`, not the key. The Video page has an Add from example button that fills every field with the example below. Only an operator can open these pages. A paired device cannot read or change them.
+
 ```toml
 [media.image]
 provider = "gateway"             # reuse the key and base URL of [providers.gateway]
