@@ -19,11 +19,18 @@ mod audio;
 mod config;
 mod http;
 mod image;
+mod settings;
 mod store;
 mod video;
 
 pub use config::{AudioConfig, ImageConfig, MediaConfig, Secret, VideoConfig};
 use http::Failure;
+pub use settings::{
+    FieldSpec, FieldType, MediaChange, MediaKind, MediaSection, MediaValue, video_example,
+};
+pub(crate) use settings::{
+    apply as apply_media_change, check as check_media, media_text, read_sections,
+};
 
 /// The longest prompt or text a tool accepts, in characters.
 const MAX_PROMPT_CHARS: usize = 8_000;

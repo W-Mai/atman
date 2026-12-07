@@ -1,0 +1,830 @@
+//! A typed, secret-safe view of the `[media.*]` sections and validated edits of them.
+//!
+//! The settings pages of every client are built from [`MediaKind::fields`], so a key can only be
+//! written under a name that the parser knows. A plain `api_key` is never read into a view and
+//! never offered for editing; the view only says whether one is set.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, Table, Value};
+
+use super::store::Ledger;
+use super::{MediaConfig, audio, image, video};
+use crate::model_registry::ProviderEntry;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Image,
+    Audio,
+    Video,
+}
+
+impl MediaKind {
+    pub const ALL: [Self; 3] = [Self::Image, Self::Audio, Self::Video];
+
+    /// The table name under `[media]`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Audio => "audio",
+            Self::Video => "video",
+        }
+    }
+
+    /// The fields a section of this kind accepts, in the order a form shows them.
+    pub fn fields(self) -> Vec<FieldSpec> {
+        let own: &[FieldSpec] = match self {
+            Self::Image => &IMAGE,
+            Self::Audio => &AUDIO,
+            Self::Video => &VIDEO,
+        };
+        CONNECTION.iter().chain(own).copied().collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MediaValue {
+    Number(u64),
+    Text(String),
+    List(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldType {
+    Text,
+    Number,
+    List,
+    Choice(&'static [&'static str]),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FieldSpec {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+    pub field: FieldType,
+    pub required: bool,
+    /// What the tool uses when the key is absent.
+    pub default: Option<&'static str>,
+    pub help: &'static str,
+}
+
+const fn text(
+    key: &'static str,
+    label: &'static str,
+    group: &'static str,
+    default: Option<&'static str>,
+    help: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        key,
+        label,
+        group,
+        field: FieldType::Text,
+        required: false,
+        default,
+        help,
+    }
+}
+
+const fn number(
+    key: &'static str,
+    label: &'static str,
+    group: &'static str,
+    default: &'static str,
+    help: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        key,
+        label,
+        group,
+        field: FieldType::Number,
+        required: false,
+        default: Some(default),
+        help,
+    }
+}
+
+const fn list(
+    key: &'static str,
+    label: &'static str,
+    group: &'static str,
+    default: Option<&'static str>,
+    help: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        key,
+        label,
+        group,
+        field: FieldType::List,
+        required: false,
+        default,
+        help,
+    }
+}
+
+const MODEL: FieldSpec = FieldSpec {
+    key: "model",
+    label: "Model",
+    group: "Model",
+    field: FieldType::Text,
+    required: true,
+    default: None,
+    help: "The model name the service expects.",
+};
+
+const CONNECTION: [FieldSpec; 3] = [
+    text(
+        "provider",
+        "Provider",
+        "Connection",
+        None,
+        "Name of a configured OpenAI-compatible provider whose key and base URL are reused. An own base URL or key wins.",
+    ),
+    text(
+        "base_url",
+        "Base URL",
+        "Connection",
+        None,
+        "https only. Plain http is accepted for this computer (localhost or 127.0.0.1).",
+    ),
+    text(
+        "api_key_env",
+        "API key variable",
+        "Connection",
+        None,
+        "The NAME of the environment variable that holds the key, not the key itself.",
+    ),
+];
+
+const IMAGE: [FieldSpec; 7] = [
+    MODEL,
+    text(
+        "size",
+        "Size",
+        "Defaults",
+        Some("1024x1024"),
+        "WxH such as 1024x1024, or auto.",
+    ),
+    FieldSpec {
+        key: "response_format",
+        label: "Response format",
+        group: "Defaults",
+        field: FieldType::Choice(&["b64_json", "url"]),
+        required: false,
+        default: None,
+        help: "Sent only when set. Leave empty unless the service needs the field.",
+    },
+    number(
+        "max_images_per_call",
+        "Images per call",
+        "Limits",
+        "4",
+        "At most 10.",
+    ),
+    number(
+        "max_images_per_session",
+        "Images per session",
+        "Limits",
+        "20",
+        "Counted per Flow. A call that would pass it is refused before anything is sent.",
+    ),
+    number(
+        "max_image_bytes",
+        "Largest image (bytes)",
+        "Limits",
+        "20971520",
+        "At most 20 MiB.",
+    ),
+    number(
+        "timeout_secs",
+        "Timeout (seconds)",
+        "Limits",
+        "120",
+        "Time allowed for one request.",
+    ),
+];
+
+const AUDIO: [FieldSpec; 7] = [
+    MODEL,
+    text(
+        "voice",
+        "Voice",
+        "Defaults",
+        None,
+        "Voice name of the service. Letters, digits and _ - . : only.",
+    ),
+    FieldSpec {
+        key: "format",
+        label: "Format",
+        group: "Defaults",
+        field: FieldType::Choice(&["mp3", "wav", "opus", "aac", "flac"]),
+        required: false,
+        default: Some("mp3"),
+        help: "The audio file type.",
+    },
+    number(
+        "max_chars_per_call",
+        "Characters per call",
+        "Limits",
+        "4096",
+        "At most 8000.",
+    ),
+    number(
+        "max_chars_per_session",
+        "Characters per session",
+        "Limits",
+        "20000",
+        "Counted per Flow.",
+    ),
+    number(
+        "max_audio_bytes",
+        "Largest file (bytes)",
+        "Limits",
+        "16777216",
+        "Larger replies are an error, never a cut file.",
+    ),
+    number(
+        "timeout_secs",
+        "Timeout (seconds)",
+        "Limits",
+        "120",
+        "Time allowed for one request.",
+    ),
+];
+
+const VIDEO: [FieldSpec; 19] = [
+    MODEL,
+    text(
+        "submit_path",
+        "Submit path",
+        "Paths",
+        Some("/videos"),
+        "POST here with {model, prompt, seconds}. Starts with a single /. Appended to the base URL.",
+    ),
+    text(
+        "status_path",
+        "Status path",
+        "Paths",
+        Some("/videos/{id}"),
+        "GET here to poll. Must contain {id}, which stands for the job id.",
+    ),
+    text(
+        "download_path",
+        "Download path",
+        "Paths",
+        None,
+        "Used when the status reply has no file URL. Must contain {id}. Set this or the URL field.",
+    ),
+    text(
+        "id_field",
+        "Job id field",
+        "Response fields",
+        Some("id"),
+        "Dot path to the job id in the submit reply, such as data.id.",
+    ),
+    text(
+        "status_field",
+        "Status field",
+        "Response fields",
+        Some("status"),
+        "Dot path to the state in the status reply.",
+    ),
+    list(
+        "done_values",
+        "Done values",
+        "Response fields",
+        Some("completed"),
+        "Comma separated states that mean the file is ready.",
+    ),
+    list(
+        "failed_values",
+        "Failed values",
+        "Response fields",
+        Some("failed, error, cancelled"),
+        "Comma separated states that mean the job failed.",
+    ),
+    text(
+        "error_field",
+        "Error field",
+        "Response fields",
+        Some("error"),
+        "Dot path to the failure reason in the status reply.",
+    ),
+    text(
+        "url_field",
+        "File URL field",
+        "Response fields",
+        None,
+        "Dot path to the file URL in the status reply, such as result.url. Set this or the download path.",
+    ),
+    list(
+        "download_hosts",
+        "Extra download hosts",
+        "Response fields",
+        None,
+        "Comma separated hosts a file URL may point at besides the base URL host. The key is never sent to them.",
+    ),
+    number(
+        "poll_interval_ms",
+        "Poll interval (ms)",
+        "Timing",
+        "5000",
+        "Time between status requests.",
+    ),
+    number(
+        "job_timeout_secs",
+        "Job timeout (seconds)",
+        "Timing",
+        "900",
+        "Time allowed from submission to the finished download.",
+    ),
+    number(
+        "timeout_secs",
+        "Request timeout (seconds)",
+        "Timing",
+        "120",
+        "Time allowed for one request.",
+    ),
+    number(
+        "default_seconds",
+        "Default length (seconds)",
+        "Defaults",
+        "5",
+        "Between 1 and the per call maximum.",
+    ),
+    number(
+        "max_seconds_per_call",
+        "Seconds per call",
+        "Limits",
+        "30",
+        "The longest video one call may ask for.",
+    ),
+    number(
+        "max_seconds_per_session",
+        "Seconds per session",
+        "Limits",
+        "60",
+        "Counted per Flow.",
+    ),
+    number(
+        "max_concurrent",
+        "Jobs at once",
+        "Limits",
+        "2",
+        "At least 1.",
+    ),
+    number(
+        "max_video_bytes",
+        "Largest file (bytes)",
+        "Limits",
+        "268435456",
+        "Larger downloads are an error, never a cut file.",
+    ),
+];
+
+/// The example of `docs/media-generation.md`, to start a video section from.
+pub fn video_example() -> BTreeMap<String, MediaValue> {
+    let text = |value: &str| MediaValue::Text(value.into());
+    let list = |values: &[&str]| MediaValue::List(values.iter().map(|v| (*v).to_owned()).collect());
+    BTreeMap::from([
+        ("base_url".into(), text("https://video.example/v1")),
+        ("api_key_env".into(), text("VIDEO_API_KEY")),
+        ("model".into(), text("video-model")),
+        ("submit_path".into(), text("/videos")),
+        ("status_path".into(), text("/videos/{id}")),
+        ("id_field".into(), text("id")),
+        ("status_field".into(), text("status")),
+        ("done_values".into(), list(&["completed"])),
+        (
+            "failed_values".into(),
+            list(&["failed", "error", "cancelled"]),
+        ),
+        ("error_field".into(), text("error")),
+        ("url_field".into(), text("result.url")),
+        ("poll_interval_ms".into(), MediaValue::Number(5000)),
+        ("job_timeout_secs".into(), MediaValue::Number(900)),
+        ("default_seconds".into(), MediaValue::Number(5)),
+        ("max_seconds_per_call".into(), MediaValue::Number(30)),
+        ("max_seconds_per_session".into(), MediaValue::Number(60)),
+        ("max_concurrent".into(), MediaValue::Number(2)),
+        ("max_video_bytes".into(), MediaValue::Number(268_435_456)),
+    ])
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaSection {
+    pub values: BTreeMap<String, MediaValue>,
+    /// A plain `api_key` is stored in the section. Its value never leaves the config file.
+    pub has_api_key: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaChange {
+    Save {
+        kind: MediaKind,
+        values: BTreeMap<String, MediaValue>,
+        /// Remove a stored plain `api_key`. Without it the stored key is kept.
+        clear_api_key: bool,
+    },
+    Remove {
+        kind: MediaKind,
+    },
+}
+
+/// What the file says. `problems` never quotes a value.
+pub(crate) fn read_sections(doc: &DocumentMut) -> (BTreeMap<MediaKind, MediaSection>, Vec<String>) {
+    let mut sections = BTreeMap::new();
+    let mut problems = Vec::new();
+    let Some(media) = doc.get("media").and_then(Item::as_table_like) else {
+        return (sections, problems);
+    };
+    for (name, _) in media.iter() {
+        if !MediaKind::ALL.iter().any(|kind| kind.key() == name) {
+            problems.push(format!("[media.{name}] is not a media kind"));
+        }
+    }
+    for kind in MediaKind::ALL {
+        let Some(table) = media.get(kind.key()).and_then(Item::as_table_like) else {
+            continue;
+        };
+        let fields = kind.fields();
+        let mut section = MediaSection::default();
+        for (key, item) in table.iter() {
+            if key == "api_key" {
+                section.has_api_key = item.as_str().is_some_and(|key| !key.trim().is_empty());
+                continue;
+            }
+            let Some(spec) = fields.iter().find(|spec| spec.key == key) else {
+                problems.push(format!(
+                    "[media.{}] has an unknown key `{key}`. Saving the section removes it.",
+                    kind.key()
+                ));
+                continue;
+            };
+            match item_value(item, spec) {
+                Some(value) => {
+                    section.values.insert(key.to_owned(), value);
+                }
+                None => problems.push(format!(
+                    "[media.{}] `{key}` has the wrong type. Saving the section replaces it.",
+                    kind.key()
+                )),
+            }
+        }
+        sections.insert(kind, section);
+    }
+    (sections, problems)
+}
+
+fn item_value(item: &Item, spec: &FieldSpec) -> Option<MediaValue> {
+    match spec.field {
+        FieldType::Text | FieldType::Choice(_) => {
+            item.as_str().map(|value| MediaValue::Text(value.into()))
+        }
+        FieldType::Number => item
+            .as_integer()
+            .and_then(|value| u64::try_from(value).ok())
+            .map(MediaValue::Number),
+        FieldType::List => item
+            .as_array()?
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .map(MediaValue::List),
+    }
+}
+
+/// The `[media]` text that a revision covers.
+pub(crate) fn media_text(doc: &DocumentMut) -> String {
+    let mut media = DocumentMut::new();
+    if let Some(item) = doc.get("media") {
+        media.insert("media", item.clone());
+    }
+    media.to_string()
+}
+
+fn toml_value(spec: &FieldSpec, value: &MediaValue) -> Result<Option<Value>, String> {
+    let wrong = || format!("`{}` has the wrong kind of value", spec.key);
+    let clean = |text: &str| -> Result<String, String> {
+        let text = text.trim();
+        if text.chars().any(char::is_control) || text.len() > 2048 {
+            return Err(format!("`{}` has unsupported characters", spec.key));
+        }
+        Ok(text.to_owned())
+    };
+    match (spec.field, value) {
+        (FieldType::Text, MediaValue::Text(text)) => {
+            let text = clean(text)?;
+            if spec.key == "api_key_env"
+                && !text.is_empty()
+                && (text.starts_with(|c: char| c.is_ascii_digit())
+                    || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            {
+                return Err(
+                    "`api_key_env` is the name of an environment variable, not the key itself"
+                        .into(),
+                );
+            }
+            Ok((!text.is_empty()).then(|| Value::from(text)))
+        }
+        (FieldType::Choice(choices), MediaValue::Text(text)) => {
+            let text = clean(text)?;
+            if text.is_empty() {
+                return Ok(None);
+            }
+            if !choices.contains(&text.as_str()) {
+                return Err(format!("`{}` must be {}", spec.key, choices.join(", ")));
+            }
+            Ok(Some(Value::from(text)))
+        }
+        (FieldType::Number, MediaValue::Number(number)) => i64::try_from(*number)
+            .map(|number| Some(Value::from(number)))
+            .map_err(|_| format!("`{}` is too large", spec.key)),
+        (FieldType::List, MediaValue::List(items)) => {
+            let items = items
+                .iter()
+                .map(|item| clean(item))
+                .collect::<Result<Vec<_>, _>>()?;
+            let items: Vec<_> = items.into_iter().filter(|item| !item.is_empty()).collect();
+            Ok((!items.is_empty()).then(|| items.into_iter().collect::<toml_edit::Array>().into()))
+        }
+        _ => Err(wrong()),
+    }
+}
+
+/// Replace a value and keep the comment that sits next to it.
+fn set_value(table: &mut Table, key: &str, mut value: Value) {
+    if let Some(existing) = table.get(key).and_then(Item::as_value) {
+        *value.decor_mut() = existing.decor().clone();
+    }
+    table.insert(key, Item::Value(value));
+}
+
+/// Apply one change to the document. Keys that are not fields of the kind are dropped, so saving
+/// a section also repairs a misspelled key.
+pub(crate) fn apply(doc: &mut DocumentMut, change: &MediaChange) -> Result<(), String> {
+    match change {
+        MediaChange::Remove { kind } => {
+            let media = doc
+                .get_mut("media")
+                .and_then(Item::as_table_like_mut)
+                .ok_or("Nothing to remove")?;
+            media
+                .remove(kind.key())
+                .ok_or("Nothing to remove")
+                .map(|_| ())?;
+            if media.iter().next().is_none() {
+                doc.remove("media");
+            }
+            Ok(())
+        }
+        MediaChange::Save {
+            kind,
+            values,
+            clear_api_key,
+        } => {
+            let fields = kind.fields();
+            if let Some(unknown) = values
+                .keys()
+                .find(|key| !fields.iter().any(|f| f.key == *key))
+            {
+                return Err(format!("`{unknown}` is not a {} setting", kind.key()));
+            }
+            let mut next = Vec::new();
+            for spec in &fields {
+                let value = values.get(spec.key);
+                let converted = value.map(|v| toml_value(spec, v)).transpose()?.flatten();
+                if spec.required && converted.is_none() {
+                    return Err(format!("Enter {}", spec.label.to_lowercase()));
+                }
+                if let Some(converted) = converted {
+                    next.push((spec.key, converted));
+                }
+            }
+            if doc.get("media").is_none() {
+                let mut media = Table::new();
+                media.set_implicit(true);
+                doc.insert("media", Item::Table(media));
+            }
+            let media = doc
+                .get_mut("media")
+                .and_then(Item::as_table_mut)
+                .ok_or("[media] is not a table")?;
+            if media.get(kind.key()).is_none() {
+                media.insert(kind.key(), Item::Table(Table::new()));
+            }
+            let table = media
+                .get_mut(kind.key())
+                .and_then(Item::as_table_mut)
+                .ok_or_else(|| format!("[media.{}] is not a table", kind.key()))?;
+            let stale: Vec<String> = table
+                .iter()
+                .map(|(key, _)| key.to_owned())
+                .filter(|key| {
+                    (key == "api_key" && *clear_api_key)
+                        || (key != "api_key" && !next.iter().any(|(name, _)| name == key))
+                })
+                .collect();
+            for key in stale {
+                table.remove(&key);
+            }
+            for (key, value) in next {
+                set_value(table, key, value);
+            }
+            Ok(())
+        }
+    }
+}
+
+impl MediaConfig {
+    /// The same parser the daemon uses at start. Only the parser's message is kept, because its
+    /// full text quotes the offending line and that line may hold a key.
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        #[derive(Deserialize, Default)]
+        struct File {
+            #[serde(default)]
+            media: MediaConfig,
+        }
+        if text.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        toml::from_str::<File>(text)
+            .map(|file| file.media)
+            .map_err(|error| error.message().to_owned())
+    }
+}
+
+/// The checks that decide whether the tool of one kind registers, except that a variable named by
+/// `api_key_env` need not be set in this process.
+pub(crate) fn check(
+    config: &MediaConfig,
+    kind: MediaKind,
+    providers: &[(String, ProviderEntry)],
+) -> Result<(), String> {
+    let env = |_: &str| Some("placeholder".to_owned());
+    let ledger = std::sync::Arc::new(Ledger::default());
+    match kind {
+        MediaKind::Image => config
+            .image
+            .as_ref()
+            .map(|cfg| image::ImageGenerate::build(cfg, providers, &env, ledger).map(drop)),
+        MediaKind::Audio => config
+            .audio
+            .as_ref()
+            .map(|cfg| audio::AudioGenerate::build(cfg, providers, &env, ledger).map(drop)),
+        MediaKind::Video => config
+            .video
+            .as_ref()
+            .map(|cfg| video::VideoGenerate::build(cfg, providers, &env, ledger).map(drop)),
+    }
+    .unwrap_or(Ok(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(text: &str) -> DocumentMut {
+        text.parse().unwrap()
+    }
+
+    fn values(pairs: &[(&str, MediaValue)]) -> BTreeMap<String, MediaValue> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect()
+    }
+
+    fn text(value: &str) -> MediaValue {
+        MediaValue::Text(value.into())
+    }
+
+    #[test]
+    fn every_field_is_a_key_the_parser_accepts_and_none_is_missing() {
+        for kind in MediaKind::ALL {
+            let fields = kind.fields();
+            // The parser lists the keys it knows in its error message.
+            let probe = MediaConfig::from_toml(&format!("[media.{}]\nzzz = 1\n", kind.key()));
+            let message = probe.unwrap_err();
+            let mut known: Vec<&str> = message.split('`').skip(3).step_by(2).collect();
+            let mut ours: Vec<&str> = fields.iter().map(|f| f.key).collect();
+            known.retain(|key| *key != "api_key");
+            known.sort_unstable();
+            ours.sort_unstable();
+            assert_eq!(known, ours, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn video_example_is_valid_and_complete_enough_to_register() {
+        let mut document = doc("");
+        apply(
+            &mut document,
+            &MediaChange::Save {
+                kind: MediaKind::Video,
+                values: video_example(),
+                clear_api_key: false,
+            },
+        )
+        .unwrap();
+        let config = MediaConfig::from_toml(&document.to_string()).unwrap();
+        check(&config, MediaKind::Video, &[]).unwrap();
+    }
+
+    #[test]
+    fn saving_keeps_other_sections_comments_and_the_stored_key() {
+        let mut document = doc(
+            "# top\n[web]\nmax_bytes = 10 # keep\n\n[media.image]\nmodel = \"old\" # note\napi_key = \"sk-secret\"\nmodle = \"typo\"\n\n[media.audio]\nmodel = \"voice\"\n",
+        );
+        apply(
+            &mut document,
+            &MediaChange::Save {
+                kind: MediaKind::Image,
+                values: values(&[
+                    ("model", text("new")),
+                    ("base_url", text("https://h.example/v1")),
+                ]),
+                clear_api_key: false,
+            },
+        )
+        .unwrap();
+        let out = document.to_string();
+        assert!(out.contains("# top") && out.contains("max_bytes = 10 # keep"));
+        assert!(out.contains("model = \"new\" # note"), "{out}");
+        assert!(out.contains("api_key = \"sk-secret\""));
+        assert!(!out.contains("modle"));
+        assert!(out.contains("[media.audio]\nmodel = \"voice\""));
+        let (sections, problems) = read_sections(&document);
+        assert!(problems.is_empty());
+        assert!(sections[&MediaKind::Image].has_api_key);
+    }
+
+    #[test]
+    fn the_view_never_holds_the_stored_key() {
+        let document = doc("[media.image]\nmodel = \"m\"\napi_key = \"sk-secret\"\n");
+        let (sections, problems) = read_sections(&document);
+        let shown = format!("{sections:?}{problems:?}");
+        assert!(!shown.contains("sk-secret"));
+        assert!(sections[&MediaKind::Image].has_api_key);
+        let mut document = document;
+        apply(
+            &mut document,
+            &MediaChange::Save {
+                kind: MediaKind::Image,
+                values: values(&[("model", text("m"))]),
+                clear_api_key: true,
+            },
+        )
+        .unwrap();
+        assert!(!document.to_string().contains("api_key"));
+    }
+
+    #[test]
+    fn bad_input_is_refused_with_a_plain_reason() {
+        let save = |pairs: &[(&str, MediaValue)]| {
+            apply(
+                &mut doc(""),
+                &MediaChange::Save {
+                    kind: MediaKind::Audio,
+                    values: values(pairs),
+                    clear_api_key: false,
+                },
+            )
+            .unwrap_err()
+        };
+        assert!(save(&[("model", text(""))]).contains("Enter model"));
+        assert!(save(&[("model", text("m")), ("modle", text("x"))]).contains("not a audio"));
+        assert!(save(&[("model", text("m")), ("format", text("ogg"))]).contains("mp3"));
+        assert!(save(&[("model", text("m")), ("max_audio_bytes", text("big"))]).contains("wrong"));
+        assert!(
+            save(&[("model", text("m")), ("api_key_env", text("sk-live-1234"))])
+                .contains("name of an environment variable")
+        );
+    }
+
+    #[test]
+    fn removing_the_last_section_removes_the_media_table() {
+        let mut document = doc("[web]\nmax_bytes = 1\n[media.image]\nmodel = \"m\"\n");
+        apply(
+            &mut document,
+            &MediaChange::Remove {
+                kind: MediaKind::Image,
+            },
+        )
+        .unwrap();
+        assert_eq!(document.to_string(), "[web]\nmax_bytes = 1\n");
+        assert!(
+            apply(
+                &mut document,
+                &MediaChange::Remove {
+                    kind: MediaKind::Image
+                }
+            )
+            .is_err()
+        );
+    }
+}

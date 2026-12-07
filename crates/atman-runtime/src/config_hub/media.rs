@@ -1,0 +1,236 @@
+//! Read and edit the `[media.*]` sections of config.toml with one shared, validated path.
+use super::*;
+use crate::tools::media::{
+    MediaChange, MediaConfig, MediaKind, MediaSection, apply_media_change, check_media, media_text,
+    read_sections,
+};
+use std::collections::BTreeMap;
+
+/// The sections as they stand, without any credential value.
+#[derive(Debug, Clone)]
+pub struct MediaSettings {
+    pub revision: String,
+    pub sections: BTreeMap<MediaKind, MediaSection>,
+    /// Why media generation would be off now, and keys a save would repair.
+    pub problems: Vec<String>,
+    /// OpenAI-compatible providers a section may name.
+    pub providers: Vec<String>,
+}
+
+fn revision(doc: &toml_edit::DocumentMut) -> String {
+    // The text may hold a plain key, so the revision must not be an offline verifier of it.
+    static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(rand::random);
+    blake3::keyed_hash(&KEY, media_text(doc).as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+fn providers(
+    text: &str,
+    doc: &toml_edit::DocumentMut,
+) -> Result<Vec<(String, crate::model_registry::ProviderEntry)>, ConfigError> {
+    Ok(model_definitions::parse(text, doc)?
+        .unwrap_or_default()
+        .providers
+        .into_iter()
+        .filter(|(_, entry)| entry.enabled != Some(false) && entry.supports_api_selection())
+        .collect())
+}
+
+impl ConfigHub {
+    pub fn media_settings(&self) -> Result<MediaSettings, ConfigError> {
+        let text = self.read_config_toml()?;
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|_| ConfigError::Invalid("Invalid config.toml".into()))?;
+        let (sections, mut problems) = read_sections(&doc);
+        if let Err(message) = MediaConfig::from_toml(&text) {
+            problems.push(format!("Media generation is off: {message}"));
+        }
+        let mut providers: Vec<_> = providers(&text, &doc)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        providers.sort();
+        Ok(MediaSettings {
+            revision: revision(&doc),
+            sections,
+            problems,
+            providers,
+        })
+    }
+
+    /// Fenced by the revision the caller read. The new section must pass the checks that decide
+    /// whether its tool registers, or nothing is written.
+    pub fn edit_media(
+        &self,
+        expected_revision: &str,
+        change: &MediaChange,
+    ) -> Result<(), ConfigError> {
+        let invalid = |message: String| ConfigError::Invalid(message);
+        self.update_config_toml(|doc| {
+            if revision(doc) != expected_revision {
+                return Err(invalid(
+                    "Media settings changed. Reload the page.".to_owned(),
+                ));
+            }
+            apply_media_change(doc, change).map_err(invalid)?;
+            if let MediaChange::Save { kind, .. } = change {
+                // Another section that is already wrong must not block this one.
+                let mut only = toml_edit::DocumentMut::new();
+                let mut media = toml_edit::Table::new();
+                media.set_implicit(true);
+                media.insert(kind.key(), doc["media"][kind.key()].clone());
+                only.insert("media", toml_edit::Item::Table(media));
+                let config = MediaConfig::from_toml(&only.to_string())
+                    .map_err(|message| invalid(format!("Invalid media settings: {message}")))?;
+                let providers = providers(&doc.to_string(), doc)?;
+                check_media(&config, *kind, &providers).map_err(invalid)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::media::MediaValue;
+
+    fn hub(text: &str) -> (tempfile::TempDir, ConfigHub) {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = ConfigHub::from_config_dir(dir.path());
+        std::fs::write(hub.config_toml_path(), text).unwrap();
+        (dir, hub)
+    }
+
+    fn save(kind: MediaKind, pairs: &[(&str, MediaValue)]) -> MediaChange {
+        MediaChange::Save {
+            kind,
+            values: pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect(),
+            clear_api_key: false,
+        }
+    }
+
+    fn text(value: &str) -> MediaValue {
+        MediaValue::Text(value.into())
+    }
+
+    #[test]
+    fn save_round_trips_and_the_daemon_parser_accepts_the_file() {
+        let (_dir, hub) = hub(
+            "# mine\n[providers.gateway]\nkind = \"openai-compat\"\napi_key = \"k\"\nbase_url = \"https://h.example/v1\"\n\n[web]\nmax_bytes = 10\n",
+        );
+        let before = hub.media_settings().unwrap();
+        assert!(before.sections.is_empty() && before.problems.is_empty());
+        assert_eq!(before.providers, ["gateway"]);
+        hub.edit_media(
+            &before.revision,
+            &save(
+                MediaKind::Image,
+                &[
+                    ("provider", text("gateway")),
+                    ("model", text("img")),
+                    ("max_images_per_call", MediaValue::Number(2)),
+                ],
+            ),
+        )
+        .unwrap();
+        let after = hub.media_settings().unwrap();
+        let image = &after.sections[&MediaKind::Image];
+        assert_eq!(image.values["model"], text("img"));
+        assert_eq!(image.values["max_images_per_call"], MediaValue::Number(2));
+        let written = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+        assert!(written.starts_with("# mine\n") && written.contains("max_bytes = 10"));
+        let config = hub.media_config().unwrap();
+        assert_eq!(config.image.unwrap().max_images_per_call, 2);
+        assert!(hub.media_settings().unwrap().problems.is_empty());
+    }
+
+    #[test]
+    fn a_stale_revision_and_a_bad_section_write_nothing() {
+        let (_dir, hub) = hub("[web]\nmax_bytes = 10\n");
+        let first = hub.media_settings().unwrap().revision;
+        let good = save(
+            MediaKind::Audio,
+            &[
+                ("model", text("tts")),
+                ("base_url", text("https://s.example/v1")),
+            ],
+        );
+        let original = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+        let stale = hub.edit_media("0".repeat(64).as_str(), &good).unwrap_err();
+        assert!(stale.to_string().contains("changed"));
+        for bad in [
+            save(MediaKind::Audio, &[("model", text("tts"))]),
+            save(
+                MediaKind::Audio,
+                &[
+                    ("model", text("tts")),
+                    ("base_url", text("http://h.example")),
+                ],
+            ),
+            save(
+                MediaKind::Audio,
+                &[
+                    ("model", text("tts")),
+                    ("base_url", text("https://s.example")),
+                    ("max_chars_per_call", MediaValue::Number(0)),
+                ],
+            ),
+        ] {
+            assert!(hub.edit_media(&first, &bad).is_err());
+        }
+        assert_eq!(
+            std::fs::read_to_string(hub.config_toml_path()).unwrap(),
+            original
+        );
+        hub.edit_media(&first, &good).unwrap();
+        // The old revision is spent once the file changed.
+        assert!(hub.edit_media(&first, &good).is_err());
+    }
+
+    #[test]
+    fn a_misspelled_key_is_reported_without_its_value_and_repaired_by_saving() {
+        let (_dir, hub) = hub(
+            "[media.image]\nmodel = \"m\"\nbase_url = \"https://h.example/v1\"\nmodle = \"sk-leaky-1234\"\n",
+        );
+        let read = hub.media_settings().unwrap();
+        assert!(read.problems.iter().any(|p| p.contains("modle")));
+        assert!(!format!("{read:?}").contains("sk-leaky-1234"));
+        assert!(hub.media_config().is_err());
+        hub.edit_media(
+            &read.revision,
+            &save(
+                MediaKind::Image,
+                &[
+                    ("model", text("m")),
+                    ("base_url", text("https://h.example/v1")),
+                ],
+            ),
+        )
+        .unwrap();
+        assert!(hub.media_config().unwrap().image.is_some());
+        assert!(hub.media_settings().unwrap().problems.is_empty());
+    }
+
+    #[test]
+    fn another_section_that_is_already_wrong_does_not_block_a_save() {
+        let (_dir, hub) = hub("[media.audio]\nmodle = \"x\"\n");
+        let read = hub.media_settings().unwrap();
+        hub.edit_media(
+            &read.revision,
+            &save(
+                MediaKind::Image,
+                &[
+                    ("model", text("m")),
+                    ("base_url", text("https://h.example/v1")),
+                ],
+            ),
+        )
+        .unwrap();
+    }
+}

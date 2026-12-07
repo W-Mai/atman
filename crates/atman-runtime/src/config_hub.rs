@@ -10,6 +10,8 @@ use crate::user_input::preferences::{ComposerReasoning, PreferenceEdit};
 
 mod mcp;
 pub use mcp::McpConfigEntry;
+mod media;
+pub use media::MediaSettings;
 mod model_definitions;
 pub use model_definitions::DefinitionChange;
 mod model_scope;
@@ -1442,19 +1444,8 @@ impl ConfigHub {
     /// The `[media.*]` sections. Only the parser's message is kept, because its full text quotes
     /// the offending line and that line may hold a key.
     pub fn media_config(&self) -> Result<crate::tools::media::MediaConfig, ConfigError> {
-        #[derive(serde::Deserialize, Default)]
-        struct RawMediaFile {
-            #[serde(default)]
-            media: crate::tools::media::MediaConfig,
-        }
-        let text = self.read_config_toml()?;
-        if text.trim().is_empty() {
-            return Ok(Default::default());
-        }
-        let file: RawMediaFile = toml::from_str(&text).map_err(|error| {
-            ConfigError::Invalid(format!("parse media config: {}", error.message()))
-        })?;
-        Ok(file.media)
+        crate::tools::media::MediaConfig::from_toml(&self.read_config_toml()?)
+            .map_err(|message| ConfigError::Invalid(format!("parse media config: {message}")))
     }
 
     pub fn trust_config(&self) -> Result<crate::trust::TrustConfig, ConfigError> {
