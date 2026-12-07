@@ -2048,6 +2048,20 @@ mod tests {
     }
 
     #[test]
+    fn a_ratio_has_two_sides_of_one_to_four_digits_or_is_adaptive_or_auto() {
+        let body = "body = '''{\"p\": \"{prompt}\", \"d\": \"{duration}\", \"r\": \"{aspect_ratio}\"}'''\n";
+        for ok in ["1:1", "9999:9999", "1:9999", "adaptive", "auto"] {
+            saved(&format!("aspect_ratio = \"{ok}\"\n{body}"));
+        }
+        for bad in [
+            "10000:1", "1:10000", "0:1", "1:0", "01:1", "1:", ":1", "1", "a:b", "1:1:1", "-1:1",
+        ] {
+            let reason = refused_at_save(&format!("aspect_ratio = \"{bad}\"\n{body}"));
+            assert!(reason.contains("16:9"), "{bad}: {reason}");
+        }
+    }
+
+    #[test]
     fn every_protected_header_and_every_credential_word_is_refused_on_its_own() {
         for name in [
             "Authorization",
