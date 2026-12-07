@@ -236,6 +236,7 @@ impl Tool for AudioGenerate {
                 voice,
                 seconds: None,
                 stage_dir: dir.clone(),
+                ..Default::default()
             };
             let (outcome, reservation) =
                 super::submit(NAME, &*self.backend, &request, &ctx.cancel, reservation).await?;
@@ -315,6 +316,7 @@ impl MediaBackend for OpenAiSpeech {
                 payload: Payload::Bytes(bytes),
                 mime: self.mime.into(),
                 ext: self.ext,
+                revised_prompt: None,
             }]))
         })
     }
@@ -435,6 +437,7 @@ impl MediaBackend for MiniMaxSpeech {
                 payload: Payload::Bytes(bytes),
                 mime: self.mime.into(),
                 ext: self.ext,
+                revised_prompt: None,
             }]))
         })
     }
@@ -1078,6 +1081,7 @@ mod tests {
             voice: voice.map(str::to_string),
             seconds: None,
             stage_dir: std::env::temp_dir(),
+            ..Default::default()
         };
         let failure = tool
             .backend

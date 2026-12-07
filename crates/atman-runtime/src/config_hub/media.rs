@@ -184,6 +184,82 @@ mod tests {
     }
 
     #[test]
+    fn image_options_are_saved_typed_and_refused_with_the_reason_of_the_table() {
+        let (_dir, hub) = hub("");
+        let lines =
+            |items: &[&str]| MediaValue::List(items.iter().map(|i| (*i).to_owned()).collect());
+        let image = |extra: &[(&str, MediaValue)]| {
+            let mut pairs = vec![
+                ("api", text("minimax")),
+                ("model", text("MiniMax-H3-Image")),
+                ("base_url", text("https://api.minimax.io/v1")),
+            ];
+            pairs.extend_from_slice(extra);
+            save(MediaKind::Image, &pairs)
+        };
+        let revision = hub.media_settings().unwrap().revision;
+        let good = image(&[
+            ("aspect_ratio", text("16:9")),
+            ("resolution", text("2K")),
+            ("output_format", text("jpeg")),
+            ("output_compression", MediaValue::Number(100)),
+            ("prompt_rewrite", MediaValue::Bool(false)),
+            ("extra", lines(&["quality=\"hd\"", "steps=30"])),
+        ]);
+        assert!(hub.edit_media(&revision, &good).unwrap().is_empty());
+        let file = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+        for expected in [
+            "api = \"minimax\"",
+            "resolution = \"2K\"",
+            "output_compression = 100",
+            "prompt_rewrite = false",
+            "extra = { quality = \"hd\", steps = 30 }",
+        ] {
+            assert!(file.contains(expected), "{expected}\n{file}");
+        }
+        let read = hub.media_settings().unwrap();
+        let values = &read.sections[&MediaKind::Image].values;
+        assert_eq!(values["prompt_rewrite"], MediaValue::Bool(false));
+        assert_eq!(values["extra"], lines(&["quality=\"hd\"", "steps=30"]));
+        let image_config = MediaConfig::from_toml(&file).unwrap().image.unwrap();
+        assert_eq!(image_config.output_compression, Some(100));
+        // Each refusal comes from the checks of the tool, and nothing is written.
+        let revision = read.revision;
+        let before = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+        for (change, reason) in [
+            (
+                save(
+                    MediaKind::Image,
+                    &[
+                        ("model", text("m")),
+                        ("base_url", text("https://h.example/v1")),
+                        ("aspect_ratio", text("16:9")),
+                    ],
+                ),
+                "supported by api = \"minimax\"",
+            ),
+            (
+                image(&[("size", text("1024x1024")), ("aspect_ratio", text("16:9"))]),
+                "cannot be sent with",
+            ),
+            (
+                image(&[("output_compression", MediaValue::Number(101))]),
+                "between 0 and 100",
+            ),
+            (image(&[("extra", lines(&["model=\"x\""]))]), "not allowed"),
+            (image(&[("extra", lines(&["a=[1, "]))]), "not valid"),
+            (image(&[("max_pixels", MediaValue::Number(0))]), "between 1"),
+        ] {
+            let error = hub.edit_media(&revision, &change).unwrap_err().to_string();
+            assert!(error.contains(reason), "{reason}: {error}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(hub.config_toml_path()).unwrap(),
+            before
+        );
+    }
+
+    #[test]
     fn save_round_trips_and_the_daemon_parser_accepts_the_file() {
         let (_dir, hub) = hub(
             "# mine\n[providers.gateway]\nkind = \"openai-compat\"\napi_key = \"k\"\nbase_url = \"https://h.example/v1\"\n\n[web]\nmax_bytes = 10\n",

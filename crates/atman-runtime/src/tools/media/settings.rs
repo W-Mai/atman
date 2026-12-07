@@ -183,15 +183,129 @@ const CONNECTION: [FieldSpec; 3] = [
     ),
 ];
 
-const IMAGE: [FieldSpec; 7] = [
+const fn flag(
+    key: &'static str,
+    label: &'static str,
+    group: &'static str,
+    help: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        key,
+        label,
+        group,
+        field: FieldType::Bool,
+        required: false,
+        default: None,
+        range: None,
+        help,
+    }
+}
+
+const fn pairs(
+    key: &'static str,
+    label: &'static str,
+    group: &'static str,
+    field: FieldType,
+    help: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        key,
+        label,
+        group,
+        field,
+        required: false,
+        default: None,
+        range: None,
+        help,
+    }
+}
+
+const fn choice(
+    key: &'static str,
+    label: &'static str,
+    group: &'static str,
+    choices: &'static [&'static str],
+    help: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        key,
+        label,
+        group,
+        field: FieldType::Choice(choices),
+        required: false,
+        default: None,
+        range: None,
+        help,
+    }
+}
+
+const IMAGE: [FieldSpec; 16] = [
+    FieldSpec {
+        key: "api",
+        label: "Service type",
+        group: "Connection",
+        field: FieldType::Choice(&["openai", "minimax"]),
+        required: false,
+        default: Some("openai"),
+        range: None,
+        help: "openai sends the OpenAI body. minimax sends the MiniMax body, which has aspect_ratio, area and prompt enhancement, and waits up to 600 seconds for an image.",
+    },
     MODEL,
     text(
         "size",
         "Size",
         "Defaults",
         Some("1024x1024"),
-        "WxH such as 1024x1024, or auto.",
+        "WxH such as 1024x1024, or auto. With minimax, a ratio or a resolution below makes it auto when this is empty, and WxH cannot be combined with them.",
     ),
+    text(
+        "aspect_ratio",
+        "Aspect ratio",
+        "Defaults",
+        None,
+        "X:Y such as 16:9 (1:3 to 3:1), or auto. minimax only. Needs size auto or empty. The model may pass its own.",
+    ),
+    choice(
+        "resolution",
+        "Resolution",
+        "Defaults",
+        &["1K", "2K", "4K"],
+        "A pixel budget for size auto: 1K is about 1024x1024, 2K about 2048x2048, 4K about 4096x4096. minimax only. A larger image costs more, about four times for each step. The model may pass its own.",
+    ),
+    choice(
+        "output_format",
+        "File type",
+        "Quality",
+        &["png", "jpeg", "webp"],
+        "Empty: the service decides (MiniMax jpeg, OpenAI png). png is lossless and the file is larger.",
+    ),
+    FieldSpec {
+        default: None,
+        range: Some((0.0, 100.0)),
+        ..number(
+            "output_compression",
+            "Compression quality",
+            "Quality",
+            "",
+            "0 to 100 for jpeg and webp. Higher is better and larger. Empty: the service decides (MiniMax 95).",
+        )
+    },
+    flag(
+        "prompt_rewrite",
+        "Rewrite the prompt",
+        "Quality",
+        "On lets the service improve the prompt, off sends it as written. Empty: the service decides (MiniMax rewrites). minimax only. The rewritten prompt is shown in the result.",
+    ),
+    FieldSpec {
+        default: None,
+        ..number(
+            "seed",
+            "Seed",
+            "Quality",
+            "",
+            "For the same picture twice. No image service type supports it yet, so saving a value is refused with a message. The model may pass its own.",
+        )
+    },
     FieldSpec {
         key: "response_format",
         label: "Response format",
@@ -223,12 +337,29 @@ const IMAGE: [FieldSpec; 7] = [
         "20971520",
         "At most 20 MiB.",
     ),
+    FieldSpec {
+        range: Some((1.0, 1_000_000_000.0)),
+        ..number(
+            "max_pixels",
+            "Most pixels per image",
+            "Limits",
+            "4194304",
+            "Width times height. 4194304 is 2048x2048. A call that asks for more is refused before anything is sent. With minimax, size auto counts as 16777216 and resolution 1K, 2K, 4K as 1048576, 4194304, 16777216.",
+        )
+    },
     number(
         "timeout_secs",
         "Timeout (seconds)",
         "Limits",
         "120",
-        "Time allowed for one request.",
+        "Time allowed for one request. 120 for openai, 600 for minimax, which waits that long. A request that times out may still be charged.",
+    ),
+    pairs(
+        "extra",
+        "Extra request fields",
+        "Advanced",
+        FieldType::Map,
+        "key=value lines (separated by ; in the terminal page) for service fields that have no setting above. Values: text, a number, true or false, or a list in brackets. A key may be a path such as options.quality. Not for keys, addresses or the fields that atman sets itself. At most 32.",
     ),
 ];
 

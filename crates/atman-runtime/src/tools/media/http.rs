@@ -193,6 +193,11 @@ impl Http {
         self.connection.key.as_ref()
     }
 
+    #[cfg(test)]
+    pub(super) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     /// `path` starts with `/` and is appended to the base URL.
     pub(super) fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let url = format!("{}{}", self.connection.base_url, path);

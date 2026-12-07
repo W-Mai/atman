@@ -37,7 +37,9 @@ pub(super) struct Stored {
 }
 
 pub(super) fn store(dir: &Path, item: Generated) -> Result<Stored, String> {
-    let Generated { payload, mime, ext } = item;
+    let Generated {
+        payload, mime, ext, ..
+    } = item;
     let io = |error: std::io::Error| format!("saving the file failed: {error}");
     let (name, bytes) = match payload {
         Payload::Bytes(bytes) => {
@@ -440,6 +442,7 @@ mod tests {
             },
             mime: "video/mp4".into(),
             ext: "mp4",
+            revised_prompt: None,
         };
         (path, item, destination)
     }
@@ -492,6 +495,7 @@ mod tests {
             payload: Payload::Bytes(b"same".to_vec()),
             mime: "audio/mpeg".into(),
             ext: "mp3",
+            revised_prompt: None,
         };
         let a = store(dir.path(), item()).unwrap();
         let b = store(dir.path(), item()).unwrap();

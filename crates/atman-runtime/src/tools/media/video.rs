@@ -233,6 +233,7 @@ impl Tool for VideoGenerate {
                 voice: None,
                 seconds: Some(seconds),
                 stage_dir: dir.clone(),
+                ..Default::default()
             };
             let (outcome, reservation) =
                 super::submit(NAME, &*self.backend, &request, &ctx.cancel, reservation).await?;
@@ -555,6 +556,7 @@ impl GenericVideo {
                 },
                 mime: mime.into(),
                 ext,
+                revised_prompt: None,
             })
         }
         .await;

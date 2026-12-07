@@ -26,7 +26,7 @@ mod settings;
 mod store;
 mod video;
 
-pub use config::{AudioApi, AudioConfig, ImageConfig, MediaConfig, Secret, VideoConfig};
+pub use config::{AudioApi, AudioConfig, ImageApi, ImageConfig, MediaConfig, Secret, VideoConfig};
 use http::Failure;
 pub use settings::{
     FieldSpec, FieldType, MediaChange, MediaKind, MediaSection, MediaValue, video_example,
@@ -39,11 +39,15 @@ pub(crate) use settings::{
 /// The longest prompt or text a tool accepts, in characters.
 const MAX_PROMPT_CHARS: usize = 8_000;
 
-/// What a service asked for: the prompt and the options its kind understands.
+/// What a service asked for: the prompt and the options its kind understands. An option that is
+/// not set is not sent.
+#[derive(Default)]
 pub(super) struct MediaRequest {
     pub prompt: String,
     pub count: u32,
     pub size: Option<String>,
+    pub aspect_ratio: Option<String>,
+    pub resolution: Option<String>,
     pub voice: Option<String>,
     pub seconds: Option<u32>,
     /// Where large downloads are staged before they are published.
@@ -54,6 +58,8 @@ pub(super) struct Generated {
     pub payload: Payload,
     pub mime: String,
     pub ext: &'static str,
+    /// The prompt the service says it used, when it rewrote the one it was given.
+    pub revised_prompt: Option<String>,
 }
 
 pub(super) enum Payload {

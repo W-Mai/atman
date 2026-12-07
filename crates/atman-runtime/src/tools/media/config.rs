@@ -37,18 +37,56 @@ pub struct MediaConfig {
     pub video: Option<VideoConfig>,
 }
 
-/// OpenAI-compatible `POST {base_url}/images/generations`.
+/// The HTTP shape of the image service.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageApi {
+    /// `POST {base_url}/images/generations` with the OpenAI body.
+    #[default]
+    OpenAi,
+    /// The same path with the MiniMax body: `area`, `aspect_ratio`, `disable_prompt_enhanced`.
+    MiniMax,
+}
+
+impl ImageApi {
+    /// The value of `api` in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::MiniMax => "minimax",
+        }
+    }
+}
+
+/// `POST {base_url}/images/generations`; see [`ImageApi`] for the two bodies.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageConfig {
+    /// `openai` (default) or `minimax`.
+    #[serde(default)]
+    pub api: ImageApi,
     /// Name of a configured `[providers.*]` entry whose key and base URL are reused.
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub api_key_env: Option<String>,
     pub api_key: Option<Secret>,
     pub model: String,
-    #[serde(default = "default_image_size")]
-    pub size: String,
+    /// `WxH` or `auto`. Not set: 1024x1024, or `auto` when `aspect_ratio` or `resolution` is set.
+    pub size: Option<String>,
+    /// `X:Y` or `auto`. Only with a service type that supports it.
+    pub aspect_ratio: Option<String>,
+    /// A pixel budget: `1K`, `2K` or `4K`.
+    pub resolution: Option<String>,
+    /// `png`, `jpeg` or `webp`.
+    pub output_format: Option<String>,
+    /// 0 to 100, for `jpeg` and `webp`.
+    pub output_compression: Option<u32>,
+    /// Let the service rewrite the prompt. Not set: the service decides.
+    pub prompt_rewrite: Option<bool>,
+    pub seed: Option<u64>,
+    /// The most pixels one image may have. `auto` counts as the largest size it can become.
+    #[serde(default = "default_max_pixels")]
+    pub max_pixels: u64,
     /// Sent as `response_format` when set. Some models reject the field.
     pub response_format: Option<String>,
     #[serde(default = "default_max_images_per_call")]
@@ -57,8 +95,11 @@ pub struct ImageConfig {
     pub max_images_per_session: u32,
     #[serde(default = "default_max_image_bytes")]
     pub max_image_bytes: usize,
-    #[serde(default = "default_timeout_secs")]
-    pub timeout_secs: u64,
+    /// Not set: 120, and 600 for `minimax`, which waits that long for a large image.
+    pub timeout_secs: Option<u64>,
+    /// Request fields that have no option of their own. See `docs/media-generation.md`.
+    #[serde(default)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// The HTTP shape of the speech service.
@@ -70,6 +111,16 @@ pub enum AudioApi {
     OpenAi,
     /// `POST {base_url}/t2a_v2`, hex audio inside a JSON answer.
     MiniMax,
+}
+
+impl AudioApi {
+    /// The value of `api` in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::MiniMax => "minimax",
+        }
+    }
 }
 
 /// `POST {base_url}/audio/speech` by default; see [`AudioApi`] for the other shape.
@@ -149,8 +200,8 @@ pub struct VideoConfig {
     pub max_video_bytes: u64,
 }
 
-fn default_image_size() -> String {
-    "1024x1024".into()
+fn default_max_pixels() -> u64 {
+    4_194_304
 }
 fn default_max_images_per_call() -> u32 {
     4

@@ -1,5 +1,7 @@
-//! `image.generate` over an OpenAI-compatible `POST {base_url}/images/generations`.
+//! `image.generate` over `POST {base_url}/images/generations`, with the OpenAI body or, with
+//! `api = "minimax"`, the MiniMax body.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -12,27 +14,170 @@ use crate::model_registry::ProviderEntry;
 use crate::tool::{BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult};
 use crate::value::{Value, ValueJson};
 
-use super::config::{ConnectionSpec, ImageConfig, resolve_connection};
+use super::config::{ConnectionSpec, ImageApi, ImageConfig, resolve_connection};
 use super::http::{self, Failure, Http};
+use super::options::{self, apply_extra, check_extra, check_supported, extra_text};
 use super::store::{Ledger, Meter, media_dir, store};
 use super::{
-    Generated, MediaBackend, MediaRequest, Outcome, Payload, card_text, check_text, failed,
-    file_entry, parse_args, prompt_text, spend_text,
+    Generated, MediaBackend, MediaKind, MediaRequest, Outcome, Payload, card_text, check_text,
+    failed, file_entry, parse_args, prompt_text, spend_text,
 };
 
 const NAME: &str = "image.generate";
 /// More than this many images in one request is never useful for an agent and bounds the response.
 const MAX_PER_CALL: u32 = 10;
 const LIMIT_KEY: &str = "media.image.max_images_per_session";
+/// Asked for when nothing else says how large the image is.
+const DEFAULT_SIZE: &str = "1024x1024";
+/// The largest of the sizes that OpenAI lists (1536x1024), which is what `auto` can become there.
+const OPENAI_AUTO_PIXELS: u64 = 1_572_864;
+/// MiniMax answers `auto` with a 4K area when no `area` is given: 4096 x 4096.
+const MINIMAX_AUTO_PIXELS: u64 = 16_777_216;
+/// MiniMax waits up to this long for a large image, so a shorter limit can lose a paid image.
+const MINIMAX_TIMEOUT_SECS: u64 = 600;
+const OPENAI_TIMEOUT_SECS: u64 = 120;
+const TIERS: [&str; 3] = ["1K", "2K", "4K"];
+const FORMATS: [&str; 3] = ["png", "jpeg", "webp"];
 
 pub(super) struct ImageGenerate {
-    backend: Arc<dyn MediaBackend>,
+    backend: Arc<Images>,
+    api: ImageApi,
     model: String,
-    default_size: String,
+    /// As written in the section. `None` is not set.
+    size: Option<String>,
+    aspect_ratio: Option<String>,
+    resolution: Option<String>,
+    output_format: Option<String>,
+    output_compression: Option<u32>,
+    prompt_rewrite: Option<bool>,
+    max_pixels: u64,
+    extra: BTreeMap<String, serde_json::Value>,
     max_per_call: u32,
     max_per_session: u64,
     ledger: Arc<Ledger>,
     host: String,
+}
+
+/// What one request asks for in size terms, after every check.
+#[derive(Debug, PartialEq, Eq)]
+struct Shape {
+    size: String,
+    aspect_ratio: Option<String>,
+    resolution: Option<String>,
+}
+
+fn timeout_secs(api: ImageApi, set: Option<u64>) -> u64 {
+    set.unwrap_or(match api {
+        ImageApi::OpenAi => OPENAI_TIMEOUT_SECS,
+        ImageApi::MiniMax => MINIMAX_TIMEOUT_SECS,
+    })
+}
+
+fn valid_size(size: &str) -> bool {
+    size == "auto" || pixels_of(size).is_some()
+}
+
+/// Width times height of `WxH`.
+fn pixels_of(size: &str) -> Option<u64> {
+    let (width, height) = size.split_once('x')?;
+    let side = |side: &str| {
+        (2..=5)
+            .contains(&side.len())
+            .then(|| side.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|digits| *digits)
+            .and_then(|_| side.parse::<u64>().ok())
+    };
+    Some(side(width)? * side(height)?)
+}
+
+/// `auto`, or `X:Y` with X and Y from 1 to 300 and a ratio from 1:3 to 3:1.
+fn valid_ratio(text: &str) -> bool {
+    if text == "auto" {
+        return true;
+    }
+    let side = |side: &str| {
+        (!side.starts_with('0') && side.len() <= 3 && side.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| side.parse::<u32>().ok())
+            .flatten()
+            .filter(|number| (1..=300).contains(number))
+    };
+    match text.split_once(':').map(|(x, y)| (side(x), side(y))) {
+        Some((Some(x), Some(y))) => x.max(y) <= 3 * x.min(y),
+        _ => false,
+    }
+}
+
+fn tier_pixels(tier: &str) -> u64 {
+    match tier {
+        "1K" => 1_048_576,
+        "2K" => 4_194_304,
+        _ => 16_777_216,
+    }
+}
+
+/// Decide the size, ratio and tier of one request from what the section and the call give, or
+/// say why they cannot be sent together. `rewrite` is the section's `prompt_rewrite`.
+///
+/// MiniMax takes either a size `WxH` or `auto` with a ratio and a tier. They are never turned
+/// into one another: a size that is not set becomes `auto` only when a ratio or a tier asks for
+/// it.
+fn shape(
+    api: ImageApi,
+    size: Option<&str>,
+    ratio: Option<&str>,
+    tier: Option<&str>,
+    rewrite: Option<bool>,
+    max_pixels: u64,
+) -> Result<Shape, String> {
+    let (size, pixels) = match api {
+        ImageApi::OpenAi => {
+            let size = size.unwrap_or(DEFAULT_SIZE);
+            (size, pixels_of(size).unwrap_or(OPENAI_AUTO_PIXELS))
+        }
+        ImageApi::MiniMax => {
+            if size.is_some_and(|size| size != "auto") && (ratio.is_some() || tier.is_some()) {
+                return Err(
+                    "a `size` such as 1024x1024 cannot be sent with `aspect_ratio` or `resolution`: MiniMax takes either a size, or `auto` with a ratio and a resolution"
+                        .into(),
+                );
+            }
+            let size = match (size, ratio, tier) {
+                (Some(size), ..) => size,
+                (None, None, None) => DEFAULT_SIZE,
+                (None, ..) => "auto",
+            };
+            if rewrite == Some(false)
+                && size == "auto"
+                && !ratio.is_some_and(|ratio| ratio != "auto")
+            {
+                return Err(
+                    "`prompt_rewrite = false` needs a size such as 1024x1024 or an `aspect_ratio` such as 16:9"
+                        .into(),
+                );
+            }
+            let pixels = match (pixels_of(size), tier) {
+                (Some(pixels), _) => pixels,
+                (None, Some(tier)) => tier_pixels(tier),
+                (None, None) => MINIMAX_AUTO_PIXELS,
+            };
+            (size, pixels)
+        }
+    };
+    if pixels > max_pixels {
+        let what = match (pixels_of(size), tier) {
+            (Some(_), _) => format!("size {size}"),
+            (None, Some(tier)) => format!("resolution {tier}"),
+            (None, None) => "size auto".to_owned(),
+        };
+        return Err(format!(
+            "{what} counts as {pixels} pixels and the limit `max_pixels` is {max_pixels}. Ask for less, or raise `max_pixels` in the image section"
+        ));
+    }
+    Ok(Shape {
+        size: size.to_owned(),
+        aspect_ratio: ratio.map(str::to_owned),
+        resolution: tier.map(str::to_owned),
+    })
 }
 
 impl ImageGenerate {
@@ -45,8 +190,63 @@ impl ImageGenerate {
         if cfg.model.trim().is_empty() {
             return Err("`model` is empty".into());
         }
-        if !valid_size(&cfg.default_size()) {
+        let api = cfg.api;
+        for (option, set) in [
+            ("aspect_ratio", cfg.aspect_ratio.is_some()),
+            ("resolution", cfg.resolution.is_some()),
+            ("output_format", cfg.output_format.is_some()),
+            ("output_compression", cfg.output_compression.is_some()),
+            ("prompt_rewrite", cfg.prompt_rewrite.is_some()),
+            ("seed", cfg.seed.is_some()),
+        ] {
+            if set {
+                check_supported(MediaKind::Image, api.name(), option)?;
+            }
+        }
+        let size = cfg
+            .size
+            .as_deref()
+            .map(str::trim)
+            .filter(|size| !size.is_empty());
+        if size.is_some_and(|size| !valid_size(size)) {
             return Err("`size` must look like 1024x1024 or be `auto`".into());
+        }
+        if cfg
+            .aspect_ratio
+            .as_deref()
+            .is_some_and(|ratio| !valid_ratio(ratio))
+        {
+            return Err(
+                "`aspect_ratio` must be `auto` or look like 16:9 (1 to 300 each, between 1:3 and 3:1)"
+                    .into(),
+            );
+        }
+        if cfg
+            .resolution
+            .as_deref()
+            .is_some_and(|tier| !TIERS.contains(&tier))
+        {
+            return Err("`resolution` must be 1K, 2K or 4K".into());
+        }
+        if cfg
+            .output_format
+            .as_deref()
+            .is_some_and(|format| !FORMATS.contains(&format))
+        {
+            return Err("`output_format` must be png, jpeg or webp".into());
+        }
+        if let Some(quality) = cfg.output_compression {
+            if quality > 100 {
+                return Err("`output_compression` must be 0 to 100".into());
+            }
+            // Both services ignore it for png. MiniMax writes jpeg when no format is set.
+            let lossy = match cfg.output_format.as_deref() {
+                Some(format) => format != "png",
+                None => api == ImageApi::MiniMax,
+            };
+            if !lossy {
+                return Err("`output_compression` applies to jpeg and webp: set `output_format` to one of them".into());
+            }
         }
         if !matches!(
             cfg.response_format.as_deref(),
@@ -57,6 +257,18 @@ impl ImageGenerate {
         if cfg.max_images_per_call == 0 || cfg.max_images_per_call > MAX_PER_CALL {
             return Err(format!("`max_images_per_call` must be 1 to {MAX_PER_CALL}"));
         }
+        if cfg.max_pixels == 0 {
+            return Err("`max_pixels` must be at least 1".into());
+        }
+        shape(
+            api,
+            size,
+            cfg.aspect_ratio.as_deref(),
+            cfg.resolution.as_deref(),
+            cfg.prompt_rewrite,
+            cfg.max_pixels,
+        )?;
+        check_extra(MediaKind::Image, api.name(), &cfg.extra)?;
         let connection = resolve_connection(
             ConnectionSpec {
                 provider: cfg.provider.as_deref(),
@@ -71,16 +283,29 @@ impl ImageGenerate {
             .max_image_bytes
             .clamp(1, crate::attachment_store::MAX_IMAGE_BYTES);
         let host = http::host_label(&connection.base_url);
-        let backend = OpenAiImages {
-            http: Http::new(connection, cfg.timeout_secs),
+        let backend = Images {
+            http: Http::new(connection, timeout_secs(api, cfg.timeout_secs)),
+            api,
             model: cfg.model.clone(),
             response_format: cfg.response_format.clone(),
+            output_format: cfg.output_format.clone(),
+            output_compression: cfg.output_compression,
+            prompt_rewrite: cfg.prompt_rewrite,
+            extra: cfg.extra.clone(),
             max_bytes,
         };
         Ok(Self {
             backend: Arc::new(backend),
+            api,
             model: cfg.model.clone(),
-            default_size: cfg.default_size(),
+            size: size.map(str::to_owned),
+            aspect_ratio: cfg.aspect_ratio.clone(),
+            resolution: cfg.resolution.clone(),
+            output_format: cfg.output_format.clone(),
+            output_compression: cfg.output_compression,
+            prompt_rewrite: cfg.prompt_rewrite,
+            max_pixels: cfg.max_pixels,
+            extra: cfg.extra.clone(),
             max_per_call: cfg.max_images_per_call,
             max_per_session: u64::from(cfg.max_images_per_session),
             ledger,
@@ -99,28 +324,80 @@ impl ImageGenerate {
         Ok(count)
     }
 
-    fn size(&self, requested: Option<&str>) -> Result<String, RuntimeError> {
-        match requested {
-            None => Ok(self.default_size.clone()),
-            Some(size) if valid_size(size) => Ok(size.to_string()),
-            Some(_) => Err(failed(NAME, "`size` must look like 1024x1024 or be `auto`")),
+    /// The size, ratio and tier of a call: its own values, else the section's.
+    fn resolve(
+        &self,
+        size: Option<&str>,
+        ratio: Option<&str>,
+        tier: Option<&str>,
+    ) -> Result<Shape, String> {
+        if size.is_some_and(|size| !valid_size(size)) {
+            return Err("`size` must look like 1024x1024 or be `auto`".into());
+        }
+        for (option, given) in [("aspect_ratio", ratio), ("resolution", tier)] {
+            if given.is_some() {
+                check_supported(MediaKind::Image, self.api.name(), option)?;
+            }
+        }
+        if ratio.is_some_and(|ratio| !valid_ratio(ratio)) {
+            return Err("`aspect_ratio` must be `auto` or look like 16:9".into());
+        }
+        if tier.is_some_and(|tier| !TIERS.contains(&tier)) {
+            return Err("`resolution` must be 1K, 2K or 4K".into());
+        }
+        shape(
+            self.api,
+            size.or(self.size.as_deref()),
+            ratio.or(self.aspect_ratio.as_deref()),
+            tier.or(self.resolution.as_deref()),
+            self.prompt_rewrite,
+            self.max_pixels,
+        )
+    }
+
+    /// The default size as the schema tells the model.
+    fn default_size_text(&self) -> String {
+        match (&self.size, self.api) {
+            (Some(size), _) => size.clone(),
+            (None, ImageApi::MiniMax)
+                if self.aspect_ratio.is_some() || self.resolution.is_some() =>
+            {
+                "auto".into()
+            }
+            (None, _) => DEFAULT_SIZE.into(),
         }
     }
-}
 
-impl ImageConfig {
-    fn default_size(&self) -> String {
-        self.size.trim().to_string()
+    /// The `options:` line of the approval card.
+    fn option_parts(&self, args: &ToolArgs) -> Vec<String> {
+        let given = |name: &str| match args.named(name) {
+            Some(Value::Str(text)) => Some(http::clean(text, 40, None)),
+            _ => None,
+        };
+        let mut parts = Vec::new();
+        if let Some(ratio) = given("aspect_ratio").or_else(|| self.aspect_ratio.clone()) {
+            parts.push(format!("ratio {ratio}"));
+        }
+        if let Some(tier) = given("resolution").or_else(|| self.resolution.clone()) {
+            parts.push(format!("resolution {tier}"));
+        }
+        match (&self.output_format, self.output_compression) {
+            (Some(format), Some(quality)) => parts.push(format!("{format} q{quality}")),
+            (Some(format), None) => parts.push(format.clone()),
+            (None, Some(quality)) => parts.push(format!("q{quality}")),
+            (None, None) => {}
+        }
+        if let Some(rewrite) = self.prompt_rewrite {
+            parts.push(format!("rewrite {}", if rewrite { "on" } else { "off" }));
+        }
+        if let Some(Value::Int(seed)) = args.named("seed") {
+            parts.push(format!("seed {seed}"));
+        }
+        if !self.extra.is_empty() {
+            parts.push(extra_text(&self.extra));
+        }
+        parts
     }
-}
-
-fn valid_size(size: &str) -> bool {
-    size == "auto"
-        || size.split_once('x').is_some_and(|(width, height)| {
-            [width, height].iter().all(|side| {
-                (2..=5).contains(&side.len()) && side.bytes().all(|b| b.is_ascii_digit())
-            })
-        })
 }
 
 #[derive(Deserialize)]
@@ -129,6 +406,9 @@ struct Args {
     prompt: String,
     n: Option<u32>,
     size: Option<String>,
+    aspect_ratio: Option<String>,
+    resolution: Option<String>,
+    seed: Option<u64>,
     /// Attach the images to the next model call. Off by default: every call after would pay for them.
     #[serde(default)]
     show: bool,
@@ -152,14 +432,32 @@ impl Tool for ImageGenerate {
     }
 
     fn input_schema(&self) -> serde_json::Value {
+        let mut properties = serde_json::json!({
+            "prompt": {"type": "string", "description": "What to draw."},
+            "n": {"type": "integer", "minimum": 1, "maximum": self.max_per_call, "description": "Number of images. Default 1."},
+            "size": {"type": "string", "description": format!("Width x height such as 1024x1024, or auto. Default {}.", self.default_size_text())},
+            "show": {"type": "boolean", "description": "Also attach the images to your next model call. Default false."}
+        });
+        // Only what the service type takes is offered to the model.
+        let offered = |option: &str| {
+            options::vendor_field(MediaKind::Image, self.api.name(), option).is_some()
+        };
+        if offered("aspect_ratio") {
+            properties["aspect_ratio"] = serde_json::json!({
+                "type": "string",
+                "description": "Shape such as 16:9, or auto. Only with size auto (leave size out)."
+            });
+        }
+        if offered("resolution") {
+            properties["resolution"] = serde_json::json!({
+                "type": "string",
+                "enum": TIERS,
+                "description": "Pixel budget: 1K is about 1024x1024, 2K about 2048x2048, 4K about 4096x4096. Only with size auto (leave size out)."
+            });
+        }
         serde_json::json!({
             "type": "object",
-            "properties": {
-                "prompt": {"type": "string", "description": "What to draw."},
-                "n": {"type": "integer", "minimum": 1, "maximum": self.max_per_call, "description": "Number of images. Default 1."},
-                "size": {"type": "string", "description": format!("Width x height such as 1024x1024, or auto. Default {}.", self.default_size)},
-                "show": {"type": "boolean", "description": "Also attach the images to your next model call. Default false."}
-            },
+            "properties": properties,
             "required": ["prompt"],
             "additionalProperties": false
         })
@@ -187,9 +485,20 @@ impl Tool for ImageGenerate {
                 Some(Value::Int(n)) if *n >= 1 => *n,
                 _ => 1,
             };
-            let size = text("size").unwrap_or_else(|| self.default_size.clone());
+            // The size that would be sent. A call that would be refused shows what was asked.
+            let size = self
+                .resolve(
+                    text("size").as_deref(),
+                    text("aspect_ratio").as_deref(),
+                    text("resolution").as_deref(),
+                )
+                .map(|shape| shape.size)
+                .unwrap_or_else(|_| text("size").unwrap_or_else(|| self.default_size_text()));
+            let options = options::options_line(&self.option_parts(args))
+                .map(|line| format!("{line} · "))
+                .unwrap_or_default();
             Some(format!(
-                "{count} image(s) · {} · {} · {} · {}",
+                "{count} image(s) · {} · {} · {} · {options}{}",
                 card_text(&self.model),
                 card_text(&size),
                 spend_text(
@@ -249,7 +558,17 @@ impl Tool for ImageGenerate {
             let args: Args = parse_args(NAME, args)?;
             check_text(NAME, "prompt", &args.prompt)?;
             let count = self.count(args.n)?;
-            let size = self.size(args.size.as_deref())?;
+            if args.seed.is_some() {
+                check_supported(MediaKind::Image, self.api.name(), "seed")
+                    .map_err(|reason| failed(NAME, reason))?;
+            }
+            let shape = self
+                .resolve(
+                    args.size.as_deref(),
+                    args.aspect_ratio.as_deref(),
+                    args.resolution.as_deref(),
+                )
+                .map_err(|reason| failed(NAME, reason))?;
             let dir = media_dir(ctx, NAME)?;
             let reservation = self
                 .ledger
@@ -264,10 +583,11 @@ impl Tool for ImageGenerate {
             let request = MediaRequest {
                 prompt: args.prompt,
                 count,
-                size: Some(size),
-                voice: None,
-                seconds: None,
+                size: Some(shape.size),
+                aspect_ratio: shape.aspect_ratio,
+                resolution: shape.resolution,
                 stage_dir: dir.clone(),
+                ..Default::default()
             };
             let (outcome, reservation) =
                 super::submit(NAME, &*self.backend, &request, &ctx.cancel, reservation).await?;
@@ -275,7 +595,9 @@ impl Tool for ImageGenerate {
                 return Err(failed(NAME, "the service did not return the images"));
             };
             let mut files = Vec::new();
-            for item in items {
+            let mut revised = Vec::new();
+            for mut item in items {
+                revised.extend(item.revised_prompt.take());
                 let dir = dir.clone();
                 let stored = tokio::task::spawn_blocking(move || store(&dir, item))
                     .await
@@ -285,7 +607,7 @@ impl Tool for ImageGenerate {
             }
             reservation.commit(files.len() as u64);
             let entries: Vec<_> = files.iter().map(file_entry).collect();
-            Ok(Value::from_json(serde_json::json!({
+            let mut result = serde_json::json!({
                 "kind": "image",
                 "model": self.model,
                 "files": entries,
@@ -295,25 +617,30 @@ impl Tool for ImageGenerate {
                 } else {
                     "Saved. You have not seen the images. Call image.read with a path to look at one."
                 },
-            })))
+            });
+            if !revised.is_empty() {
+                result["revised_prompts"] = revised.into();
+            }
+            Ok(Value::from_json(result))
         })
     }
 }
 
-struct OpenAiImages {
+struct Images {
     http: Http,
+    api: ImageApi,
     model: String,
     response_format: Option<String>,
+    output_format: Option<String>,
+    output_compression: Option<u32>,
+    prompt_rewrite: Option<bool>,
+    extra: BTreeMap<String, serde_json::Value>,
     max_bytes: usize,
 }
 
-impl OpenAiImages {
-    /// One request for `count` images.
-    async fn generate(
-        &self,
-        request: &MediaRequest,
-        count: u32,
-    ) -> Result<Vec<Generated>, Failure> {
+impl Images {
+    /// The request body for `count` images. An option that is not set is not in it.
+    fn body(&self, request: &MediaRequest, count: u32) -> Result<serde_json::Value, String> {
         let mut body = serde_json::json!({
             "model": self.model,
             "prompt": request.prompt,
@@ -325,6 +652,43 @@ impl OpenAiImages {
         if let Some(format) = &self.response_format {
             body["response_format"] = format.clone().into();
         }
+        let api = self.api.name();
+        let mut put = |option: &str, value: serde_json::Value| {
+            if let Some(path) = options::vendor_field(MediaKind::Image, api, option) {
+                options::set_option(&mut body, path, value);
+            }
+        };
+        if let Some(ratio) = &request.aspect_ratio {
+            put("aspect_ratio", ratio.clone().into());
+        }
+        if let Some(tier) = &request.resolution {
+            put("resolution", tier.clone().into());
+        }
+        if let Some(format) = &self.output_format {
+            put("output_format", format.clone().into());
+        }
+        if let Some(quality) = self.output_compression {
+            put("output_compression", quality.into());
+        }
+        if let Some(rewrite) = self.prompt_rewrite {
+            // MiniMax names the switch the other way round.
+            put("prompt_rewrite", (!rewrite).into());
+        }
+        apply_extra(&mut body, &self.extra)?;
+        Ok(body)
+    }
+
+    /// One request for `count` images.
+    async fn generate(
+        &self,
+        request: &MediaRequest,
+        count: u32,
+    ) -> Result<Vec<Generated>, Failure> {
+        // Nothing is sent when the body cannot be made, so the amount is given back.
+        let body = self.body(request, count).map_err(|reason| Failure {
+            reason,
+            refund: true,
+        })?;
         let response = self
             .http
             .request(Method::POST, "/images/generations")
@@ -404,17 +768,24 @@ impl OpenAiImages {
             }
             let (mime, ext) = sniff(&bytes)
                 .ok_or("the service returned data that is not PNG, JPEG, GIF or WebP")?;
+            // The prompt the service drew from, when it rewrote the one it was given.
+            let revised_prompt = item
+                .get("revised_prompt")
+                .and_then(|text| text.as_str())
+                .map(|text| http::clean(text, 1000, self.http.key()))
+                .filter(|text| !text.is_empty());
             out.push(Generated {
                 payload: Payload::Bytes(bytes),
                 mime: mime.into(),
                 ext,
+                revised_prompt,
             });
         }
         Ok(out)
     }
 }
 
-impl MediaBackend for OpenAiImages {
+impl MediaBackend for Images {
     fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, Failure>> {
         Box::pin(async move {
             let batch = batch_size(self.max_bytes, request.count);
@@ -1185,5 +1556,586 @@ mod tests {
         assert_eq!(sniff(b"GIF89a..").unwrap().1, "gif");
         assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 ").unwrap().1, "webp");
         assert!(sniff(b"RIFF\0\0\0\0WAVE").is_none());
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::super::test_support::*;
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR....";
+
+    fn config(base: &str, extra: &str) -> ImageConfig {
+        toml::from_str(&format!(
+            "base_url = \"{base}\"\napi_key = \"{KEY}\"\nmodel = \"img-1\"\n{extra}"
+        ))
+        .unwrap()
+    }
+
+    fn tool(server: &MockServer, extra: &str) -> ImageGenerate {
+        ImageGenerate::build(
+            &config(&server.uri(), extra),
+            &[],
+            &|_| None,
+            Arc::new(Ledger::default()),
+        )
+        .map_err(|reason| format!("not built: {reason}"))
+        .unwrap()
+    }
+
+    /// The reason a section is refused at save.
+    fn refused_at_save(extra: &str) -> String {
+        match ImageGenerate::build(
+            &config("https://h.example/v1", extra),
+            &[],
+            &|_| None,
+            Arc::new(Ledger::default()),
+        ) {
+            Ok(_) => panic!("was saved: {extra}"),
+            Err(reason) => reason,
+        }
+    }
+
+    fn saved(extra: &str) {
+        ImageGenerate::build(
+            &config("https://h.example/v1", extra),
+            &[],
+            &|_| None,
+            Arc::new(Ledger::default()),
+        )
+        .map(drop)
+        .unwrap_or_else(|reason| panic!("refused: {reason}: {extra}"));
+    }
+
+    async fn server() -> MockServer {
+        let server = MockServer::start().await;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
+        Mock::given(method("POST"))
+            .and(path("/images/generations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"data": [{"b64_json": encoded, "revised_prompt": "a red fox, in detail"}]}),
+            ))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn ctx(dir: &tempfile::TempDir) -> ToolCtx {
+        ToolCtx::new().with_session_dir(dir.path().to_path_buf())
+    }
+
+    fn with(fields: &[(&str, Value)]) -> ToolArgs {
+        let mut all = vec![("prompt", Value::Str("a red fox".into()))];
+        all.extend(fields.iter().cloned());
+        named(&all)
+    }
+
+    async fn body_sent(server: &MockServer) -> serde_json::Value {
+        let requests = server.received_requests().await.unwrap();
+        serde_json::from_slice(&requests.last().expect("a request").body).unwrap()
+    }
+
+    /// The call is refused, nothing is sent and nothing is counted.
+    async fn refused_call(tool: &ImageGenerate, server: &MockServer, args: ToolArgs) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx(&dir);
+        let message = tool.call(args, &ctx).await.unwrap_err().to_string();
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let counted = media_dir(&ctx, "")
+            .ok()
+            .and_then(|dir| tool.ledger.used(&dir, Meter::Images));
+        assert_eq!(counted.unwrap_or(0), 0, "{message}");
+        message
+    }
+
+    #[tokio::test]
+    async fn an_option_that_is_not_set_is_not_sent() {
+        for extra in ["", "api = \"minimax\"\n"] {
+            let server = server().await;
+            let dir = tempfile::tempdir().unwrap();
+            tool(&server, extra)
+                .call(with(&[]), &ctx(&dir))
+                .await
+                .unwrap();
+            let body = body_sent(&server).await;
+            let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            assert_eq!(keys, ["model", "n", "prompt", "size"], "{extra}");
+            assert_eq!(body["size"], "1024x1024");
+        }
+    }
+
+    #[tokio::test]
+    async fn openai_sends_the_file_type_and_the_quality_when_they_are_set() {
+        let server = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        tool(
+            &server,
+            "output_format = \"webp\"\noutput_compression = 80\n",
+        )
+        .call(with(&[]), &ctx(&dir))
+        .await
+        .unwrap();
+        let body = body_sent(&server).await;
+        assert_eq!(body["output_format"], "webp");
+        assert_eq!(body["output_compression"], 80);
+        assert_eq!(body["size"], "1024x1024");
+        assert!(body.get("aspect_ratio").is_none() && body.get("area").is_none());
+    }
+
+    #[tokio::test]
+    async fn minimax_gets_its_own_names_and_the_switch_the_other_way_round() {
+        for (rewrite, disable) in [(false, true), (true, false)] {
+            let server = server().await;
+            let dir = tempfile::tempdir().unwrap();
+            tool(
+                &server,
+                &format!(
+                    "api = \"minimax\"\naspect_ratio = \"16:9\"\nresolution = \"2K\"\noutput_format = \"jpeg\"\noutput_compression = 100\nprompt_rewrite = {rewrite}\n"
+                ),
+            )
+            .call(with(&[]), &ctx(&dir))
+            .await
+            .unwrap();
+            let body = body_sent(&server).await;
+            assert_eq!(body["size"], "auto");
+            assert_eq!(body["aspect_ratio"], "16:9");
+            assert_eq!(body["area"], "2K");
+            assert_eq!(body["output_format"], "jpeg");
+            assert_eq!(body["output_compression"], 100);
+            assert_eq!(body["disable_prompt_enhanced"], disable);
+            assert!(body.get("resolution").is_none() && body.get("prompt_rewrite").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_size_with_pixels_goes_without_ratio_or_area_and_a_ratio_alone_makes_it_auto() {
+        let server = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let sized = tool(&server, "api = \"minimax\"\nsize = \"2048x2048\"\n");
+        sized.call(with(&[]), &ctx(&dir)).await.unwrap();
+        let body = body_sent(&server).await;
+        assert_eq!(body["size"], "2048x2048");
+        assert!(body.get("aspect_ratio").is_none() && body.get("area").is_none());
+        let by_tier = tool(&server, "api = \"minimax\"\nresolution = \"1K\"\n");
+        by_tier.call(with(&[]), &ctx(&dir)).await.unwrap();
+        let body = body_sent(&server).await;
+        assert_eq!(body["size"], "auto");
+        assert_eq!(body["area"], "1K");
+        assert!(body.get("aspect_ratio").is_none());
+        // The model's own ratio makes an unset size auto too.
+        let plain = tool(&server, "api = \"minimax\"\nresolution = \"1K\"\n");
+        plain
+            .call(
+                with(&[("aspect_ratio", Value::Str("3:4".into()))]),
+                &ctx(&dir),
+            )
+            .await
+            .unwrap();
+        let body = body_sent(&server).await;
+        assert_eq!(
+            (body["size"].as_str(), body["aspect_ratio"].as_str()),
+            (Some("auto"), Some("3:4"))
+        );
+    }
+
+    #[test]
+    fn a_size_with_pixels_cannot_be_saved_with_a_ratio_or_a_resolution() {
+        for extra in [
+            "api = \"minimax\"\nsize = \"1024x1024\"\naspect_ratio = \"1:1\"\n",
+            "api = \"minimax\"\nsize = \"1024x1024\"\nresolution = \"1K\"\n",
+        ] {
+            let reason = refused_at_save(extra);
+            assert!(reason.contains("cannot be sent with"), "{reason}");
+        }
+        saved("api = \"minimax\"\nsize = \"auto\"\naspect_ratio = \"1:1\"\nresolution = \"1K\"\n");
+    }
+
+    #[tokio::test]
+    async fn a_call_that_mixes_a_size_with_a_ratio_is_refused_before_anything_is_sent() {
+        let server = server().await;
+        let ratio = tool(
+            &server,
+            "api = \"minimax\"\naspect_ratio = \"16:9\"\nresolution = \"2K\"\n",
+        );
+        let message = refused_call(
+            &ratio,
+            &server,
+            with(&[("size", Value::Str("1024x1024".into()))]),
+        )
+        .await;
+        assert!(message.contains("cannot be sent with"), "{message}");
+        let sized = tool(&server, "api = \"minimax\"\nsize = \"1024x1024\"\n");
+        let message = refused_call(
+            &sized,
+            &server,
+            with(&[("resolution", Value::Str("1K".into()))]),
+        )
+        .await;
+        assert!(message.contains("cannot be sent with"), "{message}");
+    }
+
+    #[test]
+    fn an_option_the_service_type_lacks_cannot_be_saved_and_the_message_names_who_has_it() {
+        for extra in [
+            "aspect_ratio = \"16:9\"\n",
+            "resolution = \"2K\"\n",
+            "prompt_rewrite = false\n",
+        ] {
+            let reason = refused_at_save(extra);
+            assert!(
+                reason.contains("api = \"openai\"")
+                    && reason.contains("supported by api = \"minimax\""),
+                "{extra}: {reason}"
+            );
+        }
+        for extra in ["seed = 7\n", "api = \"minimax\"\nseed = 7\n"] {
+            let reason = refused_at_save(extra);
+            assert!(
+                reason.contains("no image service type supports it yet"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_with_an_option_the_service_type_lacks_is_refused_before_anything_is_sent() {
+        let server = server().await;
+        let openai = tool(&server, "");
+        for (name, value) in [
+            ("aspect_ratio", Value::Str("16:9".into())),
+            ("resolution", Value::Str("2K".into())),
+            ("seed", Value::Int(7)),
+        ] {
+            let message = refused_call(&openai, &server, with(&[(name, value)])).await;
+            assert!(
+                message.contains("is not supported by api = \"openai\""),
+                "{message}"
+            );
+        }
+        let minimax = tool(&server, "api = \"minimax\"\n");
+        let message = refused_call(&minimax, &server, with(&[("seed", Value::Int(7))])).await;
+        assert!(message.contains("no image service type"), "{message}");
+        // A value the service would not take is refused here, with the reason.
+        for (name, bad) in [
+            ("aspect_ratio", "4:1"),
+            ("aspect_ratio", "wide"),
+            ("aspect_ratio", "0:1"),
+            ("resolution", "8K"),
+            ("resolution", "2k"),
+        ] {
+            let message =
+                refused_call(&minimax, &server, with(&[(name, Value::Str(bad.into()))])).await;
+            assert!(message.contains(name), "{bad}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_ratio_and_the_size_have_the_shapes_the_services_document() {
+        for ok in ["auto", "16:9", "1:3", "3:1", "300:100", "1:1", "21:9"] {
+            assert!(valid_ratio(ok), "{ok}");
+        }
+        for bad in [
+            "", "16", "16:", ":9", "1:4", "4:1", "0:1", "01:1", "301:1", "a:b", "16:9:1", "16.0:9",
+            "-1:1", " 1:1",
+        ] {
+            assert!(!valid_ratio(bad), "{bad}");
+        }
+        assert_eq!(pixels_of("2048x2048"), Some(4_194_304));
+        assert_eq!(pixels_of("auto"), None);
+        assert!(
+            valid_size("auto")
+                && valid_size("64x64")
+                && !valid_size("1x1")
+                && !valid_size("100000x1")
+        );
+    }
+
+    #[test]
+    fn a_compression_quality_needs_a_lossy_file_type() {
+        refused_at_save("output_compression = 90\n");
+        refused_at_save("output_compression = 90\noutput_format = \"png\"\n");
+        saved("output_compression = 90\noutput_format = \"jpeg\"\n");
+        saved("output_compression = 0\noutput_format = \"webp\"\n");
+        // MiniMax writes jpeg when no type is set.
+        saved("api = \"minimax\"\noutput_compression = 90\n");
+        refused_at_save("api = \"minimax\"\noutput_compression = 90\noutput_format = \"png\"\n");
+        let reason = refused_at_save("output_compression = 101\noutput_format = \"jpeg\"\n");
+        assert!(reason.contains("0 to 100"), "{reason}");
+        saved("output_compression = 100\noutput_format = \"jpeg\"\n");
+        assert!(refused_at_save("output_format = \"gif\"\n").contains("png, jpeg or webp"));
+        assert!(
+            refused_at_save("api = \"minimax\"\nresolution = \"8K\"\n").contains("1K, 2K or 4K")
+        );
+        assert!(
+            refused_at_save("api = \"minimax\"\naspect_ratio = \"9:1\"\n").contains("aspect_ratio")
+        );
+    }
+
+    #[test]
+    fn the_pixel_limit_counts_auto_and_the_tiers_and_is_kept_to_the_pixel() {
+        // 2048x2048 is the default limit exactly.
+        saved("size = \"2048x2048\"\n");
+        let reason = refused_at_save("size = \"2049x2048\"\n");
+        assert!(
+            reason.contains("max_pixels") && reason.contains("4194304"),
+            "{reason}"
+        );
+        saved("size = \"2049x2048\"\nmax_pixels = 4196352\n");
+        refused_at_save("size = \"2049x2048\"\nmax_pixels = 4196351\n");
+        // OpenAI auto is the largest listed size and fits the default.
+        saved("size = \"auto\"\n");
+        // MiniMax auto without a resolution is 4K.
+        let reason = refused_at_save("api = \"minimax\"\nsize = \"auto\"\n");
+        assert!(reason.contains("16777216"), "{reason}");
+        let reason = refused_at_save("api = \"minimax\"\naspect_ratio = \"16:9\"\n");
+        assert!(reason.contains("size auto"), "{reason}");
+        saved("api = \"minimax\"\naspect_ratio = \"16:9\"\nresolution = \"2K\"\n");
+        saved("api = \"minimax\"\nresolution = \"1K\"\n");
+        let reason = refused_at_save("api = \"minimax\"\nresolution = \"4K\"\n");
+        assert!(reason.contains("resolution 4K"), "{reason}");
+        saved("api = \"minimax\"\nresolution = \"4K\"\nmax_pixels = 16777216\n");
+        assert!(refused_at_save("max_pixels = 0\n").contains("at least 1"));
+    }
+
+    #[tokio::test]
+    async fn a_call_over_the_pixel_limit_is_refused_before_anything_is_sent() {
+        let server = server().await;
+        let openai = tool(&server, "");
+        let message = refused_call(
+            &openai,
+            &server,
+            with(&[("size", Value::Str("4096x4096".into()))]),
+        )
+        .await;
+        assert!(message.contains("max_pixels"), "{message}");
+        let minimax = tool(&server, "api = \"minimax\"\n");
+        let message = refused_call(
+            &minimax,
+            &server,
+            with(&[("resolution", Value::Str("4K".into()))]),
+        )
+        .await;
+        assert!(message.contains("resolution 4K"), "{message}");
+        let message = refused_call(
+            &minimax,
+            &server,
+            with(&[("size", Value::Str("auto".into()))]),
+        )
+        .await;
+        assert!(message.contains("size auto"), "{message}");
+        // The owner can raise the limit.
+        let wide = tool(&server, "api = \"minimax\"\nmax_pixels = 16777216\n");
+        let dir = tempfile::tempdir().unwrap();
+        wide.call(with(&[("size", Value::Str("auto".into()))]), &ctx(&dir))
+            .await
+            .unwrap();
+        assert_eq!(body_sent(&server).await["size"], "auto");
+    }
+
+    #[test]
+    fn prompt_rewrite_off_needs_a_size_with_pixels_or_a_ratio_for_minimax() {
+        let reason =
+            refused_at_save("api = \"minimax\"\nresolution = \"2K\"\nprompt_rewrite = false\n");
+        assert!(reason.contains("prompt_rewrite = false"), "{reason}");
+        let reason = refused_at_save(
+            "api = \"minimax\"\nresolution = \"2K\"\naspect_ratio = \"auto\"\nprompt_rewrite = false\n",
+        );
+        assert!(reason.contains("prompt_rewrite = false"), "{reason}");
+        saved(
+            "api = \"minimax\"\nresolution = \"2K\"\naspect_ratio = \"1:1\"\nprompt_rewrite = false\n",
+        );
+        saved("api = \"minimax\"\nprompt_rewrite = false\n");
+        saved("api = \"minimax\"\nresolution = \"2K\"\nprompt_rewrite = true\n");
+    }
+
+    #[test]
+    fn the_timeout_depends_on_the_service_type_unless_it_is_set() {
+        assert_eq!(timeout_secs(ImageApi::OpenAi, None), 120);
+        assert_eq!(timeout_secs(ImageApi::MiniMax, None), 600);
+        assert_eq!(timeout_secs(ImageApi::OpenAi, Some(7)), 7);
+        assert_eq!(timeout_secs(ImageApi::MiniMax, Some(7)), 7);
+    }
+
+    #[tokio::test]
+    async fn the_timeout_of_the_request_is_the_one_of_the_service_type() {
+        let server = MockServer::start().await;
+        for (extra, secs) in [
+            ("", 120),
+            ("api = \"minimax\"\n", 600),
+            ("api = \"minimax\"\ntimeout_secs = 30\n", 30),
+        ] {
+            assert_eq!(
+                tool(&server, extra).backend.http.timeout().as_secs(),
+                secs,
+                "{extra}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_prompt_the_service_used_comes_back_in_the_result_and_only_when_there_is_one() {
+        let server = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let result = tool(&server, "api = \"minimax\"\n")
+            .call(with(&[]), &ctx(&dir))
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(
+            result["revised_prompts"],
+            serde_json::json!(["a red fox, in detail"])
+        );
+        let plain = MockServer::start().await;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"b64_json": encoded, "revised_prompt": format!("a\nfox {KEY}\u{202e}")}, {"b64_json": encoded}]
+            })))
+            .mount(&plain)
+            .await;
+        let result = tool(&plain, "")
+            .call(with(&[("n", Value::Int(2))]), &ctx(&dir))
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        // One of the two had a revised prompt, with the line break, the key and the direction mark gone.
+        assert_eq!(
+            result["revised_prompts"],
+            serde_json::json!(["a fox [redacted]"])
+        );
+        let none = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"data": [{"b64_json": encoded}]})),
+            )
+            .mount(&none)
+            .await;
+        let result = tool(&none, "")
+            .call(with(&[]), &ctx(&dir))
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert!(result.get("revised_prompts").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_approval_card_has_one_options_line_with_what_is_set() {
+        let server = MockServer::start().await;
+        let ctx = ToolCtx::new();
+        let plain = tool(&server, "");
+        let card = plain.preview_call(&with(&[]), &ctx).await.unwrap();
+        assert!(!card.contains("options:"), "{card}");
+        let rich = tool(
+            &server,
+            "api = \"minimax\"\naspect_ratio = \"16:9\"\nresolution = \"2K\"\noutput_format = \"jpeg\"\noutput_compression = 100\nprompt_rewrite = false\n[extra]\nsteps = 30\n",
+        );
+        let card = rich.preview_call(&with(&[]), &ctx).await.unwrap();
+        assert!(
+            card.contains(" · options: ratio 16:9, resolution 2K, jpeg q100, rewrite off, extra 1 key: steps=30 · a red fox"),
+            "{card}"
+        );
+        assert!(card.contains("· auto ·"), "{card}");
+        assert!(!card.contains('\n') && card.chars().count() < 460, "{card}");
+        // The model's own values show instead of the section's, cut and clean.
+        let card = rich
+            .preview_call(
+                &with(&[(
+                    "aspect_ratio",
+                    Value::Str(format!("3:4\n{}", "9".repeat(100))),
+                )]),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(card.contains("ratio 3:4 99"), "{card}");
+        assert!(!card.contains(&"9".repeat(60)), "{card}");
+        let seeded = plain
+            .preview_call(&with(&[("seed", Value::Int(7))]), &ctx)
+            .await
+            .unwrap();
+        assert!(seeded.contains("options: seed 7"), "{seeded}");
+    }
+
+    #[tokio::test]
+    async fn the_extra_table_is_sent_and_checked_with_the_rules_of_the_table() {
+        let server = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        tool(
+            &server,
+            "[extra]\nquality = \"hd\"\n\"nested.field\" = 3\nflags = [true, false]\n# another service type's own option is free here\naspect_ratio = \"2:3\"\n",
+        )
+        .call(with(&[]), &ctx(&dir))
+        .await
+        .unwrap();
+        let body = body_sent(&server).await;
+        assert_eq!(body["quality"], "hd");
+        assert_eq!(body["nested"]["field"], 3);
+        assert_eq!(body["flags"], serde_json::json!([true, false]));
+        assert_eq!(body["aspect_ratio"], "2:3");
+        for (extra, word) in [
+            ("[extra]\nmodel = \"x\"\n", "not allowed"),
+            (
+                "[extra]\nimage_url = \"https://x.example/a.png\"\n",
+                "not allowed",
+            ),
+            ("[extra]\napi_key = \"x\"\n", "credential"),
+            ("[extra]\nsize = \"1x1\"\n", "set by atman"),
+            ("[extra]\noutput_format = \"png\"\n", "use that option"),
+            ("[extra]\nnested = { a = 1 }\n", "needs a text"),
+        ] {
+            let reason = refused_at_save(extra);
+            assert!(reason.contains(word), "{extra}: {reason}");
+        }
+        let reason = refused_at_save("api = \"minimax\"\n[extra]\narea = \"2K\"\n");
+        assert!(
+            reason.contains("set by the option `resolution`"),
+            "{reason}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_model_is_offered_only_what_the_service_type_takes() {
+        let server = MockServer::start().await;
+        let openai = tool(&server, "").input_schema();
+        let names: Vec<_> = openai["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert!(
+            !names
+                .iter()
+                .any(|n| matches!(n.as_str(), "aspect_ratio" | "resolution" | "seed")),
+            "{names:?}"
+        );
+        let minimax = tool(&server, "api = \"minimax\"\nresolution = \"2K\"\n").input_schema();
+        let props = minimax["properties"].as_object().unwrap();
+        assert!(props.contains_key("aspect_ratio") && props.contains_key("resolution"));
+        assert!(!props.contains_key("seed"));
+        assert_eq!(
+            props["resolution"]["enum"],
+            serde_json::json!(["1K", "2K", "4K"])
+        );
+        assert!(
+            props["size"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Default auto")
+        );
+        assert!(
+            openai["properties"]["size"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Default 1024x1024")
+        );
     }
 }
