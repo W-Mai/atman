@@ -832,6 +832,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn minimax_refusal_without_text_or_with_an_odd_code_is_still_a_refusal() {
+        for (base_resp, expected, refunded) in [
+            (
+                serde_json::json!({"status_code": 5}),
+                "refused the request (code 5)",
+                true,
+            ),
+            (
+                serde_json::json!({"status_code": 5, "status_msg": ""}),
+                "refused the request (code 5)",
+                true,
+            ),
+            (
+                serde_json::json!({"status_code": -1, "status_msg": "unknown"}),
+                "refused the request (code -1): unknown",
+                true,
+            ),
+            // A code that is not an integer is not a refusal we can read: the amount stays.
+            (
+                serde_json::json!({"status_code": "2067"}),
+                "no `base_resp.status_code`",
+                false,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"base_resp": base_resp})),
+                )
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+            let error = minimax_tool(&server, "")
+                .call(speak("hello"), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.ends_with(expected), "{expected}: {error}");
+            assert_eq!(used(dir.path()), if refunded { 0 } else { 5 }, "{expected}");
+        }
+    }
+
+    #[tokio::test]
     async fn minimax_404_gives_the_characters_back_and_hides_the_key() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

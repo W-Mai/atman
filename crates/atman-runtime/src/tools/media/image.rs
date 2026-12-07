@@ -689,6 +689,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_error_item_is_ignored_when_null_or_when_the_item_has_an_image_and_is_cut_at_300() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let respond = |item: serde_json::Value| {
+            let ctx = &ctx;
+            async move {
+                let server = MockServer::start().await;
+                Mock::given(method("POST"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({"data": [item]})),
+                    )
+                    .mount(&server)
+                    .await;
+                tool(&server, "").call(generate("x"), ctx).await
+            }
+        };
+        // A null `error` is no error: the item has nothing, so the old text stays.
+        let message = respond(serde_json::json!({"error": null}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("neither `b64_json` nor `url`"),
+            "{message}"
+        );
+        // The picture wins over an `error` next to it.
+        respond(serde_json::json!({"b64_json": b64(PNG), "error": {"message": "late"}}))
+            .await
+            .unwrap();
+        // A long message is cut at 300 characters.
+        let long = format!("a {}", "z".repeat(500));
+        let message = respond(serde_json::json!({"error": {"message": long}}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains('…') && !message.contains(&"z".repeat(300)),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_failed_call_gives_its_images_back() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
