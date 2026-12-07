@@ -60,6 +60,9 @@ pub(in crate::flow_hub) struct MediaEditor {
     confirming: bool,
     clear_key: bool,
     error: Option<String>,
+    /// A save or removal is in flight, as of the last frame. Another one would carry the same
+    /// revision and be refused as stale.
+    pending: bool,
 }
 
 fn show(value: Option<&MediaValue>) -> String {
@@ -100,6 +103,7 @@ impl MediaEditor {
             confirming: false,
             clear_key: false,
             error: None,
+            pending: false,
         }
     }
 
@@ -167,7 +171,7 @@ impl MediaEditor {
     }
 
     fn activate(&mut self, button: usize) -> Action {
-        if self.buttons.get(button).is_none_or(|rect| rect.is_empty()) {
+        if self.pending || self.buttons.get(button).is_none_or(|rect| rect.is_empty()) {
             return Action::None;
         }
         let Some(kind) = self.button_kinds().get(button).copied() else {
@@ -340,6 +344,7 @@ impl MediaEditor {
     pub fn render(&mut self, frame: &mut Frame, area: Rect, pending: bool, error: Option<&str>) {
         self.hits.clear();
         self.buttons.clear();
+        self.pending = pending;
         if area.width < 32 || area.height < 15 {
             return;
         }
@@ -620,6 +625,34 @@ mod tests {
                 .iter()
                 .all(|row| matches!(row.action, Action::None))
         );
+    }
+
+    #[test]
+    fn a_second_save_while_one_is_in_flight_is_ignored() {
+        let mut editor = MediaEditor::new(selection(true, false));
+        type_text(&mut editor, "m");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+        let mut frame = |editor: &mut MediaEditor, pending| {
+            terminal
+                .draw(|frame| editor.render(frame, frame.area(), pending, None))
+                .unwrap();
+        };
+        frame(&mut editor, false);
+        assert!(matches!(
+            editor.key(KeyAction::Save),
+            Action::SaveHostMedia(_)
+        ));
+        // The page shows "Saving…" now: Ctrl+S and a click on Save send nothing.
+        frame(&mut editor, true);
+        assert!(matches!(editor.key(KeyAction::Save), Action::None));
+        assert!(matches!(editor.activate(0), Action::None));
+        // After a refusal the editor is free again.
+        frame(&mut editor, false);
+        assert!(matches!(
+            editor.key(KeyAction::Save),
+            Action::SaveHostMedia(_)
+        ));
     }
 
     #[test]
