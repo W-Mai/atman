@@ -466,6 +466,15 @@ pub(crate) fn read_sections(doc: &DocumentMut) -> (BTreeMap<MediaKind, MediaSect
                 continue;
             };
             match item_value(item, spec) {
+                Some(MediaValue::Text(url)) if key == "base_url" && hides_a_secret(&url) => {
+                    section
+                        .values
+                        .insert(key.to_owned(), MediaValue::Text(String::new()));
+                    problems.push(format!(
+                        "[media.{}] `base_url` holds credentials or a query, so it is not shown. Saving the section replaces it.",
+                        kind.key()
+                    ));
+                }
                 Some(value) => {
                     section.values.insert(key.to_owned(), value);
                 }
@@ -478,6 +487,17 @@ pub(crate) fn read_sections(doc: &DocumentMut) -> (BTreeMap<MediaKind, MediaSect
         sections.insert(kind, section);
     }
     (sections, problems)
+}
+
+/// Registration refuses such an address, but a page must not show the user name, password or
+/// token that it carries.
+fn hides_a_secret(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url).is_ok_and(|url| {
+        !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+    })
 }
 
 fn item_value(item: &Item, spec: &FieldSpec) -> Option<MediaValue> {
@@ -844,6 +864,34 @@ mod tests {
             save(&[("model", text("m")), ("api_key_env", text("sk-live-1234"))])
                 .contains("name of an environment variable")
         );
+    }
+
+    #[test]
+    fn a_stored_base_url_with_credentials_or_a_query_is_not_sent_to_a_page() {
+        for url in [
+            "https://user:hunter2pass@h.example/v1",
+            "https://tokenvalue9@h.example/v1",
+            "https://h.example/v1?key=sk-abcdef123456",
+            "https://h.example/v1#sk-abcdef123456",
+        ] {
+            let document = doc(&format!(
+                "[media.image]\nmodel = \"m\"\nbase_url = \"{url}\"\n"
+            ));
+            let (sections, problems) = read_sections(&document);
+            let shown = format!("{sections:?}{problems:?}");
+            for leak in ["hunter2", "tokenvalue9", "abcdef123456"] {
+                assert!(!shown.contains(leak), "{url}: {shown}");
+            }
+            assert_eq!(sections[&MediaKind::Image].values["base_url"], text(""));
+            assert!(problems.iter().any(|p| p.contains("base_url")), "{url}");
+        }
+        let clean = doc("[media.image]\nmodel = \"m\"\nbase_url = \"https://h.example/v1\"\n");
+        let (sections, problems) = read_sections(&clean);
+        assert_eq!(
+            sections[&MediaKind::Image].values["base_url"],
+            text("https://h.example/v1")
+        );
+        assert!(problems.is_empty());
     }
 
     #[test]
