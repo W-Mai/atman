@@ -200,6 +200,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_field_carries_its_range_and_its_kind_to_the_pages() {
+        let find = |kind: media::MediaKind, key: &str| {
+            field(
+                kind.fields()
+                    .into_iter()
+                    .find(|spec| spec.key == key)
+                    .unwrap(),
+            )
+        };
+        let speed = find(media::MediaKind::Audio, "speed");
+        assert_eq!(speed.field_type, wire::MediaFieldType::Float);
+        assert_eq!((speed.min, speed.max), (Some(0.5), Some(2.0)));
+        let pitch = find(media::MediaKind::Audio, "pitch");
+        assert_eq!(pitch.field_type, wire::MediaFieldType::Int);
+        assert_eq!((pitch.min, pitch.max), (Some(-12.0), Some(12.0)));
+        assert_eq!(
+            find(media::MediaKind::Image, "prompt_rewrite").field_type,
+            wire::MediaFieldType::Bool
+        );
+        assert_eq!(
+            find(media::MediaKind::Image, "extra").field_type,
+            wire::MediaFieldType::Map
+        );
+        let model = find(media::MediaKind::Image, "model");
+        assert_eq!((model.min, model.max), (None, None));
+    }
+
+    #[test]
     fn a_wire_number_is_a_count_a_step_or_a_fraction_and_comes_back_the_same() {
         use media::MediaValue as Runtime;
         for (wire_value, runtime) in [

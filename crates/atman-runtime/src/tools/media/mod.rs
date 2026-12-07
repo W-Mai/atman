@@ -49,6 +49,10 @@ pub(super) struct MediaRequest {
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
     pub voice: Option<String>,
+    pub speed: Option<f64>,
+    pub pitch: Option<i64>,
+    pub language: Option<String>,
+    pub style: Option<String>,
     pub seconds: Option<u32>,
     /// Where large downloads are staged before they are published.
     pub stage_dir: PathBuf,

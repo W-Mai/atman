@@ -260,6 +260,74 @@ mod tests {
     }
 
     #[test]
+    fn speech_options_are_saved_as_fractions_and_negative_steps() {
+        let (_dir, hub) = hub("");
+        let audio = |api: &str, extra: &[(&str, MediaValue)]| {
+            let mut pairs = vec![
+                ("api", text(api)),
+                ("model", text("speech-2.8-hd")),
+                ("base_url", text("https://api.minimax.io/v1")),
+            ];
+            pairs.extend_from_slice(extra);
+            save(MediaKind::Audio, &pairs)
+        };
+        let revision = hub.media_settings().unwrap().revision;
+        let good = audio(
+            "minimax",
+            &[
+                ("speed", MediaValue::Float(1.25)),
+                ("pitch", MediaValue::Int(-2)),
+                ("sample_rate", MediaValue::Number(24000)),
+                ("language", text("English")),
+                (
+                    "extra",
+                    MediaValue::List(vec!["voice_setting.vol=2".into()]),
+                ),
+            ],
+        );
+        hub.edit_media(&revision, &good).unwrap();
+        let file = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+        for expected in [
+            "speed = 1.25",
+            "pitch = -2",
+            "sample_rate = 24000",
+            "extra = { \"voice_setting.vol\" = 2 }",
+        ] {
+            assert!(file.contains(expected), "{expected}\n{file}");
+        }
+        let read = hub.media_settings().unwrap();
+        let values = &read.sections[&MediaKind::Audio].values;
+        assert_eq!(values["speed"], MediaValue::Float(1.25));
+        assert_eq!(values["pitch"], MediaValue::Int(-2));
+        let revision = read.revision;
+        for (change, reason) in [
+            (
+                audio("minimax", &[("speed", MediaValue::Float(2.5))]),
+                "between 0.5 and 2",
+            ),
+            (
+                audio("minimax", &[("pitch", MediaValue::Int(-13))]),
+                "between -12 and 12",
+            ),
+            (
+                audio("minimax", &[("pitch", MediaValue::Float(0.5))]),
+                "wrong kind",
+            ),
+            (
+                audio("openai", &[("pitch", MediaValue::Int(1))]),
+                "supported by api = \"minimax\"",
+            ),
+            (
+                audio("minimax", &[("language", text("en-US"))]),
+                "not a tag like en-US",
+            ),
+        ] {
+            let error = hub.edit_media(&revision, &change).unwrap_err().to_string();
+            assert!(error.contains(reason), "{reason}: {error}");
+        }
+    }
+
+    #[test]
     fn save_round_trips_and_the_daemon_parser_accepts_the_file() {
         let (_dir, hub) = hub(
             "# mine\n[providers.gateway]\nkind = \"openai-compat\"\napi_key = \"k\"\nbase_url = \"https://h.example/v1\"\n\n[web]\nmax_bytes = 10\n",

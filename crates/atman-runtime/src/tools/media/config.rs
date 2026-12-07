@@ -139,6 +139,18 @@ pub struct AudioConfig {
     /// One of mp3, wav, opus, aac, flac.
     #[serde(default = "default_audio_format")]
     pub format: String,
+    /// How fast to speak, 0.5 to 2. 1 is normal.
+    pub speed: Option<f64>,
+    /// Semitones, -12 to 12. minimax only.
+    pub pitch: Option<i64>,
+    /// Hz. minimax only. Not set: 32000.
+    pub sample_rate: Option<u32>,
+    /// kbit/s, for mp3. minimax only.
+    pub bitrate: Option<u32>,
+    /// The language of the text, by the name the service uses. minimax only.
+    pub language: Option<String>,
+    /// How to speak: an emotion for minimax, free text for openai.
+    pub style: Option<String>,
     #[serde(default = "default_max_chars_per_call")]
     pub max_chars_per_call: usize,
     #[serde(default = "default_max_chars_per_session")]
@@ -147,6 +159,9 @@ pub struct AudioConfig {
     pub max_audio_bytes: usize,
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    /// Request fields that have no option of their own. See `docs/media-generation.md`.
+    #[serde(default)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// A generic submit, poll and download backend. Paths are appended to the base URL and `{id}`

@@ -363,7 +363,7 @@ const IMAGE: [FieldSpec; 16] = [
     ),
 ];
 
-const AUDIO: [FieldSpec; 8] = [
+const AUDIO: [FieldSpec; 15] = [
     FieldSpec {
         key: "api",
         label: "Service type",
@@ -392,6 +392,66 @@ const AUDIO: [FieldSpec; 8] = [
         range: None,
         help: "The audio file type.",
     },
+    FieldSpec {
+        field: FieldType::Float,
+        default: None,
+        range: Some((0.5, 2.0)),
+        ..text(
+            "speed",
+            "Speed",
+            "Defaults",
+            None,
+            "How fast to speak, 0.5 to 2. 1 is normal. Empty: the service decides. The model may pass its own.",
+        )
+    },
+    FieldSpec {
+        field: FieldType::Int,
+        default: None,
+        range: Some((-12.0, 12.0)),
+        ..text(
+            "pitch",
+            "Pitch (semitones)",
+            "Defaults",
+            None,
+            "-12 to 12, in whole semitones. minimax only. Empty: the voice's own. The model may pass its own.",
+        )
+    },
+    text(
+        "language",
+        "Language",
+        "Defaults",
+        None,
+        "The language of the text by the name MiniMax uses, such as English, Chinese or auto (not a tag like en-US). minimax only. The model may pass its own.",
+    ),
+    text(
+        "style",
+        "Style",
+        "Defaults",
+        None,
+        "How to speak. minimax: one of happy, sad, angry, fearful, disgusted, surprised, calm, fluent, whisper. openai: a line of text such as calm and slow (some models ignore it). The model may pass its own.",
+    ),
+    FieldSpec {
+        default: None,
+        range: Some((8000.0, 44100.0)),
+        ..number(
+            "sample_rate",
+            "Sample rate (Hz)",
+            "Quality",
+            "",
+            "8000, 16000, 22050, 24000, 32000 or 44100. minimax only. Empty: 32000.",
+        )
+    },
+    FieldSpec {
+        default: None,
+        range: Some((32.0, 256.0)),
+        ..number(
+            "bitrate",
+            "Bitrate (kbit/s)",
+            "Quality",
+            "",
+            "32, 64, 128 or 256, for the format mp3. minimax only. Empty: the service decides.",
+        )
+    },
     number(
         "max_chars_per_call",
         "Characters per call",
@@ -419,6 +479,13 @@ const AUDIO: [FieldSpec; 8] = [
         "Limits",
         "120",
         "Time allowed for one request.",
+    ),
+    pairs(
+        "extra",
+        "Extra request fields",
+        "Advanced",
+        FieldType::Map,
+        "key=value lines (separated by ; in the terminal page) for service fields that have no setting above, such as voice_setting.vol for MiniMax. Values: text, a number, true or false, or a list in brackets. Not for keys, addresses or the fields that atman sets itself. At most 32.",
     ),
 ];
 
