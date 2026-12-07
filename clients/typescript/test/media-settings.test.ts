@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { AtmanClient, contract, HttpClient, methods } from "../src/index.ts";
 import type { Dtos, Fetch, FlowSource } from "../src/index.ts";
-import { afterRefusal, mediaDraft, mediaText, mediaTitle, savedNotice } from "../web/media-settings.ts";
+import { afterRefusal, FIRST_FIELD, mediaDraft, mediaText, mediaTitle, savedNotice } from "../web/media-settings.ts";
 
 const flow: FlowSource = {
   session_id: "11111111-1111-1111-1111-111111111111",
@@ -106,6 +106,22 @@ test("a draft sends fractions, negative steps, flags and key=value lines typed, 
   expect(() => mediaDraft(view, { count: "101" }, false)).toThrow("Count must be between 0 and 100.");
   expect(() => mediaDraft(view, { count: "-1" }, false)).toThrow("whole number");
   expect(() => mediaDraft(view, { flag: "maybe" }, false)).toThrow("Flag must be on or off.");
+});
+
+test("the video body is a text area, joined to one line on save, and the first field is focused whatever its element", () => {
+  expect(FIRST_FIELD.split(",").map((part) => part.trim())).toEqual(["input", "select", "textarea"]);
+  const source = readFileSync(new URL("../web/MediaSettings.svelte", import.meta.url), "utf8");
+  expect(source).toMatch(/field\.key === "body"\}\s*<textarea/);
+  expect(source).toContain("querySelector<HTMLElement>(FIRST_FIELD)");
+  const video: Dtos["MediaSectionView"] = {
+    kind: "video", configured: false, has_api_key: false, values: {},
+    fields: [field("model", "Model", "text", true), field("body", "Request body", "text")],
+  };
+  const pasted = '{\n  "model": "{model}",\r\n  "input": {"prompt": "{prompt}"}\n}';
+  const change = mediaDraft(video, { model: "m", body: pasted }, false);
+  expect(change).toMatchObject({ values: { body: '{ "model": "{model}", "input": {"prompt": "{prompt}"} }' } });
+  // Another text field keeps its text as it is.
+  expect(mediaDraft(video, { model: "a\nb", body: "" }, false)).toMatchObject({ values: { model: "a\nb" } });
 });
 
 test("a refused save because the revision is old asks for a reload and keeps the edits; other refusals do not", () => {

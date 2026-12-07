@@ -1,6 +1,10 @@
 import type { Dtos } from "../src/index.ts";
 
 /** Pure helpers of the media settings page, kept apart so they can be tested without a browser. */
+
+/** What the page focuses when a section opens: its first field, whatever element it is. */
+export const FIRST_FIELD = "input, select, textarea";
+
 export function mediaTitle(kind: Dtos["MediaKind"]): string {
   return kind === "image" ? "Image" : kind === "audio" ? "Audio" : "Video";
 }
@@ -52,6 +56,9 @@ export function mediaDraft(section: Dtos["MediaSectionView"], texts: Readonly<Re
       values[field.key] = text.split("\n").map(item => item.trim()).filter(Boolean);
     } else if (field.field_type === "list") {
       values[field.key] = text.split(",").map(item => item.trim()).filter(Boolean);
+    } else if (field.key === "body") {
+      // The body is one JSON text and the host takes it on one line. A raw line break cannot be inside a JSON string, so only whitespace between tokens is joined.
+      values[field.key] = text.replace(/\s*[\r\n]+\s*/g, " ");
     } else {
       values[field.key] = text;
     }

@@ -3,7 +3,7 @@
   import type { Dtos, FlowClient } from "../src/index.ts";
   import LeaveReview from "./LeaveReview.svelte";
   import { changed, saveShortcut } from "./edit-guard.ts";
-  import { afterRefusal, mediaDraft, mediaText, mediaTitle, savedNotice } from "./media-settings.ts";
+  import { afterRefusal, FIRST_FIELD, mediaDraft, mediaText, mediaTitle, savedNotice } from "./media-settings.ts";
   type Kind = Dtos["MediaKind"];
   let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
   let page = $state.raw<Dtos["MediaSettingsPage"]>();
@@ -52,7 +52,7 @@
     texts = Object.fromEntries(next.fields.map(f => [f.key, mediaText(next.values[f.key], f)]));
     clearKey = false; removing = false; review = false; problem = notice = ""; warnings = [];
     editing = kind; snapshot = structuredClone($state.snapshot(fields()));
-    void tick().then(() => form?.querySelector<HTMLElement>("input, select")?.focus());
+    void tick().then(() => form?.querySelector<HTMLElement>(FIRST_FIELD)?.focus());
   }
   /** Run `then` now, or after the user decides what to do with unsaved edits. */
   export function leave(then: () => void) {
@@ -144,6 +144,8 @@
               </select>
             {:else if field.field_type === "map"}
               <textarea bind:value={texts[field.key]} rows="3" spellcheck="false" autocomplete="off" placeholder="key=value, one per line"></textarea>
+            {:else if field.key === "body"}
+              <textarea bind:value={texts[field.key]} rows="8" spellcheck="false" autocomplete="off" placeholder={field.default ?? "{ }"}></textarea>
             {:else if field.key === "provider"}
               <input bind:value={texts[field.key]} list="media-providers" spellcheck="false" placeholder="None"/>
             {:else}
