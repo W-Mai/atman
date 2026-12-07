@@ -148,6 +148,42 @@ mod tests {
     }
 
     #[test]
+    fn the_audio_service_type_is_saved_and_checked_like_the_other_fields() {
+        let (_dir, hub) = hub("");
+        let minimax = |extra: &[(&str, MediaValue)]| {
+            let mut pairs = vec![
+                ("api", text("minimax")),
+                ("model", text("speech-2.8-hd")),
+                ("base_url", text("https://api.minimaxi.com/v1")),
+            ];
+            pairs.extend_from_slice(extra);
+            save(MediaKind::Audio, &pairs)
+        };
+        let revision = hub.media_settings().unwrap().revision;
+        // A value that is not a choice and a format that MiniMax lacks are refused.
+        let wrong_api = save(
+            MediaKind::Audio,
+            &[("api", text("other")), ("model", text("m"))],
+        );
+        assert!(hub.edit_media(&revision, &wrong_api).is_err());
+        let error = hub
+            .edit_media(&revision, &minimax(&[("format", text("opus"))]))
+            .unwrap_err();
+        assert!(error.to_string().contains("mp3, wav or flac"), "{error}");
+        assert!(hub.edit_media(&revision, &minimax(&[])).unwrap().is_empty());
+        let read = hub.media_settings().unwrap();
+        assert_eq!(
+            read.sections[&MediaKind::Audio].values["api"],
+            text("minimax")
+        );
+        let file = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+        assert_eq!(
+            MediaConfig::from_toml(&file).unwrap().audio.unwrap().api,
+            crate::tools::media::AudioApi::MiniMax
+        );
+    }
+
+    #[test]
     fn save_round_trips_and_the_daemon_parser_accepts_the_file() {
         let (_dir, hub) = hub(
             "# mine\n[providers.gateway]\nkind = \"openai-compat\"\napi_key = \"k\"\nbase_url = \"https://h.example/v1\"\n\n[web]\nmax_bytes = 10\n",

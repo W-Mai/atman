@@ -208,14 +208,23 @@ const IMAGE: [FieldSpec; 7] = [
     ),
 ];
 
-const AUDIO: [FieldSpec; 7] = [
+const AUDIO: [FieldSpec; 8] = [
+    FieldSpec {
+        key: "api",
+        label: "Service type",
+        group: "Connection",
+        field: FieldType::Choice(&["openai", "minimax"]),
+        required: false,
+        default: Some("openai"),
+        help: "openai posts to {base URL}/audio/speech. minimax posts to {base URL}/t2a_v2 (MiniMax speech; it needs a voice id and the format mp3, wav or flac).",
+    },
     MODEL,
     text(
         "voice",
         "Voice",
         "Defaults",
         None,
-        "Voice name of the service. Letters, digits and _ - . : only.",
+        "Voice name of the service. Letters, digits and _ - . : only. MiniMax needs one (a voice id).",
     ),
     FieldSpec {
         key: "format",
