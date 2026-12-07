@@ -1990,6 +1990,24 @@ mod option_tests {
         assert!(refused_at_save("max_pixels = 0\n").contains("at least 1"));
     }
 
+    #[test]
+    fn each_tier_and_each_auto_counts_as_its_exact_number_of_pixels() {
+        for (extra, pixels) in [
+            ("api = \"minimax\"\nresolution = \"1K\"\n", 1_048_576_u64),
+            ("api = \"minimax\"\nresolution = \"2K\"\n", 4_194_304),
+            ("api = \"minimax\"\nresolution = \"4K\"\n", 16_777_216),
+            ("api = \"minimax\"\nsize = \"auto\"\n", 16_777_216),
+            ("size = \"auto\"\n", 1_572_864),
+        ] {
+            saved(&format!("{extra}max_pixels = {pixels}\n"));
+            let reason = refused_at_save(&format!("{extra}max_pixels = {}\n", pixels - 1));
+            assert!(
+                reason.contains(&format!("counts as {pixels} pixels")),
+                "{extra}: {reason}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_call_over_the_pixel_limit_is_refused_before_anything_is_sent() {
         let server = server().await;
