@@ -239,7 +239,7 @@ const fn choice(
     }
 }
 
-const IMAGE: [FieldSpec; 16] = [
+const IMAGE: [FieldSpec; 15] = [
     FieldSpec {
         key: "api",
         label: "Service type",
@@ -296,16 +296,8 @@ const IMAGE: [FieldSpec; 16] = [
         "Quality",
         "On lets the service improve the prompt, off sends it as written. Empty: the service decides (MiniMax rewrites). minimax only. The rewritten prompt is shown in the result.",
     ),
-    FieldSpec {
-        default: None,
-        ..number(
-            "seed",
-            "Seed",
-            "Quality",
-            "",
-            "For the same picture twice. No image service type supports it yet, so saving a value is refused with a message. The model may pass its own.",
-        )
-    },
+    // `seed` is not a field of the pages: no image service type supports it yet, so a form row
+    // could only end in a refusal. The config file still parses it and refuses it with a reason.
     FieldSpec {
         key: "response_format",
         label: "Response format",
@@ -1161,6 +1153,13 @@ mod tests {
     }
 
     #[test]
+    fn the_image_page_does_not_offer_a_seed_that_no_service_type_takes() {
+        assert!(MediaKind::Image.fields().iter().all(|f| f.key != "seed"));
+        // The file still parses it, so the refusal stays clear.
+        toml::from_str::<MediaFile>("[media.image]\nmodel = \"m\"\nseed = 7\n").unwrap();
+    }
+
+    #[test]
     fn every_field_is_a_key_the_parser_accepts_and_none_is_missing() {
         for kind in MediaKind::ALL {
             let fields = kind.fields();
@@ -1169,7 +1168,9 @@ mod tests {
             let message = probe.unwrap_err().message().to_owned();
             let mut known: Vec<&str> = message.split('`').skip(3).step_by(2).collect();
             let mut ours: Vec<&str> = fields.iter().map(|f| f.key).collect();
-            known.retain(|key| *key != "api_key");
+            // `api_key` is not a field of a page, and the image `seed` is hidden until a service
+            // type supports it.
+            known.retain(|key| !matches!(*key, "api_key" | "seed"));
             known.sort_unstable();
             ours.sort_unstable();
             assert_eq!(known, ours, "{kind:?}");

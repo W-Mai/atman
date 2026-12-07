@@ -116,7 +116,7 @@ The rule: **an option is sent only when it is set, and only to a service type th
 | speech | `sample_rate` | 8000, 16000, 22050, 24000, 32000, 44100 Hz | no | `audio_setting.sample_rate` (not set: 32000) | no |
 | speech | `bitrate` | 32, 64, 128, 256 kbit/s, format mp3 | no | `audio_setting.bitrate` | no |
 
-No image service type supports `seed` yet. The field exists so that a gateway type added later has a place, and a section that sets it is refused with that message. Alibaba, Google, Azure, ElevenLabs, Stability, Black Forest Labs and Seedream are not service types: one that offers an OpenAI-shaped endpoint works with `api = "openai"`, and `extra` reaches its own fields.
+No image service type supports `seed` yet. The settings pages do not show it and the model's tool schema does not offer it. The key stays in the config file so that a gateway type added later has a place, and a section that sets it is refused with that message. Alibaba, Google, Azure, ElevenLabs, Stability, Black Forest Labs and Seedream are not service types: one that offers an OpenAI-shaped endpoint works with `api = "openai"`, and `extra` reaches its own fields.
 
 Video has no service type. Its options are placeholders of the body template (below), and the support table is the template: a typed option that is set but has no placeholder in the body is refused at save, and a call that passes one the body has no place for is refused.
 
