@@ -328,6 +328,66 @@ mod tests {
     }
 
     #[test]
+    fn a_video_body_template_and_headers_are_saved_and_checked() {
+        let (_dir, hub) = hub("");
+        let video = |extra: &[(&str, MediaValue)]| {
+            let mut pairs = vec![
+                ("model", text("MiniMax-H3-Video")),
+                ("base_url", text("https://api.minimax.io/v1")),
+                ("url_field", text("result.url")),
+            ];
+            pairs.extend_from_slice(extra);
+            save(MediaKind::Video, &pairs)
+        };
+        let body = r#"{"model": "{model}", "content": [{"type": "text", "text": "{prompt}"}], "duration": "{duration}", "ratio": "{aspect_ratio}", "generate_audio": "{audio}"}"#;
+        let lines = |items: &[&str]| {
+            MediaValue::List(items.iter().map(|item| (*item).to_owned()).collect())
+        };
+        let revision = hub.media_settings().unwrap().revision;
+        let good = video(&[
+            ("body", text(body)),
+            ("headers", lines(&["X-DashScope-Async=enable"])),
+            ("aspect_ratio", text("16:9")),
+            ("audio", MediaValue::Bool(true)),
+        ]);
+        hub.edit_media(&revision, &good).unwrap();
+        let file = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+        assert!(file.contains("audio = true"), "{file}");
+        assert!(
+            file.contains("headers = { X-DashScope-Async = \"enable\" }"),
+            "{file}"
+        );
+        let read = hub.media_settings().unwrap();
+        let values = &read.sections[&MediaKind::Video].values;
+        assert_eq!(values["body"], text(body));
+        assert_eq!(values["headers"], lines(&["X-DashScope-Async=enable"]));
+        assert_eq!(values["audio"], MediaValue::Bool(true));
+        let revision = read.revision;
+        for (change, reason) in [
+            (video(&[("aspect_ratio", text("16:9"))]), "set `body`"),
+            (
+                video(&[("body", text(body)), ("resolution", text("720P"))]),
+                "no {resolution}",
+            ),
+            (
+                video(&[("body", text("{\"p\": \"{prompt}\"}"))]),
+                "{duration}",
+            ),
+            (
+                video(&[("headers", lines(&["Authorization=x"]))]),
+                "may not set",
+            ),
+            (
+                video(&[("headers", lines(&["X-Api-Key=x"]))]),
+                "looks like a credential",
+            ),
+        ] {
+            let error = hub.edit_media(&revision, &change).unwrap_err().to_string();
+            assert!(error.contains(reason), "{reason}: {error}");
+        }
+    }
+
+    #[test]
     fn save_round_trips_and_the_daemon_parser_accepts_the_file() {
         let (_dir, hub) = hub(
             "# mine\n[providers.gateway]\nkind = \"openai-compat\"\napi_key = \"k\"\nbase_url = \"https://h.example/v1\"\n\n[web]\nmax_bytes = 10\n",

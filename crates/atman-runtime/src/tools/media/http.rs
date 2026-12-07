@@ -174,6 +174,8 @@ pub(super) struct Http {
     client: reqwest::Client,
     connection: Connection,
     timeout: Duration,
+    /// Sent with every request to the service's own paths, never with a download from a URL.
+    headers: Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
 }
 
 impl Http {
@@ -186,7 +188,16 @@ impl Http {
             client,
             connection,
             timeout: Duration::from_secs(timeout_secs.clamp(1, 3600)),
+            headers: Vec::new(),
         }
+    }
+
+    pub(super) fn with_headers(
+        mut self,
+        headers: Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
+    ) -> Self {
+        self.headers = headers;
+        self
     }
 
     pub(super) fn key(&self) -> Option<&Secret> {
@@ -204,6 +215,9 @@ impl Http {
         let mut request = self.client.request(method, url).timeout(self.timeout);
         if let Some(key) = &self.connection.key {
             request = request.bearer_auth(key.expose());
+        }
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
         }
         request
     }

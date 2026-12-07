@@ -24,6 +24,7 @@ mod image;
 mod options;
 mod settings;
 mod store;
+mod template;
 mod video;
 
 pub use config::{AudioApi, AudioConfig, ImageApi, ImageConfig, MediaConfig, Secret, VideoConfig};
@@ -48,6 +49,8 @@ pub(super) struct MediaRequest {
     pub size: Option<String>,
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
+    pub seed: Option<u64>,
+    pub negative_prompt: Option<String>,
     pub voice: Option<String>,
     pub speed: Option<f64>,
     pub pitch: Option<i64>,

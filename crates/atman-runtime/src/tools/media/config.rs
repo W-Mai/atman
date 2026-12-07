@@ -174,6 +174,20 @@ pub struct VideoConfig {
     pub api_key_env: Option<String>,
     pub api_key: Option<Secret>,
     pub model: String,
+    /// The request body as JSON with placeholders such as `{prompt}` and `{duration}`. Not set:
+    /// `{"model", "prompt", "seconds"}`.
+    pub body: Option<String>,
+    /// Headers sent with each request to the service, besides the key. Not for keys.
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// `X:Y` or `adaptive`. Needs `{aspect_ratio}` in `body`.
+    pub aspect_ratio: Option<String>,
+    /// The service's own word, such as 720P or 1080p. Needs `{resolution}` in `body`.
+    pub resolution: Option<String>,
+    /// Sound on or off. Needs `{audio}` in `body`.
+    pub audio: Option<bool>,
+    /// A mark on the video. Needs `{watermark}` in `body`.
+    pub watermark: Option<bool>,
     #[serde(default = "default_submit_path")]
     pub submit_path: String,
     #[serde(default = "default_status_path")]

@@ -489,8 +489,48 @@ const AUDIO: [FieldSpec; 15] = [
     ),
 ];
 
-const VIDEO: [FieldSpec; 19] = [
+const VIDEO: [FieldSpec; 25] = [
     MODEL,
+    text(
+        "body",
+        "Request body",
+        "Request",
+        None,
+        "A JSON object with placeholders: {model} {prompt} {duration} {aspect_ratio} {resolution} {seed} {negative_prompt} {audio} {watermark}. {prompt} and {duration} are needed. An option that is not set takes its field out. Empty: {model, prompt, seconds}.",
+    ),
+    pairs(
+        "headers",
+        "Headers",
+        "Request",
+        FieldType::TextMap,
+        "Name=value lines (separated by ; in the terminal page) sent with each request besides the key, such as X-DashScope-Async=enable. Not for keys: use the API key variable. At most 16.",
+    ),
+    text(
+        "aspect_ratio",
+        "Aspect ratio",
+        "Defaults",
+        None,
+        "X:Y such as 16:9, or adaptive. Needs {aspect_ratio} in the body. The model may pass its own.",
+    ),
+    text(
+        "resolution",
+        "Resolution",
+        "Defaults",
+        None,
+        "The service's own word, such as 720P, 1080p or 2K. Needs {resolution} in the body.",
+    ),
+    flag(
+        "audio",
+        "Sound",
+        "Defaults",
+        "On or off. Empty: the service decides. Needs {audio} in the body.",
+    ),
+    flag(
+        "watermark",
+        "Watermark",
+        "Defaults",
+        "On or off. Empty: the service decides. Needs {watermark} in the body.",
+    ),
     text(
         "submit_path",
         "Submit path",
