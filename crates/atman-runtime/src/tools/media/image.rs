@@ -375,10 +375,23 @@ impl OpenAiImages {
                     .and_then(|message| message.as_str())
                     .unwrap_or_default();
                 let message = http::clean(message, 300, self.http.key());
-                return Err(if message.is_empty() {
-                    "the service could not make an image".to_string()
-                } else {
+                // An error with only a code still tells the user which one.
+                let code = error
+                    .get("code")
+                    .and_then(|code| match code {
+                        serde_json::Value::Number(number) => Some(number.to_string()),
+                        serde_json::Value::String(text) => {
+                            Some(http::clean(text, 40, self.http.key()))
+                        }
+                        _ => None,
+                    })
+                    .filter(|code| !code.is_empty());
+                return Err(if !message.is_empty() {
                     format!("the service could not make an image: {message}")
+                } else if let Some(code) = code {
+                    format!("the service could not make an image (code {code})")
+                } else {
+                    "the service could not make an image".to_string()
                 }
                 .into());
             } else {
@@ -623,6 +636,54 @@ mod tests {
                     && !message.contains(KEY)
                     && !message.contains("neither"),
                 "{message}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_item_with_only_a_code_shows_the_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let base = "the service could not make an image";
+        for (error, expected) in [
+            (
+                serde_json::json!({"code": 1026}),
+                format!("{base} (code 1026)"),
+            ),
+            (
+                serde_json::json!({"code": "bad_prompt"}),
+                format!("{base} (code bad_prompt)"),
+            ),
+            (
+                serde_json::json!({"code": format!("k-{KEY}")}),
+                format!("{base} (code k-[redacted])"),
+            ),
+            // The message wins when there is one; no code means the plain text.
+            (
+                serde_json::json!({"code": 7, "message": "refused"}),
+                format!("{base}: refused"),
+            ),
+            (serde_json::json!({"code": ""}), base.to_string()),
+            (serde_json::json!({"code": null}), base.to_string()),
+            (serde_json::json!({"code": {"n": 1}}), base.to_string()),
+            (serde_json::json!({}), base.to_string()),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"data": [{"error": error}]})),
+                )
+                .mount(&server)
+                .await;
+            let message = tool(&server, "")
+                .call(generate("x"), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                message.ends_with(&expected) && !message.contains(KEY),
+                "{expected}: {message}"
             );
         }
     }
