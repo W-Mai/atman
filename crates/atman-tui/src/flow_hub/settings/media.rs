@@ -75,6 +75,55 @@ fn number_text(number: f64) -> String {
     }
 }
 
+/// `key=value` items as one line, apart by `; `. A `;` inside an item is written `\;`, and a `\`
+/// that sits before a `;`, another `\` or the end of the item is written `\\`, so that
+/// [`split_pairs`] gives the same items back.
+fn join_pairs(items: &[String]) -> String {
+    let mut line = String::new();
+    for (at, item) in items.iter().enumerate() {
+        if at > 0 {
+            line.push_str("; ");
+        }
+        let chars: Vec<char> = item.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            match c {
+                ';' => line.push_str("\\;"),
+                '\\' if chars
+                    .get(i + 1)
+                    .is_none_or(|next| matches!(next, ';' | '\\')) =>
+                {
+                    line.push_str("\\\\")
+                }
+                other => line.push(*other),
+            }
+        }
+    }
+    line
+}
+
+/// The items of a line written by [`join_pairs`] or typed as `a=1; b=2`.
+fn split_pairs(text: &str) -> Vec<String> {
+    let mut items = vec![];
+    let mut item = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('\\', Some(&next @ (';' | '\\'))) => {
+                item.push(next);
+                chars.next();
+            }
+            (';', _) => items.push(std::mem::take(&mut item)),
+            _ => item.push(c),
+        }
+    }
+    items.push(item);
+    items
+        .into_iter()
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
 /// The text of a field. A `key=value` list is one line, its items apart by `; `.
 fn show(value: Option<&MediaValue>, field_type: MediaFieldType) -> String {
     match value {
@@ -83,7 +132,7 @@ fn show(value: Option<&MediaValue>, field_type: MediaFieldType) -> String {
         Some(MediaValue::Bool(true)) => "on".into(),
         Some(MediaValue::Bool(false)) => "off".into(),
         Some(MediaValue::Text(text)) => text.clone(),
-        Some(MediaValue::List(items)) if field_type == MediaFieldType::Map => items.join("; "),
+        Some(MediaValue::List(items)) if field_type == MediaFieldType::Map => join_pairs(items),
         Some(MediaValue::List(items)) => items.join(", "),
     }
 }
@@ -224,13 +273,7 @@ impl MediaEditor {
                     "off" => MediaValue::Bool(false),
                     _ => return Err(format!("{} must be on or off", field.label)),
                 },
-                MediaFieldType::Map => MediaValue::List(
-                    text.split(';')
-                        .map(str::trim)
-                        .filter(|item| !item.is_empty())
-                        .map(str::to_owned)
-                        .collect(),
-                ),
+                MediaFieldType::Map => MediaValue::List(split_pairs(text)),
                 MediaFieldType::List => MediaValue::List(
                     text.split(',')
                         .map(str::trim)
@@ -935,6 +978,45 @@ mod tests {
             panic!("not a save");
         };
         assert!(!values.contains_key("flag"));
+    }
+
+    #[test]
+    fn a_stored_pair_with_a_semicolon_saves_back_unchanged() {
+        let stored = vec![
+            "Accept=application/json;q=0.9".to_owned(),
+            "note=\"a;b\"".to_owned(),
+            "path=C:\\dir\\".to_owned(),
+            "odd=x\\;y".to_owned(),
+            "two=\\\\;".to_owned(),
+            "last=a; b=c".to_owned(),
+        ];
+        let mut editor = typed_editor();
+        draw(&mut editor);
+        let at = editor.fields.len() - 1;
+        editor.fields[0].replace_with("m");
+        editor.fields[at].replace_with(&show(
+            Some(&MediaValue::List(stored.clone())),
+            MediaFieldType::Map,
+        ));
+        let Action::SaveHostMedia(save) = editor.key(KeyAction::Save) else {
+            panic!("save was not sent: {:?}", editor.error);
+        };
+        let MediaChange::Save { values, .. } = save.edit.change else {
+            panic!("not a save");
+        };
+        assert_eq!(values["extra"], MediaValue::List(stored));
+        // Typing `a=1; b=2` still gives two pairs.
+        editor.fields[at].replace_with("a=1; b=2");
+        let Action::SaveHostMedia(save) = editor.key(KeyAction::Save) else {
+            panic!("save was not sent");
+        };
+        let MediaChange::Save { values, .. } = save.edit.change else {
+            panic!("not a save");
+        };
+        assert_eq!(
+            values["extra"],
+            MediaValue::List(vec!["a=1".into(), "b=2".into()])
+        );
     }
 
     #[test]
