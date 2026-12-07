@@ -126,7 +126,7 @@ An image size and the two other ways to ask for one (`aspect_ratio`, `resolution
 - A `size` that is not set is `1024x1024`, or `auto` when a ratio or a resolution is set.
 - `prompt_rewrite = false` needs a size of `WxH`, or an `aspect_ratio` of the form `X:Y`.
 
-`max_pixels` (default 4,194,304, which is 2048x2048) limits one image. `WxH` counts as its product. For `api = "minimax"`, `auto` counts as 16,777,216 (4096x4096, the area MiniMax uses when none is given), and the resolutions count as 1,048,576, 4,194,304 and 16,777,216. For `api = "openai"`, `auto` counts as 1,572,864 (1536x1024). A section or a call over the limit is refused before anything is sent, so a `4K` image needs `max_pixels = 16777216` in the section.
+`max_pixels` (default 4,194,304, which is 2048x2048) limits one image. `WxH` counts as its product. For `api = "minimax"`, `auto` counts as 16,777,216 (4096x4096, the area MiniMax uses when none is given), and the resolutions count as 1,048,576, 4,194,304 and 16,777,216. For `api = "openai"`, `auto` counts as 1,572,864 (1536x1024). This is an estimate: OpenAI decides the real size of `auto`, and a gateway or a newer model may pick a larger one, so set an explicit `size` when the limit matters. A section or a call over the limit is refused before anything is sent, so a `4K` image needs `max_pixels = 16777216` in the section.
 
 A request to MiniMax can take up to 600 seconds, and MiniMax charges for an image that it finishes after the client gave up. The default `timeout_secs` for `api = "minimax"` images is therefore 600 and for the other types 120. A request that times out may still be charged, and a retry is charged again.
 
