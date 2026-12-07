@@ -263,6 +263,37 @@ mod tests {
         assert!(warnings[0].contains("no API key"), "{warnings:?}");
     }
 
+    #[test]
+    fn the_revision_is_keyed_so_it_cannot_confirm_a_guess_of_a_stored_key() {
+        let doc: toml_edit::DocumentMut = "[media.image]\nmodel = \"m\"\napi_key = \"k\"\n"
+            .parse()
+            .unwrap();
+        let plain = blake3::hash(media_text(&doc).as_bytes())
+            .to_hex()
+            .to_string();
+        assert_ne!(revision(&doc), plain);
+        assert_eq!(revision(&doc), revision(&doc));
+    }
+
+    #[test]
+    fn removing_a_section_is_fenced_by_the_revision_too() {
+        let (_dir, hub) =
+            hub("[media.image]\nmodel = \"m\"\nbase_url = \"https://h.example/v1\"\n");
+        let remove = MediaChange::Remove {
+            kind: MediaKind::Image,
+        };
+        let original = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+        let stale = hub.edit_media(&"0".repeat(64), &remove).unwrap_err();
+        assert!(stale.to_string().contains("changed"));
+        assert_eq!(
+            std::fs::read_to_string(hub.config_toml_path()).unwrap(),
+            original
+        );
+        let read = hub.media_settings().unwrap();
+        hub.edit_media(&read.revision, &remove).unwrap();
+        assert!(hub.media_settings().unwrap().sections.is_empty());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_save_keeps_the_mode_of_a_config_file_that_may_hold_a_key() {

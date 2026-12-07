@@ -878,6 +878,50 @@ mod tests {
     }
 
     #[test]
+    fn text_with_a_control_character_or_over_2048_bytes_is_refused_and_an_empty_key_is_not_a_key() {
+        let save = |pairs: &[(&str, MediaValue)]| {
+            apply(
+                &mut doc(""),
+                &MediaChange::Save {
+                    kind: MediaKind::Audio,
+                    values: values(pairs),
+                    clear_api_key: false,
+                },
+            )
+        };
+        assert!(
+            save(&[("model", text("a\nb"))])
+                .unwrap_err()
+                .contains("unsupported")
+        );
+        assert!(
+            save(&[("model", text(&"m".repeat(2049)))])
+                .unwrap_err()
+                .contains("unsupported")
+        );
+        save(&[("model", text(&"m".repeat(2048)))]).unwrap();
+        let list = MediaValue::List(vec!["ok".into(), "a\tb".into()]);
+        assert!(
+            apply(
+                &mut doc(""),
+                &MediaChange::Save {
+                    kind: MediaKind::Video,
+                    values: values(&[("model", text("m")), ("done_values", list)]),
+                    clear_api_key: false,
+                },
+            )
+            .unwrap_err()
+            .contains("unsupported")
+        );
+        for empty in ["\"\"", "\"  \""] {
+            let document = doc(&format!(
+                "[media.image]\nmodel = \"m\"\napi_key = {empty}\n"
+            ));
+            assert!(!read_sections(&document).0[&MediaKind::Image].has_api_key);
+        }
+    }
+
+    #[test]
     fn a_stored_base_url_with_credentials_or_a_query_is_not_sent_to_a_page() {
         for url in [
             "https://user:hunter2pass@h.example/v1",

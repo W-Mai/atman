@@ -184,6 +184,32 @@ mod tests {
         assert!(masked(&"x ".repeat(1000)).len() <= MESSAGE_BYTES + 4);
     }
 
+    #[test]
+    fn an_error_of_the_config_goes_through_the_mask() {
+        let key = format!("sk-{}", "Zq7Xw9".repeat(8));
+        let shown = config_error(ConfigError::Invalid(format!("bad {key} here"))).to_string();
+        assert!(!shown.contains("Zq7Xw9Zq7Xw9"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn problems_go_through_the_mask() {
+        let key = format!("sk-{}", "Zq7Xw9".repeat(8));
+        let dir = tempfile::tempdir().unwrap();
+        let hub = ConfigHub::from_config_dir(dir.path());
+        // A key written where a setting name belongs is named in the problem for that line.
+        std::fs::write(
+            hub.config_toml_path(),
+            format!(
+                "[media.image]\nmodel = \"m\"\nbase_url = \"https://h.example/v1\"\n{key} = 1\n"
+            ),
+        )
+        .unwrap();
+        let catalog = read_catalog(hub.clone(), "scope".into()).await.unwrap();
+        assert!(!catalog.problems.is_empty());
+        let shown = catalog.problems.join("\n");
+        assert!(!shown.contains("Zq7Xw9Zq7Xw9"), "{shown}");
+    }
+
     #[tokio::test]
     async fn the_catalog_never_carries_the_stored_key() {
         let dir = tempfile::tempdir().unwrap();

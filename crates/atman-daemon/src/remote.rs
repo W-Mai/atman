@@ -918,6 +918,7 @@ mod tests {
             Method::FlowMediaSettings,
             Method::FlowMediaSettingsEdit,
             Method::HostMediaEdit,
+            Method::HostSettings,
             Method::FlowTerminalStop,
             Method::FlowTerminals,
             Method::FlowMcpBrowse,

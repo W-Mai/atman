@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use atman_daemon::{DaemonState, dispatch_as, edit_host_media, read_host_settings};
+use atman_daemon::{DaemonState, dispatch, dispatch_as, edit_host_media, read_host_settings};
 use atman_proto::{
     JsonRpcRequest,
     hosts::{HostSettingsPage, HostSettingsSection, ReadHostSettingsRequest},
@@ -113,6 +113,74 @@ async fn the_page_has_every_field_and_never_the_stored_key() {
     );
     assert!(!image.fields.iter().any(|field| field.key == "api_key"));
     assert!(!catalog.sections[2].configured);
+}
+
+#[tokio::test]
+async fn an_edit_for_another_configuration_or_with_a_malformed_fence_is_refused_before_it_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let hub = hub(directory.path());
+    let read = catalog(&hub).await;
+    let before = std::fs::read_to_string(hub.config_toml_path()).unwrap();
+    let request = |scope: &str, revision: &str| EditHostMediaRequest {
+        scope: scope.to_owned(),
+        revision: revision.to_owned(),
+        change: save(&[("model", "tts"), ("base_url", "https://s.example/v1")]),
+    };
+    // Another configuration (right length, wrong value), and a scope or revision of the wrong length.
+    for (scope, revision, expected) in [
+        (
+            "a".repeat(64),
+            read.revision.clone(),
+            "Configuration source changed",
+        ),
+        (
+            read.scope.clone(),
+            "r".repeat(63),
+            "Invalid media settings revision",
+        ),
+        (
+            "s".repeat(63),
+            read.revision.clone(),
+            "Invalid media settings revision",
+        ),
+        (
+            String::new(),
+            String::new(),
+            "Invalid media settings revision",
+        ),
+    ] {
+        let error = edit_host_media(hub.clone(), request(&scope, &revision)).await;
+        let message = error.unwrap_err().to_string();
+        assert!(message.contains(expected), "{message}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(hub.config_toml_path()).unwrap(),
+        before
+    );
+    // The Flow-scoped edit checks the same fence before it looks for the Flow.
+    let state = Arc::new(DaemonState::new(directory.path().join("unopened")));
+    let flow = json!({"session_id": uuid::Uuid::now_v7(), "instance_id": uuid::Uuid::now_v7()});
+    for (scope, revision) in [
+        ("s".repeat(63), "r".repeat(64)),
+        ("s".repeat(64), "r".repeat(63)),
+    ] {
+        let reply = dispatch(
+            state.clone(),
+            JsonRpcRequest::new(
+                1,
+                methods::FLOW_MEDIA_SETTINGS_EDIT,
+                json!({"flow": flow, "scope": scope, "revision": revision,
+                       "change": {"action": "remove", "kind": "image"}}),
+            ),
+        )
+        .await;
+        let error = reply.error.expect("a malformed fence is refused");
+        assert!(
+            error.message.contains("Invalid media settings revision"),
+            "{}",
+            error.message
+        );
+    }
 }
 
 #[tokio::test]

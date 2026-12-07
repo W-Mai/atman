@@ -1204,3 +1204,29 @@ pub(crate) async fn events(
     );
     Ok(Some(response))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flow_media_settings_methods_are_sent_to_the_host_of_their_session() {
+        let session = Uuid::from_u128(5);
+        let flow = serde_json::json!({"session_id": session, "instance_id": Uuid::from_u128(6)});
+        let scope = "a".repeat(64);
+        for (method, params) in [
+            (Method::FlowMediaSettings, serde_json::json!({"flow": flow})),
+            (
+                Method::FlowMediaSettingsEdit,
+                serde_json::json!({"flow": flow, "scope": scope, "revision": scope,
+                    "change": {"action": "remove", "kind": "image"}}),
+            ),
+        ] {
+            assert!(
+                matches!(target(method, &params), Some(Target::Session(id)) if id == session),
+                "{}",
+                method.name()
+            );
+        }
+    }
+}
