@@ -25,13 +25,21 @@ fn revision(doc: &toml_edit::DocumentMut) -> String {
         .to_string()
 }
 
-fn providers(
-    text: &str,
-    doc: &toml_edit::DocumentMut,
-) -> Result<Vec<(String, crate::model_registry::ProviderEntry)>, ConfigError> {
+type Providers = Vec<(String, crate::model_registry::ProviderEntry)>;
+
+/// Every configured provider, so a section that names a disabled or an unsuitable one is refused
+/// with the reason registration gives.
+fn all_providers(text: &str, doc: &toml_edit::DocumentMut) -> Result<Providers, ConfigError> {
     Ok(model_definitions::parse(text, doc)?
         .unwrap_or_default()
         .providers
+        .into_iter()
+        .collect())
+}
+
+/// The providers a section may name.
+fn providers(text: &str, doc: &toml_edit::DocumentMut) -> Result<Providers, ConfigError> {
+    Ok(all_providers(text, doc)?
         .into_iter()
         .filter(|(_, entry)| entry.enabled != Some(false) && entry.supports_api_selection())
         .collect())
@@ -98,7 +106,7 @@ impl ConfigHub {
                 only.insert("media", toml_edit::Item::Table(media));
                 let config = MediaConfig::from_toml(&only.to_string())
                     .map_err(|message| invalid(format!("Invalid media settings: {message}")))?;
-                let providers = providers(&doc.to_string(), doc)?;
+                let providers = all_providers(&doc.to_string(), doc)?;
                 check_media(&config, *kind, &providers).map_err(invalid)?;
                 if let Err(reason) = check_media_with(&config, *kind, &providers, env) {
                     warnings.push(format!(
@@ -261,6 +269,29 @@ mod tests {
             .edit_media_with(&read.revision, &by_provider, &none)
             .unwrap();
         assert!(warnings[0].contains("no API key"), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_disabled_or_unsuitable_provider_is_refused_with_its_own_reason() {
+        let (_dir, hub) = hub(
+            "[providers.off]\nkind = \"openai\"\nenabled = false\n\n[providers.claude]\nkind = \"anthropic\"\n",
+        );
+        let read = hub.media_settings().unwrap();
+        assert!(read.providers.is_empty());
+        let reason = |provider: &str| {
+            hub.edit_media(
+                &read.revision,
+                &save(
+                    MediaKind::Image,
+                    &[("model", text("m")), ("provider", text(provider))],
+                ),
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        assert!(reason("off").contains("is disabled"), "{}", reason("off"));
+        assert!(reason("claude").contains("not an OpenAI-compatible"));
+        assert!(reason("nobody").contains("is not configured"));
     }
 
     #[test]
