@@ -62,6 +62,8 @@ max_video_bytes = 268435456
 
 Images work with the OpenAI-compatible mode. Speech needs `api = "minimax"`, because MiniMax speech is not OpenAI-shaped: the request goes to `{base_url}/t2a_v2` with `voice_setting` and `audio_setting`, the audio comes back as a hex string inside a JSON answer, and a refusal can arrive with HTTP 200 and a non-zero `base_resp.status_code`. The tool treats such an answer as an error and gives the characters back. MiniMax speech takes at most 10,000 characters per request, and the formats mp3, wav and flac. It needs a voice id: set `voice` in the section, or let the caller give one in each call. Saving the section without `voice` is allowed, because the voice can come with the call. A call that has neither is refused before anything is sent, and its characters are given back.
 
+The limits `max_chars_per_call` and `max_chars_per_session` count each character of the text once, the same for every language. MiniMax documents that it counts a Chinese character as 2 characters when it bills (its guide for long text says so), so for Chinese text the number MiniMax charges can be up to twice the number Atman counts. Set the limits with that in mind. The 10,000-character limit of one MiniMax request is checked against the text as Atman counts it.
+
 ```toml
 [media.image]
 base_url = "https://api.minimaxi.com/v1"
