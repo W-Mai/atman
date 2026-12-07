@@ -57,7 +57,7 @@
   /** Run `then` now, or after the user decides what to do with unsaved edits. */
   export function leave(then: () => void) {
     if (busy && editing) return;
-    if (editing && !removing && changed(snapshot, fields())) { review = true; discard = then; } else then();
+    if (editing && changed(snapshot, fields())) { review = true; discard = then; } else then();
   }
   function back() {
     leave(() => { editing = undefined; removing = false; problem = ""; void tick().then(() => detail?.focus()); });

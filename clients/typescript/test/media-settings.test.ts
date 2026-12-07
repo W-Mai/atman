@@ -115,6 +115,9 @@ test("the page is offered only when the daemon has both methods, and a paired de
   expect(panel).not.toContain("api_key:");
   expect(panel).toContain("section.has_api_key");
   // The warnings of a save are shown, as text.
+  // Back while "Confirm removal" is showing still asks about edits that are not saved.
+  expect(panel).toContain("if (editing && changed(snapshot, fields()))");
+  expect(panel).not.toContain("!removing && changed");
   expect(panel).toContain("apply to new Sessions");
   expect(panel).toContain("receipt.warnings");
   expect(panel).toContain("{#each warnings as text}");
