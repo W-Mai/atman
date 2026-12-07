@@ -99,16 +99,20 @@ const PROTECTED: &[&str] = &[
     "webhook_secret",
 ];
 
+/// Whole words that name a credential.
 const CREDENTIAL_WORDS: &[&str] = &[
-    "api_key",
-    "apikey",
-    "key",
-    "token",
-    "authorization",
-    "secret",
-    "password",
     "auth",
+    "authorization",
+    "bearer",
+    "credential",
+    "credentials",
 ];
+
+/// Endings that name a credential, once case, `-` and `_` are gone from the segment.
+const CREDENTIAL_ENDINGS: &[&str] = &["key", "token", "secret", "password"];
+
+/// Ordinary words that happen to end in a credential ending.
+const NOT_CREDENTIALS: &[&str] = &["monkey", "donkey", "turkey", "hockey", "jockey", "whiskey"];
 
 pub(super) const MAX_EXTRA_KEYS: usize = 32;
 pub(super) const MAX_EXTRA_VALUE_BYTES: usize = 256;
@@ -152,12 +156,28 @@ pub(super) fn check_supported(kind: MediaKind, api: &str, option: &str) -> Resul
     })
 }
 
+/// A path segment in one spelling: lower case, without `-` and `_`, so `accessKey`, `access-key`
+/// and `access_key` are the same word.
+fn spelled(segment: &str) -> String {
+    segment
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 fn is_credential(segment: &str) -> bool {
-    let segment = segment.to_ascii_lowercase();
+    let segment = spelled(segment);
     CREDENTIAL_WORDS.contains(&segment.as_str())
-        || ["_key", "_token", "_secret", "_password"]
-            .iter()
-            .any(|suffix| segment.ends_with(suffix))
+        || (!NOT_CREDENTIALS.contains(&segment.as_str())
+            && CREDENTIAL_ENDINGS
+                .iter()
+                .any(|ending| segment.ends_with(ending)))
+}
+
+fn is_address(segment: &str) -> bool {
+    let segment = spelled(segment);
+    segment.ends_with("url") || segment.ends_with("uri")
 }
 
 /// `path` is `prefix`, inside it, or holds it.
@@ -205,13 +225,13 @@ pub(super) fn check_extra(
                 "`extra` has a key that is not a field path: use letters, digits, _ and - in at most {MAX_EXTRA_DEPTH} parts joined by dots, at most {MAX_EXTRA_KEY_BYTES} characters"
             ));
         }
-        if let Some(protected) = PROTECTED.iter().find(|p| overlaps(path, p)) {
+        let lower = path.to_ascii_lowercase();
+        if let Some(protected) = PROTECTED.iter().find(|p| overlaps(&lower, p)) {
             return Err(named(&format!(
                 "is not allowed: atman sets `{protected}` itself or it names where data goes"
             )));
         }
-        let last = segments[segments.len() - 1].to_ascii_lowercase();
-        if last.ends_with("_url") || last.ends_with("_uri") || last == "url" || last == "uri" {
+        if is_address(segments[segments.len() - 1]) {
             return Err(named(
                 "is not allowed: an address could send data to a host that is not configured",
             ));
@@ -461,6 +481,60 @@ mod tests {
             ]),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn camel_case_and_hyphen_forms_of_addresses_and_credentials_are_refused() {
+        for key in [
+            "callbackUrl",
+            "webhookUrl",
+            "imageURL",
+            "image-url",
+            "ref.imageUri",
+            "x-api-key",
+            "access-key",
+            "accessKey",
+            "ACCESS_TOKEN",
+            "clientSecret",
+            "db-password",
+            "Authorization",
+            "Bearer",
+            "credential",
+            "Credentials",
+            "auth-token",
+            "uri",
+            "Url",
+            "db_password",
+            "client_secret",
+        ] {
+            let message = refused(MediaKind::Image, "openai", &[(key, json!("x"))]);
+            assert!(
+                message.contains("not allowed") || message.contains("credential"),
+                "{key}: {message}"
+            );
+        }
+        // Words that only look like one stay free.
+        check_extra(
+            MediaKind::Image,
+            "openai",
+            &extra(&[
+                ("keyframes", json!(2)),
+                ("monkey", json!(1)),
+                ("donkey-kong", json!(1)),
+                ("max_tokens", json!(5)),
+                ("author", json!("a")),
+                ("hurlStyle", json!(1)),
+            ]),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn protected_keys_match_whatever_the_case() {
+        for key in ["Model", "PROMPT", "Voice_Setting.Voice_Id", "Input.prompt"] {
+            let message = refused(MediaKind::Audio, "openai", &[(key, json!("x"))]);
+            assert!(message.contains("not allowed"), "{key}: {message}");
+        }
     }
 
     #[test]
