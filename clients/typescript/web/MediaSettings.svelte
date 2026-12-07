@@ -153,7 +153,7 @@
         <small>A key is stored in config.toml. It is never shown here and stays unless you remove it.</small>
       {/if}
       {#if removing}
-        <p>Remove the {mediaTitle(section.kind).toLowerCase()} section from config.toml?</p>
+        <p>Remove the {mediaTitle(section.kind).toLowerCase()} section from config.toml?{section.has_api_key ? " The key stored in it is deleted too." : ""}</p>
         <nav><button type="button" disabled={busy} onclick={() => removing = false}>Cancel</button>
           <button type="button" disabled={busy} onclick={() => apply({action:"remove", kind:section.kind}, mediaTitle(section.kind) + " section removed.")}>Confirm removal</button></nav>
       {:else}

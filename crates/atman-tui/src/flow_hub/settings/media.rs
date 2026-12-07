@@ -315,7 +315,7 @@ impl MediaEditor {
                     "Fills every field with the example of docs/media-generation.md. Nothing is saved until you save.".into()
                 }
                 Some(Button::Remove) => {
-                    "Removes this section from config.toml. The tool is no longer offered.".into()
+                    "Removes this section from config.toml, with a key stored in it. The tool is no longer offered.".into()
                 }
                 Some(Button::ClearKey) => {
                     "Removes the plain api_key stored in this section when you save. Its value is never shown.".into()
@@ -619,6 +619,18 @@ mod tests {
             rows[1..]
                 .iter()
                 .all(|row| matches!(row.action, Action::None))
+        );
+    }
+
+    #[test]
+    fn the_remove_help_says_that_a_stored_key_goes_with_the_section() {
+        let mut editor = MediaEditor::new(selection(true, true));
+        // Buttons: Save, Remove, Clear stored key.
+        editor.selected = editor.fields.len() + 1;
+        assert!(
+            editor.help().contains("with a key stored in it"),
+            "{}",
+            editor.help()
         );
     }
 

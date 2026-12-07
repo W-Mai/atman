@@ -65,6 +65,11 @@ test("an edit carries the revision it was read at and its receipt must match the
   expect((await good.editMediaSettings(scope, revision, change)).warnings).toBeUndefined();
   const wrong = client(() => ({ flow, scope, kind: "image" }));
   await expect(wrong.editMediaSettings(scope, revision, change)).rejects.toThrow();
+  // A receipt for another configuration, or for another Flow, is refused too.
+  const elsewhere = client(() => ({ flow, scope: "c".repeat(64), kind: "audio" }));
+  await expect(elsewhere.editMediaSettings(scope, revision, change)).rejects.toThrow();
+  const foreign = client(() => ({ flow: { ...flow, instance_id: "44444444-4444-4444-4444-444444444444" }, scope, kind: "audio" }));
+  await expect(foreign.editMediaSettings(scope, revision, change)).rejects.toThrow();
 });
 
 test("a draft sends typed values, leaves empty fields out and names the field that cannot be sent", () => {
@@ -115,6 +120,8 @@ test("the page is offered only when the daemon has both methods, and a paired de
   expect(panel).not.toContain("api_key:");
   expect(panel).toContain("section.has_api_key");
   // The warnings of a save are shown, as text.
+  // Remove says that a stored key is deleted with the section.
+  expect(panel).toContain("The key stored in it is deleted too.");
   // Back while "Confirm removal" is showing still asks about edits that are not saved.
   expect(panel).toContain("if (editing && changed(snapshot, fields()))");
   expect(panel).not.toContain("!removing && changed");
