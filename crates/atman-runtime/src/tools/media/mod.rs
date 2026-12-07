@@ -23,7 +23,7 @@ mod settings;
 mod store;
 mod video;
 
-pub use config::{AudioConfig, ImageConfig, MediaConfig, Secret, VideoConfig};
+pub use config::{AudioApi, AudioConfig, ImageConfig, MediaConfig, Secret, VideoConfig};
 use http::Failure;
 pub use settings::{
     FieldSpec, FieldType, MediaChange, MediaKind, MediaSection, MediaValue, video_example,

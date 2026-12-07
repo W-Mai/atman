@@ -1,4 +1,5 @@
-//! `audio.generate` over an OpenAI-compatible `POST {base_url}/audio/speech`.
+//! `audio.generate` over an OpenAI-compatible `POST {base_url}/audio/speech`, or, with
+//! `api = "minimax"`, over MiniMax `POST {base_url}/t2a_v2`.
 
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use crate::model_registry::ProviderEntry;
 use crate::tool::{BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult};
 use crate::value::{Value, ValueJson};
 
-use super::config::{AudioConfig, ConnectionSpec, resolve_connection};
+use super::config::{AudioApi, AudioConfig, ConnectionSpec, resolve_connection};
 use super::http::{self, Failure, Http};
 use super::store::{Ledger, Meter, media_dir, store};
 use super::{
@@ -62,6 +63,9 @@ impl AudioGenerate {
             .iter()
             .find(|(format, ..)| *format == cfg.format)
             .ok_or("`format` must be mp3, wav, opus, aac or flac")?;
+        if cfg.api == AudioApi::MiniMax && !matches!(format, "mp3" | "wav" | "flac") {
+            return Err("`format` must be mp3, wav or flac when `api` is minimax".into());
+        }
         if cfg
             .voice
             .as_deref()
@@ -83,16 +87,29 @@ impl AudioGenerate {
             read_env,
         )?;
         let host = http::host_label(&connection.base_url);
-        let backend = OpenAiSpeech {
-            http: Http::new(connection, cfg.timeout_secs),
-            model: cfg.model.clone(),
-            format,
-            mime,
-            ext,
-            max_bytes: cfg.max_audio_bytes.max(1),
+        let http = Http::new(connection, cfg.timeout_secs);
+        let model = cfg.model.clone();
+        let max_bytes = cfg.max_audio_bytes.max(1);
+        let backend: Arc<dyn MediaBackend> = match cfg.api {
+            AudioApi::OpenAi => Arc::new(OpenAiSpeech {
+                http,
+                model,
+                format,
+                mime,
+                ext,
+                max_bytes,
+            }),
+            AudioApi::MiniMax => Arc::new(MiniMaxSpeech {
+                http,
+                model,
+                format,
+                mime,
+                ext,
+                max_bytes,
+            }),
         };
         Ok(Self {
-            backend: Arc::new(backend),
+            backend,
             model: cfg.model.clone(),
             voice: cfg.voice.clone(),
             format,
@@ -309,6 +326,137 @@ impl MediaBackend for OpenAiSpeech {
     ) -> BoxFut<'a, Result<Outcome, String>> {
         Box::pin(async { Err("speech is not generated in the background".into()) })
     }
+}
+
+/// The longest text the MiniMax speech service takes in one request, in characters.
+const MINIMAX_MAX_CHARS: usize = 10_000;
+const MINIMAX_SAMPLE_RATE: u32 = 32_000;
+
+/// MiniMax `POST {base_url}/t2a_v2`: the audio comes as a hex string inside a JSON answer, and a
+/// refusal can come with HTTP 200 and a non-zero `base_resp.status_code`.
+struct MiniMaxSpeech {
+    http: Http,
+    model: String,
+    format: &'static str,
+    mime: &'static str,
+    ext: &'static str,
+    max_bytes: usize,
+}
+
+impl MediaBackend for MiniMaxSpeech {
+    fn submit<'a>(&'a self, request: &'a MediaRequest) -> BoxFut<'a, Result<Outcome, Failure>> {
+        Box::pin(async move {
+            // Nothing is sent for these two, so the amount is given back.
+            let unsent = |reason: String| Failure {
+                reason,
+                refund: true,
+            };
+            let characters = request.prompt.chars().count();
+            if characters > MINIMAX_MAX_CHARS {
+                return Err(unsent(format!(
+                    "the text has {characters} characters; MiniMax speech takes at most {MINIMAX_MAX_CHARS}"
+                )));
+            }
+            let Some(voice) = &request.voice else {
+                return Err(unsent(
+                    "MiniMax speech needs a voice id: set `voice` in the audio section".into(),
+                ));
+            };
+            let body = serde_json::json!({
+                "model": self.model,
+                "text": request.prompt,
+                "stream": false,
+                "output_format": "hex",
+                "voice_setting": {"voice_id": voice},
+                "audio_setting": {
+                    "format": self.format,
+                    "sample_rate": MINIMAX_SAMPLE_RATE,
+                    "channel": 1,
+                },
+            });
+            let response = self
+                .http
+                .request(Method::POST, "/t2a_v2")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|error| self.http.send_failure(error))?;
+            if !response.status().is_success() {
+                return Err(http::status_failure(response, self.http.key()).await);
+            }
+            // Hex is twice the size of the bytes it carries.
+            let json =
+                http::read_json(response, self.max_bytes.saturating_mul(2) + 64 * 1024).await?;
+            match json
+                .pointer("/base_resp/status_code")
+                .and_then(serde_json::Value::as_i64)
+            {
+                Some(0) => {}
+                Some(code) => {
+                    let message = json
+                        .pointer("/base_resp/status_msg")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|message| http::clean(message, 300, self.http.key()))
+                        .unwrap_or_default();
+                    // The service said no, whatever the HTTP status: no audio was made.
+                    return Err(Failure {
+                        reason: if message.is_empty() {
+                            format!("the service refused the request (code {code})")
+                        } else {
+                            format!("the service refused the request (code {code}): {message}")
+                        },
+                        refund: true,
+                    });
+                }
+                None => return Err("the answer has no `base_resp.status_code`".into()),
+            }
+            let hex = json
+                .pointer("/data/audio")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|hex| !hex.is_empty())
+                .ok_or("the service returned no audio")?;
+            if hex.len() / 2 > self.max_bytes {
+                return Err(format!(
+                    "the response is larger than the {} byte limit",
+                    self.max_bytes
+                )
+                .into());
+            }
+            let bytes = decode_hex(hex).ok_or("the audio in the answer is not valid hex")?;
+            if !looks_like(self.format, &bytes) {
+                return Err(format!(
+                    "the service returned data that is not {} audio",
+                    self.format
+                )
+                .into());
+            }
+            Ok(Outcome::Done(vec![Generated {
+                payload: Payload::Bytes(bytes),
+                mime: self.mime.into(),
+                ext: self.ext,
+            }]))
+        })
+    }
+
+    fn poll<'a>(
+        &'a self,
+        _job: &'a str,
+        _request: &'a MediaRequest,
+    ) -> BoxFut<'a, Result<Outcome, String>> {
+        Box::pin(async { Err("speech is not generated in the background".into()) })
+    }
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    let nibble = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+        .collect()
 }
 
 /// A cheap check that the bytes are not a JSON or HTML error page saved under an audio name.
@@ -598,6 +746,210 @@ mod tests {
         assert!(tool.call(bad_voice, &ctx).await.is_err());
         assert!(tool.call(speak(""), &ctx).await.is_err());
         assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    fn minimax_tool(server: &MockServer, extra: &str) -> AudioGenerate {
+        let cfg: AudioConfig = toml::from_str(&format!(
+            "api = \"minimax\"\nbase_url = \"{}\"\napi_key = \"{KEY}\"\nmodel = \"speech-2.8-hd\"\nvoice = \"calm\"\n{extra}",
+            server.uri()
+        ))
+        .unwrap();
+        AudioGenerate::build(&cfg, &[], &|_| None, Arc::new(Ledger::default())).unwrap()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn used(dir: &std::path::Path) -> u64 {
+        let text = std::fs::read_to_string(dir.join("media/usage.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["audio_chars"]
+            .as_u64()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn minimax_posts_t2a_v2_and_saves_the_decoded_hex_audio() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/t2a_v2"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": {"audio": hex(MP3), "status": 2},
+                "base_resp": {"status_code": 0, "status_msg": "success"}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let result = minimax_tool(&server, "")
+            .call(speak("hello there"), &ctx)
+            .await
+            .unwrap();
+        let json = result.to_json().unwrap();
+        assert_eq!(json["files"][0]["mime"], "audio/mpeg");
+        let saved = std::path::PathBuf::from(json["files"][0]["path"].as_str().unwrap());
+        assert_eq!(std::fs::read(saved).unwrap(), MP3);
+        let body: serde_json::Value =
+            serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "model": "speech-2.8-hd",
+                "text": "hello there",
+                "stream": false,
+                "output_format": "hex",
+                "voice_setting": {"voice_id": "calm"},
+                "audio_setting": {"format": "mp3", "sample_rate": 32000, "channel": 1},
+            })
+        );
+        assert_eq!(used(dir.path()), 11);
+    }
+
+    #[tokio::test]
+    async fn minimax_refusal_with_http_200_is_an_error_that_gives_the_characters_back() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "base_resp": {"status_code": 2067, "status_msg": format!("limit reached for {KEY}")}
+            })))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = minimax_tool(&server, "")
+            .call(speak("hello"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("refused the request (code 2067): limit reached for [redacted]")
+                && !error.contains(KEY),
+            "{error}"
+        );
+        assert_eq!(used(dir.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn minimax_404_gives_the_characters_back_and_hides_the_key() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(404).set_body_string(format!("no route {KEY}")))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+        let error = minimax_tool(&server, "")
+            .call(speak("hello"), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("404") && !error.contains(KEY), "{error}");
+        assert_eq!(used(dir.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn minimax_answers_that_are_not_audio_are_errors_and_stay_counted() {
+        let ok = |audio: serde_json::Value| serde_json::json!({"data": {"audio": audio}, "base_resp": {"status_code": 0}});
+        let long = "ab".repeat(10);
+        for (answer, expected) in [
+            (ok("zz11".into()), "not valid hex"),
+            (ok("abc".into()), "not valid hex"),
+            (ok("".into()), "no audio"),
+            (ok(hex(b"<html>").into()), "not mp3 audio"),
+            (ok(long.as_str().into()), "larger than the 8 byte limit"),
+            (
+                serde_json::json!({"data": {"audio": "00"}}),
+                "no `base_resp",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = ToolCtx::new().with_session_dir(dir.path().to_path_buf());
+            let error = minimax_tool(&server, "max_audio_bytes = 8\n")
+                .call(speak("hello"), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{expected}: {error}");
+            // The service accepted the request, so the amount stays counted.
+            assert_eq!(used(dir.path()), 5, "{expected}");
+        }
+    }
+
+    #[tokio::test]
+    async fn minimax_text_over_its_limit_is_refused_before_any_request() {
+        let server = MockServer::start().await;
+        let tool = minimax_tool(&server, "");
+        let request = |text: String, voice: Option<&str>| MediaRequest {
+            prompt: text,
+            count: 1,
+            size: None,
+            voice: voice.map(str::to_string),
+            seconds: None,
+            stage_dir: std::env::temp_dir(),
+        };
+        let failure = tool
+            .backend
+            .submit(&request("a".repeat(10_001), Some("calm")))
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            failure.refund && failure.reason.contains("at most 10000"),
+            "{}",
+            failure.reason
+        );
+        let failure = tool
+            .backend
+            .submit(&request("hi".into(), None))
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            failure.refund && failure.reason.contains("needs a voice"),
+            "{}",
+            failure.reason
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_default_api_is_openai_and_minimax_takes_only_formats_it_has() {
+        let parse = |extra: &str| {
+            toml::from_str::<AudioConfig>(&format!(
+                "base_url = \"https://h.example/v1\"\nmodel = \"m\"\n{extra}"
+            ))
+        };
+        assert_eq!(parse("").unwrap().api, AudioApi::OpenAi);
+        assert_eq!(parse("api = \"minimax\"").unwrap().api, AudioApi::MiniMax);
+        assert!(parse("api = \"other\"").is_err());
+        let build = |extra: &str| {
+            AudioGenerate::build(
+                &parse(extra).unwrap(),
+                &[],
+                &|_| None,
+                Arc::new(Ledger::default()),
+            )
+        };
+        assert!(build("api = \"minimax\"\nformat = \"wav\"").is_ok());
+        assert!(build("format = \"opus\"").is_ok());
+        let error = build("api = \"minimax\"\nformat = \"opus\"").err().unwrap();
+        assert!(error.contains("mp3, wav or flac"), "{error}");
+    }
+
+    #[test]
+    fn hex_decoding_is_strict() {
+        assert_eq!(decode_hex("00ffAb"), Some(vec![0, 255, 171]));
+        assert_eq!(decode_hex(""), Some(vec![]));
+        assert_eq!(decode_hex("abc"), None);
+        assert_eq!(decode_hex("0g"), None);
+        assert_eq!(decode_hex("é0"), None);
     }
 
     #[test]

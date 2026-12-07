@@ -61,10 +61,24 @@ pub struct ImageConfig {
     pub timeout_secs: u64,
 }
 
-/// OpenAI-compatible `POST {base_url}/audio/speech`.
+/// The HTTP shape of the speech service.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioApi {
+    /// `POST {base_url}/audio/speech`, raw audio bytes in the answer.
+    #[default]
+    OpenAi,
+    /// `POST {base_url}/t2a_v2`, hex audio inside a JSON answer.
+    MiniMax,
+}
+
+/// `POST {base_url}/audio/speech` by default; see [`AudioApi`] for the other shape.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AudioConfig {
+    /// `openai` (default) or `minimax`.
+    #[serde(default)]
+    pub api: AudioApi,
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub api_key_env: Option<String>,
