@@ -701,6 +701,28 @@ impl Images {
         }
         let cap = response_cap(self.max_bytes, count);
         let json = http::read_json(response, cap).await?;
+        // MiniMax can refuse with HTTP 200 and a non-zero `base_resp.status_code`, as its speech
+        // endpoint does. The service said no, so no image was made and the amount is given back.
+        if self.api == ImageApi::MiniMax
+            && let Some(code) = json
+                .pointer("/base_resp/status_code")
+                .and_then(serde_json::Value::as_i64)
+                .filter(|code| *code != 0)
+        {
+            let message = json
+                .pointer("/base_resp/status_msg")
+                .and_then(serde_json::Value::as_str)
+                .map(|message| http::clean(message, 300, self.http.key()))
+                .unwrap_or_default();
+            return Err(Failure {
+                reason: if message.is_empty() {
+                    format!("the service refused the request (code {code})")
+                } else {
+                    format!("the service refused the request (code {code}): {message}")
+                },
+                refund: true,
+            });
+        }
         let data = json
             .get("data")
             .and_then(|data| data.as_array())
@@ -1649,6 +1671,57 @@ mod option_tests {
             .and_then(|dir| tool.ledger.used(&dir, Meter::Images));
         assert_eq!(counted.unwrap_or(0), 0, "{message}");
         message
+    }
+
+    #[tokio::test]
+    async fn a_minimax_refusal_with_http_200_is_an_error_and_the_amount_is_given_back() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "base_resp": {"status_code": 1004, "status_msg": format!("limit for {KEY}")}
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        for (extra, shown) in [
+            ("api = \"minimax\"\n", true),
+            // Another service type has no `base_resp`: the answer is read as it always was.
+            ("", false),
+        ] {
+            let tool = tool(&server, extra);
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = ctx(&dir);
+            let message = tool.call(with(&[]), &ctx).await.unwrap_err().to_string();
+            assert!(!message.contains(KEY), "{message}");
+            assert_eq!(
+                message.contains("refused the request (code 1004): limit for [redacted]"),
+                shown,
+                "{message}"
+            );
+            let counted = tool
+                .ledger
+                .used(&media_dir(&ctx, "").unwrap(), Meter::Images);
+            // MiniMax said no, so nothing is counted. Otherwise the answer had no images.
+            assert_eq!(counted.unwrap_or(0), u64::from(!shown), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_minimax_answer_with_status_zero_is_read_as_before() {
+        let server = MockServer::start().await;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"b64_json": encoded}],
+                "base_resp": {"status_code": 0, "status_msg": "success"}
+            })))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        tool(&server, "api = \"minimax\"\n")
+            .call(with(&[]), &ctx(&dir))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
