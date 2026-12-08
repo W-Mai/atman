@@ -142,6 +142,9 @@
 .session-panel-launch[aria-busy="true"] { color: var(--accent); }
 @media (hover: hover) {
   .project-session-actions { grid-template-columns: minmax(0, 1fr); }
-  .project-session-actions > .session-actions { position: absolute; inset-block: 0; inset-inline-end: 0; background: var(--hover); }
+  /* The controls sit on the title line only (project_sidebar.rs:1715-1747); the latest-output line below stays uncovered (:1693-1712).
+     The line is the row margin (1px) + padding (4px) + 20px, centred in a 28px block. */
+  .project-session-actions > .session-actions { position: absolute; inset-block-start: 1px; block-size: 28px; inset-inline-end: 0; background: var(--hover); }
+  .session-actions > .session-panel-launch { min-block-size: 0; block-size: 100%; }
   .project-session-actions:hover .session-age, .project-session-actions:focus-within .session-age { visibility: hidden; }
 }
