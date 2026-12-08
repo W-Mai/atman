@@ -121,9 +121,9 @@ h2 {
   scrollbar-width: thin;
   overscroll-behavior: contain;
 }
-.sidebar-footer { display: flex; margin-block-start: auto; padding: .55rem .25rem 0; border-block-start: 1px solid var(--line); }
+.sidebar-footer { display: flex; flex-wrap: wrap; margin-block-start: auto; padding: .55rem .25rem 0; border-block-start: 1px solid var(--line); }
 .sidebar-footer:has(> [hidden]) { display: none; }
-.sidebar-footer button { border: 0; color: var(--muted); padding: .45rem .6rem; font-size: var(--fs-xs); }
+.sidebar-footer button { border: 0; white-space: nowrap; color: var(--muted); padding: .45rem .6rem; font-size: var(--fs-xs); }
 .directory-selection:not([hidden]) {
   display: flex; align-items: center; justify-content: space-between; gap: 1ch;
   margin: .35lh 1ch; color: var(--work-meta);
