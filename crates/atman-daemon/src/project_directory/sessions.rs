@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::DaemonState;
 
-use super::{PAGE_ROW_BYTES, PAGE_ROWS, entry, validate_page};
+use super::{PAGE_ROW_BYTES, PAGE_ROWS, describe, validate_page};
 
 const SNAPSHOT_REUSE: Duration = Duration::from_secs(2);
 const PROJECT_PREVIEW: usize = 5;
@@ -145,7 +145,8 @@ impl SessionDirectory {
         }
         let catalog = ProjectCatalogStore::new(state.data_dir()).observe().await?;
         let rows = self.storage.observe().await?;
-        let groups = group(catalog.catalog.projects.into_iter().map(entry), rows);
+        let projects = describe(state, catalog.catalog.projects).await;
+        let groups = group(projects.into_iter(), rows);
         let mut published = self.published.lock().unwrap();
         let snapshot = published
             .as_ref()

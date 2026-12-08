@@ -97,7 +97,7 @@ pub(crate) async fn set_pinned(
         })?;
     Ok(SetProjectPinnedResponse {
         revision,
-        project: entry(record),
+        project: describe(state, vec![record]).await.swap_remove(0),
     })
 }
 
@@ -122,10 +122,14 @@ pub(crate) async fn edit(
         )
         .await
         .map_err(|error| JsonRpcError::application(error.to_string()))?;
+    let project = match receipt.project {
+        Some(record) => Some(describe(state, vec![record]).await.swap_remove(0)),
+        None => None,
+    };
     Ok(EditProjectResponse {
         revision: receipt.revision,
         fingerprint: request.fingerprint,
-        project: receipt.project.map(entry),
+        project,
     })
 }
 
@@ -154,7 +158,42 @@ fn entry(record: ProjectRecord) -> ProjectListEntry {
         pinned: record.pinned,
         archived: record.archived,
         last_opened: record.last_opened,
+        path_available: None,
+        storage_scope: None,
     }
+}
+
+/// The wire entries of `records`, with what the terminal's Project panel shows besides them: whether
+/// the directory exists and where new Sessions keep their data (`tui_projects.rs`). Both read the
+/// disk, so they run on the blocking pool. A record whose checks could not run keeps neither fact.
+pub(crate) async fn describe(
+    state: &DaemonState,
+    records: Vec<ProjectRecord>,
+) -> Vec<ProjectListEntry> {
+    let mut entries: Vec<_> = records.iter().cloned().map(entry).collect();
+    let config_dir = state
+        .launcher()
+        .as_ref()
+        .and_then(|launcher| launcher.config_dir.clone());
+    let facts = tokio::task::spawn_blocking(move || {
+        let hub = crate::bootstrap::resolve_config_hub(config_dir.as_deref()).ok();
+        records
+            .iter()
+            .map(|record| {
+                let scope = hub
+                    .as_ref()
+                    .and_then(|hub| hub.project_storage_scope(&record.root));
+                (record.path_available(), scope)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    for (entry, (available, scope)) in entries.iter_mut().zip(facts) {
+        entry.path_available = Some(available);
+        entry.storage_scope = scope.map(crate::flow_service::project_storage::wire);
+    }
+    entries
 }
 
 pub(crate) async fn list(
@@ -197,14 +236,14 @@ pub(crate) async fn list(
     let limit = request.limit.unwrap_or(PAGE_ROWS) as usize;
     let mut projects = Vec::with_capacity(limit);
     let mut available = PAGE_ROW_BYTES;
-    for record in observation
+    let records = observation
         .catalog
         .projects
         .into_iter()
         .skip(offset)
         .take(limit)
-    {
-        let entry = entry(record);
+        .collect();
+    for entry in describe(state, records).await {
         let bytes = serde_json::to_vec(&entry)
             .map_err(|_| JsonRpcError::internal("Project entry could not be encoded"))?
             .len();

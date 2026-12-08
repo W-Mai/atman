@@ -59,7 +59,7 @@ mod model_definitions;
 pub(crate) mod operator_session;
 pub(crate) mod overview;
 mod preview;
-mod project_storage;
+pub(crate) mod project_storage;
 pub(crate) mod provider_login;
 mod providers;
 pub(crate) mod questions;

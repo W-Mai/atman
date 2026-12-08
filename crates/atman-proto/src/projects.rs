@@ -36,6 +36,14 @@ pub struct ProjectListEntry {
     pub pinned: bool,
     pub archived: bool,
     pub last_opened: DateTime<Utc>,
+    /// Whether the project's directory exists on the host. Left out by a host that does not check it.
+    /// Operator tokens only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_available: Option<bool>,
+    /// Where Atman keeps data for new Sessions of the project. Left out when the host could not read
+    /// its configuration. Operator tokens only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_scope: Option<crate::settings::ProjectStorageScope>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -333,4 +341,35 @@ pub enum EditSessionResponse {
         session_id: SessionId,
         reviewed: FlowCursor,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_that_sends_no_host_facts_still_decodes_and_encodes_without_them() {
+        let old = serde_json::json!({
+            "fingerprint": "0123456789abcdef", "display_name": "p", "project_root": "/p",
+            "pinned": false, "archived": false, "last_opened": "2026-12-08T00:00:00Z",
+        });
+        let entry: ProjectListEntry = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((entry.path_available, entry.storage_scope), (None, None));
+        assert_eq!(serde_json::to_value(&entry).unwrap(), old);
+    }
+
+    #[test]
+    fn host_facts_use_the_names_the_web_client_reads() {
+        let entry: ProjectListEntry = serde_json::from_value(serde_json::json!({
+            "fingerprint": "0123456789abcdef", "display_name": "p", "project_root": "/p",
+            "pinned": false, "archived": false, "last_opened": "2026-12-08T00:00:00Z",
+            "path_available": false, "storage_scope": "local",
+        }))
+        .unwrap();
+        assert_eq!(entry.path_available, Some(false));
+        assert_eq!(
+            entry.storage_scope,
+            Some(crate::settings::ProjectStorageScope::Local)
+        );
+    }
 }

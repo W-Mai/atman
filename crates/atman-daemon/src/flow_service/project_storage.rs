@@ -5,7 +5,7 @@ use atman_proto::settings::{
 };
 use atman_runtime::storage::StorageScope;
 
-fn wire(scope: StorageScope) -> Scope {
+pub(crate) fn wire(scope: StorageScope) -> Scope {
     match scope {
         StorageScope::Global => Scope::Global,
         StorageScope::Local => Scope::Local,
