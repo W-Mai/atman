@@ -3,6 +3,7 @@
  * Dark values come from the atman terminal UI (crates/atman-tui/src/theme.rs and its
  * screenshots); light values follow the TUI light theme with contrast-checked accents.
  * `theme.ts` always sets data-theme="dark" or "light" on <html>; no data-theme means light.
+ * Dark surfaces and text are neutral greys (red = green = blue); only accents and semantic colours carry a hue.
  * Surfaces are flat blocks of slightly different shades. There are no shadows and no radii.
  */
 :root {
@@ -72,39 +73,39 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #1e1e2e;
-  --rail: #101418;
-  --surface: #181a1e;
-  --band: #222428;
-  --row-selected: #292a2d;
-  --user-bg: #272a36;
-  --work-bg: #101418;
-  --panel: #0b0f12;
+  --bg: #1c1c1c;
+  --rail: #111111;
+  --surface: #181818;
+  --band: #222222;
+  --row-selected: #2c2c2c;
+  --user-bg: #272727;
+  --work-bg: #131313;
+  --panel: #0f0f0f;
   --tab-on: #142a2f;
   --gap: #000000;
-  --hover: #2c2d33;
-  --work-hover: #222730;
-  --code-bg: #16181c;
+  --hover: #2a2a2a;
+  --work-hover: #242424;
+  --code-bg: #141414;
   --diff-add-fg: #7e9686;
   --diff-add-bg: #1a211e;
   --diff-remove-fg: #a08084;
   --diff-remove-bg: #231c1e;
   --scrim: #000000a0;
 
-  --fg: #cdd6f4;
+  --fg: #d4d4d4;
   --muted: #9a9a9a;
-  --faint: #959aa3;
-  --work-title: #a0a6b0;
-  --work-meta: #8c929c;
+  --faint: #969696;
+  --work-title: #a0a0a0;
+  --work-meta: #8c8c8c;
   --project-title: #d4d4d4;
   --project-session: #9a9a9a;
   --project-meta: #9a9a9a;
 
-  --line: #3a404a;
-  --work-rail: #3a404a;
-  --console-border: #718286;
+  --line: #3a3a3a;
+  --work-rail: #3a3a3a;
+  --console-border: #787878;
   --accent: #94e2d5;
-  --on-accent: #101418;
+  --on-accent: #101010;
   --heading: #94e2d5;
   --success: #a6e3a1;
   --warn: #f9e2af;

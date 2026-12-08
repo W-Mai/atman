@@ -77,3 +77,24 @@ for (const [name, tokens] of [["light", light], ["dark", dark]] as const) {
       expect(contrast(tokens.get(`--diff-${side}-fg`)!, tokens.get(`--diff-${side}-bg`)!)).toBeGreaterThanOrEqual(4.5);
   });
 }
+
+// The dark page, rail, panels, user block, hover, lines and body text are neutral greys: no blue or purple cast.
+const neutralDark = ["--bg", "--rail", "--surface", "--band", "--row-selected", "--user-bg", "--work-bg", "--panel", "--gap", "--hover",
+  "--work-hover", "--code-bg", "--fg", "--muted", "--faint", "--work-title", "--work-meta", "--project-title", "--project-session",
+  "--project-meta", "--line", "--work-rail", "--console-border", "--on-accent"];
+
+test("dark: surfaces, lines and text are neutral greys", () => {
+  const tinted = neutralDark.filter((name) => {
+    const hex = dark.get(name)!;
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    return Math.max(r!, g!, b!) - Math.min(r!, g!, b!) > 2;
+  });
+  expect(tinted).toEqual([]);
+});
+
+test("dark: each layer is a visible step from the page, and the page is lighter than the rail", () => {
+  const level = (name: string) => luminance(dark.get(name)!);
+  expect(level("--bg")).toBeGreaterThan(level("--rail"));
+  for (const name of ["--rail", "--surface", "--band", "--user-bg", "--work-bg", "--panel", "--hover", "--row-selected"])
+    expect(Math.abs(level(name) - level("--bg"))).toBeGreaterThan(0.002);
+});
