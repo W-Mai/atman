@@ -163,6 +163,25 @@ fn entry(record: ProjectRecord) -> ProjectListEntry {
     }
 }
 
+/// Time the disk checks of one answer may take. A directory on a hung mount blocks its `stat`
+/// without end, and `describe` runs while the directory refresh lock is held.
+const FACTS_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The result of `work` run on the blocking pool, or nothing when it has not finished within
+/// `budget`: the entries then carry neither fact, as for a check that could not run.
+///
+/// shortcut: a stuck `stat` cannot be cancelled, so its blocking thread stays until the mount
+/// answers. Upgrade to a per-path check with a skip list if a mount stays down for long.
+async fn within<T: Send + 'static>(
+    budget: std::time::Duration,
+    work: impl FnOnce() -> Vec<T> + Send + 'static,
+) -> Vec<T> {
+    match tokio::time::timeout(budget, tokio::task::spawn_blocking(work)).await {
+        Ok(done) => done.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// The wire entries of `records`, with what the terminal's Project panel shows besides them: whether
 /// the directory exists and where new Sessions keep their data (`tui_projects.rs`). Both read the
 /// disk, so they run on the blocking pool. A record whose checks could not run keeps neither fact.
@@ -175,7 +194,7 @@ pub(crate) async fn describe(
         .launcher()
         .as_ref()
         .and_then(|launcher| launcher.config_dir.clone());
-    let facts = tokio::task::spawn_blocking(move || {
+    let facts = within(FACTS_BUDGET, move || {
         let hub = crate::bootstrap::resolve_config_hub(config_dir.as_deref()).ok();
         records
             .iter()
@@ -187,8 +206,7 @@ pub(crate) async fn describe(
             })
             .collect::<Vec<_>>()
     })
-    .await
-    .unwrap_or_default();
+    .await;
     for (entry, (available, scope)) in entries.iter_mut().zip(facts) {
         entry.path_available = Some(available);
         entry.storage_scope = scope.map(crate::flow_service::project_storage::wire);
@@ -268,4 +286,24 @@ pub(crate) async fn list(
         projects,
         after,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::within;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn a_disk_check_that_hangs_gives_no_facts_within_the_budget() {
+        let started = Instant::now();
+        let hung = within(Duration::from_millis(100), || {
+            // Stands in for a `stat` on a mount that does not answer.
+            std::thread::sleep(Duration::from_millis(1500));
+            vec![(true, None::<u8>)]
+        })
+        .await;
+        assert!(hung.is_empty());
+        assert!(started.elapsed() < Duration::from_millis(1000));
+        assert_eq!(within(Duration::from_secs(5), || vec![1, 2]).await, [1, 2]);
+    }
 }
