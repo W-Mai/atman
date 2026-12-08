@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { connectionTone, panelBreakpoint, phoneBreakpoint, railBreakpoint, shellLayout } from "../web/shell-layout.ts";
+import { connectionTone, labelBreakpoint, panelBreakpoint, phoneBreakpoint, railBreakpoint, shellLayout } from "../web/shell-layout.ts";
 
 const css = (name: string) => readFileSync(new URL(`../web/${name}`, import.meta.url), "utf8");
 
@@ -22,7 +22,7 @@ test("the style sheets use the same breakpoints as the script", () => {
   for (const file of ["app.css", "shell.css"]) {
     for (const match of css(file).matchAll(/@media \((?:min-)?width(?: < |: )(\d+)px\)/g)) widths.add(match[1]!);
   }
-  expect([...widths].sort()).toEqual([...new Set([String(railBreakpoint), String(panelBreakpoint), String(phoneBreakpoint)])].sort());
+  expect([...widths].sort()).toEqual([...new Set([String(railBreakpoint), String(panelBreakpoint), String(phoneBreakpoint), String(labelBreakpoint)])].sort());
   // A breakpoint in rem would pass the check above unseen; the only one allowed is the narrow-phone tweak.
   const rem = new Set<string>();
   for (const file of ["app.css", "shell.css"]) {

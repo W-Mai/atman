@@ -8,6 +8,9 @@ export const panelColumns = 120;
 export const railColumns = 120;
 /** Phones: the header gives up its brand chip and goal line. */
 export const phoneColumns = 80;
+/** Header buttons carry words from 141 columns; below that the Session title keeps the room. */
+export const labelColumns = 141;
+export const labelBreakpoint = Math.round(labelColumns * columnPx);
 export const phoneBreakpoint = Math.round(phoneColumns * columnPx);
 export const panelBreakpoint = Math.round(panelColumns * columnPx);
 export const railBreakpoint = Math.round(railColumns * columnPx);
