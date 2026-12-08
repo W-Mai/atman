@@ -149,7 +149,7 @@
             {#if progress}
               <progress aria-label="Verifying output" value={progress.verified_bytes} max={progress.total_bytes}></progress>
               {Math.floor(100 * progress.verified_bytes / progress.total_bytes)}%
-            {:else if pending}Reading…
+            {:else if pending}<span class="loading-mark" style="--travel: 2" aria-hidden="true"></span>Reading…
             {:else if page}{number.format(page.offset + Number(page.content.length > 0))}–{number.format(page.next_offset)} / {number.format(page.total_bytes)} B
             {/if}
           </span>

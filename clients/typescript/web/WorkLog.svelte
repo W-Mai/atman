@@ -152,7 +152,7 @@
       {:else if page?.content}
         <pre>{page.content}</pre>
       {:else}
-        <p class="log-message" role="status">{busy ? "Reading log…" : "No output yet."}</p>
+        <p class="log-message" role="status">{#if busy}<span class="loading-mark" aria-hidden="true"></span>Reading log…{:else}No output yet.{/if}</p>
       {/if}
     </div>
   {/if}

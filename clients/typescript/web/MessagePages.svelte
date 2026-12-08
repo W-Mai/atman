@@ -125,7 +125,7 @@
     {#if error}<p role="status">{error} <button onclick={() => {busyRetries = 0; retry++;}}>Retry</button></p>
     {:else if shown}
       <pre>{shown.text || (shown.kind === "image" ? "Image attachment" : "No display text.")}</pre>
-    {:else}<p role="status">Reading message…</p>{/if}
+    {:else}<p role="status" class="reading"><span class="loading-mark" aria-hidden="true"></span>Reading message…</p>{/if}
   {:else}<p>Message exceeds the browser page limit.</p>{/if}
 </section>
 <style>
@@ -135,6 +135,7 @@
   header > span { text-transform: capitalize; }
   button { padding: .1lh 1ch; }
   p { color: var(--muted); }
+  .reading { min-block-size: 3lh; }
   form { margin-block-start: .5lh; }
   input { inline-size: 12ch; }
   pre { margin: .5lh 0 0; max-height: 26lh; overflow: auto; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }

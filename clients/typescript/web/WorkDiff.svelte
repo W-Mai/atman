@@ -88,7 +88,7 @@
         aria-disabled={!!pending || !active || !page?.offset}
         onclick={() => { if (page?.offset) navigate(Math.max(0, page.offset - limit)); }}>‹</button>
       <span role="status">
-        {#if pending}Reading diff…
+        {#if pending}<span class="loading-mark" style="--travel: 2" aria-hidden="true"></span>Reading diff…
         {:else if notice}{notice}
         {:else if page}{page.offset + 1}–{page.next_offset} / {page.total_lines}
         {/if}

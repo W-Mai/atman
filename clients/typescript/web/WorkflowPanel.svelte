@@ -412,7 +412,7 @@
         </dl>
       {/if}
       {#if notice}<p role="status">{notice} <button onclick={() => retry++}>Retry</button></p>
-      {:else if !report}<p role="status">Reading workflow…</p>
+      {:else if !report}<p role="status"><span class="loading-mark" aria-hidden="true"></span>Reading workflow…</p>
       {:else if !stats?.nodes}<p>No recorded workflow nodes.</p>{/if}
       {#if report}
         <div class="body" class:inspecting={!!inspected} use:measure>

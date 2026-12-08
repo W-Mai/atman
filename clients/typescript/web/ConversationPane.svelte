@@ -464,8 +464,10 @@
     {/if}
   </div>
   {#if view.hasEarlier}
-    <button type="button" class="earlier" onclick={loadEarlier} disabled={view.loading}>
-      <span aria-hidden="true">↑</span> {view.readProblem ? "Retry earlier" : "Earlier"}
+    <!-- The row keeps its height while older history is read: the sweep replaces the label in place, so nothing below it moves. -->
+    <button type="button" class="earlier" onclick={loadEarlier} disabled={view.loading} aria-busy={view.loading}>
+      {#if view.loading}<span class="loading-mark" aria-hidden="true"></span><span role="status">Reading history…</span>
+      {:else}<span aria-hidden="true">↑</span> {view.readProblem ? "Retry earlier" : "Earlier"}{/if}
     </button>
   {/if}
 
@@ -633,7 +635,7 @@
   .fork-logs > button { margin-block-start: .35rem; padding: .25rem .55rem; }
 
   /* Older history loads in the document flow, above the first turn. */
-  .earlier { align-self: flex-start; min-block-size: var(--row-h); margin-block-end: .35rem; padding: 0 1.5ch; border: 0; background: transparent; color: var(--muted); font: var(--fs-xs) var(--atman-mono); }
+  .earlier { align-self: flex-start; display: inline-flex; align-items: center; min-block-size: var(--row-h); margin-block-end: .35rem; padding: 0 1.5ch; border: 0; background: transparent; color: var(--muted); font: var(--fs-xs) var(--atman-mono); }
   .earlier:not(:disabled):is(:hover, :focus-visible) { background: var(--work-hover); color: var(--fg); }
   .problem-filter { display: flex; flex-wrap: wrap; gap: 1ch; margin-block-end: .5lh; font: var(--fs-xs) var(--atman-mono); }
   .problem-filter button { border: 0; border-radius: 0; min-block-size: var(--row-h); padding-inline: 2ch; color: var(--muted); font: inherit; }
