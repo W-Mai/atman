@@ -602,15 +602,21 @@
     align-items: center;
     gap: 1ch;
     min-block-size: var(--row-h);
-    min-inline-size: 0;
-    padding: 0 1.5ch;
+    /* Every button is the same width: the longest label ("branches") plus its glyph and padding fits. */
+    inline-size: 14ch;
+    justify-content: center;
+    padding: 0 1ch;
     border: 0;
     background: transparent;
     color: var(--muted);
     font: var(--fs-xs) var(--atman-mono);
   }
   .transcript-nav :global(button:not(.command-action):not(:disabled):is(:hover, :focus-visible)) { background: var(--work-hover); color: var(--fg); }
-  @media (width < 624px) { .transcript-nav :global(.bar-label) { display: none; } }
+  @media (width < 624px) {
+    .transcript-nav :global(.bar-label) { display: none; }
+    /* Glyphs only: still equal, and a 44px touch target. */
+    .transcript-nav :global(button:not(.command-action)) { inline-size: 44px; }
+  }
 
   .fork-origin {
     display: flex;
