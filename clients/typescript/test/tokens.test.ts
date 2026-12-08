@@ -98,3 +98,22 @@ test("dark: each layer is a visible step from the page, and the page is lighter 
   for (const name of ["--rail", "--surface", "--band", "--user-bg", "--work-bg", "--panel", "--hover", "--row-selected"])
     expect(Math.abs(level(name) - level("--bg"))).toBeGreaterThan(0.002);
 });
+
+// The dark tokens left out of the neutral list are tinted on purpose or carry alpha. None may drift into blue or purple.
+const hue = (hex: string): { spread: number; hue: number } => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number];
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  if (d === 0) return { spread: 0, hue: 0 };
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { spread: Math.round(d * 255), hue: (h * 60 + 360) % 360 };
+};
+
+test("dark: --scrim is a neutral black, and the tinted tokens (--tab-on teal, diff green and red) stay out of the blue and purple hues", () => {
+  expect(hue(dark.get("--scrim")!).spread).toBeLessThanOrEqual(2);
+  for (const name of ["--tab-on", "--diff-add-bg", "--diff-remove-bg"]) {
+    const { spread, hue: h } = hue(dark.get(name)!);
+    expect(spread).toBeLessThanOrEqual(40);
+    // Blue to purple is 220 to 320 degrees; teal is about 190, green about 150, the red tint about 345.
+    if (spread > 2) expect(h < 220 || h > 320).toBe(true);
+  }
+});
