@@ -33,7 +33,6 @@ import { flowWindows } from "./flow-windows.ts";
 import { ProjectPreviews } from "./project-previews.ts";
 import { ProjectDirectory } from "./project-directory.ts";
 import { redact } from "./tool-safe.ts";
-import type { ProjectSort } from "./project-directory.ts";
 import type { InboxControls } from "./inbox.ts";
 import { sharedConsole } from "./shared-console.ts";
 import type { ConversationDraftView, ConversationMemory, ConversationSeed } from "./conversation.ts";
@@ -46,6 +45,7 @@ import { bindDraft, ConversationDrafts, tabStorage, type DraftContent } from "./
 import { QuestionWindow, questionImageMethod, questionKeepMethods, questionLiveMethod, questionMethods, questionModelMethods, questionRefreshMethods, questionStopMethods } from "./question-window.ts";
 import { QuestionDrafts } from "./question-drafts.ts";
 import { showCutPath } from "./path-cut.ts";
+import { sortControl } from "./rail-sort.ts";
 
 function element<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -1036,27 +1036,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         const visible = modern
           ? [...project.sessions.filter(isOpen), ...project.sessions.filter((row) => !isOpen(row))]
           : opened === undefined || searching ? project.sessions : sidebarSessionRows(project.sessions, isOpen);
-        if (modern && project.count !== 0) {
-          // Text tabs, not a native menu: the one that is on is marked [x], as the terminal draws its filters.
-          const sort = element("div", "project-session-sort");
-          sort.setAttribute("role", "group");
-          sort.dataset.project = project.root;
-          sort.dataset.action = "sort-sessions";
-          sort.setAttribute("aria-label", `Sort Sessions in ${project.label}`);
-          const current = projectDirectory.sort(project.root);
-          for (const [value, label] of [["newest_first", "Recent"], ["oldest_first", "Oldest"], ["name_ascending", "Name"]] as const) {
-            const choice = button(label, `Sort by ${label}`, () => projectDirectory.setSort(project.root, value as ProjectSort), "sort-tab");
-            choice.setAttribute("aria-pressed", String(current === value));
-            sort.append(choice);
-          }
+        // One Session needs no order, as in the terminal.
+        if (modern && (project.count ?? 0) > 1) {
           const controls = element("div", "project-session-controls");
-          controls.append(sort);
-          if (page?.read) {
-            const spinner = element("span", "loading-mark");
-            spinner.setAttribute("role", "status");
-            spinner.setAttribute("aria-label", "Loading Sessions");
-            controls.append(spinner);
-          }
+          controls.append(sortControl(project, projectDirectory.sort(project.root),
+            (sort) => projectDirectory.setSort(project.root, sort), page?.read !== undefined));
           list.append(controls);
         }
         if (visible.length) list.append(...visible.map((row) => sessionRow(row, opened !== undefined, isOpen(row))));

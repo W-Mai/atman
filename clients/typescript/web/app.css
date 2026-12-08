@@ -133,14 +133,6 @@ h2 {
 .project-group + .project-group {
   margin-top: 0.2rem;
 }
-.project-session-controls {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  margin-block: 0.2rem 0.4rem;
-}
-.project-session-sort,
 .project-session-more {
   font: inherit;
   font-size: var(--fs-xs);
@@ -148,13 +140,6 @@ h2 {
   color: var(--muted);
   border: 1px solid var(--line);
   border-radius: 0;
-}
-.project-session-sort {
-  background: var(--bg);
-}
-.project-session-sort:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 .project-session-more {
   margin-block: 0.35rem;

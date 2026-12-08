@@ -55,7 +55,9 @@
 .project-group[open] > .project-summary .project-chevron::before { content: "−"; }
 .project-count { grid-area: 2 / 2; justify-self: end; color: var(--project-meta); font-size: var(--fs-xs); line-height: 18px; font-variant-numeric: tabular-nums; }
 .project-rows { margin: 0; padding: 0; border: 0; }
-.project-session-controls { padding-inline: 2ch; }
+/* Sort: one row the width of the rail; the whole row is the select, the caption sits over its left side. */
+.project-session-controls { position: relative; margin-block: 1px; }
+.project-session-controls .loading-mark { position: absolute; inset-block-start: 50%; inset-inline-end: 5ch; margin: 0; transform: translateY(-50%); }
 /* Equal cells, one centred symbol each, the whole cell is the target (Action::Hub / New / Pin in the terminal). */
 /* The strip is the footer of its own project: one band-coloured block directly under the last Session, with room before the next project. */
 .project-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-block: 1px 8px; background: var(--band); }
@@ -66,10 +68,10 @@
 /* The footer line of the rail: what the control under the pointer does. */
 .rail-hint { min-block-size: 2lh; margin: 0; padding: 4px 2ch; color: var(--project-meta); font-size: var(--fs-xs); line-height: 18px; }
 .project-session-more { border: 0; background: var(--band); }
-.project-session-sort { display: flex; gap: 1ch; padding: 0; border: 0; background: transparent; }
-.sort-tab { min-block-size: var(--row-h); padding-inline: 1ch; border: 0; background: transparent; color: var(--project-meta); font: var(--fs-xs) var(--atman-mono); }
-.sort-tab[aria-pressed="true"] { color: var(--accent); background: var(--band); }
-.sort-tab:is(:hover, :focus-visible) { background: var(--hover); }
+.project-session-sort { position: relative; display: block; gap: 0; padding: 0; background: transparent; }
+.sort-caption { position: absolute; inset-block: 0; inset-inline-start: 2ch; display: flex; align-items: center; color: var(--project-meta); font-size: var(--fs-xs); pointer-events: none; }
+.project-session-sort select { inline-size: 100%; min-block-size: var(--row-h); padding-inline: 8ch 4ch; border: 0; background-color: var(--surface); color: var(--project-session); font: var(--fs-xs) var(--atman-mono); }
+.project-session-sort select:is(:hover, :focus-visible) { background-color: var(--hover); }
 
 /* Session row: the bar, the title, the latest output and the age. */
 .project-session-actions { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-block: 1px; }
