@@ -325,7 +325,7 @@
       <button bind:this={sidebarToggle} data-command="project-sidebar" type="button" class="icon sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" aria-label="Projects" title="Projects">
         ≡
       </button>
-      <span class="brand-chip">∴<span class="brand-word"> atman</span></span>
+      <span class="brand-chip">∴ <span class="brand-word">atman</span></span>
     </div>
     <div class="target-path">
       {#if projectName}<span class="target-project" title={projectRoot}>{projectName}</span><span class="path-separator" aria-hidden="true">/</span>{/if}
