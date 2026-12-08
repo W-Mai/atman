@@ -14,7 +14,7 @@ import {
   type Confirmation, type HubAction, type HubSort, type Project,
 } from "./project-hub-model.ts";
 
-export type HubRow = { id: string; title?: string; updated_at?: string | null; tail?: string; goal?: string };
+export type HubRow = { id: string; title?: string; updated_at?: string | null; tail?: string; goal?: string | null };
 export type HubGroup<Row extends HubRow> = { root: string; label: string; pinned: boolean; record?: Project; count?: number; sessions: Row[] };
 export type HubChange = { kind: "pin"; pinned: boolean } | { kind: "archive"; archived: boolean } | { kind: "delete" };
 
