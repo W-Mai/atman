@@ -3,7 +3,7 @@ use std::sync::Arc;
 use atman_daemon::{DaemonState, dispatch, dispatch_as, run::RunLauncher};
 use atman_proto::{
     JsonRpcRequest, methods,
-    projects::{ProjectListEntry, ProjectListPage, SetProjectPinnedResponse},
+    projects::{EditProjectResponse, ProjectListEntry, ProjectListPage, SetProjectPinnedResponse},
     settings::ProjectStorageScope,
 };
 use atman_runtime::{
@@ -199,6 +199,40 @@ async fn a_paired_device_or_any_other_principal_reads_none_of_it() {
                 "{method} for {principal}"
             );
         }
+    }
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_edit_receipt_carries_the_path_check_and_the_storage_scope() {
+    let fixture = fixture();
+    let state = &fixture.state;
+    let list: ProjectListPage =
+        serde_json::from_value(call(state, methods::PROJECT_LIST, json!({})).await).unwrap();
+    let mut revision = list.revision;
+    // One project whose directory is there with a local scope, one whose directory is gone.
+    for project in [&fixture.local, &fixture.gone] {
+        let receipt: EditProjectResponse = serde_json::from_value(
+            call(
+                state,
+                methods::PROJECT_EDIT,
+                json!({"fingerprint": project.fingerprint, "expected_revision": revision,
+                    "change": {"kind": "set_archived", "archived": true}}),
+            )
+            .await,
+        )
+        .unwrap();
+        let shown = receipt
+            .project
+            .expect("an archived project is still listed");
+        assert!(shown.archived);
+        assert_eq!(
+            facts(&shown),
+            expected(&fixture, &project.fingerprint),
+            "{}",
+            project.fingerprint
+        );
+        revision = receipt.revision;
     }
     state.shutdown().await.unwrap();
 }
