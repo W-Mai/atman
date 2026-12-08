@@ -110,9 +110,18 @@ export function keepDialogFocus(dialog: HTMLDialogElement): () => void {
       [...dialog.querySelectorAll<HTMLElement>(others)].find(node => shown(node) && !isClose(node));
     first?.focus({ preventScroll: true });
   };
+  // Focus that lands anywhere outside this window is the user's own move (another window, the message box): let go,
+  // so a later blur to the page body is not pulled back into the window.
+  const elsewhere = (event: FocusEvent) => { if (event.target instanceof Node && !dialog.contains(event.target)) held = false; };
   dialog.addEventListener("focusin", focusin);
   dialog.addEventListener("focusout", focusout);
+  document.addEventListener("focusin", elsewhere);
   const observer = new MutationObserver(rescue);
   observer.observe(dialog, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "hidden"] });
-  return () => { observer.disconnect(); dialog.removeEventListener("focusin", focusin); dialog.removeEventListener("focusout", focusout); };
+  return () => {
+    observer.disconnect();
+    dialog.removeEventListener("focusin", focusin);
+    dialog.removeEventListener("focusout", focusout);
+    document.removeEventListener("focusin", elsewhere);
+  };
 }
