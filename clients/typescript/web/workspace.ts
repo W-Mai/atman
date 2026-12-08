@@ -363,7 +363,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     focusConversation: () => content.focus({ preventScroll: true }),
   } });
   forkStatusButton.addEventListener("click", () => fork.show(forkStatusButton), { signal: lifetime.signal });
-  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean; updated_at?: string | null; tail?: string; goal?: string};
+  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean; updated_at?: string | null; tail?: string; goal?: string | null};
   type OpenSession = Pick<Dtos["SessionView"], "session_id" | "project_root" | "title">;
   const mainSessions = new Map<string, OpenSession>();
   const panelSessions = new Map<string, OpenSession>();
