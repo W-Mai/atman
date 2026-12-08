@@ -20,10 +20,14 @@ test("a waiting session bar is amber over the whole row and marks the second lin
   expect(mark).toMatch(/line-height: 18px/);
 });
 
-test("the header grid gives the brand its own width when the rail is collapsed", () => {
-  const css = read("web/shell.css");
-  expect(css).toMatch(/\.shell\.projects-collapsed \.topbar \{ grid-template-columns: auto minmax\(0, 1fr\) auto; \}/);
-  expect(read("web/app.css")).toMatch(/\.shell\.projects-collapsed \{\s*--projects-width: 2\.85rem/);
+test("a collapsed rail has one reveal: the header cell is the rail column with only the mark, and the P block is the way back", () => {
+  const shell = read("web/shell.css"), app = read("web/app.css");
+  // The brand fits the 2.85rem rail column, so the header needs no column of its own.
+  expect(shell).not.toMatch(/projects-collapsed \.topbar/);
+  expect(shell).toMatch(/\.shell\.projects-collapsed :is\(button\.sidebar-toggle, \.brand-word\) \{ display: none; \}/);
+  expect(app).toMatch(/\.shell\.projects-collapsed \{\s*--projects-width: 2\.85rem/);
+  expect(app).toMatch(/\.shell \.projects-reveal button\.icon \{[^}]*inline-size: 100%;[^}]*block-size: 3lh;[^}]*background: var\(--surface\);/);
+  expect(app).toMatch(/button\.icon:is\(:hover, :focus-visible\) \{ background: var\(--work-hover\);[^}]*font-weight: 700;/);
 });
 
 import { readdirSync } from "node:fs";

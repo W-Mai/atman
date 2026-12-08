@@ -30,12 +30,16 @@
   min-inline-size: 0;
   background: var(--bg);
 }
-/* With the rail collapsed to one narrow column the brand takes the room it needs instead of overflowing it. */
-.shell.projects-collapsed .topbar { grid-template-columns: auto minmax(0, 1fr) auto; }
 @media (width < 936px) { .topbar { grid-template-columns: auto minmax(0, 1fr) auto; } }
 .brand, .connection { display: flex; align-items: center; white-space: nowrap; }
 .brand { align-self: stretch; gap: 1ch; padding-inline: 1ch 2ch; background: var(--rail); }
 .brand-chip { background: var(--accent); color: var(--on-accent); padding-inline: 1ch; font-weight: 700; line-height: 24px; }
+/* Rail collapsed: the first header cell is exactly the rail column, holding only the mark. The P block under it is the one way back,
+   as in the terminal (project_sidebar.rs:1480 draws only P, there is no second menu glyph beside the brand). */
+@media (min-width: 936px) {
+  .projects-collapsed .brand { padding-inline: 0; justify-content: center; }
+  .shell.projects-collapsed :is(button.sidebar-toggle, .brand-word) { display: none; }
+}
 .connection { gap: 1ch; padding-inline-end: 1ch; }
 .connection-state { color: var(--muted); padding-inline: 1ch; }
 .connection-state[data-tone="ok"] { color: var(--success); }

@@ -399,15 +399,24 @@ dialog {
   .shell.projects-collapsed {
     --projects-width: 2.85rem;
   }
+  /* The reveal is the terminal's P block: three lines tall, one line below the header, centred P on the surface colour; hover is the
+     Work hover block and bold (project_sidebar.rs:706 rect, :1488 background and foreground). */
   .projects-collapsed .projects-reveal {
     display: grid;
     grid-area: 2 / 1;
     align-self: start;
-    place-items: center;
-    padding-block-start: 0.4rem;
-    font-family: var(--atman-mono);
-    font-weight: 600;
+    margin-block-start: 1lh;
   }
+  .shell .projects-reveal button.icon {
+    inline-size: 100%;
+    block-size: 3lh;
+    min-inline-size: 0;
+    padding: 0;
+    background: var(--surface);
+    color: var(--project-title);
+    font: 400 var(--fs) var(--atman-mono);
+  }
+  .shell .projects-reveal button.icon:is(:hover, :focus-visible) { background: var(--work-hover); color: var(--project-title); font-weight: 700; }
   .projects-collapsed .sidebar {
     display: none;
   }
