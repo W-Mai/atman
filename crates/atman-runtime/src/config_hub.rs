@@ -358,6 +358,16 @@ impl ConfigHub {
         Ok(crate::storage::StorageConfig::merge(global, project))
     }
 
+    /// Where Atman keeps data for `project_root` (global config merged with the project's own). `None` when either file cannot be read.
+    pub fn project_storage_scope(
+        &self,
+        project_root: &Path,
+    ) -> Option<crate::storage::StorageScope> {
+        self.try_storage_config(Some(project_root))
+            .ok()
+            .map(|config| config.scope.unwrap_or_default())
+    }
+
     pub fn set_project_storage_scope(
         &self,
         project_root: &Path,
@@ -2869,6 +2879,20 @@ mod tests {
             hub.storage_config(Some(project.path())).scope,
             Some(crate::storage::StorageScope::Global)
         );
+    }
+
+    #[test]
+    fn project_storage_scope_is_the_effective_scope_and_none_when_unreadable() {
+        use crate::storage::StorageScope::{Global, Local};
+        let (_dir, hub) = temp_hub();
+        let project = tempfile::tempdir().unwrap();
+        // Nothing configured: the default scope, not an unknown one.
+        assert_eq!(hub.project_storage_scope(project.path()), Some(Global));
+        hub.set_project_storage_scope(project.path(), Local)
+            .unwrap();
+        assert_eq!(hub.project_storage_scope(project.path()), Some(Local));
+        std::fs::write(project.path().join(".atman/config.toml"), "scope = [").unwrap();
+        assert_eq!(hub.project_storage_scope(project.path()), None);
     }
 
     #[test]

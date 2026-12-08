@@ -81,8 +81,7 @@ async fn directory(
                     path_available: project.path_available(),
                     scope: config
                         .as_ref()
-                        .and_then(|config| config.try_storage_config(Some(&project.root)).ok())
-                        .map(|cfg| cfg.scope.unwrap_or_default()),
+                        .and_then(|config| config.project_storage_scope(&project.root)),
                 },
             );
         }

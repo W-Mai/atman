@@ -233,14 +233,22 @@ impl SessionCatalog {
             .map_err(io::Error::other)?
     }
 
+    /// The overview of a Session an owner already holds, with its default Flow's goal. `None` when no owner holds it: this never reads a journal, so a recorded Session has no goal here.
+    pub async fn attached_overview(&self, id: Uuid) -> io::Result<Option<SessionOverview>> {
+        match self.attached(id)? {
+            Some(session) => Ok(Some(SessionOverview::live(session.observe().await?))),
+            None => Ok(None),
+        }
+    }
+
     pub async fn overview(&self, id: Uuid) -> io::Result<SessionOverview> {
-        if let Some(session) = self.attached(id)? {
-            return Ok(SessionOverview::live(session.observe().await?));
+        if let Some(view) = self.attached_overview(id).await? {
+            return Ok(view);
         }
         let read = self.recorded(id).await;
         // Prefer an owner which attached during disk inspection.
-        if let Some(session) = self.attached(id)? {
-            return Ok(SessionOverview::live(session.observe().await?));
+        if let Some(view) = self.attached_overview(id).await? {
+            return Ok(view);
         }
         let read = read?;
         Ok(SessionOverview {
