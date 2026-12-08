@@ -156,6 +156,12 @@
     await tick();
     if (next === "history") field?.focus();
     else if (next === "goal" || next === "workspace" || (next === "mcp" && !target.mcpBrowser)) await load();
+    // With no goal yet the only action is to write one: open on the field (a second "Set goal" click was needed before).
+    if (next === "goal" && mode === "goal" && dialog.open && panel && !panel.goal && panel.editable && !pending && !edit) {
+      text = ""; edit = true;
+      await tick();
+      dialog.querySelector("textarea")?.focus();
+    }
   }
 
   // The shell element is kept so the reserved room is released even when the conversation is replaced while the window is open.
