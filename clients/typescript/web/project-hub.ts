@@ -161,6 +161,13 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
 
   function key(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || typing(event.target)) return;
+    // A held key repeats keydown. For a project action the repeat would be a second, unintended press: it must not confirm
+    // Archive or Delete, nor pin and unpin in a loop. Enter held on a focused action button repeats its click the same way.
+    if (event.repeat) {
+      const held = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-action]") : null;
+      const pressesButton = (event.key === "Enter" || event.key === " ") && ["pin", "archive", "delete"].includes(held?.dataset.action ?? "");
+      if (pressesButton || ["p", "P", "x", "X", "Delete", "Backspace"].includes(event.key)) { event.preventDefault(); return; }
+    }
     const grid = view === "grid";
     const handled = (run: () => void) => { event.preventDefault(); run(); };
     switch (event.key) {

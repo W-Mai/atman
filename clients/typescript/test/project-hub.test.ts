@@ -49,8 +49,8 @@ function mount(groups: HubGroup<HubRow>[], current?: string) {
   });
   hub.mount(container);
   hub.render(groups);
-  const press = async (key: string, target?: any) => {
-    const event = new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  const press = async (key: string, target?: any, repeat = false) => {
+    const event = new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, repeat });
     (target ?? container.querySelector(".ph-card") ?? container.querySelector(".project-hub")).dispatchEvent(event as never);
     await tick();
     return event;
@@ -121,4 +121,23 @@ test("Sort S cycles newest, oldest, name and the grid reorders with the selectio
   expect(first()).toBe("a");
   await hub.press("ArrowLeft");
   expect(first()).toBe("b");
+});
+
+test("a held key never confirms Archive or Delete: the auto-repeat keydown is not a second press", async () => {
+  const hub = mount([group("a")]);
+  await hub.press("x");
+  expect(hub.text(".ph-actions")).toContain("[X] Confirm");
+  await hub.press("x", undefined, true);
+  await hub.press("x", undefined, true);
+  expect(hub.writes).toEqual([]);
+  expect(hub.text(".ph-actions")).toContain("[X] Confirm");
+  const old = mount([group("b", { archived: true })]);
+  await old.press("Delete");
+  await old.press("Delete", undefined, true);
+  expect(old.writes).toEqual([]);
+  // Enter held on the focused Confirm button repeats its click; the repeat is stopped before it clicks.
+  const button = old.container.querySelector('[data-action="delete"]');
+  const held = await old.press("Enter", button, true);
+  expect(held.defaultPrevented).toBe(true);
+  expect(old.writes).toEqual([]);
 });
