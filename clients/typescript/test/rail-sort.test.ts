@@ -23,7 +23,7 @@ test("a project's sort is one select with the three orders, not three buttons", 
   expect([...select.options].map((option) => option.textContent)).toEqual(["Newest first", "Oldest first", "Name A–Z"]);
   expect(select.value).toBe("oldest_first");
   select.value = "name_ascending";
-  select.dispatchEvent(new win.Event("change"));
+  select.dispatchEvent(new win.Event("change") as unknown as Event);
   expect(picked).toEqual(["name_ascending"]);
   expect(row.querySelector(".loading-mark")).toBeNull();
   expect(sortControl({ root: "/p/a", label: "a" }, "newest_first", () => {}, true).querySelector('[role="status"]')).not.toBeNull();
