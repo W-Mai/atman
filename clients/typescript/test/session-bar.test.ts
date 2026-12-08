@@ -14,7 +14,7 @@ test("session actions sit in one sticky bar above the document, not in the scrol
   const app = read("app.css");
   const content = app.slice(app.indexOf(".content {"), app.indexOf("}", app.indexOf(".content {")));
   expect(content).toContain("--content-pad: .65rem;");
-  expect(content).toContain("scroll-padding-block-start: var(--row-h);");
+  expect(content).toContain("scroll-padding-block-start: calc(var(--row-h) + var(--content-pad));");
   expect(app).toMatch(/@media \(width < 624px\) \{\s*\.content \{\s*--content-pad: \.45rem;/);
 });
 

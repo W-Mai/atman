@@ -228,8 +228,8 @@ h2 {
   overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  /* The session bar is sticky at the top: anything scrolled into view stops below it. */
-  scroll-padding-block-start: var(--row-h);
+  /* The session bar is sticky at the top, one row high and offset by the content padding: anything scrolled into view stops below it. */
+  scroll-padding-block-start: calc(var(--row-h) + var(--content-pad));
   --content-pad: .65rem;
   padding: var(--content-pad) clamp(.8rem, 1.8vw, 2rem) 1.25rem;
 }
