@@ -4,6 +4,7 @@ import type { Dtos, DurableCursor, FlowClient } from "../src/index.ts";
 import ConversationPane from "./ConversationPane.svelte";
 import { atTranscriptEnd, paneRowPx, rowsBelow, tailScroll, visibleInPane, type ConversationReading, type ReadingPosition, type WorkOverrides } from "./conversation-reading.ts";
 import type { ApprovalView } from "./approval-activity.ts";
+import type { LinkDown } from "./link-state.ts";
 import type { PendingApproval } from "../src/approvals.ts";
 import { deviceImageSizeMessage, fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
 import type { ConsoleSettings } from "./composer-settings.ts";
@@ -129,7 +130,7 @@ type ConversationOptions = {
   verified?: (draft: ConversationDraftView) => void;
   executionChanged?: () => void;
   /** True while the live observation cannot reach the daemon (reconnecting); the header then reads Offline. */
-  linkDown?: (down: boolean) => void;
+  linkDown?: (down: LinkDown) => void;
   pauseWhenHidden?: boolean;
   live?: boolean;
   imagePaths?: boolean;
@@ -828,11 +829,14 @@ export function showConversation(
   }
 
   let durableDown = false;
+  let durableStopped = false;
   let draftDown = false;
+  /** Retrying observations are "reconnecting"; a stopped one will not retry, so the header hint must not say it does. */
+  const linkDown = (): LinkDown => (durableDown || draftDown ? "reconnecting" : durableStopped ? "stopped" : false);
   function newDraftState(state: DraftObservationState): void {
     // "detached" means the daemon answered but holds no draft for this head: that is not an outage.
     draftDown = state.state === "reconnecting";
-    options.linkDown?.(durableDown || draftDown);
+    options.linkDown?.(linkDown());
     if (state.state === "ready") {
       if (state.reset) shown = null;
       pending = state.snapshot;
@@ -940,8 +944,9 @@ export function showConversation(
         },
         onState: (state) => {
           observationState = state;
-          durableDown = state.state === "reconnecting" || (state.state === "stopped" && state.reason === "unavailable");
-          options.linkDown?.(durableDown || draftDown);
+          durableDown = state.state === "reconnecting";
+          durableStopped = state.state === "stopped" && state.reason === "unavailable";
+          options.linkDown?.(linkDown());
           syncStatus();
         },
       });
