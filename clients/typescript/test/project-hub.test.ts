@@ -35,7 +35,7 @@ const group = (name: string, extra: Partial<Project> = {}): HubGroup<HubRow> =>
   ({ root: "/work/" + name, label: name, pinned: false, record: record(name, extra), count: 1, sessions: [{ id: name + "-1", title: name + " session" }] });
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 
-function mount(groups: HubGroup<HubRow>[], current?: string) {
+function mount(groups: HubGroup<HubRow>[], current?: string, write?: () => Promise<string | undefined>) {
   const writes: { name: string; change: HubChange }[] = [];
   let time = 1000;
   /** A deliberate second press comes after the lockout. */
@@ -46,7 +46,7 @@ function mount(groups: HubGroup<HubRow>[], current?: string) {
   const hub = createProjectHub<HubRow>({
     sessionNode: (row) => { const item = win.document.createElement("button") as unknown as HTMLElement; item.className = "session-row"; item.textContent = row.title ?? row.id; return item; },
     currentRoot: () => current, canPin: () => true, canEdit: () => true,
-    mutate: async (project, change) => { writes.push({ name: project.display_name, change }); return undefined; },
+    mutate: async (project, change) => { writes.push({ name: project.display_name, change }); return write ? write() : undefined; },
     refresh: () => {}, now: () => time, loading: () => false, error: () => undefined, directoryControls: () => [],
     sessions: { sort: () => "newest_first", setSort: () => {}, ensure: () => {}, loading: () => false, error: () => undefined, more: () => false, loadMore: () => {} },
   });
@@ -189,4 +189,27 @@ test("when the open project leaves the directory the hub goes back to the grid a
   await tick();
   kept.render([group("a"), group("b"), group("z")]);
   expect(kept.container.querySelector(".project-hub")?.getAttribute("data-view")).toBe("detail");
+});
+
+test("a write that fails after the user moved on is named for its project, and the focus stays where the user put it", async () => {
+  let release: (message?: string) => void = () => {};
+  const slow = mount([group("a"), group("b")], undefined, () => new Promise<string | undefined>((resolve) => { release = resolve; }));
+  await slow.press("x");
+  slow.wait();
+  await slow.press("x"); // the write for a is now in flight
+  await slow.press("ArrowRight"); // the user goes on to b; the card takes focus
+  const onB = slow.container.querySelector('[data-key^="b"]');
+  onB.focus();
+  release("Daemon said no");
+  await tick();
+  expect(win.document.activeElement).toBe(slow.container.querySelector('[data-key^="b"]'));
+  expect(slow.text(".ph-notice")).toBe("a: Daemon said no");
+  // Without moving, the failure shows plainly and the action button keeps the focus.
+  const still = mount([group("c")], undefined, async () => "No");
+  await still.press("x");
+  still.wait();
+  await still.press("x");
+  await tick();
+  expect(still.text(".ph-notice")).toBe("No");
+  expect(win.document.activeElement?.getAttribute("data-action")).toBe("archive");
 });

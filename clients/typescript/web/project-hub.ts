@@ -82,6 +82,8 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
   let notice = "";
   let busy = false;
   let armedAt = 0;
+  /** Counts the user's own moves between cards and views, so a slow write can tell whether they moved on. */
+  let navigations = 0;
   let columns = 1;
   let perPage = 4;
   let frame = 0;
@@ -118,6 +120,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
     const moved = moveSelection(0, index, entries.length);
     if (moved === selectedIndex && !focus) return;
     selectedIndex = moved;
+    navigations++;
     selected = entries[moved]?.project.fingerprint;
     confirmation = undefined;
     notice = "";
@@ -126,6 +129,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
 
   function open(index: number): void {
     selectedIndex = moveSelection(0, index, entries.length);
+    navigations++;
     selected = entries[selectedIndex]?.project.fingerprint;
     confirmation = undefined;
     notice = "";
@@ -137,6 +141,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
   }
 
   function back(): void {
+    navigations++;
     view = "grid";
     confirmation = undefined;
     paint({ key: selected });
@@ -159,11 +164,21 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
     notice = "";
     busy = true;
     paint({ action });
+    const before = navigations;
     const failure = await env.mutate(entry.project, step.change);
     busy = false;
+    if (navigations !== before) {
+      // The user went on to another card or view while the write ran: the result is not theirs to see under that card, and
+      // the focus stays where they put it. A failure still has to be told, so it names its project.
+      if (failure) notice = `${entry.project.display_name}: ${failure}`;
+      paint();
+      return;
+    }
     notice = failure ?? "";
     if (!failure && step.change.kind === "delete") view = "grid";
-    paint({ action });
+    // Keep the action button focused only while the focus is still on it (or lost with the redrawn button).
+    const active = document.activeElement;
+    paint(!(active instanceof HTMLElement) || active === document.body || remembered()?.action ? { action } : undefined);
   }
 
   function sortNow(): void {
@@ -342,7 +357,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
         node("span", "ph-card-state", `${state.dot} ${state.text}  ·  ${count} sessions`));
       card.dataset.tone = state.tone;
       card.addEventListener("click", () => open(index));
-      card.addEventListener("focus", () => { if (selectedIndex !== index) { selectedIndex = index; selected = entry.project.fingerprint; confirmation = undefined; notice = ""; softSelect(); } });
+      card.addEventListener("focus", () => { if (selectedIndex !== index) { selectedIndex = index; navigations++; selected = entry.project.fingerprint; confirmation = undefined; notice = ""; softSelect(); } });
       board.append(card);
     });
   }
