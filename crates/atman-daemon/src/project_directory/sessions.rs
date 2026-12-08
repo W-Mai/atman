@@ -26,6 +26,9 @@ const SNAPSHOT_REUSE: Duration = Duration::from_secs(2);
 const PROJECT_PREVIEW: usize = 5;
 const TITLE_CHARS: usize = 512;
 const GOAL_CHARS: usize = 512;
+/// Time one directory request spends asking loaded Sessions for their goal.
+const GOAL_BUDGET: Duration = Duration::from_millis(400);
+const GOAL_PARALLEL: usize = 4;
 
 /// Characters of the latest output a Session row shows.
 const PREVIEW_CHARS: usize = 512;
@@ -345,16 +348,27 @@ fn shown_preview(text: &str) -> String {
 /// Fills `goal` of the rows whose Session an owner has loaded, the same Sessions for which the
 /// terminal's Project panel has a goal (`tui_projects.rs`). It reads memory only: a Session nobody
 /// has loaded keeps no goal, and no journal or goal file is opened for it.
+///
+/// The reads go through each Flow's worker, so they are bounded like `read_previews`: a few at a
+/// time, for at most `GOAL_BUDGET`. A Session that has not answered by then has no goal in this
+/// answer, and one stuck worker cannot hold the whole directory.
 async fn read_goals(state: &DaemonState, rows: &mut [&mut ProjectSessionEntry]) {
     let catalog = crate::flow_service::overview::catalog(state);
-    for row in rows.iter_mut() {
-        if row.kind != ProjectSessionKind::Native || !row.available {
-            continue;
-        }
+    let wanted: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.kind == ProjectSessionKind::Native && row.available)
+        .map(|(index, row)| (index, row.id.0))
+        .collect();
+    let observed = read_within(wanted, GOAL_BUDGET, GOAL_PARALLEL, |id| {
+        let catalog = &catalog;
+        async move { catalog.attached_overview(id).await }
+    })
+    .await;
+    for (index, read) in observed {
+        let row = &mut rows[index];
         // A Session that cannot be observed right now simply has no goal in this answer.
-        let Ok(Some(view)) = catalog.attached_overview(row.id.0).await else {
-            continue;
-        };
+        let Ok(Some(view)) = read else { continue };
         let (Some(goal), Some(flow)) = (view.default_goal, view.summary.default_flow) else {
             continue;
         };
@@ -367,6 +381,32 @@ async fn read_goals(state: &DaemonState, rows: &mut [&mut ProjectSessionEntry]) 
         );
         row.goal = Some(shown_goal(&goal, &redactor)).filter(|text| !text.is_empty());
     }
+}
+
+/// Runs `read` for each `(index, id)`, `parallel` at a time, and returns the answers that arrived
+/// within `budget` in the order they finished. A read still running at the deadline is dropped.
+async fn read_within<T, F, Fut>(
+    wanted: Vec<(usize, Uuid)>,
+    budget: Duration,
+    parallel: usize,
+    read: F,
+) -> Vec<(usize, T)>
+where
+    F: Fn(Uuid) -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut reads = futures::stream::iter(wanted)
+        .map(|(index, id)| {
+            let answer = read(id);
+            async move { (index, answer.await) }
+        })
+        .buffer_unordered(parallel);
+    let mut answers = Vec::new();
+    while let Ok(Some(answer)) = tokio::time::timeout_at(deadline, reads.next()).await {
+        answers.push(answer);
+    }
+    answers
 }
 
 /// A goal is what a person or a model wrote: cut to a window first, masked by shape and by the
@@ -585,6 +625,35 @@ mod tests {
         );
         assert_eq!(rows[0].preview.as_deref(), Some("tail one"));
         assert!(rows[1..].iter().all(|row| row.preview.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_read_that_misses_the_deadline_is_dropped_and_the_rest_are_kept() {
+        let stuck = Uuid::from_u128(2);
+        let wanted = (1..=6)
+            .map(|id| (id as usize, Uuid::from_u128(id)))
+            .collect();
+        // The outer timeout turns "waits for the stuck read forever" into a failure, not a hang.
+        let started = Instant::now();
+        let answers = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_within(wanted, Duration::from_millis(100), 4, |id| async move {
+                if id == stuck {
+                    std::future::pending::<()>().await;
+                }
+                id.as_u128()
+            }),
+        )
+        .await
+        .expect("a stuck read must not hold the answer");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let mut done: Vec<_> = answers.into_iter().collect();
+        done.sort();
+        assert_eq!(
+            done,
+            vec![(1, 1), (3, 3), (4, 4), (5, 5), (6, 6)],
+            "every Session but the stuck one answers"
+        );
     }
 
     #[test]
