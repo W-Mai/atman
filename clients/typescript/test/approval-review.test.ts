@@ -33,12 +33,6 @@ test("Esc in a text field outside the message box is that field's own: it does n
   expect(fieldOwnsEscape(null)).toBe(false);
   expect(reviewKey(key("Escape"), { inside: false, editable: true, ownField: true })).toBeUndefined();
   expect(reviewKey(key("Escape"), { inside: false, editable: true, ownField: false })).toBe("cancel");
-  // The page-level Esc handler (stop turn, close panes) honours the same rule.
-  const { readFileSync } = await import("node:fs");
-  const bench = readFileSync(new URL("../web/Workbench.svelte", import.meta.url), "utf8");
-  expect(bench).toContain("const ownField = fieldOwnsEscape(");
-  expect(bench).toContain("if (approvals?.review && approvals.canDecide && !ownField) return;");
-  expect(bench).toContain("if (ownField && !projectsOpen() && !(mapOpen && inHub)) return;");
 });
 
 const snapshot = { groups: [{ id: "g1" }], requests: [{ id: "r1" }, { id: "r2" }] } as never;
@@ -131,13 +125,8 @@ test("Esc is named for what it does: deny all pending, then stop the turn; a pai
   expect(block).toContain('{#if selected.selection.kind === "group"}');
   expect(block).toContain("Members · {selected.requests.length}");
   expect(block).toContain("{#each selected.requests as member (member.id)}");
-  // The shell's Esc handler leaves the key to the review while a decision can be made (it used to collapse the right panel first).
-  expect(bench).toContain("if (approvals?.review && approvals.canDecide && !ownField) return;");
-  // With nothing to decide, Esc stops a running turn before it collapses the right panel (key_handler.rs:1448).
-  expect(bench.indexOf('issue(activity, "cancel_turn")')).toBeGreaterThan(bench.indexOf("if (approvals?.review && approvals.canDecide) return;"));
-  expect(bench.indexOf('issue(activity, "cancel_turn")')).toBeLessThan(bench.indexOf("void focusRail?.close(true)"));
-  // Idle Esc from the message box leaves the right pane alone (the terminal closes only the focused panel, key_handler.rs:1445).
-  expect(bench).toContain('event.target.closest(".focus-rail")');
+  // The shell's Esc handler asks escapeAction (order tested in escape-action.test.ts) and leaves the key to the review.
+  expect(bench).toContain("reviewOwnsKey: Boolean(approvals?.review && approvals.canDecide)");
   expect(reviewKey(key("Escape"), { inside: false, editable: false })).toBe("cancel");
   expect(reviewKey(key("Escape"), { inside: true, editable: true })).toBe("cancel");
   expect(reviewKey(key("Escape", { shiftKey: true }), review)).toBeUndefined();

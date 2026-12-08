@@ -18,6 +18,7 @@
   import ApprovalReview from "./ApprovalReview.svelte";
   import ApprovalReceipt from "./ApprovalReceipt.svelte";
   import { decisionFeedback, fieldOwnsEscape, queueItems } from "./approval-review.ts";
+  import { escapeAction } from "./escape-action.ts";
   import TerminalPanel from "./TerminalPanel.svelte";
   import type { FlowClient } from "../src/index.ts";
   import WorkUsage from "./WorkUsage.svelte";
@@ -278,22 +279,24 @@
       return;
     }
     if (event.key !== "Escape") return;
-    // Esc table, as the terminal's key handler orders it (key_handler.rs:1069 approval keys first, :1448 stop a running turn):
-    // a shown approval review denies all and stops the turn (ApprovalReview owns that key); then a running turn stops;
-    // then the drawer, the hub and the right panel close.
-    // A text field other than the message box (rail search, filters) keeps its own Esc: it never denies, stops or closes the pane.
-    const ownField = fieldOwnsEscape(event.target instanceof Element ? event.target : null);
-    if (approvals?.review && approvals.canDecide && !ownField) return;
-    const inHub = event.target instanceof Element && event.target.closest("#flow-map-workspace");
-    if (ownField && !projectsOpen() && !(mapOpen && inHub)) return;
-    if (projectsOpen()) closeProjects();
-    else if (mapOpen && inHub) { mapOpen = false; mapToggle?.focus(); }
-    else if (activity?.canControl && activity.observed?.allowed_actions.includes("cancel_turn") && !mapOpen) issue(activity, "cancel_turn");
-    // The terminal's Esc closes only the focused panel (key_handler.rs:1445), so the right pane closes on Esc only
-    // when focus is inside it (or it is the full-width page of a narrow window), never from the message box.
-    else if (overviewOpen && (compactFocus || (event.target instanceof Element && event.target.closest(".focus-rail")))) void focusRail?.close(true);
-    else if (mapOpen) { mapOpen = false; mapToggle?.focus(); }
-    else return;
+    // The order of the table (and its terminal basis) is in escape-action.ts.
+    const target = event.target instanceof Element ? event.target : null;
+    const action = escapeAction({
+      reviewOwnsKey: Boolean(approvals?.review && approvals.canDecide),
+      ownField: fieldOwnsEscape(target),
+      projectsOpen: projectsOpen(),
+      mapOpen,
+      inHub: Boolean(target?.closest("#flow-map-workspace")),
+      compact: compactFocus,
+      overviewOpen,
+      canCancel: Boolean(activity?.canControl && activity.observed?.allowed_actions.includes("cancel_turn")),
+      inRail: Boolean(target?.closest(".focus-rail")),
+    });
+    if (action === "pass") return;
+    if (action === "close-projects") closeProjects();
+    else if (action === "close-map") { mapOpen = false; mapToggle?.focus(); }
+    else if (action === "cancel-turn" && activity) issue(activity, "cancel_turn");
+    else void focusRail?.close(true);
     event.preventDefault();
   }
 </script>
