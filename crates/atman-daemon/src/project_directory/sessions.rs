@@ -25,6 +25,7 @@ use super::{PAGE_ROW_BYTES, PAGE_ROWS, describe, validate_page};
 const SNAPSHOT_REUSE: Duration = Duration::from_secs(2);
 const PROJECT_PREVIEW: usize = 5;
 const TITLE_CHARS: usize = 512;
+const GOAL_CHARS: usize = 512;
 
 /// Characters of the latest output a Session row shows.
 const PREVIEW_CHARS: usize = 512;
@@ -261,6 +262,7 @@ pub(crate) async fn read_directory(
                 .project_sessions
                 .read_previews(state, &mut listed)
                 .await;
+            read_goals(state, &mut listed).await;
             let projects = pack(projects.into_iter())?;
             let count = projects.len();
             (ProjectDirectoryRows::Projects { projects }, total, count)
@@ -273,7 +275,9 @@ pub(crate) async fn read_directory(
             sort(&mut rows, request.sort);
             let total = rows.len();
             check_offset(offset, total)?;
-            let sessions = pack(rows.into_iter().skip(offset).take(limit).cloned())?;
+            let mut page: Vec<_> = rows.into_iter().skip(offset).take(limit).cloned().collect();
+            read_goals(state, &mut page.iter_mut().collect::<Vec<_>>()).await;
+            let sessions = pack(page.into_iter())?;
             let count = sessions.len();
             (
                 ProjectDirectoryRows::Sessions {
@@ -338,6 +342,40 @@ fn shown_preview(text: &str) -> String {
     masked.chars().skip(skip).collect()
 }
 
+/// Fills `goal` of the rows whose Session an owner has loaded, the same Sessions for which the
+/// terminal's Project panel has a goal (`tui_projects.rs`). It reads memory only: a Session nobody
+/// has loaded keeps no goal, and no journal or goal file is opened for it.
+async fn read_goals(state: &DaemonState, rows: &mut [&mut ProjectSessionEntry]) {
+    let catalog = crate::flow_service::overview::catalog(state);
+    for row in rows.iter_mut() {
+        if row.kind != ProjectSessionKind::Native || !row.available {
+            continue;
+        }
+        // A Session that cannot be observed right now simply has no goal in this answer.
+        let Ok(Some(view)) = catalog.attached_overview(row.id.0).await else {
+            continue;
+        };
+        let (Some(goal), Some(flow)) = (view.default_goal, view.summary.default_flow) else {
+            continue;
+        };
+        let redactor = crate::flow_service::overview::flow_redactor(
+            state,
+            &atman_proto::flows::FlowAddress {
+                session_id: SessionId(row.id.0),
+                instance_id: flow.0.0,
+            },
+        );
+        row.goal = Some(shown_goal(&goal, &redactor)).filter(|text| !text.is_empty());
+    }
+}
+
+/// A goal is what a person or a model wrote: cut to a window first, masked by shape and by the
+/// Flow's value patterns, then the first `GOAL_CHARS` characters.
+fn shown_goal(text: &str, redactor: &atman_runtime::redact::Redactor) -> String {
+    let (masked, _) = atman_runtime::presentation::masked_line(text, GOAL_CHARS * 4, redactor);
+    masked.chars().take(GOAL_CHARS).collect()
+}
+
 fn group(
     projects: impl Iterator<Item = ProjectListEntry>,
     rows: Vec<DirectorySession>,
@@ -386,6 +424,7 @@ fn group(
             available: row.available,
             cleanup_pending: row.cleanup_pending,
             preview: None,
+            goal: None,
         });
     }
     groups
@@ -497,6 +536,7 @@ mod tests {
             available,
             cleanup_pending: false,
             preview: None,
+            goal: None,
         }
     }
 

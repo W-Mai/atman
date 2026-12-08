@@ -107,6 +107,12 @@ pub struct ProjectSessionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(max_length = 512)]
     pub preview: Option<String>,
+    /// The goal of the default Flow of a Session that is loaded on the host right now, masked, at most
+    /// 512 characters. A Session nobody has loaded has none: the host reads no journal for it, as the
+    /// terminal's Project panel does. Operator tokens only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 512)]
+    pub goal: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
@@ -356,6 +362,19 @@ mod tests {
         let entry: ProjectListEntry = serde_json::from_value(old.clone()).unwrap();
         assert_eq!((entry.path_available, entry.storage_scope), (None, None));
         assert_eq!(serde_json::to_value(&entry).unwrap(), old);
+    }
+
+    #[test]
+    fn a_session_row_without_a_goal_has_no_goal_field_and_an_old_row_decodes() {
+        let old = serde_json::json!({"id": Uuid::nil(), "kind": "native", "title": "t", "available": true});
+        let row: ProjectSessionEntry = serde_json::from_value(old).unwrap();
+        assert_eq!(row.goal, None);
+        assert!(serde_json::to_value(&row).unwrap().get("goal").is_none());
+        let row = ProjectSessionEntry {
+            goal: Some("Ship".into()),
+            ..row
+        };
+        assert_eq!(serde_json::to_value(&row).unwrap()["goal"], "Ship");
     }
 
     #[test]

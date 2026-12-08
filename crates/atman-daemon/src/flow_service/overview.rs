@@ -187,7 +187,7 @@ fn project_context(snapshot: &ContextSnapshot) -> Option<OverviewContext> {
 /// regexes), which needs an async catalog lookup and a file read per request; this function is
 /// synchronous and runs on every conversation, timer, overview and MCP read. Upgrade it by caching a
 /// redactor per Session when a configured pattern must also cover closed Flows.
-pub(super) fn flow_redactor(state: &DaemonState, flow: &FlowAddress) -> Arc<Redactor> {
+pub(crate) fn flow_redactor(state: &DaemonState, flow: &FlowAddress) -> Arc<Redactor> {
     static BUILTIN: OnceLock<Arc<Redactor>> = OnceLock::new();
     super::approvals::loaded_context(state, flow)
         .and_then(|context| context.sink().redactor())
