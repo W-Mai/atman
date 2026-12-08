@@ -1,0 +1,124 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { createProjectHub, type HubChange, type HubGroup, type HubRow } from "../web/project-hub.ts";
+import type { Project } from "../web/project-hub-model.ts";
+
+// The hub's keys and confirmations against a real DOM (happy-dom, dev only); layout-free, so one card is one page.
+const names = ["window", "document", "Node", "Element", "HTMLElement", "HTMLButtonElement", "KeyboardEvent", "ResizeObserver", "CSS",
+  "requestAnimationFrame", "cancelAnimationFrame"] as const;
+const saved = new Map<string, unknown>();
+let win: Window;
+
+beforeAll(() => {
+  win = new Window({ url: "http://localhost/" });
+  const globals = globalThis as Record<string, unknown>;
+  for (const name of names) {
+    saved.set(name, globals[name]);
+    globals[name] = name === "CSS" ? { escape: (value: string) => value } :
+      name === "ResizeObserver" ? class { observe() {} disconnect() {} } :
+      name === "requestAnimationFrame" ? (run: () => void) => setTimeout(run, 0) :
+      name === "cancelAnimationFrame" ? (id: number) => clearTimeout(id) :
+      (win as unknown as Record<string, unknown>)[name];
+  }
+  (win.HTMLElement.prototype as unknown as { getClientRects: () => unknown[] }).getClientRects = () => [{}];
+});
+afterAll(() => {
+  for (const name of names) (globalThis as Record<string, unknown>)[name] = saved.get(name);
+  win.close();
+});
+
+const record = (name: string, extra: Partial<Project> = {}): Project => ({
+  fingerprint: name.padEnd(16, "0"), display_name: name, project_root: "/work/" + name, pinned: false, archived: false,
+  last_opened: "2026-12-01T00:00:00Z", ...extra,
+});
+const group = (name: string, extra: Partial<Project> = {}): HubGroup<HubRow> =>
+  ({ root: "/work/" + name, label: name, pinned: false, record: record(name, extra), count: 1, sessions: [{ id: name + "-1", title: name + " session" }] });
+const tick = () => new Promise<void>(resolve => setTimeout(resolve, 5));
+
+function mount(groups: HubGroup<HubRow>[], current?: string) {
+  const writes: { name: string; change: HubChange }[] = [];
+  // happy-dom nodes are not the DOM lib types the hub is written against; the test drives them untyped.
+  const container: any = win.document.createElement("div");
+  win.document.body.replaceChildren(container);
+  const hub = createProjectHub<HubRow>({
+    sessionNode: (row) => { const item = win.document.createElement("button") as unknown as HTMLElement; item.className = "session-row"; item.textContent = row.title ?? row.id; return item; },
+    currentRoot: () => current, canPin: () => true, canEdit: () => true,
+    mutate: async (project, change) => { writes.push({ name: project.display_name, change }); return undefined; },
+    refresh: () => {}, loading: () => false, error: () => undefined, directoryControls: () => [],
+    sessions: { sort: () => "newest_first", setSort: () => {}, ensure: () => {}, loading: () => false, error: () => undefined, more: () => false, loadMore: () => {} },
+  });
+  hub.mount(container);
+  hub.render(groups);
+  const press = async (key: string, target?: any) => {
+    const event = new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    (target ?? container.querySelector(".ph-card") ?? container.querySelector(".project-hub")).dispatchEvent(event as never);
+    await tick();
+    return event;
+  };
+  const text = (selector: string) => container.querySelector(selector)?.textContent ?? "";
+  return { container, writes, press, text };
+}
+
+test("arrows move the selection and Enter on a card opens the project's sessions; Esc returns", async () => {
+  const hub = mount([group("a", { pinned: true }), group("b")]);
+  expect(hub.container.querySelector(".ph-card")?.getAttribute("aria-current")).toBe("true");
+  await hub.press("ArrowRight");
+  expect(hub.container.querySelector(".ph-card")?.querySelector("strong")?.textContent).toBe("b");
+  hub.container.querySelector(".ph-card").click();
+  await tick();
+  expect(hub.container.querySelector(".project-hub")?.getAttribute("data-view")).toBe("detail");
+  expect(hub.text(".ph-sessions")).toContain("b session");
+  await hub.press("Escape", hub.container.querySelector(".ph-sessions button")!);
+  expect(hub.container.querySelector(".project-hub")?.getAttribute("data-view")).toBe("grid");
+});
+
+test("Archive asks twice, a move in between cancels the question, and the write carries the archive change", async () => {
+  const hub = mount([group("a"), group("b")]);
+  await hub.press("x");
+  expect(hub.text(".ph-actions")).toContain("[X] Confirm");
+  await hub.press("ArrowRight");
+  expect(hub.text(".ph-actions")).toContain("[X] Archive");
+  await hub.press("x");
+  await hub.press("x");
+  expect(hub.writes).toEqual([{ name: "b", change: { kind: "archive", archived: true } }]);
+});
+
+test("Delete says why it is not allowed, and only an archived project that is not in use gets a confirm", async () => {
+  const live = mount([group("a")]);
+  await live.press("Delete");
+  expect(live.text(".ph-notice")).toBe("Archive this project before deleting it");
+  expect(live.writes).toEqual([]);
+  const used = mount([group("a", { archived: true })], "/work/a");
+  await used.press("Delete");
+  expect(used.text(".ph-notice")).toBe("Switch away before deleting the active project");
+  const old = mount([group("a", { archived: true })]);
+  await old.press("Delete");
+  expect(old.text(".ph-actions")).toContain("[Del] Confirm");
+  await old.press("Delete");
+  expect(old.writes).toEqual([{ name: "a", change: { kind: "delete" } }]);
+});
+
+test("a key typed into a text field and Backspace inside the session list never reach the project actions", async () => {
+  const hub = mount([group("a")]);
+  const field: any = win.document.createElement("input");
+  hub.container.querySelector(".project-hub")!.append(field);
+  await hub.press("x", field);
+  expect(hub.text(".ph-actions")).not.toContain("Confirm");
+  hub.container.querySelector(".ph-card").click();
+  await tick();
+  await hub.press("Backspace", hub.container.querySelector(".ph-sessions button")!);
+  expect(hub.writes).toEqual([]);
+  expect(hub.text(".ph-notice")).toBe("");
+});
+
+test("Sort S cycles newest, oldest, name and the grid reorders with the selection kept", async () => {
+  const hub = mount([group("a", { last_opened: "2026-12-03T00:00:00Z" }), group("b", { last_opened: "2026-12-01T00:00:00Z" })]);
+  const first = () => hub.container.querySelector(".ph-card strong")?.textContent;
+  expect(first()).toBe("a");
+  await hub.press("s");
+  expect(hub.text(".ph-sort-label")).toBe("Oldest first");
+  // The selection (a) stays; in the new order it is last, so one step left reaches b.
+  expect(first()).toBe("a");
+  await hub.press("ArrowLeft");
+  expect(first()).toBe("b");
+});

@@ -8,3 +8,4 @@ import "./app.css";
 import "./controls.css";
 import "./rail.css";
 import "./shell.css";
+import "./hub.css";

@@ -72,9 +72,9 @@
   nav { display: flex; gap: .25rem; padding: .55rem .8rem 0; overflow: auto; border-block-end: 1px solid var(--line); }
   nav button { flex: none; border: 0; border-radius: 0; border-block-end: 2px solid transparent; padding: .3rem .65rem; }
   nav [aria-current="page"] { color: var(--accent); border-block-end-color: currentColor; }
-  .hub-directory { display: grid; grid-template-rows: auto minmax(0, 1fr); padding: .6rem 1rem 0; gap: .4rem; }
+  .hub-directory { display: grid; grid-template-rows: auto minmax(0, 1fr); padding: .6rem 1rem 0; gap: .4rem; min-block-size: 0; }
   .hub-directory input { min-inline-size: 0; inline-size: min(24rem, 100%); }
-  .hub-sessions { overflow: auto; padding-block-end: 1rem; }
+  .hub-sessions { overflow: auto; min-block-size: 0; }
   .hub-controls { min-block-size: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
   .hub-controls[hidden] { display: none; }
   .map-unavailable { color: var(--muted); margin: 1rem; }

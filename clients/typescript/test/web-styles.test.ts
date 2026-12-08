@@ -6,7 +6,7 @@ const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.ur
 test("the browser app and the mobile app load the same theme and style sheets", () => {
   const shared = read("web/styles.ts");
   expect([...shared.matchAll(/import "\.\/([\w.-]+)"/g)].map(m => m[1])).toEqual(
-    ["theme.ts", "tokens.css", "app.css", "controls.css", "rail.css", "shell.css"]);
+    ["theme.ts", "tokens.css", "app.css", "controls.css", "rail.css", "shell.css", "hub.css"]);
   expect(read("web/app.ts")).toMatch(/import "\.\/styles\.ts"/);
   expect(read("mobile/app.ts")).toMatch(/import "\.\.\/web\/styles\.ts"/);
 });

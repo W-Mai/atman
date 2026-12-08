@@ -1,3 +1,4 @@
+import { createProjectHub, type HubChange } from "./project-hub.ts";
 import { createLinkState } from "./link-state.ts";
 import { mediaRailDrawer } from "./shell-layout.ts";
 import { ageLabel, barHint, sessionBar } from "./session-state.ts";
@@ -441,6 +442,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let sessionEditSupported = false;
   let autoNameSupported = false;
   let projectPinSupported = false;
+  let projectEditSupported = false;
   let pinWrite: { fingerprint: string } | undefined;
   let pinError: { fingerprint: string; message: string } | undefined;
   let projectError: string | undefined;
@@ -449,6 +451,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const workspaceProjects = new Map<string, boolean>();
   const hubProjects = new Map<string, boolean>();
   let hubSessions: { directory: HTMLElement; field: HTMLInputElement } | undefined;
+  let landingUnmount: (() => void) | undefined;
   const projectDirectory = new ProjectDirectory(() => {
     if (projectDirectory.loadingQuery) sidebar.setAttribute("aria-busy", "true");
     else sidebar.removeAttribute("aria-busy");
@@ -684,11 +687,62 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     field.addEventListener("input", () => { search.value = field.value; updateSearch(); }, { signal: listeners.signal });
     field.addEventListener("keydown", event => navigateSessionDirectory(event, directory, field), { signal: listeners.signal });
     directory.addEventListener("keydown", event => navigateSessionDirectory(event, directory, field), { signal: listeners.signal });
-    renderHubSessions(groupProjects(openedSessions()), Boolean(search.value.trim()));
+    const unmount = projectHub.mount(directory);
+    renderHubSessions(groupProjects(openedSessions()));
     return () => {
       listeners.abort();
+      unmount();
       if (hubSessions === mounted) hubSessions = undefined;
     };
+  }
+
+  /** The Projects hub (project-hub.ts) reads the same directory as the rail and writes through the same receipts. */
+  const hubEnv = {
+    sessionNode: (row: SessionRow) => sessionRow(row, false, false),
+    currentRoot: () => selected?.project_root ?? undefined,
+    canPin: () => projectPinSupported,
+    canEdit: () => directorySupported && projectEditSupported,
+    mutate: (record: Dtos["ProjectListEntry"], change: HubChange) => mutateProject(record, change),
+    refresh: () => refreshDirectory(),
+    loading: () => projectDirectory.loadingQuery || projectDirectory.groups.read !== undefined || projectRead !== undefined,
+    error: () => projectDirectory.groups.error ?? projectError ?? catalogError,
+    directoryControls: () => directoryControls(),
+    sessions: {
+      sort: (root: string) => directorySupported ? projectDirectory.sort(root) : "newest_first",
+      setSort: (root: string, sort: Dtos["ProjectSessionSort"]) => { if (directorySupported) projectDirectory.setSort(root, sort); },
+      ensure: (root: string) => { if (directorySupported && !projectDirectory.sessions(root)) void projectDirectory.loadSessions(root); },
+      loading: (root: string) => projectDirectory.sessions(root)?.read !== undefined,
+      error: (root: string) => projectDirectory.sessions(root)?.error,
+      more: (root: string) => directorySupported && projectDirectory.sessions(root)?.value?.page.after != null,
+      loadMore: (root: string) => { if (directorySupported) void projectDirectory.loadSessions(root, projectDirectory.sessions(root)?.value?.page.after != null); },
+    },
+  };
+  const projectHub = createProjectHub<SessionRow>(hubEnv);
+  const landingHub = createProjectHub<SessionRow>({ ...hubEnv,
+    extra: () => [button("New Session", "New Session", () => openCreateSession(), "primary")] });
+
+  async function mutateProject(record: Dtos["ProjectListEntry"], change: HubChange): Promise<string | undefined> {
+    if (change.kind === "pin") {
+      await setProjectPinned(record, change.pinned);
+      return pinError?.fingerprint === record.fingerprint ? pinError.message : undefined;
+    }
+    const source = api;
+    const observed = projectDirectory.catalogFor(record);
+    if (!source || !projectEditSupported || !observed || pinWrite) return "The Project directory changed. Refresh and try again.";
+    const write = { fingerprint: record.fingerprint };
+    pinWrite = write;
+    try {
+      await source.editProject({ fingerprint: record.fingerprint, expected_revision: observed,
+        change: change.kind === "delete" ? { kind: "delete" } : { kind: "set_archived", archived: change.archived } });
+      if (api !== source) return undefined;
+      await projectDirectory.refresh();
+      return undefined;
+    } catch (error) {
+      return message(error);
+    } finally {
+      if (pinWrite === write) pinWrite = undefined;
+      if (api === source) { renderSessions(); renderWorkspaceLanding(); }
+    }
   }
 
   function setStatus(text: string, loading = false, failed = false): void {
@@ -1118,16 +1172,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const searching = Boolean(search.value.trim());
     renderSessionDirectory(sessions, projects, sidebarProjects, searching, opened);
     restore();
-    renderHubSessions(projects, searching);
+    renderHubSessions(projects);
   }
 
-  function renderHubSessions(projects: ProjectGroup[], searching: boolean): void {
+  function renderHubSessions(projects: ProjectGroup[]): void {
     if (!hubSessions) return;
-    const { directory, field } = hubSessions;
-    const restore = preserveDirectoryPosition(directory, field);
-    directory.replaceChildren();
-    renderSessionDirectory(directory, projects, hubProjects, searching);
-    restore();
+    projectHub.render(projects);
   }
 
   function renderSessionDirectory(container: HTMLElement, projects: ProjectGroup[], expanded: Map<string, boolean>, searching: boolean,
@@ -1171,17 +1221,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         create,
       );
     } else if (projects.length || directory.length) {
-      const landing = empty(
-        searching ? "Search results" : "Projects",
-        "",
-        button("Find Session", "Focus project and session search", focusProjectSearch),
-        button("New Session", "New Session", () => openCreateSession()),
-      );
-      landing.classList.add("project-directory");
-      landing.append(
-        projectTree(projects, workspaceProjects, searching),
-        ...directory,
-      );
+      const landing = element("section", "ph-landing");
+      content.replaceChildren(landing);
+      landingUnmount?.();
+      landingUnmount = landingHub.mount(landing);
+      landingHub.render(projects);
     } else if ((directorySupported ? projectDirectory.groups.value === undefined : sessionRows === undefined) || projectRead !== undefined) {
       empty("Loading Projects…", "");
     } else if (searching) {
@@ -2332,6 +2376,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         negotiated.methods["flow.conversation"]?.revision === 1;
       projectsSupported = negotiated.methods["project.list"]?.revision === 1;
       projectPinSupported = projectsSupported && negotiated.methods["project.set_pinned"]?.revision === 1;
+      projectEditSupported = projectsSupported && negotiated.methods["project.edit"]?.revision === 1;
       overviewSupported = negotiated.methods["flow.overview"]?.revision === 1;
       overview.resourcesSupported(negotiated.methods["flow.overview_resources"]?.revision === 1);
       activitySupported = negotiated.methods["flow.execution"]?.revision === 1;
@@ -2652,6 +2697,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     directorySupported = false;
     projectsSupported = false;
     projectPinSupported = false;
+    projectEditSupported = false;
     pinWrite = undefined;
     pinError = undefined;
     projectError = undefined;

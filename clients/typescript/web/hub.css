@@ -1,0 +1,109 @@
+/* Projects hub: the terminal's project panel (project_panel.rs) as flat, square web controls. */
+.ph-landing { block-size: 100%; min-block-size: 0; min-inline-size: 0; }
+.project-hub {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  block-size: 100%;
+  min-block-size: 0;
+  min-inline-size: 0;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--fg);
+  font: var(--fs) var(--atman-mono);
+}
+.project-hub button { border-radius: 0; box-shadow: none; }
+
+.ph-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 2ch; min-inline-size: 0; }
+.ph-title { display: grid; gap: 4px; min-inline-size: 0; }
+.ph-eyebrow { color: var(--muted); font-size: var(--fs-xs); letter-spacing: 0.05em; }
+.ph-title h2 { margin: 0; font-size: var(--fs-m); font-weight: 700; }
+.ph-sub { margin: 0; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-xs); }
+.ph-sub .loading-mark { margin-inline-end: 1ch; }
+.ph-tools { display: flex; align-items: center; gap: 12px; flex: none; }
+.ph-sort-label { color: var(--faint); font-size: var(--fs-xs); }
+.ph-button {
+  min-block-size: var(--row-h);
+  padding-inline: 2ch;
+  border: 0;
+  background: var(--surface);
+  color: var(--fg);
+  font: var(--fs-xs) var(--atman-mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ph-button:hover { background: var(--hover); }
+.ph-button[aria-disabled="true"] { color: var(--faint); cursor: default; }
+.ph-button[aria-disabled="true"]:hover { background: var(--surface); }
+.ph-button.ph-asking { background: var(--tab-on); color: var(--warn); }
+
+.ph-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-block-size: 0; }
+.ph-main.ph-with-inspector { grid-template-columns: minmax(0, 1fr) 38ch; }
+.ph-board { min-block-size: 0; min-inline-size: 0; overflow: hidden; }
+.ph-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--ph-columns, 1), minmax(0, 1fr));
+  grid-auto-rows: 140px;
+  gap: 20px 1ch;
+  align-content: start;
+}
+.ph-empty { margin: 0; color: var(--muted); }
+.ph-error { margin: 0; color: var(--danger); }
+
+/* A card is seven lines: blank, name and PINNED, path, blank, latest session, state and count, blank. */
+.ph-card {
+  display: grid;
+  grid-template-rows: repeat(5, 20px);
+  align-content: center;
+  min-inline-size: 0;
+  padding: 0 2ch;
+  border: 0;
+  border-inline-start: 3px solid transparent;
+  background: var(--surface);
+  color: var(--fg);
+  font: var(--fs) var(--atman-mono);
+  text-align: start;
+  cursor: pointer;
+}
+.ph-card:hover { background: var(--hover); }
+.ph-card[aria-current="true"] { background: var(--tab-on); border-inline-start-color: var(--accent); }
+.ph-card > * { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+.ph-card-title { display: flex; justify-content: space-between; gap: 1ch; }
+.ph-card-title strong { overflow: hidden; text-overflow: ellipsis; }
+.ph-pin { flex: none; color: var(--accent); font-size: var(--fs-xs); }
+.ph-card-path { display: block; color: var(--muted); font-size: var(--fs-xs); }
+.ph-card-summary { align-self: end; }
+.ph-card-state { color: var(--success); font-size: var(--fs-xs); }
+.ph-card[data-tone="warn"] .ph-card-state { color: var(--warn); }
+
+.ph-detail { display: grid; align-content: start; gap: 8px; overflow: auto; }
+.ph-detail > .ph-button { justify-self: start; }
+.ph-section { margin: 0; color: var(--muted); font-size: var(--fs-xs); }
+.ph-section strong { color: var(--accent); }
+.ph-sessions { display: grid; gap: 4px; }
+.ph-sessions .ph-session, .ph-sessions .project-session-actions { background: var(--surface); }
+
+.ph-inspector { padding: 20px 2ch; background: var(--surface); overflow: auto; min-inline-size: 0; }
+.ph-fields { display: grid; gap: 4px; margin: 0; }
+.ph-fields dt { margin-block-start: 12px; color: var(--muted); font-size: var(--fs-xs); }
+.ph-fields dt:first-child { margin-block-start: 0; }
+.ph-fields dd { margin: 0; overflow-wrap: anywhere; }
+.ph-fields .ph-strong { font-weight: 700; }
+.ph-tone-ok { color: var(--accent); }
+.ph-tone-warn { color: var(--warn); }
+
+.ph-foot { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+.ph-summary { display: grid; gap: 4px; flex: 1 1 24ch; min-inline-size: 0; }
+.ph-summary strong { font-size: var(--fs-xs); }
+.ph-summary span { color: var(--muted); font-size: var(--fs-xs); }
+/* One reserved line: a notice must not change the footer height, or the page size and the page would shift. */
+.ph-notice { margin: 0; min-block-size: 20px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--warn); font-size: var(--fs-xs); }
+.ph-actions, .ph-pages { display: flex; gap: 12px; }
+.ph-pages { margin-inline-start: auto; }
+
+@media (width < 624px) {
+  .project-hub { padding: 12px; }
+  .ph-head { flex-wrap: wrap; }
+  .ph-sort-label { display: none; }
+}
+.ph-more { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
