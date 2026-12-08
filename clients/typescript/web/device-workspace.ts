@@ -1,3 +1,4 @@
+import { createLinkState } from "./link-state.ts";
 import { mediaRailDrawer } from "./shell-layout.ts";
 import { mount, unmount } from "svelte";
 import SessionFork from "./SessionFork.svelte";
@@ -135,6 +136,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     connectionState, disconnectButton, settingsButton, refreshButton, forkStatusButton, presentFlowMap, showConversationTarget: revealConversation,
     openApprovals, openApprovalQueue, presentApprovals, bindApprovalActions, presentActivity, bindActivityActions,
     presentInteractions, bindInteractionActions, presentUsage, presentLogs, presentOverview, bindOverviewActions } = elements;
+  const linkState = createLinkState(connectionState);
   const life = new AbortController();
   const listener = { signal: life.signal };
   const auth = native ? undefined : new BrowserDeviceClient({ origin: location.origin });
@@ -579,6 +581,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     read?.abort();
     const view = new AbortController();
     read = view;
+    view.signal.addEventListener("abort", () => linkState.release(view), { once: true });
     historyUI.controller.focusChanged();
     fork.focusChanged();
     active = id;
@@ -615,6 +618,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         console: (snapshot, actions) => console.publish(view, snapshot, actions),
         ...(source.modelSettings ? { preferenceReceipt: { archive: preferences, scope: source.device.id } } : {}),
       } : {}),
+      linkDown: (down) => linkState.mark(view, down),
       executionChanged: () => {
         activity.invalidate(flow);
         approvals.invalidate(flow);

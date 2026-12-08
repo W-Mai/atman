@@ -1,3 +1,4 @@
+import { createLinkState } from "./link-state.ts";
 import { mediaRailDrawer } from "./shell-layout.ts";
 import { ageLabel, barHint, sessionBar } from "./session-state.ts";
 import { collectCommands, usable } from "./command-menu.ts";
@@ -85,6 +86,7 @@ function message(error: unknown): string {
 }
 
 export function bindWorkbench(elements: WorkbenchElements): () => void {
+  const link = createLinkState(elements.connectionState);
   const {
     shell,
     sidebarToggle,
@@ -2012,7 +2014,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const key = flowKey(flow);
     const cached = views.get(key);
     views.delete(key);
-    read.signal.addEventListener("abort", () => { activityTargets.delete(read); }, { once: true });
+    read.signal.addEventListener("abort", () => { activityTargets.delete(read); link.release(read); }, { once: true });
     showConversation(flow, pane, notify, read.signal, {
       targetLabel: label, projectRoot: view?.project_root,
       ...(seed === undefined ? (cached === undefined ? {} : { cached }) : { seed }),
@@ -2023,6 +2025,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         verified?.();
         syncActivity();
       },
+      linkDown: (down) => link.mark(read, down),
       executionChanged: () => {
         activity.invalidate(flow);
         approvals.invalidate(flow);

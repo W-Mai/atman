@@ -128,6 +128,8 @@ type ConversationOptions = {
   reading?: { archive: ConversationReading; scope: string };
   verified?: (draft: ConversationDraftView) => void;
   executionChanged?: () => void;
+  /** True while the live observation cannot reach the daemon (reconnecting); the header then reads Offline. */
+  linkDown?: (down: boolean) => void;
   pauseWhenHidden?: boolean;
   live?: boolean;
   imagePaths?: boolean;
@@ -825,7 +827,12 @@ export function showConversation(
     });
   }
 
+  let durableDown = false;
+  let draftDown = false;
   function newDraftState(state: DraftObservationState): void {
+    // "detached" means the daemon answered but holds no draft for this head: that is not an outage.
+    draftDown = state.state === "reconnecting";
+    options.linkDown?.(durableDown || draftDown);
     if (state.state === "ready") {
       if (state.reset) shown = null;
       pending = state.snapshot;
@@ -933,6 +940,8 @@ export function showConversation(
         },
         onState: (state) => {
           observationState = state;
+          durableDown = state.state === "reconnecting" || (state.state === "stopped" && state.reason === "unavailable");
+          options.linkDown?.(durableDown || draftDown);
           syncStatus();
         },
       });
