@@ -243,7 +243,10 @@ h2 {
   overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: .65rem clamp(.8rem, 1.8vw, 2rem) 1.25rem;
+  /* The session bar is sticky at the top: anything scrolled into view stops below it. */
+  scroll-padding-block-start: var(--row-h);
+  --content-pad: .65rem;
+  padding: var(--content-pad) clamp(.8rem, 1.8vw, 2rem) 1.25rem;
 }
 .content:focus-visible {
   outline: 2px solid var(--accent);
@@ -471,7 +474,8 @@ dialog {
 }
 @media (width < 624px) {
   .content {
-    padding: .45rem .5rem 1rem;
+    --content-pad: .45rem;
+    padding: var(--content-pad) .5rem 1rem;
     scrollbar-gutter: auto;
   }
   .empty {

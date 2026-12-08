@@ -80,7 +80,7 @@ test("the pane wires the filter, the count and the key, and a failed row sits fi
   // The filter bar belongs to the Work (or the flat steps before it) that holds problems, not to the top of the transcript:
   // it is drawn first inside each, so Tab reaches it before the steps.
   expect(pane).toContain("{#if problemRows.has(row.key)}{@render problemBar(row.key)}{/if}");
-  expect(pane.slice(pane.indexOf('<div class="transcript-nav">'), pane.indexOf("</section>"))).not.toContain('class="problem-filter"');
+  expect(pane.slice(pane.indexOf('<div class="transcript-nav"'), pane.indexOf("</section>"))).not.toContain('class="problem-filter"');
 });
 
 test("a long result cut at the preview limit is still counted as a problem, and its card is red", async () => {

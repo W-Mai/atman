@@ -281,8 +281,8 @@
 {#if target.memory}<button type="button" class="command-action" data-command="memory" onclick={e => open("memory", e.currentTarget)}>Knowledge</button>{/if}
 {#if target.mediaSettings}<button type="button" class="command-action" data-command="media" onclick={e => open("media", e.currentTarget)}>Media generation</button>{/if}
 {#if target.mcp}<button type="button" class="command-action" data-command="mcp" onclick={e => open("mcp", e.currentTarget)}>MCP servers</button>{/if}
-{#if target.history}<button type="button" class="nav-action" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}>⌕</button>{/if}
-{#if target.goals}<button type="button" class="nav-action" data-command="goal" data-flow={target.flow.address.session_id + "/" + target.flow.address.instance_id} title="Manage goal (Ctrl Y)" aria-label="Manage goal" onclick={e => open("goal", e.currentTarget)}>◎</button>{/if}
+{#if target.history}<button type="button" data-command="history" title="Search history (Ctrl K)" aria-label="Search history" onclick={e => open("history", e.currentTarget)}><span aria-hidden="true">⌕</span><span class="bar-label">history</span></button>{/if}
+{#if target.goals}<button type="button" data-command="goal" data-flow={target.flow.address.session_id + "/" + target.flow.address.instance_id} title="Manage goal (Ctrl Y)" aria-label="Manage goal" onclick={e => open("goal", e.currentTarget)}><span aria-hidden="true">◎</span><span class="bar-label">goal</span></button>{/if}
 <svelte:window onkeydown={outsideEscape} onbeforeunload={unloading} />
 <dialog class="panel-window" bind:this={dialog} aria-label={titles[mode]} onkeydown={windowKeys} oncancel={event => {event.preventDefault(); close();}}
   onclose={() => { if (dialog.open) return; visible = false; cancel(); dock(false); if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({preventScroll:true}); }}>
@@ -396,7 +396,6 @@
 </dialog>
 
 <style>
-  .nav-action { padding: 0 1ch; color: var(--work-meta); background: transparent; border: 0; font: inherit; }
   /* A window floating over the right of the conversation on wide screens, the whole screen on narrow ones. */
   dialog.panel-window { position: fixed; margin: 0; padding: 0; inset: var(--bar-height) 0 var(--panel-bottom, 0px) auto; inline-size: var(--window-width); block-size: auto; max-block-size: none;
     background: var(--panel); color: var(--fg); border: 0; border-inline-start: 3px solid var(--accent); font: inherit; z-index: 4; }

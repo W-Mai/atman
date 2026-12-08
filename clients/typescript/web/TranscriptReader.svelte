@@ -154,7 +154,7 @@
     event.preventDefault();
   }
 </script>
-<button type="button" data-command="yank" title="Read and copy messages" aria-label="Read and copy messages" onclick={() => open()}>≡</button>
+<button type="button" data-command="yank" title="Read and copy messages" aria-label="Read and copy messages" onclick={() => open()}><span aria-hidden="true">≡</span><span class="bar-label">read</span></button>
 <button type="button" class="command-action" data-command="copy last-message" onclick={() => copyLast("assistant")}>Copy last assistant message</button>
 <button type="button" class="command-action" data-command="copy last-tool" onclick={() => copyLast("tool_result")}>Copy last tool output</button>
 {#snippet cancelCopy()}<button type="button" aria-label="Cancel copying output" onclick={() => {stopCopy(); notice = "";}}>×</button>{/snippet}

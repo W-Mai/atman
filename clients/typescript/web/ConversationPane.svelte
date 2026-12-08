@@ -444,28 +444,30 @@
 <svelte:window onkeydown={transcriptKey} />
 <section bind:this={root} class="transcript" onmousedowncapture={readUnit} onclickcapture={readUnit} oncontextmenu={reviewTurn} aria-label="Conversation" aria-busy={view.loading}>
   {#if selection}<div class="selection-tools"><button type="button" onmousedown={e => e.preventDefault()} onclick={quoteSelection}>Quote selection</button></div>{/if}
-  <div class="transcript-nav">
+  <!-- Session actions: one fixed bar above the scrolling document, as the terminal keeps them in its header and input frame, never inside the transcript. -->
+  <div class="transcript-nav" role="toolbar" aria-label="Session actions">
     {#if toolNotice}<small role="status">{toolNotice}</small>{/if}
     {#if view.rows.length}<TranscriptReader bind:this={reader} rows={view.rows} active={artifactActive} artifacts={view.artifacts} />{/if}
     {#if view.history}<button type="button" class="command-action" data-command="revert" onclick={openTurns}>Revert to a user turn</button>{/if}
     {#if view.operator}<OperatorPanels target={view.operator} />{/if}
-    {#if view.hasEarlier}
-      <button type="button" class="earlier" onclick={loadEarlier} disabled={view.loading}>
-        <span aria-hidden="true">↑</span> {view.readProblem ? "Retry earlier" : "Earlier"}
-      </button>
-    {/if}
     {#if view.fork}
-      <button type="button" class="fork" data-command="fork" aria-label="Fork Session" title="Fork Session" disabled={view.loading}
-        onclick={(event) => view.fork?.(event.currentTarget)}>⑂ Fork</button>
+      <button type="button" data-command="fork" aria-label="Fork Session" title="Fork Session" disabled={view.loading}
+        onclick={(event) => view.fork?.(event.currentTarget)}><span aria-hidden="true">⑂</span><span class="bar-label">fork</span></button>
     {/if}
     {#if view.branches}
-      <button type="button" disabled={view.loading} onclick={(event) => view.branches?.(event.currentTarget)}>Branches</button>
+      <button type="button" aria-label="Branches" title="Branches" disabled={view.loading}
+        onclick={(event) => view.branches?.(event.currentTarget)}><span aria-hidden="true">⑂</span><span class="bar-label">branches</span></button>
     {/if}
     {#if view.rows.length || !view.readProblem}
-      <button type="button" class="refresh" aria-label="Refresh conversation" title="Refresh conversation"
-        onclick={refresh} disabled={view.loading}>↻</button>
+      <button type="button" aria-label="Refresh conversation" title="Refresh conversation"
+        onclick={refresh} disabled={view.loading}><span aria-hidden="true">↻</span><span class="bar-label">refresh</span></button>
     {/if}
   </div>
+  {#if view.hasEarlier}
+    <button type="button" class="earlier" onclick={loadEarlier} disabled={view.loading}>
+      <span aria-hidden="true">↑</span> {view.readProblem ? "Retry earlier" : "Earlier"}
+    </button>
+  {/if}
 
   {#if view.rows.length === 0 && !view.inheritedLogs?.targets.length}
     {#if view.readProblem}
@@ -566,7 +568,7 @@
   .turn-picker { background: var(--bg); color: var(--fg); border: 1px solid var(--console-border); width: min(68ch,95vw); max-height: 75dvh; overflow: auto; }
   .turn-picker header { display: flex; justify-content: space-between; align-items: center; }
   .turn { display: block; width: 100%; text-align: start; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; border: 0; }
-  .selection-tools { position: sticky; top: .25lh; z-index: 2; height: 0; text-align: end; }
+  .selection-tools { position: sticky; top: calc(var(--row-h) + .25lh); z-index: 2; height: 0; text-align: end; }
   .selection-tools button { background: var(--bg); color: var(--accent); }
   .transcript {
     inline-size: 100%;
@@ -577,14 +579,36 @@
     flex-direction: column;
   }
 
+  /* Session actions stay where they are while the document scrolls under them: one flat bar, equal text buttons
+     (glyph and label), hover is the Work hover block as in the terminal (work_hover_bg). Below 80 columns only the glyphs show. */
   .transcript-nav {
+    position: sticky;
+    /* The scroll area pads its top; the bar sticks to the real edge, so the text scrolls under it, not above it. */
+    inset-block-start: calc(-1 * var(--content-pad, 0px));
+    margin-block-start: calc(-1 * var(--content-pad, 0px));
+    padding-block-start: var(--content-pad, 0px);
+    z-index: 3;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     justify-content: flex-end;
-    min-block-size: 1.9rem;
-    margin-block-end: .65rem;
-    gap: .3rem;
+    min-block-size: calc(var(--row-h) + var(--content-pad, 0px));
+    background: var(--surface);
   }
+  .transcript-nav > small { align-self: center; margin-inline-end: auto; color: var(--warn); }
+  .transcript-nav :global(button:not(.command-action)) {
+    display: inline-flex;
+    align-items: center;
+    gap: 1ch;
+    min-block-size: var(--row-h);
+    min-inline-size: 0;
+    padding: 0 1.5ch;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: var(--fs-xs) var(--atman-mono);
+  }
+  .transcript-nav :global(button:not(.command-action):not(:disabled):is(:hover, :focus-visible)) { background: var(--work-hover); color: var(--fg); }
+  @media (width < 624px) { .transcript-nav :global(.bar-label) { display: none; } }
 
   .fork-origin {
     display: flex;
@@ -608,20 +632,9 @@
   .fork-logs summary span { margin-inline-start: .3rem; }
   .fork-logs > button { margin-block-start: .35rem; padding: .25rem .55rem; }
 
-  .transcript-nav button {
-    border: 0;
-    min-block-size: 1.9rem;
-    padding: 0.25rem 0.55rem;
-    border-radius: 0;
-    color: var(--muted);
-    font: var(--fs-xs) var(--atman-mono);
-  }
-
-  .transcript-nav button:not(:disabled):hover {
-    color: var(--fg);
-  }
-
-  .earlier { margin-inline-end: auto; }
+  /* Older history loads in the document flow, above the first turn. */
+  .earlier { align-self: flex-start; min-block-size: var(--row-h); margin-block-end: .35rem; padding: 0 1.5ch; border: 0; background: transparent; color: var(--muted); font: var(--fs-xs) var(--atman-mono); }
+  .earlier:not(:disabled):is(:hover, :focus-visible) { background: var(--work-hover); color: var(--fg); }
   .problem-filter { display: flex; flex-wrap: wrap; gap: 1ch; margin-block-end: .5lh; font: var(--fs-xs) var(--atman-mono); }
   .problem-filter button { border: 0; border-radius: 0; min-block-size: var(--row-h); padding-inline: 2ch; color: var(--muted); font: inherit; }
   .problem-filter button:not(:disabled):hover { color: var(--fg); }
@@ -647,6 +660,7 @@
   .transcript-items {
     display: grid;
     align-content: start;
+    padding-block-start: .65rem;
     gap: .7lh;
   }
 
