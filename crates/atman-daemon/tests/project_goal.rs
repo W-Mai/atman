@@ -26,9 +26,22 @@ async fn rpc(state: &Arc<DaemonState>, method: &str, params: Value) -> Value {
 
 /// A Session in `dir` whose only Flow has finished one turn, so the host holds it loaded with `goal`.
 async fn finished_session(dir: &tempfile::TempDir, goal: &str) -> (Arc<DaemonState>, Uuid) {
+    finished_session_with(dir, goal, "").await
+}
+
+/// The same, with `extra` appended to the Session's `config.toml`.
+async fn finished_session_with(
+    dir: &tempfile::TempDir,
+    goal: &str,
+    extra: &str,
+) -> (Arc<DaemonState>, Uuid) {
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(config.join("config.toml"), "[trust]\nmode = \"reckless\"\n").unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!("[trust]\nmode = \"reckless\"\n{extra}"),
+    )
+    .unwrap();
     let state = Arc::new(DaemonState::new(dir.path().join("data")));
     state.set_launcher(Arc::new(
         RunLauncher::new(dir.path().to_path_buf(), Some(config), None).unwrap(),
@@ -161,5 +174,58 @@ async fn a_paired_device_reads_no_goal() {
         assert!(reply.result.is_none(), "{principal}");
         assert!(reply.error.unwrap().message.contains("permission denied"));
     }
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pattern_from_the_session_config_masks_the_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // Only the Flow's own redactor knows this shape: the built-in patterns leave it as it is.
+    let (state, id) = finished_session_with(
+        &dir,
+        "Rotate TOKEN-8675309 before Friday",
+        "[redact]\nenabled = true\ncustom_patterns = [{ kind = 'sample', regex = 'TOKEN-[0-9]+' }]\n",
+    )
+    .await;
+    let (listed, paged) = goals(&state, &root, id).await;
+    for shown in [&listed, &paged] {
+        let shown = shown.as_str().expect("a loaded Session has its goal");
+        assert!(!shown.contains("8675309"), "{shown}");
+        assert!(shown.contains("<REDACTED:sample>"), "{shown}");
+        assert!(shown.starts_with("Rotate "), "{shown}");
+    }
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_secret_across_the_cut_leaves_no_part_of_it_in_the_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // The secret starts at character 505 and ends after the 512 the answer keeps: cutting before
+    // masking would show its first characters.
+    let goal = format!("{}sk-abcdefghijklmnop1234567890 end", "word ".repeat(101));
+    assert_eq!(goal.find("sk-"), Some(505));
+    let (state, id) = finished_session(&dir, &goal).await;
+    let (listed, paged) = goals(&state, &root, id).await;
+    for shown in [&listed, &paged] {
+        let shown = shown.as_str().expect("a loaded Session has its goal");
+        assert!(shown.chars().count() <= 512, "{}", shown.chars().count());
+        assert!(shown.starts_with("word word"), "{shown}");
+        assert!(shown.contains("<REDACT"), "{shown}");
+        for part in ["sk-", "abcd"] {
+            assert!(!shown.contains(part), "{part} in {shown}");
+        }
+    }
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_goal_with_nothing_left_after_cleaning_shows_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (state, id) = finished_session(&dir, "\u{1b}[31m\u{1b}[0m\u{7}").await;
+    let (listed, paged) = goals(&state, &root, id).await;
+    assert!(listed.is_null() && paged.is_null(), "{listed} {paged}");
     state.shutdown().await.unwrap();
 }
