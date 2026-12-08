@@ -693,8 +693,22 @@ impl RecentConversationPreparation {
                 let pending = self.pending.take().expect("active preparation");
                 cancelled(&pending.control)?;
                 let captured_bytes = pending.scanner.progress().captured_bytes;
-                let (inspection, reader) = pending.scanner.finish()?;
-                let history = pending.branches.finish(inspection)?;
+                // A read of the newest head can continue over later appends. A fixed cutoff cannot.
+                let extendable =
+                    pending.request.expected.is_none() && pending.request.expected_head.is_none();
+                let (reader, history, extension) = if extendable {
+                    let (inspection, reader) = pending.scanner.snapshot()?;
+                    let history = pending.branches.snapshot(inspection)?;
+                    let extension = Extension {
+                        scanner: pending.scanner,
+                        branches: pending.branches,
+                        request: pending.request.clone(),
+                    };
+                    (reader, history, Some(extension))
+                } else {
+                    let (inspection, reader) = pending.scanner.finish()?;
+                    (reader, pending.branches.finish(inspection)?, None)
+                };
                 if pending
                     .request
                     .expected_head
@@ -743,6 +757,7 @@ impl RecentConversationPreparation {
                         workflow: pending.workflow,
                         fork: pending.fork,
                         large: pending.large,
+                        extension,
                     },
                 )))
             }
@@ -750,8 +765,16 @@ impl RecentConversationPreparation {
     }
 }
 
+/// The scan of a newest-head read, kept so a later read can apply only the appended batches.
+struct Extension {
+    scanner: JournalInspectionReader<FlowFact>,
+    branches: BranchInspection,
+    request: RecentConversationRequest,
+}
+
 /// Retains the original reader, validated branch selection and one bounded display-text projection.
 pub struct PreparedConversationSource {
+    extension: Option<Extension>,
     usage: Option<UsageCapture>,
     workflow: Option<WorkflowCapture>,
     identity: Arc<()>,
@@ -929,6 +952,45 @@ impl PreparedConversationSource {
                 ReadStamp::open(&self.directory.join("events.jsonl"))
                     .is_ok_and(|current| current.continues_from(stamp))
             })
+    }
+
+    /// A newest-head observation whose journal only grew can apply the appended batches
+    /// instead of reading the whole journal again.
+    pub(crate) fn can_extend(&self) -> bool {
+        self.extension.is_some() && self.storage_extends_capture()
+    }
+
+    /// Turn this observation back into a preparation positioned after its last verified batch.
+    /// Finishing it yields the same source a complete read would, for the cost of the new bytes.
+    pub(crate) fn begin_extension(
+        mut self,
+        control: SourceCaptureControl,
+    ) -> io::Result<RecentConversationPreparation> {
+        let Extension {
+            mut scanner,
+            branches,
+            request,
+        } = self
+            .extension
+            .take()
+            .ok_or_else(|| invalid("conversation source cannot extend"))?;
+        scanner.extend()?;
+        Ok(RecentConversationPreparation {
+            pending: Some(ColdPreparation {
+                stamp: scanner.read_stamp().ok(),
+                scanner,
+                branches,
+                markers: self.markers,
+                directory: self.directory,
+                request,
+                limits: self.limits,
+                control,
+                usage: self.usage,
+                workflow: self.workflow,
+                fork: self.fork,
+                large: self.large,
+            }),
+        })
     }
 
     pub(crate) fn read_artifact_record(
@@ -1116,6 +1178,11 @@ impl PreparedConversationSource {
     pub fn retained_metadata_bytes(&self) -> usize {
         self.reader
             .retained_index_bytes()
+            .saturating_add(
+                self.extension
+                    .as_ref()
+                    .map_or(0, |extension| extension.scanner.retained_index_bytes()),
+            )
             .saturating_add(self.markers.retained_bytes())
             .saturating_add(
                 self.spans

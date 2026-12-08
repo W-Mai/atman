@@ -124,14 +124,34 @@ impl SessionCatalog {
             .and_then(|cache| cache.take_page(&root, &request));
         let cached = if let Some(mut retained) = retained {
             let control = observation.0.clone();
-            read_step(&permit, move || {
-                if !retained.storage_is_current() {
-                    return Ok(None);
+            let reused = read_step(&permit, move || {
+                if retained.storage_is_current() {
+                    retained.set_observation(control);
+                    return Ok(Reuse::Current(retained));
                 }
-                retained.set_observation(control);
-                Ok(Some(retained))
+                if !retained.can_extend() {
+                    return Ok(Reuse::Stale);
+                }
+                // The journal only grew: read the appended batches, not the whole journal.
+                Ok(match retained.begin_extension(control) {
+                    Ok(preparation) => Reuse::Extend(Box::new(preparation)),
+                    Err(_) => Reuse::Stale,
+                })
             })
-            .await?
+            .await?;
+            match reused {
+                Reuse::Current(source) => Some(source),
+                Reuse::Stale => None,
+                Reuse::Extend(preparation) => {
+                    let budget = inspection_budget(RecentConversationLimits::for_catalog());
+                    match finish_preparation(preparation, &permit, budget).await {
+                        Ok(Ok(source)) => Some(source),
+                        Ok(Err(value)) => return Ok(Err(value)),
+                        // A failed extension is read again from the start, as without a cache.
+                        Err(_) => None,
+                    }
+                }
+            }
         } else {
             None
         };
@@ -185,7 +205,8 @@ impl SessionCatalog {
                     }
                     if let Some(cache) = cache {
                         read_step(&permit, move || {
-                            if source.storage_is_current() {
+                            // A source the journal has outgrown stays useful: the next read extends it.
+                            if source.storage_is_current() || source.can_extend() {
                                 cache.retain(root, source);
                             }
                             Ok(())
@@ -225,24 +246,39 @@ impl SessionCatalog {
             Ok(Box::new(pending))
         })
         .await?;
-        let mut pending = prepared;
-        loop {
-            let result = read_step(permit, move || {
-                Ok(match pending.step_catalog(budget)? {
-                    ConversationPreparationStep::Loading(_) => ControlFlow::Continue(pending),
-                    ConversationPreparationStep::Capacity(value) => {
-                        ControlFlow::Break(Err(restart_capacity(value)))
-                    }
-                    ConversationPreparationStep::Ready(source) => ControlFlow::Break(Ok(source)),
-                })
+        finish_preparation(prepared, permit, budget).await
+    }
+}
+
+/// Drive a started or extended preparation to its source in bounded storage-worker steps.
+async fn finish_preparation(
+    mut pending: Box<crate::flow_store::branches::RecentConversationPreparation>,
+    permit: &Arc<SemaphorePermit<'static>>,
+    budget: InspectionBudget,
+) -> io::Result<Result<Box<PreparedConversationSource>, ConversationCapacity>> {
+    loop {
+        let result = read_step(permit, move || {
+            Ok(match pending.step_catalog(budget)? {
+                ConversationPreparationStep::Loading(_) => ControlFlow::Continue(pending),
+                ConversationPreparationStep::Capacity(value) => {
+                    ControlFlow::Break(Err(restart_capacity(value)))
+                }
+                ConversationPreparationStep::Ready(source) => ControlFlow::Break(Ok(source)),
             })
-            .await?;
-            match result {
-                ControlFlow::Continue(next) => pending = next,
-                ControlFlow::Break(result) => return Ok(result),
-            }
+        })
+        .await?;
+        match result {
+            ControlFlow::Continue(next) => pending = next,
+            ControlFlow::Break(result) => return Ok(result),
         }
     }
+}
+
+/// What a retained source offers a new read of the newest head.
+enum Reuse {
+    Current(Box<PreparedConversationSource>),
+    Extend(Box<crate::flow_store::branches::RecentConversationPreparation>),
+    Stale,
 }
 
 fn inspection_budget(limits: RecentConversationLimits) -> InspectionBudget {

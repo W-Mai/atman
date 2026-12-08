@@ -198,6 +198,24 @@ impl BranchInspection {
         Ok(changed)
     }
 
+    /// The history observed so far, while this inspection stays able to apply later batches.
+    pub(super) fn snapshot(
+        &self,
+        inspection: crate::event_log::journal::JournalInspection,
+    ) -> io::Result<ConversationHistory> {
+        let mut history = self
+            .projection
+            .as_ref()
+            .ok_or_else(|| invalid("conversation history has no Flow creation"))?
+            .history
+            .clone();
+        history.observed = inspection
+            .cursor
+            .ok_or_else(|| invalid("conversation history has no committed cursor"))?;
+        history.trailing_bytes = inspection.trailing_bytes;
+        Ok(history)
+    }
+
     pub(super) fn finish(
         self,
         inspection: crate::event_log::journal::JournalInspection,

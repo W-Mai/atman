@@ -954,6 +954,130 @@ fn source_freezes_append_and_rejects_shrink_without_a_writer_or_tail_repair() {
     assert!(active.step(&mut source, budget()).is_err());
 }
 
+#[tokio::test]
+async fn cached_newest_head_reads_follow_a_growing_journal() {
+    use crate::flow_runtime::catalog::{ConversationArtifactSources, SessionCatalog};
+
+    let (directory, mut flow, lease) = fixture();
+    let catalog = SessionCatalog::new(None, Some(directory.path().to_owned()));
+    let cache = Arc::new(ConversationArtifactSources::default());
+    let recent = request(&flow, 32);
+    for round in 0..4 {
+        for index in 0..3 {
+            publish(
+                &mut flow,
+                &lease,
+                Message::assistant_text(
+                    lease.turn.clone(),
+                    format!("round {round} message {index}"),
+                ),
+            );
+        }
+        let cached = catalog
+            .read_cached_conversation(recent.clone(), cache.clone(), |_| Ok(()))
+            .await
+            .unwrap()
+            .unwrap();
+        let complete = catalog
+            .read_recent_conversation(recent.clone(), |_| Ok(()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.boundary, complete.boundary, "round {round}");
+        assert_eq!(texts(&cached), texts(&complete), "round {round}");
+        assert_eq!(
+            texts(&cached).last().unwrap(),
+            &format!("round {round} message 2")
+        );
+    }
+}
+
+#[test]
+fn a_newest_head_source_extends_over_appended_batches_like_a_complete_read() {
+    let (directory, mut flow, lease) = fixture();
+    for index in 0..40 {
+        publish(
+            &mut flow,
+            &lease,
+            Message::assistant_text(lease.turn.clone(), format!("first {index}")),
+        );
+    }
+    let request = request(&flow, 4);
+    let source = prepare(
+        directory.path(),
+        request.clone(),
+        RecentConversationLimits::default(),
+    );
+    assert!(!source.can_extend() || source.storage_is_current());
+    let first_decoded = source
+        .extension
+        .as_ref()
+        .expect("a newest-head read can extend")
+        .scanner
+        .progress()
+        .decoded_bytes;
+    for index in 0..3 {
+        publish(
+            &mut flow,
+            &lease,
+            Message::assistant_text(lease.turn.clone(), format!("later {index}")),
+        );
+    }
+    assert!(!source.storage_is_current());
+    assert!(source.can_extend());
+
+    let mut preparation = source
+        .begin_extension(SourceCaptureControl::default())
+        .unwrap();
+    let mut extended = loop {
+        match preparation.step_catalog(budget()).unwrap() {
+            ConversationPreparationStep::Loading(_) => {}
+            ConversationPreparationStep::Ready(source) => break *source,
+            ConversationPreparationStep::Capacity(capacity) => {
+                panic!("unexpected capacity: {capacity:?}")
+            }
+        }
+    };
+    let mut complete = prepare(
+        directory.path(),
+        request.clone(),
+        RecentConversationLimits::default(),
+    );
+    assert!(extended.storage_is_current());
+    assert_eq!(extended.boundary, complete.boundary);
+    assert_eq!(
+        texts(&page(&mut extended, request.clone())),
+        texts(&page(&mut complete, request.clone())),
+    );
+    assert_eq!(
+        texts(&page(&mut extended, request.clone())).last().unwrap(),
+        "later 2"
+    );
+    // Only the three new batches were decoded again, not the forty before them.
+    let extension = extended.extension.as_ref().unwrap();
+    let appended = extension.scanner.progress().decoded_bytes - first_decoded;
+    assert!(
+        appended > 0 && appended * 4 < first_decoded,
+        "{appended} of {first_decoded}"
+    );
+    // Extending again keeps working, and a fixed cutoff never extends.
+    publish(
+        &mut flow,
+        &lease,
+        Message::assistant_text(lease.turn.clone(), "latest"),
+    );
+    assert!(extended.can_extend());
+    let fixed = RecentConversationRequest {
+        expected: Some(complete.boundary.source.clone()),
+        ..request
+    };
+    assert!(
+        prepare(directory.path(), fixed, RecentConversationLimits::default())
+            .extension
+            .is_none()
+    );
+}
+
 #[test]
 fn source_and_page_cancellation_retire_observation_only() {
     let (directory, mut flow, lease) = fixture();
