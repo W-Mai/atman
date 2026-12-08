@@ -10,11 +10,11 @@ import { showCutPath } from "./path-cut.ts";
 import { columnPx } from "./shell-layout.ts";
 import {
   actionLabels, cardState, cardsPerPage, gridColumns, gridStatus, hubSorts, moveSelection, movePage, nextSort, paging, projectAction,
-  restoreSelection, sortProjects,
+  restoreSelection, sortProjects, noGoal, storageLabel,
   type Confirmation, type HubAction, type HubSort, type Project,
 } from "./project-hub-model.ts";
 
-export type HubRow = { id: string; title?: string; updated_at?: string | null; tail?: string };
+export type HubRow = { id: string; title?: string; updated_at?: string | null; tail?: string; goal?: string };
 export type HubGroup<Row extends HubRow> = { root: string; label: string; pinned: boolean; record?: Project; count?: number; sessions: Row[] };
 export type HubChange = { kind: "pin"; pinned: boolean } | { kind: "archive"; archived: boolean } | { kind: "delete" };
 
@@ -353,7 +353,8 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
       title.append(node("strong", "", entry.project.display_name), node("span", "ph-pin", entry.project.pinned ? "PINNED" : ""));
       const path = node("span", "ph-card-path");
       showCutPath(path, entry.group.root);
-      card.append(title, path, node("span", "ph-card-summary", latest?.title || "No recent session activity"),
+      // project_panel.rs:415: the goal of the newest Session, else its title.
+      card.append(title, path, node("span", "ph-card-summary", latest?.goal || latest?.title || "No recent session activity"),
         node("span", "ph-card-state", `${state.dot} ${state.text}  ·  ${count} sessions`));
       card.dataset.tone = state.tone;
       card.addEventListener("click", () => open(index));
@@ -413,6 +414,9 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
       ...field("STATE", `${state.dot} ${state.text}`, `ph-tone-${state.tone}`),
       ...field(view === "detail" ? "ACTIVITY" : "RECENT ACTIVITY", recent?.tail || recent?.title || "No recent session activity"),
       ...field("UPDATED", recent ? (age === "now" || !age ? age : `${age} ago`) : "NO SESSION"),
+      // project_panel.rs:735 and :789: the goal of the shown Session, and where the project keeps its data.
+      ...field("GOAL", recent?.goal || noGoal),
+      ...field("PROJECT STORAGE", storageLabel(entry.project), "ph-strong ph-tone-ok"),
     );
     inspector.replaceChildren(list);
   }

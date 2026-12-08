@@ -114,7 +114,22 @@ export function actionLabels(project: Project, confirmation: Confirmation): Reco
   };
 }
 
-/** The state line of a card (project_panel.rs:386). The web has no path check, so MISSING PATH is not shown. */
-export function cardState(project: Project): { dot: string; text: string; tone: "ok" | "warn" } {
-  return project.archived ? { dot: "○", text: "ARCHIVED", tone: "warn" } : { dot: "●", text: "AVAILABLE", tone: "ok" };
+/**
+ * The state line of a card (project_panel.rs:401 in render_grid, :714 in render_inspector): a missing directory first, then archived,
+ * then available. The terminal reads a project whose details have not arrived as MISSING PATH. The web would then call a project
+ * missing when its host sends no path check (an older host) or when a Session group has no registered project, so those read UNKNOWN.
+ */
+export function cardState(project: Project): { dot: string; text: string; tone: "ok" | "warn" | "muted" } {
+  if (project.path_available === false) return { dot: "○", text: "MISSING PATH", tone: "warn" };
+  if (project.archived) return { dot: "○", text: "ARCHIVED", tone: "warn" };
+  if (project.path_available === true) return { dot: "●", text: "AVAILABLE", tone: "ok" };
+  return { dot: "○", text: "UNKNOWN", tone: "muted" };
 }
+
+/** The PROJECT STORAGE value (project_panel.rs:706): GLOBAL or LOCAL, UNKNOWN when the host could not read the configuration. */
+export function storageLabel(project: Project): string {
+  return project.storage_scope === "global" ? "GLOBAL" : project.storage_scope === "local" ? "LOCAL" : "UNKNOWN";
+}
+
+/** What the GOAL field shows when the Session has no goal the host could read (project_panel.rs:737). */
+export const noGoal = "No goal saved";

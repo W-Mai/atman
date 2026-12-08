@@ -363,7 +363,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     focusConversation: () => content.focus({ preventScroll: true }),
   } });
   forkStatusButton.addEventListener("click", () => fork.show(forkStatusButton), { signal: lifetime.signal });
-  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean; updated_at?: string | null; tail?: string};
+  type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean; updated_at?: string | null; tail?: string; goal?: string};
   type OpenSession = Pick<Dtos["SessionView"], "session_id" | "project_root" | "title">;
   const mainSessions = new Map<string, OpenSession>();
   const panelSessions = new Map<string, OpenSession>();
@@ -909,6 +909,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const page = projectDirectory.sessions(root)?.value;
       // A page of one project's Sessions has no tails of its own: the listing in the group has them.
       const tails = new Map(group.preview.flatMap((row) => row.preview ? [[row.id, row.preview] as const] : []));
+      const goals = new Map(group.preview.flatMap((row) => row.goal ? [[row.id, row.goal] as const] : []));
       groups.set(root, {
         root,
         label: group.label,
@@ -917,11 +918,13 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         count: page?.page.total ?? group.session_count,
         sessions: (page?.rows ?? group.preview).map((row): SessionRow => {
           const tail = tails.get(row.id) ?? row.preview;
+          const goal = row.goal ?? goals.get(row.id);
           return {
             id: row.id, title: row.title, project_root: root || null,
             cleanupPending: !!row.cleanup_pending, status: row.available ? "idle" : "unavailable", ...(row.kind === "native" ? { persistent: {} } : {}),
             ...(row.updated_at ? { updated_at: row.updated_at } : {}),
             ...(tail ? { tail } : {}),
+            ...(goal ? { goal } : {}),
           };
         }),
       });

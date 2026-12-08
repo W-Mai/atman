@@ -35,13 +35,15 @@ const group = (name: string, extra: Partial<Project> = {}): HubGroup<HubRow> =>
   ({ root: "/work/" + name, label: name, pinned: false, record: record(name, extra), count: 1, sessions: [{ id: name + "-1", title: name + " session" }] });
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 
-function mount(groups: HubGroup<HubRow>[], current?: string, write?: () => Promise<string | undefined>) {
+function mount(groups: HubGroup<HubRow>[], current?: string, write?: () => Promise<string | undefined>, width = 0) {
   const writes: { name: string; change: HubChange }[] = [];
   let time = 1000;
   /** A deliberate second press comes after the lockout. */
   const wait = (ms = 500) => { time += ms; };
   // happy-dom nodes are not the DOM lib types the hub is written against; the test drives them untyped.
   const container: any = win.document.createElement("div");
+  // The inspector appears from 96 columns; happy-dom has no layout, so a wide container is declared.
+  if (width) Object.defineProperty(container, "clientWidth", { value: width });
   win.document.body.replaceChildren(container);
   const hub = createProjectHub<HubRow>({
     sessionNode: (row) => { const item = win.document.createElement("button") as unknown as HTMLElement; item.className = "session-row"; item.textContent = row.title ?? row.id; return item; },
@@ -61,6 +63,57 @@ function mount(groups: HubGroup<HubRow>[], current?: string, write?: () => Promi
   const text = (selector: string) => container.querySelector(selector)?.textContent ?? "";
   return { container, writes, press, text, wait, render: (next: HubGroup<HubRow>[]) => hub.render(next) };
 }
+
+test("a card says MISSING PATH, ARCHIVED, AVAILABLE or UNKNOWN as the terminal does, and shows the newest goal before the title", async () => {
+  const withGoal = (name: string, extra: Partial<Project>, goal?: string): HubGroup<HubRow> => ({
+    ...group(name, extra), sessions: [{ id: name + "-1", title: name + " session", ...(goal ? { goal } : {}) }],
+  });
+  // Archived projects sort last and a page holds four cards here, so the archived ones are read from their own mount.
+  const archived = mount([
+    withGoal("old", { path_available: true, archived: true }),
+    // A missing directory wins over archived (project_panel.rs:401 checks the path first).
+    withGoal("both", { path_available: false, archived: true }),
+  ]);
+  const archivedStates = new Map([...archived.container.querySelectorAll(".ph-card")].map((card: any) =>
+    [card.querySelector("strong").textContent, card.querySelector(".ph-card-state").textContent]));
+  expect(archivedStates.get("old")).toBe("○ ARCHIVED  ·  1 sessions");
+  expect(archivedStates.get("both")).toBe("○ MISSING PATH  ·  1 sessions");
+  const hub = mount([
+    withGoal("gone", { path_available: false }, "Ship the release"),
+    withGoal("fine", { path_available: true }), withGoal("older-host", {}),
+  ]);
+  const cards = [...hub.container.querySelectorAll(".ph-card")] as any[];
+  const states = new Map(cards.map((card) => [card.querySelector("strong").textContent, card.querySelector(".ph-card-state").textContent]));
+  expect(states.get("gone")).toBe("○ MISSING PATH  ·  1 sessions");
+  expect(states.get("fine")).toBe("● AVAILABLE  ·  1 sessions");
+  expect(states.get("older-host")).toBe("○ UNKNOWN  ·  1 sessions");
+  const summary = (name: string) => cards.find((card) => card.querySelector("strong").textContent === name).querySelector(".ph-card-summary").textContent;
+  expect(summary("gone")).toBe("Ship the release");
+  expect(summary("fine")).toBe("fine session");
+});
+
+test("the inspector shows the goal of the shown Session and where the project keeps its data", async () => {
+  const wide = 3000;
+  const goal = (name: string, extra: Partial<Project>, session: HubRow): HubGroup<HubRow> => ({ ...group(name, extra), sessions: [session] });
+  const field = (hub: ReturnType<typeof mount>, name: string) => {
+    const terms = [...hub.container.querySelectorAll(".ph-fields dt")] as any[];
+    return terms.find((term) => term.textContent === name)?.nextElementSibling?.textContent;
+  };
+  const known = mount([goal("a", { storage_scope: "local", path_available: true }, { id: "1", title: "t", goal: "Ship the release" })], undefined, undefined, wide);
+  expect(field(known, "GOAL")).toBe("Ship the release");
+  expect(field(known, "PROJECT STORAGE")).toBe("LOCAL");
+  expect(field(known, "STATE")).toBe("● AVAILABLE");
+  const bare = mount([goal("b", { storage_scope: "global" }, { id: "2", title: "t" })], undefined, undefined, wide);
+  expect(field(bare, "GOAL")).toBe("No goal saved");
+  expect(field(bare, "PROJECT STORAGE")).toBe("GLOBAL");
+  const unknown = mount([goal("c", {}, { id: "3", title: "t" })], undefined, undefined, wide);
+  expect(field(unknown, "PROJECT STORAGE")).toBe("UNKNOWN");
+  // In the Sessions list the goal follows the Session in focus, not the newest one.
+  const two = mount([{ ...group("d", { storage_scope: "global" }), sessions: [{ id: "1", title: "first", goal: "Goal one" }, { id: "2", title: "second" }] }], undefined, undefined, wide);
+  two.container.querySelector(".ph-card").click();
+  await tick();
+  expect(field(two, "GOAL")).toBe("Goal one");
+});
 
 test("arrows move the selection and Enter on a card opens the project's sessions; Esc returns", async () => {
   const hub = mount([group("a", { pinned: true }), group("b")]);

@@ -75,6 +75,7 @@
 .ph-card-summary { align-self: end; }
 .ph-card-state { color: var(--success); font-size: var(--fs-xs); }
 .ph-card[data-tone="warn"] .ph-card-state { color: var(--warn); }
+.ph-card[data-tone="muted"] .ph-card-state { color: var(--muted); }
 
 .ph-detail { display: grid; align-content: start; gap: 8px; overflow: auto; }
 .ph-detail > .ph-button { justify-self: start; }
@@ -91,6 +92,7 @@
 .ph-fields .ph-strong { font-weight: 700; }
 .ph-tone-ok { color: var(--accent); }
 .ph-tone-warn { color: var(--warn); }
+.ph-tone-muted { color: var(--muted); }
 
 .ph-foot { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
 .ph-summary { display: grid; gap: 4px; flex: 1 1 24ch; min-inline-size: 0; }

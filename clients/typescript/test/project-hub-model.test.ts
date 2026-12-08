@@ -1,12 +1,23 @@
 import { expect, test } from "bun:test";
 import {
-  actionLabels, cardsPerPage, gridColumns, gridStatus, moveSelection, movePage, nextSort, paging, projectAction, restoreSelection, sortProjects,
+  actionLabels, cardState, cardsPerPage, gridColumns, noGoal, storageLabel, gridStatus, moveSelection, movePage, nextSort, paging, projectAction, restoreSelection, sortProjects,
   type Project,
 } from "../web/project-hub-model.ts";
 
 const project = (name: string, extra: Partial<Project> = {}): Project => ({
   fingerprint: name.padEnd(16, "0"), display_name: name, project_root: "/work/" + name,
   pinned: false, archived: false, last_opened: "2026-12-01T00:00:00Z", ...extra,
+});
+
+test("the state of a project reads the path check first, then archived, and says UNKNOWN when the host sent no check", () => {
+  expect(cardState(project("a", { path_available: false, archived: true }))).toMatchObject({ text: "MISSING PATH", tone: "warn" });
+  expect(cardState(project("a", { path_available: true, archived: true }))).toMatchObject({ text: "ARCHIVED", tone: "warn" });
+  expect(cardState(project("a", { path_available: true }))).toMatchObject({ text: "AVAILABLE", tone: "ok" });
+  expect(cardState(project("a"))).toMatchObject({ text: "UNKNOWN", tone: "muted" });
+  expect(storageLabel(project("a", { storage_scope: "global" }))).toBe("GLOBAL");
+  expect(storageLabel(project("a", { storage_scope: "local" }))).toBe("LOCAL");
+  expect(storageLabel(project("a"))).toBe("UNKNOWN");
+  expect(noGoal).toBe("No goal saved");
 });
 
 test("sort puts archived last and pinned first, then the chosen order", () => {
