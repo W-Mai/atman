@@ -8,7 +8,7 @@
 .shell { --bar-height: 44px; --projects-width: clamp(24ch, 20vw, 32ch); --focus-width: 44px; --window-width: clamp(48ch, 44vw, 88ch); background: var(--bg); }
 /* Under 120 columns the rail is a drawer over the conversation: it keeps no column. */
 @media (width < 936px) {
-  .shell { --projects-width: 0rem; }
+  .shell { --projects-width: 0rem; --focus-width: 0rem; }
 }
 
 /* Approval review: a block at reading width in its own row between the conversation and the composer (the terminal draws its approval bar there). */
