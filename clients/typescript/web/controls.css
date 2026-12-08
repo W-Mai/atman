@@ -5,6 +5,14 @@
  */
 button, input, select, textarea { font: inherit; border-radius: 0; box-shadow: none; }
 
+/* Scrollbars: the terminal draws none, so they stay thin, square, flat and low contrast: a thumb on no track.
+   The standard width and colour properties switch these off in Chrome, so only browsers without ::-webkit-scrollbar get them. */
+*::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+*::-webkit-scrollbar-thumb { background: var(--line); border-radius: 0; }
+*::-webkit-scrollbar-thumb:hover { background: var(--console-border); }
+@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; } }
+
 /* Buttons */
 button {
   border: 0;

@@ -80,3 +80,15 @@ test("the theme switch cycles with a click and the bar state reaches the row", (
   expect(read("web/Workbench.svelte")).toMatch(/onclick=\{\(\) => chooseTheme\(nextChoice\(themeChoice\)\)\}/);
   expect(read("web/workspace.ts")).toMatch(/marker\.dataset\.bar = bar;/);
 });
+
+test("scrollbars are one thin, square, flat thumb on no track, and nothing overrides them with scrollbar-width", () => {
+  const controls = read("web/controls.css");
+  const bar = rule(controls, "*::-webkit-scrollbar");
+  expect(Number(/width: (\d+)px/.exec(bar)?.[1])).toBeLessThanOrEqual(8);
+  expect(rule(controls, "*::-webkit-scrollbar-thumb")).toMatch(/background: var\(--line\); border-radius: 0;/);
+  expect(rule(controls, "*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner")).toMatch(/background: transparent/);
+  // In Chrome a standard scrollbar-width turns the ::-webkit-scrollbar styling off; only the fallback block may set it.
+  const outside = (name: string) => read(`web/${name}`).replace(/@supports not selector\(::-webkit-scrollbar\) \{[^\n]*\}\s*\}/, "");
+  const offenders = ["app.css", "rail.css", "shell.css", "hub.css", "controls.css"].filter((name) => /scrollbar-(width|color)/.test(outside(name)));
+  expect(offenders).toEqual([]);
+});

@@ -118,7 +118,6 @@ h2 {
   overflow: auto;
   padding: 0.15rem;
   padding-inline-end: 0.15rem;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
 }
 .sidebar-footer { display: flex; flex-wrap: wrap; margin-block-start: auto; padding: .55rem .25rem 0; border-block-start: 1px solid var(--line); }
