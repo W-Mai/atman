@@ -108,11 +108,11 @@
 .transcript { max-inline-size: var(--read-width); }
 .status-line { max-inline-size: var(--read-width); }
 
-/* Header buttons say what they are in words where there is room, as text tabs; icons alone below 120 columns. */
+/* Header buttons say what they are in words where there is room, as text tabs; icons alone below 164 columns; Palette and Disconnect stay icons. */
 .shell button.icon.labeled { display: inline-flex; align-items: center; gap: 1ch; inline-size: auto; padding-inline: 1ch; }
 .shell button.icon.labeled[hidden] { display: none; }
 .top-label { font-size: var(--fs-xs); }
-@media (width < 1100px) {
+@media (width < 1279px) {
   .top-label { display: none; }
   .shell button.icon.labeled { inline-size: 2rem; padding-inline: .35rem; justify-content: center; }
 }

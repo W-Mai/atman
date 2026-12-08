@@ -333,7 +333,7 @@
       <span class="header-goal" title={goalLine}>{goalLine}</span>
     </div>
     <div class="connection" inert={projectsDrawer}>
-      <button type="button" class="icon labeled" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘<span class="top-label">palette</span></button>
+      <button type="button" class="icon" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
       <button type="button" class="theme-switch" aria-label={"Theme: " + themeChoice + ". Activate to change."} title={"Theme: " + themeChoice}
         onclick={() => chooseTheme(nextChoice(themeChoice))}>◐ {themeChoice}</button>
       <FormulaSettings/>
@@ -360,8 +360,8 @@
         aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>
         <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12M6 3.5v3M12 7.5v3M8 11.5v3"/></svg><span class="top-label">settings</span>
       </button>
-      <button bind:this={disconnectButton} type="button" class="icon labeled" aria-label="Disconnect" title="Disconnect">
-        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M8 3.5H3.5v11H8m1-5.5h6m-2.5-2.5L15 9l-2.5 2.5"/></svg><span class="top-label">disconnect</span>
+      <button bind:this={disconnectButton} type="button" class="icon" aria-label="Disconnect" title="Disconnect">
+        <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M8 3.5H3.5v11H8m1-5.5h6m-2.5-2.5L15 9l-2.5 2.5"/></svg>
       </button>
     </div>
   </header>
