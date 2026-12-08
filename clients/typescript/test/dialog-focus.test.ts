@@ -14,7 +14,7 @@ beforeAll(() => {
     (globalThis as Record<string, unknown>)[name] = name === "window" ? win : (win as unknown as Record<string, unknown>)[name === "document" ? "document" : name];
   }
   // The layout-free DOM has no boxes: every connected element counts as shown, as the keepers expect from a browser.
-  (win.HTMLElement.prototype as unknown as { getClientRects: () => unknown[] }).getClientRects = function () { return this.isConnected ? [{}] : []; };
+  (win.HTMLElement.prototype as unknown as { getClientRects: (this: { isConnected: boolean }) => unknown[] }).getClientRects = function () { return this.isConnected ? [{}] : []; };
 });
 afterAll(() => {
   for (const name of names) (globalThis as Record<string, unknown>)[name] = saved.get(name);
@@ -38,7 +38,7 @@ function windowWith(markup: string) {
   win.document.body.append(outside);
   const dialog = win.document.createElement("dialog") as unknown as HTMLDialogElement;
   dialog.innerHTML = markup;
-  win.document.body.append(dialog as unknown as Node);
+  win.document.body.append(dialog as never);
   dialog.setAttribute("open", "");
   return { dialog, outside: outside as unknown as HTMLElement, stop: keepDialogFocus(dialog) };
 }
