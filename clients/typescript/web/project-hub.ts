@@ -27,6 +27,8 @@ export type HubEnv<Row extends HubRow> = {
   /** Resolves to an error message, or undefined once the change is written. */
   mutate(record: Project, change: HubChange): Promise<string | undefined>;
   refresh(): void;
+  /** Milliseconds clock for the confirm lockout; tests pass their own. */
+  now?(): number;
   loading(): boolean;
   error(): string | undefined;
   directoryControls(): HTMLElement[];
@@ -42,6 +44,9 @@ export type HubEnv<Row extends HubRow> = {
     loadMore(root: string): void;
   };
 };
+
+/** Milliseconds after Archive or Delete asks before a second press can confirm it (a double click is faster than this). */
+const confirmLockout = 400;
 
 type Entry<Row extends HubRow> = { project: Project; group: HubGroup<Row>; virtual: boolean };
 
@@ -76,6 +81,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
   let confirmation: Confirmation;
   let notice = "";
   let busy = false;
+  let armedAt = 0;
   let columns = 1;
   let perPage = 4;
   let frame = 0;
@@ -133,10 +139,15 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
     if (!entry || busy) return;
     if (entry.virtual) { notice = "Sessions without a registered project cannot be pinned, archived or deleted"; paint(); return; }
     if ((action === "pin" && !env.canPin()) || (action !== "pin" && !env.canEdit())) { notice = "This host cannot change Projects"; paint(); return; }
+    const clock = env.now?.() ?? performance.now();
+    const asked = confirmation?.fingerprint === entry.project.fingerprint && confirmation.action === action;
     const step = projectAction(action, entry.project, isCurrent(entry), confirmation);
+    // The Confirm label replaces the button in place, so the second click of a double click lands on it. A confirming press
+    // right after the arming press is the same gesture, not a decision: keep the question open and write nothing.
+    if (asked && step.kind === "edit" && clock - armedAt < confirmLockout) return;
     confirmation = step.confirmation;
     if (step.kind === "notice") { notice = step.text; paint(); return; }
-    if (step.kind === "confirm") { notice = ""; paint({ action }); return; }
+    if (step.kind === "confirm") { armedAt = clock; notice = ""; paint({ action }); return; }
     notice = "";
     busy = true;
     paint({ action });

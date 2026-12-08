@@ -37,6 +37,9 @@ const tick = () => new Promise<void>(resolve => setTimeout(resolve, 5));
 
 function mount(groups: HubGroup<HubRow>[], current?: string) {
   const writes: { name: string; change: HubChange }[] = [];
+  let time = 1000;
+  /** A deliberate second press comes after the lockout. */
+  const wait = (ms = 500) => { time += ms; };
   // happy-dom nodes are not the DOM lib types the hub is written against; the test drives them untyped.
   const container: any = win.document.createElement("div");
   win.document.body.replaceChildren(container);
@@ -44,7 +47,7 @@ function mount(groups: HubGroup<HubRow>[], current?: string) {
     sessionNode: (row) => { const item = win.document.createElement("button") as unknown as HTMLElement; item.className = "session-row"; item.textContent = row.title ?? row.id; return item; },
     currentRoot: () => current, canPin: () => true, canEdit: () => true,
     mutate: async (project, change) => { writes.push({ name: project.display_name, change }); return undefined; },
-    refresh: () => {}, loading: () => false, error: () => undefined, directoryControls: () => [],
+    refresh: () => {}, now: () => time, loading: () => false, error: () => undefined, directoryControls: () => [],
     sessions: { sort: () => "newest_first", setSort: () => {}, ensure: () => {}, loading: () => false, error: () => undefined, more: () => false, loadMore: () => {} },
   });
   hub.mount(container);
@@ -56,7 +59,7 @@ function mount(groups: HubGroup<HubRow>[], current?: string) {
     return event;
   };
   const text = (selector: string) => container.querySelector(selector)?.textContent ?? "";
-  return { container, writes, press, text };
+  return { container, writes, press, text, wait };
 }
 
 test("arrows move the selection and Enter on a card opens the project's sessions; Esc returns", async () => {
@@ -79,6 +82,7 @@ test("Archive asks twice, a move in between cancels the question, and the write 
   await hub.press("ArrowRight");
   expect(hub.text(".ph-actions")).toContain("[X] Archive");
   await hub.press("x");
+  hub.wait();
   await hub.press("x");
   expect(hub.writes).toEqual([{ name: "b", change: { kind: "archive", archived: true } }]);
 });
@@ -94,6 +98,7 @@ test("Delete says why it is not allowed, and only an archived project that is no
   const old = mount([group("a", { archived: true })]);
   await old.press("Delete");
   expect(old.text(".ph-actions")).toContain("[Del] Confirm");
+  old.wait();
   await old.press("Delete");
   expect(old.writes).toEqual([{ name: "a", change: { kind: "delete" } }]);
 });
@@ -140,4 +145,29 @@ test("a held key never confirms Archive or Delete: the auto-repeat keydown is no
   const held = await old.press("Enter", button, true);
   expect(held.defaultPrevented).toBe(true);
   expect(old.writes).toEqual([]);
+});
+
+test("a double click on Archive or Delete only asks; a click after the lockout confirms", async () => {
+  const hub = mount([group("a", { archived: true })]);
+  const del = () => hub.container.querySelector('[data-action="delete"]');
+  del().click();
+  hub.wait(50);
+  del().click(); // the second click of a double click lands on "[Del] Confirm"
+  await tick();
+  expect(hub.writes).toEqual([]);
+  expect(hub.text(".ph-actions")).toContain("[Del] Confirm");
+  hub.wait();
+  del().click();
+  await tick();
+  expect(hub.writes).toEqual([{ name: "a", change: { kind: "delete" } }]);
+  const fresh = mount([group("b")]);
+  const archive = () => fresh.container.querySelector('[data-action="archive"]');
+  archive().click();
+  fresh.wait(50);
+  archive().click();
+  await tick();
+  expect(fresh.writes).toEqual([]);
+  // A quick key press right after arming by click is the same gesture.
+  await fresh.press("x");
+  expect(fresh.writes).toEqual([]);
 });
