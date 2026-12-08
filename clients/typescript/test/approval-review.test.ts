@@ -135,7 +135,9 @@ test("Esc is named for what it does: deny all pending, then stop the turn; a pai
   expect(bench).toContain("if (approvals?.review && approvals.canDecide && !ownField) return;");
   // With nothing to decide, Esc stops a running turn before it collapses the right panel (key_handler.rs:1448).
   expect(bench.indexOf('issue(activity, "cancel_turn")')).toBeGreaterThan(bench.indexOf("if (approvals?.review && approvals.canDecide) return;"));
-  expect(bench.indexOf('issue(activity, "cancel_turn")')).toBeLessThan(bench.indexOf("else if (overviewOpen) void focusRail?.close(true)"));
+  expect(bench.indexOf('issue(activity, "cancel_turn")')).toBeLessThan(bench.indexOf("void focusRail?.close(true)"));
+  // Idle Esc from the message box leaves the right pane alone (the terminal closes only the focused panel, key_handler.rs:1445).
+  expect(bench).toContain('event.target.closest(".focus-rail")');
   expect(reviewKey(key("Escape"), { inside: false, editable: false })).toBe("cancel");
   expect(reviewKey(key("Escape"), { inside: true, editable: true })).toBe("cancel");
   expect(reviewKey(key("Escape", { shiftKey: true }), review)).toBeUndefined();

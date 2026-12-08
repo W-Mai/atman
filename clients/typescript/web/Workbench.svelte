@@ -289,7 +289,9 @@
     if (projectsOpen()) closeProjects();
     else if (mapOpen && inHub) { mapOpen = false; mapToggle?.focus(); }
     else if (activity?.canControl && activity.observed?.allowed_actions.includes("cancel_turn") && !mapOpen) issue(activity, "cancel_turn");
-    else if (overviewOpen) void focusRail?.close(true);
+    // The terminal's Esc closes only the focused panel (key_handler.rs:1445), so the right pane closes on Esc only
+    // when focus is inside it (or it is the full-width page of a narrow window), never from the message box.
+    else if (overviewOpen && (compactFocus || (event.target instanceof Element && event.target.closest(".focus-rail")))) void focusRail?.close(true);
     else if (mapOpen) { mapOpen = false; mapToggle?.focus(); }
     else return;
     event.preventDefault();
