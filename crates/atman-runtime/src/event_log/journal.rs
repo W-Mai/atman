@@ -82,11 +82,54 @@ fn journal_page<T>(
     }
 }
 
+/// A batch digest as its 32 raw bytes. The in-memory index holds one per batch, so a long journal
+/// costs 48 bytes per entry instead of the 64-character text and its allocation. Receipts keep the text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BatchDigest([u8; 32]);
+
+impl BatchDigest {
+    const HEX: &'static [u8; 16] = b"0123456789abcdef";
+
+    /// Only the lowercase text the journal itself writes is a digest.
+    fn parse(text: &str) -> io::Result<Self> {
+        let digit = |byte: u8| match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        };
+        let bytes = text.as_bytes();
+        if bytes.len() != 64 {
+            return Err(invalid("journal digest is not 64 hexadecimal digits"));
+        }
+        let mut raw = [0; 32];
+        for (index, pair) in bytes.chunks_exact(2).enumerate() {
+            match (digit(pair[0]), digit(pair[1])) {
+                (Some(high), Some(low)) => raw[index] = high << 4 | low,
+                _ => return Err(invalid("journal digest is not lowercase hexadecimal")),
+            }
+        }
+        Ok(Self(raw))
+    }
+
+    fn hex(&self) -> String {
+        let mut text = String::with_capacity(64);
+        for byte in self.0 {
+            text.push(Self::HEX[usize::from(byte >> 4)] as char);
+            text.push(Self::HEX[usize::from(byte & 15)] as char);
+        }
+        text
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        Self::parse(text).is_ok_and(|other| other == *self)
+    }
+}
+
 #[derive(Clone)]
 struct BatchPosition {
     offset: u64,
     length: usize,
-    digest: String,
+    digest: BatchDigest,
 }
 
 /// Integrity-checked on-disk prefix. Trailing bytes are left untouched, and the cursor does not certify a concurrently active writer's acknowledgement.
@@ -257,7 +300,7 @@ impl JournalPrefix<'_> {
         Ok(index.checked_sub(1).map(|index| CommitReceipt {
             journal_id: self.id,
             sequence: index as u64 + 1,
-            digest: self.batches[index].digest.clone(),
+            digest: self.batches[index].digest.hex(),
         }))
     }
     pub(crate) fn validate_receipt(&self, receipt: &CommitReceipt) -> io::Result<()> {
@@ -286,13 +329,14 @@ fn read_positioned<T: DeserializeOwned>(
 ) -> io::Result<CommittedBatch<T>> {
     #[cfg(any(unix, windows))]
     {
+        let digest = position.digest.hex();
         decode_positioned(
             || positioned::Record::new(file, position.offset, position.length),
             position.length,
             receipt.journal_id,
             receipt.sequence,
             None,
-            Some(&position.digest),
+            Some(&digest),
         )
     }
     #[cfg(not(any(unix, windows)))]
@@ -327,7 +371,7 @@ fn decode_positioned<T: DeserializeOwned, R: Read>(
 
 impl JournalReader {
     pub(crate) fn retained_index_bytes(&self) -> usize {
-        inspection::index_bytes(&self.batches, self.batches.capacity())
+        inspection::index_bytes(self.batches.capacity())
     }
     /// Validate a full receipt against this reader's already inspected immutable index.
     pub(crate) fn validate_receipt(&self, receipt: &CommitReceipt) -> io::Result<()> {
@@ -350,7 +394,7 @@ impl JournalReader {
         Ok(CommitReceipt {
             journal_id: self.id,
             sequence,
-            digest: index.digest.clone(),
+            digest: index.digest.hex(),
         })
     }
 
@@ -388,7 +432,7 @@ fn receipt_index(
             receipt.journal_id == id
                 && batches
                     .get(index)
-                    .is_some_and(|batch| batch.digest == receipt.digest)
+                    .is_some_and(|batch| batch.digest.matches(&receipt.digest))
         });
     index.ok_or_else(|| {
         io::Error::new(
@@ -416,7 +460,7 @@ fn decode_batch<T: DeserializeOwned>(
     sequence: u64,
     position: &BatchPosition,
 ) -> io::Result<CommittedBatch<T>> {
-    decode_checked_batch(bytes, id, sequence, None, Some(&position.digest))
+    decode_checked_batch(bytes, id, sequence, None, Some(&position.digest.hex()))
 }
 
 fn decode_checked_batch<T: DeserializeOwned>(
@@ -586,7 +630,7 @@ impl Journal {
                 CommitReceipt {
                     journal_id: self.id,
                     sequence: index as u64 + 1,
-                    digest: position.digest.clone(),
+                    digest: position.digest.hex(),
                 },
                 position.clone(),
             ));
@@ -610,7 +654,7 @@ impl Journal {
         Ok(index.checked_sub(1).map(|previous| CommitReceipt {
             journal_id: self.id,
             sequence: receipt.sequence - 1,
-            digest: self.batches[previous].digest.clone(),
+            digest: self.batches[previous].digest.hex(),
         }))
     }
 
@@ -871,7 +915,7 @@ impl Journal {
                 receipt: CommitReceipt {
                     journal_id: self.id,
                     sequence: index as u64 + 1,
-                    digest: self.batches[index].digest.clone(),
+                    digest: self.batches[index].digest.hex(),
                 },
                 facts: vec![],
             })
@@ -922,6 +966,7 @@ impl Journal {
             digest: digest.clone(),
         };
         let bytes = json_line(&record)?;
+        let position_digest = BatchDigest::parse(&digest)?;
         let end = self
             .end
             .checked_add(bytes.len() as u64)
@@ -937,7 +982,7 @@ impl Journal {
         self.batches.push(BatchPosition {
             offset: self.end,
             length: bytes.len(),
-            digest: digest.clone(),
+            digest: position_digest,
         });
         self.end = end;
         self.poisoned = false;
@@ -1586,5 +1631,20 @@ mod tests {
         assert!(journal.needs_reconciliation());
         assert_eq!(std::fs::read(path).unwrap(), changed);
         assert!(journal.commit(&[2_u32]).is_err());
+    }
+
+    #[test]
+    fn index_entries_hold_the_digest_as_raw_bytes_and_match_only_the_written_text() {
+        // One entry per batch is the retained cost of a long journal: offset, length and 32 digest bytes.
+        assert_eq!(std::mem::size_of::<BatchPosition>(), 48);
+        let text = hex_digest(b"batch");
+        let digest = BatchDigest::parse(&text).unwrap();
+        assert_eq!(digest.hex(), text);
+        assert!(digest.matches(&text));
+        assert!(!digest.matches(&text.to_uppercase()));
+        assert!(!digest.matches(&text[1..]));
+        assert!(!digest.matches(&format!("{}0", &text[1..])));
+        assert!(BatchDigest::parse("wrong").is_err());
+        assert!(BatchDigest::parse(&"g".repeat(64)).is_err());
     }
 }

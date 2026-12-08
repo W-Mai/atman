@@ -470,3 +470,103 @@ fn retained_index_capacity_stops_before_decode_and_can_resume_original_receipts(
     let (complete, _) = Journal::inspect_with_reader::<String>(&path, id, |_, _| Ok(())).unwrap();
     assert_eq!(complete.cursor, Some(second));
 }
+
+#[test]
+fn a_journal_past_the_old_index_cap_is_inspected_within_the_conversation_allowance() {
+    use std::fmt::Write as _;
+
+    // The catalog read used to stop at 65,536 batches; a long streamed Session has about 440 per turn.
+    let allowance =
+        crate::flow_store::branches::RecentConversationLimits::for_catalog().retained_positions;
+    let count = 70_000u64;
+    assert!(allowance.get() as u64 > count);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("events.jsonl");
+    let id = Uuid::new_v4();
+    drop(Journal::create(&path, id).unwrap());
+    // Written without the writer's per-batch sync: header digest, then one chained line per batch.
+    let mut previous = hex_digest(std::fs::read_to_string(&path).unwrap().as_bytes());
+    let mut lines = String::new();
+    for sequence in 1..=count {
+        let payload = r#"["x"]"#;
+        let digest = batch_digest(sequence, &previous, payload);
+        writeln!(
+            lines,
+            r#"{{"sequence":{sequence},"previous":"{previous}","payload":"[\"x\"]","digest":"{digest}"}}"#
+        )
+        .unwrap();
+        previous = digest;
+    }
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(lines.as_bytes())
+        .unwrap();
+
+    let mut observer = JournalInspectionReader::<String>::open(&path, id).unwrap();
+    let mut seen = 0u64;
+    loop {
+        match observer
+            .step_with_prefix_retained(
+                budget(1 << 20, 4096, 1 << 20),
+                allowance,
+                |receipt, _, _| {
+                    seen += 1;
+                    assert_eq!(receipt.sequence, seen);
+                    Ok(())
+                },
+            )
+            .unwrap()
+        {
+            InspectionStep::Done(done) => {
+                assert_eq!(done.cursor.map(|cursor| cursor.sequence), Some(count));
+                break;
+            }
+            InspectionStep::Loading(_) => {}
+            other => panic!("unexpected inspection step: {other:?}"),
+        }
+    }
+    assert_eq!(seen, count);
+    // The retained index costs one 48-byte entry per batch (the vector may hold twice its length).
+    let (_, reader) = observer.finish().unwrap();
+    assert!(reader.retained_index_bytes() <= 2 * 48 * count as usize);
+    // Resuming moves that index into a new scan and applies only what was appended.
+    let mut more = String::new();
+    let sequence = count + 1;
+    let digest = batch_digest(sequence, &previous, r#"["y"]"#);
+    writeln!(
+        more,
+        r#"{{"sequence":{sequence},"previous":"{previous}","payload":"[\"y\"]","digest":"{digest}"}}"#
+    )
+    .unwrap();
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(more.as_bytes())
+        .unwrap();
+    let mut resumed = reader.resume::<String>().unwrap();
+    let mut appended = Vec::new();
+    loop {
+        match resumed
+            .step_with_prefix_retained(
+                budget(1 << 20, 4096, 1 << 20),
+                allowance,
+                |receipt, facts, _| {
+                    appended.push((receipt.sequence, facts));
+                    Ok(())
+                },
+            )
+            .unwrap()
+        {
+            InspectionStep::Done(done) => {
+                assert_eq!(done.cursor.map(|cursor| cursor.sequence), Some(sequence));
+                break;
+            }
+            InspectionStep::Loading(_) => {}
+            other => panic!("unexpected inspection step: {other:?}"),
+        }
+    }
+    assert_eq!(appended, [(sequence, vec!["y".to_owned()])]);
+}

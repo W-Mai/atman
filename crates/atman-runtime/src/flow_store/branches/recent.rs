@@ -160,7 +160,8 @@ impl Default for RecentConversationLimits {
 }
 
 impl RecentConversationLimits {
-    const MAX_INDEX_ENTRIES: usize = 65_536;
+    /// Retained entries per read: a journal index entry is 48 bytes, so this bounds one source index at 24 MiB.
+    const MAX_INDEX_ENTRIES: usize = 524_288;
     const MAX_HEAD_CHANGES: usize = 1_024;
     const MAX_SELECTION_WORK: usize = 16_384;
     const MAX_PAGE_SOURCE_BYTES: usize = 16 * 1024 * 1024;

@@ -250,7 +250,7 @@ impl JournalReader {
             decoded: 0,
             scanned: ScannedJournal {
                 sequence: batches.len() as u64,
-                digest: last.digest.clone(),
+                digest: last.digest.hex(),
                 offset,
                 batches,
                 tail: None,
@@ -540,7 +540,7 @@ impl Scanner {
             return Ok(Some(InspectionRetentionCapacity {
                 required_entries: used.saturating_add(1),
                 allowed_entries: maximum,
-                retained_bytes: index_bytes(&self.scanned.batches, allocated),
+                retained_bytes: index_bytes(allocated),
                 progress: self.progress(),
             }));
         }
@@ -591,11 +591,12 @@ impl Scanner {
 
     fn install_receipt(&mut self, receipt: CommitReceipt) -> io::Result<()> {
         self.scanned.sequence = receipt.sequence;
+        let digest = BatchDigest::parse(&receipt.digest)?;
         self.scanned.digest = receipt.digest;
         self.scanned.batches.push(BatchPosition {
             offset: self.scanned.offset,
             length: self.line_bytes,
-            digest: self.scanned.digest.clone(),
+            digest,
         });
         self.scanned.offset = self
             .scanned
@@ -643,15 +644,8 @@ impl Scanner {
     }
 }
 
-pub(super) fn index_bytes(positions: &[BatchPosition], capacity: usize) -> usize {
-    capacity
-        .saturating_mul(std::mem::size_of::<BatchPosition>())
-        .saturating_add(
-            positions
-                .iter()
-                .map(|position| position.digest.capacity())
-                .sum::<usize>(),
-        )
+pub(super) fn index_bytes(capacity: usize) -> usize {
+    capacity.saturating_mul(std::mem::size_of::<BatchPosition>())
 }
 
 #[cfg(test)]
