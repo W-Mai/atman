@@ -696,18 +696,16 @@ impl RecentConversationPreparation {
                 // A read of the newest head can continue over later appends. A fixed cutoff cannot.
                 let extendable =
                     pending.request.expected.is_none() && pending.request.expected_head.is_none();
-                let (reader, history, extension) = if extendable {
-                    let (inspection, reader) = pending.scanner.snapshot()?;
+                let (inspection, reader) = pending.scanner.finish()?;
+                let (history, extension) = if extendable {
                     let history = pending.branches.snapshot(inspection)?;
                     let extension = Extension {
-                        scanner: pending.scanner,
                         branches: pending.branches,
                         request: pending.request.clone(),
                     };
-                    (reader, history, Some(extension))
+                    (history, Some(extension))
                 } else {
-                    let (inspection, reader) = pending.scanner.finish()?;
-                    (reader, pending.branches.finish(inspection)?, None)
+                    (pending.branches.finish(inspection)?, None)
                 };
                 if pending
                     .request
@@ -765,9 +763,9 @@ impl RecentConversationPreparation {
     }
 }
 
-/// The scan of a newest-head read, kept so a later read can apply only the appended batches.
+/// The branch state of a newest-head read, kept so a later read can apply only the appended
+/// batches. The journal index stays in the reader and moves back into a scan on extension.
 struct Extension {
-    scanner: JournalInspectionReader<FlowFact>,
     branches: BranchInspection,
     request: RecentConversationRequest,
 }
@@ -966,15 +964,11 @@ impl PreparedConversationSource {
         mut self,
         control: SourceCaptureControl,
     ) -> io::Result<RecentConversationPreparation> {
-        let Extension {
-            mut scanner,
-            branches,
-            request,
-        } = self
+        let Extension { branches, request } = self
             .extension
             .take()
             .ok_or_else(|| invalid("conversation source cannot extend"))?;
-        scanner.extend()?;
+        let scanner = self.reader.resume::<FlowFact>()?;
         Ok(RecentConversationPreparation {
             pending: Some(ColdPreparation {
                 stamp: scanner.read_stamp().ok(),
@@ -1178,11 +1172,6 @@ impl PreparedConversationSource {
     pub fn retained_metadata_bytes(&self) -> usize {
         self.reader
             .retained_index_bytes()
-            .saturating_add(
-                self.extension
-                    .as_ref()
-                    .map_or(0, |extension| extension.scanner.retained_index_bytes()),
-            )
             .saturating_add(self.markers.retained_bytes())
             .saturating_add(
                 self.spans

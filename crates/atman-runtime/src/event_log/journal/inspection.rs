@@ -147,35 +147,6 @@ impl<T: DeserializeOwned> JournalInspectionReader<T> {
         )
     }
 
-    /// Copy a finished observation into an independent reader and keep this scan able to
-    /// `extend`. Positioned reads never move the shared file cursor.
-    pub(crate) fn snapshot(&self) -> io::Result<(JournalInspection, JournalReader)> {
-        if self.scanner.phase != Phase::Done {
-            return Err(io::Error::other("journal inspection is not complete"));
-        }
-        let id = self.scanner.id;
-        Ok((
-            self.scanner.scanned.inspection(id),
-            JournalReader {
-                file: self.file.try_clone()?,
-                id,
-                batches: self.scanner.scanned.batches.clone(),
-            },
-        ))
-    }
-
-    /// Resume a finished observation over the bytes appended since it. The verified index and
-    /// chain digest are kept; a trailing partial frame is read again from the last verified batch.
-    /// Capacity, validation and I/O errors end the observation like the original scan.
-    pub(crate) fn extend(&mut self) -> io::Result<()> {
-        self.scanner.extend(&mut self.file)
-    }
-
-    pub(crate) fn retained_index_bytes(&self) -> usize {
-        let batches = &self.scanner.scanned.batches;
-        index_bytes(batches, batches.capacity())
-    }
-
     pub fn finish(self) -> io::Result<(JournalInspection, JournalReader)> {
         let id = self.scanner.id;
         let scanned = self.scanner.finish()?;
@@ -249,6 +220,60 @@ impl<T: DeserializeOwned> JournalInspectionReader<T> {
     }
 }
 
+impl JournalReader {
+    /// Continue inspecting after the verified prefix this reader indexes, over whatever was
+    /// appended since. The index and the file move into the new observation. A trailing partial
+    /// frame is read again from the last verified batch. Capacity, validation and I/O errors end the
+    /// observation like the original scan.
+    pub(crate) fn resume<T: DeserializeOwned>(self) -> io::Result<JournalInspectionReader<T>> {
+        let Self {
+            mut file,
+            id,
+            batches,
+        } = self;
+        let last = batches
+            .last()
+            .ok_or_else(|| invalid("journal has no verified batch to continue from"))?;
+        let offset = last
+            .offset
+            .checked_add(last.length as u64)
+            .ok_or_else(|| invalid("journal offset exhausted"))?;
+        let captured = file.metadata()?.len();
+        if captured < offset {
+            return Err(invalid("journal shortened after its inspection"));
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        let scanner = Scanner {
+            id,
+            captured,
+            consumed: offset,
+            decoded: 0,
+            scanned: ScannedJournal {
+                sequence: batches.len() as u64,
+                digest: last.digest.clone(),
+                offset,
+                batches,
+                tail: None,
+                trailing_bytes: 0,
+            },
+            input: [0; READ_CHUNK],
+            start: 0,
+            end: 0,
+            line: Vec::new(),
+            line_bytes: 0,
+            line_complete: false,
+            positioned_frames: cfg!(any(unix, windows)),
+            header_complete: true,
+            phase: Phase::Loading,
+        };
+        Ok(JournalInspectionReader {
+            file,
+            scanner,
+            marker: PhantomData,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Phase {
     Loading,
@@ -308,26 +333,6 @@ impl Scanner {
             header_complete: false,
             phase: Phase::Loading,
         })
-    }
-
-    fn extend(&mut self, file: &mut File) -> io::Result<()> {
-        if self.phase != Phase::Done || !self.header_complete {
-            return Err(invalid("only a finished journal inspection can extend"));
-        }
-        let captured = file.metadata()?.len();
-        if captured < self.scanned.offset {
-            return Err(invalid("journal shortened after its inspection"));
-        }
-        file.seek(SeekFrom::Start(self.scanned.offset))?;
-        self.captured = captured;
-        self.consumed = self.scanned.offset;
-        self.start = 0;
-        self.end = 0;
-        self.scanned.tail = None;
-        self.scanned.trailing_bytes = 0;
-        self.reset_frame();
-        self.phase = Phase::Loading;
-        Ok(())
     }
 
     fn progress(&self) -> InspectionProgress {

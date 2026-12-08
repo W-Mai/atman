@@ -1003,19 +1003,28 @@ fn a_newest_head_source_extends_over_appended_batches_like_a_complete_read() {
         );
     }
     let request = request(&flow, 4);
-    let source = prepare(
-        directory.path(),
-        request.clone(),
-        RecentConversationLimits::default(),
-    );
-    assert!(!source.can_extend() || source.storage_is_current());
-    let first_decoded = source
-        .extension
-        .as_ref()
-        .expect("a newest-head read can extend")
-        .scanner
-        .progress()
-        .decoded_bytes;
+    let session =
+        RuntimeStore::inspect_session(directory.path(), request.flow.session_id.0).unwrap();
+    let mut first = session
+        .prepare_recent_conversation(
+            request.clone(),
+            RecentConversationLimits::default(),
+            SourceCaptureControl::default(),
+        )
+        .unwrap();
+    let mut first_decoded = 0;
+    let source = loop {
+        match first.step(budget()).unwrap() {
+            ConversationPreparationStep::Loading(progress) => {
+                first_decoded = progress.decoded_bytes
+            }
+            ConversationPreparationStep::Ready(source) => break *source,
+            ConversationPreparationStep::Capacity(capacity) => {
+                panic!("unexpected capacity: {capacity:?}")
+            }
+        }
+    };
+    assert!(source.extension.is_some(), "a newest-head read can extend");
     for index in 0..3 {
         publish(
             &mut flow,
@@ -1029,9 +1038,10 @@ fn a_newest_head_source_extends_over_appended_batches_like_a_complete_read() {
     let mut preparation = source
         .begin_extension(SourceCaptureControl::default())
         .unwrap();
+    let mut appended = 0;
     let mut extended = loop {
         match preparation.step_catalog(budget()).unwrap() {
-            ConversationPreparationStep::Loading(_) => {}
+            ConversationPreparationStep::Loading(progress) => appended = progress.decoded_bytes,
             ConversationPreparationStep::Ready(source) => break *source,
             ConversationPreparationStep::Capacity(capacity) => {
                 panic!("unexpected capacity: {capacity:?}")
@@ -1054,8 +1064,6 @@ fn a_newest_head_source_extends_over_appended_batches_like_a_complete_read() {
         "later 2"
     );
     // Only the three new batches were decoded again, not the forty before them.
-    let extension = extended.extension.as_ref().unwrap();
-    let appended = extension.scanner.progress().decoded_bytes - first_decoded;
     assert!(
         appended > 0 && appended * 4 < first_decoded,
         "{appended} of {first_decoded}"
