@@ -80,6 +80,15 @@ test("the composer frame takes the permission colour and everything shares the 9
   expect(read("web/shell.css")).toMatch(/\.transcript \{ max-inline-size: var\(--read-width\); \}/);
 });
 
+test("a running turn shows one quiet stop glyph like its neighbours, with no word and no danger colour", () => {
+  const composer = read("web/ConsoleComposer.svelte");
+  const stop = /<button[^>]*aria-label="Stop current turn"[^>]*>([^<]*)<\/button>/s.exec(composer);
+  expect(stop?.[1]).toBe("■");
+  expect(stop?.[0]).toContain('title="Stop current turn · Esc"');
+  expect(stop?.[0]).toContain('class="console-button"');
+  expect(composer).not.toMatch(/console-button\.stop|\.stop \{/);
+});
+
 test("the theme switch cycles with a click and the bar state reaches the row", () => {
   expect(read("web/Workbench.svelte")).toMatch(/onclick=\{\(\) => chooseTheme\(nextChoice\(themeChoice\)\)\}/);
   expect(read("web/workspace.ts")).toMatch(/marker\.dataset\.bar = bar;/);

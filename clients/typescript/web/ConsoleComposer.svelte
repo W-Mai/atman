@@ -59,7 +59,9 @@
     approvals = next;
   }
 
-  // The model is working: the frame goes quiet (the terminal's streaming border, input_console.rs) and a Stop control shows.
+  // The model is working: the frame goes quiet (render/composer.rs:389-415, streaming border: subtle_fg, 0.35 s fade). The terminal has
+  // no stop button: Esc cancels the turn (key_handler.rs:1448-1458) and Ctrl+C stops it (:1518-1537). The web keeps Esc and adds one
+  // quiet ■ in the border, styled like its neighbours (⑂ ? ❝ +), as a pointer and screen-reader route to the same cancel.
   let working = $state(false);
   export function updateActivity(next: ActivityView | undefined): void {
     working = !!next?.attention && (["running", "finishing", "cancelling"] as readonly string[]).includes(next.observed?.phase ?? "");
@@ -618,8 +620,8 @@
         </div>
       {/if}
       {#if working}
-        <button type="button" class="console-button stop" aria-label="Stop current turn" title="Stop current turn · Esc"
-          data-binding={binding} onclick={stopTurn}>■ Stop</button>
+        <button type="button" class="console-button" data-command="stop" aria-label="Stop current turn" title="Stop current turn · Esc"
+          data-binding={binding} onclick={stopTurn}>■</button>
       {/if}
       {#if view.canShowHistory}
         <button type="button" class="console-button" data-command="branches" aria-label="Conversation branches" title="Conversation branches"
@@ -824,7 +826,6 @@
   /* While the model works the frame is the quiet colour and fades there and back in 0.35 s (input_console.rs, streaming border). */
   .input-console { transition: border-color .35s; }
   .input-console[data-working][data-trust], .input-console[data-working] { --frame: var(--faint); }
-  .console-button.stop { color: var(--danger); }
 
   /* One clean line, as in the terminal: no second inner line, so the corners and the label gaps stay whole.
      Focus is shown by the line at full strength; a frame the keys do not go to is a little dimmer. */
