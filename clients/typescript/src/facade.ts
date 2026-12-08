@@ -213,6 +213,15 @@ const projectPin = checked(methods["project.set_pinned"], (request) => {
   source(projectRevision.test(result.revision) && result.project.fingerprint === request.fingerprint &&
     result.project.pinned === request.pinned, "Project Pin receipt differs from the requested state");
 });
+const projectEdit = checked(methods["project.edit"], (request) => {
+  source(/^[0-9a-f]{16}$/.test(request.fingerprint) && projectRevision.test(request.expected_revision),
+    "Project edit requires an observed Project and directory revision");
+}, (request, result) => {
+  source(projectRevision.test(result.revision) && result.fingerprint === request.fingerprint, "Project edit receipt names another Project");
+  if (request.change.kind === "delete") source(result.project == null, "A deleted Project is still listed");
+  else source(result.project != null && result.project.fingerprint === request.fingerprint && result.project.archived === request.change.archived,
+    "Project edit receipt differs from the requested state");
+});
 const workspaceRootId = /^[a-z0-9_-]{1,48}$/i;
 const workspaceEncoder = new TextEncoder();
 
@@ -3110,6 +3119,10 @@ export class AtmanClient {
 
   setProjectPinned(request: Dtos["SetProjectPinnedRequest"], options: RequestOptions = {}): Promise<Dtos["SetProjectPinnedResponse"]> {
     return this.#transport.request(projectPin, request, options);
+  }
+
+  editProject(request: Dtos["EditProjectRequest"], options: RequestOptions = {}): Promise<Dtos["EditProjectResponse"]> {
+    return this.#transport.request(projectEdit, request, options);
   }
 
   listWorkspaceRoots(options: RequestOptions = {}): Promise<Dtos["WorkspaceRootsResponse"]> {

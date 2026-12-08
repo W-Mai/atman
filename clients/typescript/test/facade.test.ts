@@ -206,6 +206,26 @@ test("a Project page remains bound to the revision and offset it continued", asy
   await expect(client.listProjects({ after: cursor })).rejects.toMatchObject({ kind: "source" });
 });
 
+test("a Project edit receipt must name the same Project and show the requested state", async () => {
+  const revision = "e".repeat(64), fingerprint = "0123456789abcdef";
+  const row = (archived: boolean) => ({ fingerprint, display_name: "Project", project_root: "/workspace",
+    pinned: false, archived, last_opened: "2026-11-19T00:00:00Z" });
+  let result: unknown = { fingerprint, revision, project: row(true) };
+  const client = fixture(() => result);
+  const archive = { fingerprint, expected_revision: revision, change: { kind: "set_archived" as const, archived: true } };
+  expect((await client.editProject(archive)).project?.archived).toBe(true);
+  result = { fingerprint, revision, project: row(false) };
+  await expect(client.editProject(archive)).rejects.toMatchObject({ kind: "source" });
+  result = { fingerprint: "fedcba9876543210", revision, project: row(true) };
+  await expect(client.editProject(archive)).rejects.toMatchObject({ kind: "source" });
+  const remove = { fingerprint, expected_revision: revision, change: { kind: "delete" as const } };
+  result = { fingerprint, revision, project: null };
+  expect((await client.editProject(remove)).project).toBeNull();
+  result = { fingerprint, revision, project: row(true) };
+  await expect(client.editProject(remove)).rejects.toMatchObject({ kind: "source" });
+  await expect(client.editProject({ ...remove, fingerprint: "bad" })).rejects.toBeDefined();
+});
+
 test("Project Session pages retain the exact scope and distinct native and legacy sources", async () => {
   const revision = "b".repeat(64);
   const cursor = { revision, offset: 2 };
