@@ -101,8 +101,16 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
     const order = sortProjects(all.map((entry) => entry.project), sort);
     const by = new Map(all.map((entry) => [entry.project.fingerprint, entry]));
     entries = order.map((project) => by.get(project.fingerprint)!);
+    const gone = selected !== undefined && !entries.some((entry) => entry.project.fingerprint === selected);
     selectedIndex = restoreSelection(entries.map((entry) => entry.project), selected, selectedIndex);
     selected = entries[selectedIndex]?.project.fingerprint;
+    if (view === "detail" && gone) {
+      // The project the user opened left the directory: never show a neighbour's Sessions and actions under its name. Our own
+      // Delete also lands here while its write is in flight; that one is expected and says nothing.
+      view = "grid";
+      confirmation = undefined;
+      if (!busy) notice = "That project is no longer in the directory";
+    }
     if (view === "detail" && !entries[selectedIndex]) view = "grid";
   }
 

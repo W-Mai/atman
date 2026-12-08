@@ -59,7 +59,7 @@ function mount(groups: HubGroup<HubRow>[], current?: string) {
     return event;
   };
   const text = (selector: string) => container.querySelector(selector)?.textContent ?? "";
-  return { container, writes, press, text, wait };
+  return { container, writes, press, text, wait, render: (next: HubGroup<HubRow>[]) => hub.render(next) };
 }
 
 test("arrows move the selection and Enter on a card opens the project's sessions; Esc returns", async () => {
@@ -170,4 +170,23 @@ test("a double click on Archive or Delete only asks; a click after the lockout c
   // A quick key press right after arming by click is the same gesture.
   await fresh.press("x");
   expect(fresh.writes).toEqual([]);
+});
+
+test("when the open project leaves the directory the hub goes back to the grid and says so, never showing a neighbour's detail", async () => {
+  const hub = mount([group("a"), group("b"), group("c")]);
+  await hub.press("ArrowRight");
+  hub.container.querySelector(".ph-card").click();
+  await tick();
+  expect(hub.container.querySelector(".project-hub")?.getAttribute("data-view")).toBe("detail");
+  expect(hub.text(".ph-eyebrow")).toContain("/  B");
+  hub.render([group("a"), group("c")]); // another client deleted b
+  await tick();
+  expect(hub.container.querySelector(".project-hub")?.getAttribute("data-view")).toBe("grid");
+  expect(hub.text(".ph-notice")).toBe("That project is no longer in the directory");
+  // A refresh that keeps the project leaves the detail alone.
+  const kept = mount([group("a"), group("b")]);
+  kept.container.querySelector(".ph-card").click();
+  await tick();
+  kept.render([group("a"), group("b"), group("z")]);
+  expect(kept.container.querySelector(".project-hub")?.getAttribute("data-view")).toBe("detail");
 });
