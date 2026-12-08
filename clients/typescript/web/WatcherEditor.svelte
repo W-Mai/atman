@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { Dtos, FlowClient } from "../src/index.ts";
   import { changed, saveShortcut } from "./edit-guard.ts";
   import LeaveReview from "./LeaveReview.svelte";
@@ -8,6 +8,9 @@
   import { useNames } from "./names.ts";
   import { expiryAfter, expiryPresets } from "./expiry.ts";
   const names = useNames();
+  let form: HTMLFormElement;
+  // The button that opened the editor is gone by now, which would leave the focus on the page: start on the first field.
+  onMount(() => form.querySelector<HTMLElement>("select, input, textarea")?.focus());
 
   let { flow, expected, processes, current, dismiss, saved }: {
     flow: FlowClient;
@@ -89,7 +92,7 @@
 </script>
 
 {#if leaving}<LeaveReview what="this watcher" {busy} save={leaveSave} discard={() => { const then = leaving; leaving = undefined; snapshot = fields(); then?.(); }} cancel={() => leaving = undefined}/>{/if}
-<form use:saveShortcut onsubmit={e => { e.preventDefault(); void submit(); }} aria-label={expected ? "Edit watcher" : "New watcher"}>
+<form bind:this={form} use:saveShortcut onsubmit={e => { e.preventDefault(); void submit(); }} aria-label={expected ? "Edit watcher" : "New watcher"}>
   <fieldset disabled={busy}>
     <legend>{expected ? "Edit watcher" : "New watcher"}</legend>
     <label>Source <select bind:value={kind}><option value="flow">Flow events</option><option value="process">Process output</option></select></label>
