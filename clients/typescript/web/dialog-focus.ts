@@ -38,7 +38,43 @@ export function installDialogFocus(): () => void {
     }
   });
   observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
-  return () => observer.disconnect();
+  const stopShell = keepPageFocus(document.body);
+  return () => { observer.disconnect(); stopShell(); };
+}
+
+/**
+ * The same keeping for the page itself (rail, header, panes, composer). Controls there are often drawn again with the
+ * same aria-label (the Sort tabs), or disabled while they work (Refresh conversation): the focus goes back to the control
+ * with that name once it is there and usable. Dialogs have their own keeper above.
+ */
+export function keepPageFocus(root: HTMLElement): () => void {
+  let held = false;
+  let last: HTMLElement | undefined;
+  let name: string | undefined;
+  const dead = (node: Element | null) => !node || node === document.body;
+  const focusin = (event: FocusEvent) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.closest("dialog")) { held = false; return; }
+    last = target; name = target.getAttribute("aria-label") ?? undefined; held = true;
+  };
+  const focusout = (event: FocusEvent) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || event.relatedTarget) return;
+    queueMicrotask(() => { if (target.isConnected && !(target as HTMLButtonElement).disabled) held = false; });
+  };
+  const usable = (node: HTMLElement) => !(node as HTMLButtonElement).disabled && shown(node) && !node.closest("[inert], [hidden]");
+  const rescue = () => {
+    if (!held || !dead(document.activeElement) || document.querySelector("dialog:modal")) return;
+    if (last?.isConnected) { if (usable(last)) last.focus({ preventScroll: true }); return; }
+    if (!name) return;
+    const match = [...root.querySelectorAll<HTMLElement>("[aria-label]")].find(node => node.getAttribute("aria-label") === name && usable(node));
+    if (match) match.focus({ preventScroll: true });
+  };
+  root.addEventListener("focusin", focusin);
+  root.addEventListener("focusout", focusout);
+  const observer = new MutationObserver(rescue);
+  observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "hidden", "inert"] });
+  return () => { observer.disconnect(); root.removeEventListener("focusin", focusin); root.removeEventListener("focusout", focusout); };
 }
 
 const shown = (node: HTMLElement) => node.getClientRects().length > 0;
