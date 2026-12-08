@@ -200,7 +200,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
     if (event.repeat) {
       const held = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-action]") : null;
       const pressesButton = (event.key === "Enter" || event.key === " ") && ["pin", "archive", "delete"].includes(held?.dataset.action ?? "");
-      if (pressesButton || ["p", "P", "x", "X", "Delete", "Backspace"].includes(event.key)) { event.preventDefault(); return; }
+      if (pressesButton || ["p", "P", "x", "X", "Delete"].includes(event.key)) { event.preventDefault(); return; }
     }
     const grid = view === "grid";
     const handled = (run: () => void) => { event.preventDefault(); run(); };
@@ -216,7 +216,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
       case "r": case "R": handled(() => env.refresh()); break;
       case "p": case "P": handled(() => void act("pin")); break;
       case "x": case "X": handled(() => void act("archive")); break;
-      case "Delete": case "Backspace":
+      case "Delete":
         // A Session row owns its own Delete (rename or delete that Session); only the project footer's key reaches here.
         if (!(event.target instanceof Element && event.target.closest(".ph-sessions"))) handled(() => void act("delete"));
         break;

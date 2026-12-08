@@ -213,3 +213,14 @@ test("a write that fails after the user moved on is named for its project, and t
   expect(still.text(".ph-notice")).toBe("No");
   expect(win.document.activeElement?.getAttribute("data-action")).toBe("archive");
 });
+
+test("Backspace is not a delete key in the grid; only Delete is, as in the terminal", async () => {
+  const hub = mount([group("a", { archived: true })]);
+  await hub.press("Backspace");
+  expect(hub.text(".ph-actions")).not.toContain("Confirm");
+  hub.wait();
+  await hub.press("Backspace");
+  expect(hub.writes).toEqual([]);
+  await hub.press("Delete");
+  expect(hub.text(".ph-actions")).toContain("[Del] Confirm");
+});
