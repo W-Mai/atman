@@ -184,6 +184,7 @@ pub async fn serve_standalone_with_routes(
 
     let http_result = http_task.await;
     state.request_shutdown();
+    atman_runtime::ssh_tunnel::global_ssh_tunnels().shutdown_all();
     maintenance.shutdown().await?;
     let cleanup_result = cleanup.await;
     publication.shutdown().await?;

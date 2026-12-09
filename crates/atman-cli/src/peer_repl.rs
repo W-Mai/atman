@@ -125,7 +125,7 @@ pub(crate) async fn run_remote(root: &Path, alias: &str, requested: Option<&str>
             Ok(id) => Some(id),
             Err(_) => {
                 let catalog = crate::host_catalog::HostCatalog::load()?;
-                let conn = catalog.connect(alias)?;
+                let conn = catalog.connect(alias).await?;
                 let (client, _) = conn.rpc.bind_host().await?;
                 let sessions = client
                     .list_sessions(atman_proto::responses::ListSessionsRequest {

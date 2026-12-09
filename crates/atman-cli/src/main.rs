@@ -169,12 +169,12 @@ enum HostAction {
     },
     /// Add or update a remote Host registration in hosts.toml.
     Add {
-        /// Short alias used with --host <alias> (letters, digits, '.', '_', '-').
+        /// Short alias used with --host <alias> (letters, digits, '-', '_').
         alias: String,
-        /// Remote daemon endpoint URL (https://... or loopback http://...).
+        /// Remote daemon endpoint URL (https://..., ssh://[user@]host[:port], or loopback http://...).
         endpoint: String,
-        /// Environment variable name holding the remote daemon bearer token.
-        token_env: String,
+        /// Environment variable name holding the remote daemon bearer token (optional for ssh://).
+        token_env: Option<String>,
         /// Overwrite an existing Host entry with the same alias.
         #[arg(long)]
         force: bool,
@@ -487,7 +487,9 @@ fn main() -> Result<()> {
     // Construct and poll the entry future on a thread with the configured stack budget.
     // The Windows process main thread has a smaller platform-default stack.
     let entry = runtime.spawn_blocking(|| tokio::runtime::Handle::current().block_on(async_main()));
-    runtime.block_on(entry)?
+    let result = runtime.block_on(entry)?;
+    atman_runtime::ssh_tunnel::global_ssh_tunnels().shutdown_all();
+    result
 }
 
 async fn async_main() -> Result<()> {
@@ -1106,16 +1108,26 @@ async fn cmd_host(action: HostAction) -> Result<()> {
                 return Ok(());
             }
             for reg in registrations {
-                let env_ok = std::env::var(&reg.token_env)
-                    .is_ok_and(|value| !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic()));
-                let mark = if env_ok { "✓" } else { "✗" };
-                println!(
-                    "  [{mark}] {:<16} {}  (token_env={}{})",
-                    reg.alias,
-                    reg.endpoint,
-                    reg.token_env,
-                    if env_ok { "" } else { " — NOT SET" }
-                );
+                let is_ssh = atman_runtime::ssh_tunnel::SshEndpoint::is_ssh_url(&reg.endpoint);
+                if is_ssh && reg.token_env.is_empty() {
+                    println!(
+                        "  [✓] {:<16} {}  (SSH auto-tunnel · auto token)",
+                        reg.alias, reg.endpoint
+                    );
+                } else {
+                    let env_ok = std::env::var(&reg.token_env).is_ok_and(|value| {
+                        !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic())
+                    });
+                    let mark = if env_ok { "✓" } else { "✗" };
+                    println!(
+                        "  [{mark}] {:<16} {}  ({}token_env={}{})",
+                        reg.alias,
+                        reg.endpoint,
+                        if is_ssh { "SSH auto-tunnel · " } else { "" },
+                        reg.token_env,
+                        if env_ok { "" } else { " — NOT SET" }
+                    );
+                }
             }
             for (alias, error) in catalog.errors() {
                 println!("  [!] {:<16} {error}", alias);
@@ -1134,7 +1146,11 @@ async fn cmd_host(action: HostAction) -> Result<()> {
             let mut failed = 0usize;
             for name in targets {
                 let started = std::time::Instant::now();
-                match catalog.connect(&name) {
+                let configured_endpoint = catalog
+                    .registration(&name)
+                    .map(|reg| reg.endpoint)
+                    .unwrap_or_default();
+                match catalog.connect(&name).await {
                     Err(error) => {
                         failed += 1;
                         println!("  [✗] {:<16} {error:#}", name);
@@ -1149,12 +1165,19 @@ async fn cmd_host(action: HostAction) -> Result<()> {
                         }
                         .await;
                         let ms = started.elapsed().as_millis();
+                        let display_endpoint = if atman_runtime::ssh_tunnel::SshEndpoint::is_ssh_url(
+                            &configured_endpoint,
+                        ) {
+                            format!("{configured_endpoint} via {}", conn.endpoint)
+                        } else {
+                            conn.endpoint.to_string()
+                        };
                         match probe {
                             Ok((desc, caps)) => {
                                 println!(
                                     "  [✓] {:<16} {} ({ms}ms, protocol={}, schema={}, {} sessions)",
                                     name,
-                                    conn.endpoint,
+                                    display_endpoint,
                                     caps.protocol_revision,
                                     caps.schema_revision,
                                     desc.sessions.len()
@@ -1162,7 +1185,7 @@ async fn cmd_host(action: HostAction) -> Result<()> {
                             }
                             Err(error) => {
                                 failed += 1;
-                                println!("  [✗] {:<16} {} ({ms}ms): {error:#}", name, conn.endpoint);
+                                println!("  [✗] {:<16} {} ({ms}ms): {error:#}", name, display_endpoint);
                             }
                         }
                     }
@@ -1179,6 +1202,13 @@ async fn cmd_host(action: HostAction) -> Result<()> {
             token_env,
             force,
         } => {
+            let is_ssh = atman_runtime::ssh_tunnel::SshEndpoint::is_ssh_url(&endpoint);
+            let token_env = token_env.unwrap_or_default();
+            if !is_ssh && token_env.trim().is_empty() {
+                anyhow::bail!(
+                    "token_env is required for HTTP/HTTPS endpoints (it is optional only for ssh:// endpoints)"
+                );
+            }
             let expected = catalog.registration(&alias);
             if expected.is_some() && !force {
                 anyhow::bail!(
@@ -1194,17 +1224,24 @@ async fn cmd_host(action: HostAction) -> Result<()> {
             host_catalog::HostCatalog::save(
                 atman_tui::host_registration::HostRegistrationChange::Save { expected, entry },
             )?;
-            println!(
-                "Saved Host '{alias}' -> {endpoint} (token_env={token_env}) in {}",
-                path.display()
-            );
-            let env_ok = std::env::var(&token_env).is_ok_and(|value| {
-                !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic())
-            });
-            if !env_ok {
+            if is_ssh && token_env.is_empty() {
                 println!(
-                    "Note: {token_env} is not set in this shell. Export it before connecting (e.g. export {token_env}=<token>)."
+                    "Saved SSH Host '{alias}' -> {endpoint} (auto tunnel + auto remote token) in {}",
+                    path.display()
                 );
+            } else {
+                println!(
+                    "Saved Host '{alias}' -> {endpoint} (token_env={token_env}) in {}",
+                    path.display()
+                );
+                let env_ok = std::env::var(&token_env).is_ok_and(|value| {
+                    !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic())
+                });
+                if !env_ok {
+                    println!(
+                        "Note: {token_env} is not set in this shell. Export it before connecting (e.g. export {token_env}=<token>)."
+                    );
+                }
             }
             Ok(())
         }
@@ -4511,17 +4548,26 @@ async fn cmd_doctor(fix: bool) -> Result<()> {
                     println!("  [i] {} has no hosts", hosts_file.display());
                 }
                 for reg in registrations {
-                    let set = std::env::var(&reg.token_env).is_ok_and(|value| {
-                        !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic())
-                    });
-                    let mark = if set { "✓" } else { "✗" };
-                    println!(
-                        "  [{mark}] {:<16} {}  ${}{}",
-                        reg.alias,
-                        reg.endpoint,
-                        reg.token_env,
-                        if set { "" } else { " (unset)" }
-                    );
+                    if atman_runtime::ssh_tunnel::SshEndpoint::is_ssh_url(&reg.endpoint)
+                        && reg.token_env.is_empty()
+                    {
+                        println!(
+                            "  [✓] {:<16} {}  (SSH auto-tunnel · auto token)",
+                            reg.alias, reg.endpoint
+                        );
+                    } else {
+                        let set = std::env::var(&reg.token_env).is_ok_and(|value| {
+                            !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic())
+                        });
+                        let mark = if set { "✓" } else { "✗" };
+                        println!(
+                            "  [{mark}] {:<16} {}  ${}{}",
+                            reg.alias,
+                            reg.endpoint,
+                            reg.token_env,
+                            if set { "" } else { " (unset)" }
+                        );
+                    }
                 }
                 for (alias, error) in catalog.errors() {
                     println!("  [✗] {:<16} {error}", alias);

@@ -4,9 +4,19 @@ Atman supports two remote access modes on the standalone daemon: named **operato
 
 ## Operator remote Hosts (`hosts.toml`)
 
-Add named remote operator endpoints in `~/.config/atman/hosts.toml` (or manage them inside the TUI with `:hosts` or the Web Workbench Host selector). Each entry points to an HTTPS operator endpoint (or loopback HTTP for SSH tunnels) and names the environment variable holding that host’s `auth_token` from `daemon.toml`.
+Add named remote operator endpoints in `~/.config/atman/hosts.toml` (or manage them inside the TUI with `:hosts`, the CLI with `atman host add`, or the Web Workbench Host selector). Each entry points to an `ssh://` destination (automatic SSH port-forwarding tunnel), an `https://` operator endpoint, or a loopback `http://` endpoint.
+
+For the simplest SSH setup, use an `ssh://` endpoint (`ssh://[user@]host[:ssh_port][/remote_daemon_port]`). Atman invokes the system `ssh` binary—inheriting `~/.ssh/config`, `ProxyJump`, `IdentityFile`, and `ssh-agent`—allocates an ephemeral local loopback port automatically, starts the remote daemon if needed (`auto_start = true` by default), fetches the operator bearer token in memory via `atman daemon token` when `token_env` is omitted, and cleans up tunnel processes on exit.
 
 ```toml
+[hosts.gpu-box]
+endpoint = "ssh://gpu-box"
+# Optional overrides for ssh:// hosts:
+# remote_port = 65099
+# auto_start = true
+# remote_atman = "/usr/local/bin/atman"
+# token_env = "ATMAN_GPU_TOKEN"
+
 [hosts.build]
 endpoint = "https://atman.example.com:65101/"
 token_env = "ATMAN_BUILD_TOKEN"
@@ -16,7 +26,7 @@ token_env = "ATMAN_BUILD_TOKEN"
 # no_proxy = true
 ```
 
-Export the token variable before launching `atman` or the local daemon (you can print a host’s token on that machine with `atman daemon token` and inspect its active listeners and config paths with `atman daemon info`). Use `atman host add <alias> <endpoint> <token_env>`, `atman host remove <alias>`, `atman host list`, and `atman host test [alias]` to manage and verify `hosts.toml` entries, environment variables, and protocol compatibility, or `atman --host build` to open the TUI directly on that remote Host.
+For `https://` or manual loopback `http://` endpoints, export the token variable before launching `atman` or the local daemon (you can print a host’s token on that machine with `atman daemon token` and inspect its active listeners and config paths with `atman daemon info`). Use `atman host add <alias> <endpoint> [token_env]`, `atman host remove <alias>`, `atman host list`, and `atman host test [alias]` to manage and verify `hosts.toml` entries, environment variables, SSH tunnels, and protocol compatibility, or `atman --host gpu-box` to open the TUI directly on that remote Host.
 
 In the local Web Workbench, select the Host chip (`@local ▾`) in the top bar to switch between `local` and any configured remote Host from `hosts.toml`. Remote RPC and SSE calls proxy through the authenticated local daemon (`/hosts/<alias>/rpc` and `/hosts/<alias>/events`), keeping remote token environment variables off the browser and preserving same-origin CSP.
 

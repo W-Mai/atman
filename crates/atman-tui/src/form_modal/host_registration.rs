@@ -42,25 +42,30 @@ fn validate_registration(entry: &HostRegistration) -> Result<(), String> {
         );
     }
     let trimmed = entry.endpoint.trim();
-    if !(trimmed.starts_with("https://")
+    let is_ssh = trimmed.starts_with("ssh://");
+    if is_ssh {
+        atman_runtime::ssh_tunnel::SshEndpoint::parse(trimmed).map_err(|error| error.to_string())?;
+    } else if !(trimmed.starts_with("https://")
         || trimmed.starts_with("http://127.0.0.1")
         || trimmed.starts_with("http://localhost")
         || trimmed.starts_with("http://[::1]"))
     {
-        return Err("Endpoint requires https:// (or http:// on loopback)".into());
+        return Err("Endpoint requires https://, ssh://, or loopback http://".into());
     }
-    if !entry
-        .token_env
-        .bytes()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-        || !entry
+    if !(is_ssh && entry.token_env.is_empty())
+        && (!entry
             .token_env
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+            || !entry
+                .token_env
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_'))
     {
         return Err(
-            "Token env var must be a valid variable name (e.g. ATMAN_BUILD_TOKEN)".into(),
+            "Token env var must be a valid variable name (e.g. ATMAN_BUILD_TOKEN; optional for ssh://)"
+                .into(),
         );
     }
     Ok(())
@@ -101,13 +106,22 @@ impl FormModal {
                 ));
             }
             let prompt = entry.as_ref().map_or_else(
-                || "Endpoint (https://... or loopback http://...)".into(),
-                |host| format!("Endpoint for {} (https://... or loopback http://...)", host.alias),
+                || "Endpoint (https://..., ssh://..., or loopback http://...)".into(),
+                |host| {
+                    format!(
+                        "Endpoint for {} (https://..., ssh://..., or loopback http://...)",
+                        host.alias
+                    )
+                },
             );
-            questions.push(text("endpoint", prompt, "https://build.example.com/"));
+            questions.push(text(
+                "endpoint",
+                prompt,
+                "ssh://gpu-box or https://build.example.com/",
+            ));
             questions.push(text(
                 "token_env",
-                "Operator token env var (exported before starting atman)".into(),
+                "Operator token env var (optional for ssh://; auto-fetched over SSH)".into(),
                 "ATMAN_BUILD_TOKEN",
             ));
         }

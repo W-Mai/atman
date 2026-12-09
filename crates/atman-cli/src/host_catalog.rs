@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, io, net::IpAddr, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use atman_client::HttpClient;
+use atman_runtime::ssh_tunnel::{SshEndpoint, SshTunnelSpec, global_ssh_tunnels};
 use atman_tui::host_registration::{
     HostRegistration, HostRegistrationChange, HostRegistrationSaved,
 };
@@ -23,11 +24,18 @@ pub(crate) struct HostCatalog {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConfiguredHost {
     endpoint: String,
+    #[serde(default)]
     token_env: String,
     #[serde(default)]
     ca_cert: Option<String>,
     #[serde(default)]
     no_proxy: Option<bool>,
+    #[serde(default)]
+    remote_port: Option<u16>,
+    #[serde(default)]
+    auto_start: Option<bool>,
+    #[serde(default)]
+    remote_atman: Option<String>,
 }
 
 pub(crate) struct HostConnection {
@@ -69,18 +77,36 @@ impl HostCatalog {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
             "Invalid configured Host alias {name:?}"
         );
-        host.endpoint().with_context(|| format!("Host {name}"))?;
-        ensure!(
-            host.token_env
-                .bytes()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-                && host
-                    .token_env
+        let is_ssh = SshEndpoint::is_ssh_url(&host.endpoint);
+        if is_ssh {
+            host.ssh_spec().with_context(|| format!("Host {name}"))?;
+            if !host.token_env.is_empty() {
+                ensure!(
+                    host.token_env
+                        .bytes()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                        && host
+                            .token_env
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                    "Host {name} has an invalid token_env variable name"
+                );
+            }
+        } else {
+            host.endpoint().with_context(|| format!("Host {name}"))?;
+            ensure!(
+                host.token_env
                     .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-            "Host {name} has an invalid token_env variable name"
-        );
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                    && host
+                        .token_env
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                "Host {name} has an invalid token_env variable name"
+            );
+        }
         Ok(())
     }
 
@@ -126,13 +152,19 @@ impl HostCatalog {
                 if let Some(unknown) = entry_table.keys().find(|field| {
                     !matches!(
                         field.as_str(),
-                        "endpoint" | "token_env" | "ca_cert" | "no_proxy"
+                        "endpoint"
+                            | "token_env"
+                            | "ca_cert"
+                            | "no_proxy"
+                            | "remote_port"
+                            | "auto_start"
+                            | "remote_atman"
                     )
                 }) {
                     catalog.errors.insert(
                         name.clone(),
                         format!(
-                            "Host {name}: unknown field '{unknown}' (expected endpoint, token_env)"
+                            "Host {name}: unknown field '{unknown}' (expected endpoint, token_env, remote_port, auto_start, remote_atman, ca_cert, no_proxy)"
                         ),
                     );
                     continue;
@@ -195,14 +227,22 @@ impl HostCatalog {
             existing.as_ref() == expected,
             "Host {alias} changed. Reopen the editor to load the current registration."
         );
+        let previous_ssh = current
+            .hosts
+            .get(alias)
+            .and_then(|host| host.ssh_spec().ok().flatten());
         if let Some(entry) = entry {
+            let existing_cfg = current.hosts.get(&entry.alias);
             Self::validate_host(
                 &entry.alias,
                 &ConfiguredHost {
                     endpoint: entry.endpoint.clone(),
                     token_env: entry.token_env.clone(),
-                    ca_cert: None,
-                    no_proxy: None,
+                    ca_cert: existing_cfg.and_then(|h| h.ca_cert.clone()),
+                    no_proxy: existing_cfg.and_then(|h| h.no_proxy),
+                    remote_port: existing_cfg.and_then(|h| h.remote_port),
+                    auto_start: existing_cfg.and_then(|h| h.auto_start),
+                    remote_atman: existing_cfg.and_then(|h| h.remote_atman.clone()),
                 },
             )?;
         }
@@ -222,16 +262,21 @@ impl HostCatalog {
                     .or_insert(toml_edit::Item::Table(toml_edit::Table::new())),
                 None => &mut hosts[alias],
             };
-            for (key, value) in [
-                ("endpoint", &entry.endpoint),
-                ("token_env", &entry.token_env),
-            ] {
+            let set_field = |registration: &mut toml_edit::Item, key: &str, value: &str| {
                 let field = &mut registration[key];
                 let mut updated = toml_edit::Value::from(value);
                 if let Some(original) = field.as_value() {
                     *updated.decor_mut() = original.decor().clone();
                 }
                 *field = toml_edit::Item::Value(updated);
+            };
+            set_field(registration, "endpoint", &entry.endpoint);
+            if entry.token_env.trim().is_empty() {
+                if let Some(table) = registration.as_table_like_mut() {
+                    table.remove("token_env");
+                }
+            } else {
+                set_field(registration, "token_env", &entry.token_env);
             }
         } else if let Some(hosts) = document
             .get_mut("hosts")
@@ -246,13 +291,24 @@ impl HostCatalog {
             "Host catalog changed during the edit. Reopen the editor and retry."
         );
         atman_runtime::platform::atomic_replace(&path, next.as_bytes())?;
+        if let Some(old_spec) = previous_ssh {
+            global_ssh_tunnels().invalidate(&old_spec);
+        }
         Ok(HostRegistrationSaved {
             alias: alias.clone(),
             registrations,
         })
     }
 
-    pub(crate) fn connect(&self, name: &str) -> Result<HostConnection> {
+    pub(crate) fn invalidate_ssh(&self, name: &str) {
+        if let Some(host) = self.hosts.get(name)
+            && let Ok(Some(spec)) = host.ssh_spec()
+        {
+            global_ssh_tunnels().invalidate(&spec);
+        }
+    }
+
+    pub(crate) async fn connect(&self, name: &str) -> Result<HostConnection> {
         if let Some(error) = self.errors.get(name) {
             anyhow::bail!("{error}");
         }
@@ -260,18 +316,40 @@ impl HostCatalog {
             .hosts
             .get(name)
             .with_context(|| format!("Unknown Host {name:?}"))?;
-        let endpoint = host.endpoint()?;
-        let token = std::env::var(&host.token_env)
-            .with_context(|| format!("Host {name} requires {}", host.token_env))?;
-        ensure!(
-            !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()),
-            "Host {name} has an invalid operator credential"
-        );
+        let (endpoint, token, force_no_proxy) = if let Some(spec) = host.ssh_spec()? {
+            let explicit_token = if host.token_env.is_empty() {
+                None
+            } else {
+                let value = std::env::var(&host.token_env)
+                    .with_context(|| format!("Host {name} requires {}", host.token_env))?;
+                ensure!(
+                    !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic()),
+                    "Host {name} has an invalid operator credential"
+                );
+                Some(value)
+            };
+            let tunnel = global_ssh_tunnels()
+                .ensure(&spec, explicit_token.is_none())
+                .await?;
+            let token = explicit_token
+                .or(tunnel.token)
+                .with_context(|| format!("Host {name} did not yield an operator token over SSH"))?;
+            (tunnel.local_url, token, true)
+        } else {
+            let endpoint = host.endpoint()?;
+            let token = std::env::var(&host.token_env)
+                .with_context(|| format!("Host {name} requires {}", host.token_env))?;
+            ensure!(
+                !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()),
+                "Host {name} has an invalid operator credential"
+            );
+            (endpoint, token, false)
+        };
         let build_client = |http1_only: bool| -> Result<reqwest::Client> {
             let mut builder = atman_runtime::tls::client_builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10));
-            if host.no_proxy == Some(true) {
+            if force_no_proxy || host.no_proxy == Some(true) {
                 builder = builder.no_proxy();
             }
             if http1_only {
@@ -312,6 +390,19 @@ impl ConfiguredHost {
             endpoint: self.endpoint.clone(),
             token_env: self.token_env.clone(),
         }
+    }
+
+    fn ssh_spec(&self) -> Result<Option<SshTunnelSpec>> {
+        if !SshEndpoint::is_ssh_url(&self.endpoint) {
+            return Ok(None);
+        }
+        let endpoint = SshEndpoint::parse(&self.endpoint)?;
+        Ok(Some(SshTunnelSpec::new(
+            endpoint,
+            self.remote_port,
+            self.auto_start,
+            self.remote_atman.clone(),
+        )?))
     }
 
     fn endpoint(&self) -> Result<Url> {
@@ -368,5 +459,25 @@ token = "should-never-echo-secret"
         let bad_field_err = catalog.errors().get("bad_field").unwrap();
         assert!(bad_field_err.contains("unknown field 'token'"));
         assert!(!bad_field_err.contains("should-never-echo-secret"));
+    }
+
+    #[test]
+    fn ssh_hosts_allow_optional_token_env_while_https_still_requires_it() {
+        let toml = r#"
+[hosts.gpu]
+endpoint = "ssh://alice@gpu-box:2222"
+remote_port = 65100
+auto_start = true
+remote_atman = "/usr/local/bin/atman"
+
+[hosts.https_no_env]
+endpoint = "https://build.example.com"
+"#;
+        let catalog = HostCatalog::parse(Path::new("/tmp/hosts.toml"), toml).unwrap();
+        assert_eq!(catalog.aliases().collect::<Vec<_>>(), vec!["gpu"]);
+        let gpu = catalog.registration("gpu").unwrap();
+        assert_eq!(gpu.endpoint, "ssh://alice@gpu-box:2222");
+        assert!(gpu.token_env.is_empty());
+        assert!(catalog.errors().contains_key("https_no_env"));
     }
 }

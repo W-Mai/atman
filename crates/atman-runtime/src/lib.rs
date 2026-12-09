@@ -100,6 +100,7 @@ pub mod session_naming;
 pub mod settings_catalog;
 pub mod shell;
 pub mod source_program;
+pub mod ssh_tunnel;
 pub mod storage;
 pub mod stream;
 pub(crate) mod streaming;

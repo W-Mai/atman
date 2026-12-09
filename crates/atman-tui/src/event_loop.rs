@@ -3335,13 +3335,20 @@ fn apply_view_command(
                     .unwrap()
                     .registration_saved(saved.registrations, control_tx);
                 if let Some(entry) = saved_entry {
-                    if std::env::var_os(&entry.token_env).is_none() {
+                    if !entry.token_env.is_empty() && std::env::var_os(&entry.token_env).is_none() {
                         app.app.push_note(
                             format!(
                                 "Host {} saved, but {} is not set in this shell — export {} and restart atman",
                                 entry.alias, entry.token_env, entry.token_env
                             ),
                             crate::app::NoteLevel::Warn,
+                        );
+                    } else if entry.token_env.is_empty()
+                        && atman_runtime::ssh_tunnel::SshEndpoint::is_ssh_url(&entry.endpoint)
+                    {
+                        app.app.push_note(
+                            format!("SSH Host {} saved (auto tunnel + auto token)", entry.alias),
+                            crate::app::NoteLevel::Info,
                         );
                     } else {
                         app.app.push_note(

@@ -2871,8 +2871,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const hostDialog = dialog("Hosts (hosts.toml)");
   const hostList = element("div", "host-catalog-list");
   const hostAddAlias = field("Alias", "build");
-  const hostAddEndpoint = field("Endpoint (HTTPS or loopback HTTP)", "https://build.example.com/");
-  const hostAddEnv = field("Operator token env var (on local daemon)", "ATMAN_BUILD_TOKEN");
+  const hostAddEndpoint = field("Endpoint (ssh://[user@]host, https://..., or loopback http://...)", "ssh://gpu-box or https://build.example.com/");
+  const hostAddEnv = field("Operator token env var (optional for ssh://)", "ATMAN_BUILD_TOKEN");
   const hostSaveButton = element("button", "primary", "Add Host");
   hostSaveButton.type = "submit";
   let editingHost: { alias: string; endpoint: string; token_env: string } | undefined;
@@ -2999,7 +2999,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       };
       addRow("local", location.host, "This daemon");
       for (const entry of snapshot.hosts) {
-        addRow(entry.alias, `${entry.endpoint} · $${entry.token_env}`, entry.token_present ? "token set" : "token NOT set on daemon", entry);
+        const isSsh = entry.endpoint.startsWith("ssh://");
+        const detail = entry.token_env ? `${entry.endpoint} · $${entry.token_env}` : entry.endpoint;
+        const statusText = isSsh && !entry.token_env
+          ? "SSH auto-tunnel · auto token"
+          : `${isSsh ? "SSH auto-tunnel · " : ""}${entry.token_present ? "token set" : "token NOT set on daemon"}`;
+        addRow(entry.alias, detail, statusText, entry);
       }
       for (const [alias, err] of Object.entries(snapshot.errors)) {
         const row = element("p", "dialog-error", `${alias}: ${err}`);
@@ -3019,8 +3024,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const alias = hostAddAlias.input.value.trim();
     const endpoint = hostAddEndpoint.input.value.trim();
     const token_env = hostAddEnv.input.value.trim();
-    if (!alias || !endpoint || !token_env) {
-      hostDialog.error.textContent = "Fill in alias, endpoint, and token env var.";
+    const isSsh = endpoint.startsWith("ssh://");
+    if (!alias || !endpoint || (!isSsh && !token_env)) {
+      hostDialog.error.textContent = isSsh
+        ? "Fill in alias and ssh:// endpoint."
+        : "Fill in alias, endpoint, and token env var.";
       return;
     }
     hostSaveButton.disabled = true;
@@ -3031,7 +3039,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     void catalogApi.save({ alias, endpoint, token_env }, expected).then((snapshot) => {
       resetHostEditor();
       const savedEntry = snapshot.hosts.find((item) => item.alias === alias);
-      if (savedEntry && !savedEntry.token_present) {
+      if (savedEntry && token_env && !savedEntry.token_present) {
         hostDialog.error.textContent = `Saved ${alias}, but ${token_env} is not set on the local daemon — export it and restart the daemon to connect.`;
       }
       void renderHostDialog();

@@ -94,6 +94,9 @@ fn is_permanent_reconnect_error(error: &anyhow::Error) -> bool {
         || text.contains("requires ")
         || text.contains("HTTP 401")
         || text.contains("HTTP 403")
+        || text.contains("Host key verification failed")
+        || text.contains("Permission denied (publickey")
+        || text.contains("atman binary not found on remote host")
 }
 
 pub(crate) fn local_navigation(command: &TuiControl) -> bool {
@@ -337,7 +340,7 @@ async fn connect(
     alias: &str,
     expected_profile: Option<Uuid>,
 ) -> Result<(HttpClient, RemoteHost, HostDescription)> {
-    let (client, description) = catalog.connect(alias)?.rpc.bind_host().await?;
+    let (client, description) = catalog.connect(alias).await?.rpc.bind_host().await?;
     let profile = client.management_profile().await?;
     let id = profile.profile.profile_id;
     ensure!(
@@ -992,8 +995,9 @@ async fn observe(
                 .ok()
                 .and_then(|catalog| catalog.registration(&host.alias));
             let result = async {
-                let (candidate, _, _) =
-                    connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+                let catalog = HostCatalog::load()?;
+                catalog.invalidate_ssh(&host.alias);
+                let (candidate, _, _) = connect(&catalog, &host.alias, Some(host.profile)).await?;
                 candidate
                     .open_session(SessionRequest {
                         session_id: flow.session_id.clone(),

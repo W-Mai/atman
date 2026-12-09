@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use atman_runtime::ssh_tunnel::{SshEndpoint, SshTunnelSpec, global_ssh_tunnels};
 use axum::{
     Extension, Json, Router,
     body::Body,
@@ -41,6 +42,7 @@ pub struct HostEntryView {
 pub struct HostEntryInput {
     pub alias: String,
     pub endpoint: String,
+    #[serde(default)]
     pub token_env: String,
 }
 
@@ -76,11 +78,18 @@ pub struct HostTestResponse {
 #[serde(deny_unknown_fields)]
 struct ConfiguredHost {
     endpoint: String,
+    #[serde(default)]
     token_env: String,
     #[serde(default)]
     ca_cert: Option<String>,
     #[serde(default)]
     no_proxy: Option<bool>,
+    #[serde(default)]
+    remote_port: Option<u16>,
+    #[serde(default)]
+    auto_start: Option<bool>,
+    #[serde(default)]
+    remote_atman: Option<String>,
 }
 
 #[derive(Default)]
@@ -90,6 +99,19 @@ struct Catalog {
 }
 
 impl ConfiguredHost {
+    fn ssh_spec(&self) -> Result<Option<SshTunnelSpec>> {
+        if !SshEndpoint::is_ssh_url(&self.endpoint) {
+            return Ok(None);
+        }
+        let endpoint = SshEndpoint::parse(&self.endpoint)?;
+        Ok(Some(SshTunnelSpec::new(
+            endpoint,
+            self.remote_port,
+            self.auto_start,
+            self.remote_atman.clone(),
+        )?))
+    }
+
     fn endpoint_url(&self) -> Result<Url> {
         let mut url = Url::parse(&self.endpoint).context("Expected an absolute Host URL")?;
         let loopback = url.host_str().is_some_and(|host| {
@@ -128,18 +150,36 @@ fn validate_host(name: &str, host: &ConfiguredHost) -> Result<()> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
         "Invalid configured Host alias {name:?}"
     );
-    host.endpoint_url().with_context(|| format!("Host {name}"))?;
-    ensure!(
-        host.token_env
-            .bytes()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-            && host
-                .token_env
+    let is_ssh = SshEndpoint::is_ssh_url(&host.endpoint);
+    if is_ssh {
+        host.ssh_spec().with_context(|| format!("Host {name}"))?;
+        if !host.token_env.is_empty() {
+            ensure!(
+                host.token_env
+                    .bytes()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                    && host
+                        .token_env
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                "Host {name} has an invalid token_env variable name"
+            );
+        }
+    } else {
+        host.endpoint_url().with_context(|| format!("Host {name}"))?;
+        ensure!(
+            host.token_env
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-        "Host {name} has an invalid token_env variable name"
-    );
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                && host
+                    .token_env
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            "Host {name} has an invalid token_env variable name"
+        );
+    }
     Ok(())
 }
 
@@ -200,13 +240,19 @@ fn parse_catalog(path: &Path, text: &str) -> Result<Catalog> {
             if let Some(unknown) = entry_table.keys().find(|field| {
                 !matches!(
                     field.as_str(),
-                    "endpoint" | "token_env" | "ca_cert" | "no_proxy"
+                    "endpoint"
+                        | "token_env"
+                        | "ca_cert"
+                        | "no_proxy"
+                        | "remote_port"
+                        | "auto_start"
+                        | "remote_atman"
                 )
             }) {
                 catalog.errors.insert(
                     name.clone(),
                     format!(
-                        "Host {name}: unknown field '{unknown}' (expected endpoint, token_env)"
+                        "Host {name}: unknown field '{unknown}' (expected endpoint, token_env, remote_port, auto_start, remote_atman, ca_cert, no_proxy)"
                     ),
                 );
                 continue;
@@ -235,11 +281,18 @@ fn catalog_view(catalog: &Catalog) -> HostCatalogView {
     let hosts = catalog
         .hosts
         .iter()
-        .map(|(alias, host)| HostEntryView {
-            alias: alias.clone(),
-            endpoint: host.endpoint.clone(),
-            token_env: host.token_env.clone(),
-            token_present: token_present(&host.token_env),
+        .map(|(alias, host)| {
+            let is_ssh = SshEndpoint::is_ssh_url(&host.endpoint);
+            HostEntryView {
+                alias: alias.clone(),
+                endpoint: host.endpoint.clone(),
+                token_env: host.token_env.clone(),
+                token_present: if is_ssh && host.token_env.is_empty() {
+                    true
+                } else {
+                    token_present(&host.token_env)
+                },
+            }
         })
         .collect();
     HostCatalogView {
@@ -294,20 +347,20 @@ fn mutate_catalog_at(
             .map_err(|_| anyhow::anyhow!("Invalid host catalog {}", path.display()))?
     };
 
+    let mut previous_ssh = None;
     if let Some(entry) = entry {
+        let alias = entry.alias.trim().to_owned();
+        let existing_cfg = current.hosts.get(&alias);
+        previous_ssh = existing_cfg.and_then(|h| h.ssh_spec().ok().flatten());
         let host = ConfiguredHost {
             endpoint: entry.endpoint.trim().to_owned(),
             token_env: entry.token_env.trim().to_owned(),
-            ca_cert: current
-                .hosts
-                .get(&entry.alias)
-                .and_then(|existing| existing.ca_cert.clone()),
-            no_proxy: current
-                .hosts
-                .get(&entry.alias)
-                .and_then(|existing| existing.no_proxy),
+            ca_cert: existing_cfg.and_then(|existing| existing.ca_cert.clone()),
+            no_proxy: existing_cfg.and_then(|existing| existing.no_proxy),
+            remote_port: existing_cfg.and_then(|existing| existing.remote_port),
+            auto_start: existing_cfg.and_then(|existing| existing.auto_start),
+            remote_atman: existing_cfg.and_then(|existing| existing.remote_atman.clone()),
         };
-        let alias = entry.alias.trim().to_owned();
         validate_host(&alias, &host)?;
         let existing = current.hosts.get(&alias).map(|h| HostEntryInput {
             alias: alias.clone(),
@@ -334,13 +387,21 @@ fn mutate_catalog_at(
             .cloned()
             .unwrap_or_default();
         table.insert("endpoint".into(), toml::Value::String(host.endpoint));
-        table.insert("token_env".into(), toml::Value::String(host.token_env));
+        if host.token_env.is_empty() {
+            table.remove("token_env");
+        } else {
+            table.insert("token_env".into(), toml::Value::String(host.token_env));
+        }
         hosts_table.insert(alias, toml::Value::Table(table));
     } else if let Some(alias) = remove_alias {
         ensure!(
             current.hosts.contains_key(alias) || current.errors.contains_key(alias),
             "Unknown Host {alias:?}"
         );
+        previous_ssh = current
+            .hosts
+            .get(alias)
+            .and_then(|h| h.ssh_spec().ok().flatten());
         if let Some(hosts_table) = root.get_mut("hosts").and_then(toml::Value::as_table_mut) {
             hosts_table.remove(alias);
         }
@@ -349,6 +410,9 @@ fn mutate_catalog_at(
     let next = toml::to_string_pretty(&root).context("Serialize hosts.toml")?;
     let parsed = parse_catalog(path, &next)?;
     atman_runtime::platform::atomic_replace(path, next.as_bytes())?;
+    if let Some(spec) = previous_ssh {
+        global_ssh_tunnels().invalidate(&spec);
+    }
     Ok(catalog_view(&parsed))
 }
 
@@ -357,36 +421,84 @@ struct ResolvedRemote {
     token: String,
     rpc_client: reqwest::Client,
     stream_client: reqwest::Client,
+    ssh_spec: Option<SshTunnelSpec>,
 }
 
-fn resolve_remote(alias: &str, path: &Path) -> Result<ResolvedRemote, (StatusCode, String)> {
-    let catalog = load_catalog_from(path)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-    if let Some(error) = catalog.errors.get(alias) {
-        return Err((StatusCode::BAD_REQUEST, error.clone()));
-    }
-    let host = catalog
-        .hosts
-        .get(alias)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Unknown Host {alias:?}")))?;
-    let endpoint = host
-        .endpoint_url()
+async fn resolve_remote(alias: String, path: PathBuf) -> Result<ResolvedRemote, (StatusCode, String)> {
+    let alias_for_load = alias.clone();
+    let host = tokio::task::spawn_blocking(move || {
+        let catalog = load_catalog_from(&path)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        if let Some(error) = catalog.errors.get(&alias_for_load) {
+            return Err((StatusCode::BAD_REQUEST, error.clone()));
+        }
+        catalog
+            .hosts
+            .get(&alias_for_load)
+            .cloned()
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Unknown Host {alias_for_load:?}")))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+
+    let ssh_spec = host
+        .ssh_spec()
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-    let token = std::env::var(&host.token_env).map_err(|_| {
-        (
-            StatusCode::BAD_GATEWAY,
-            format!(
-                "Host {alias} requires environment variable {} on the local daemon",
-                host.token_env
-            ),
-        )
-    })?;
-    if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            format!("Host {alias} has an invalid operator credential"),
-        ));
-    }
+
+    let (endpoint, token, force_no_proxy) = if let Some(spec) = &ssh_spec {
+        let explicit_token = if host.token_env.is_empty() {
+            None
+        } else {
+            let token = std::env::var(&host.token_env).map_err(|_| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!(
+                        "Host {alias} requires environment variable {} on the local daemon",
+                        host.token_env
+                    ),
+                )
+            })?;
+            if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    format!("Host {alias} has an invalid operator credential"),
+                ));
+            }
+            Some(token)
+        };
+        let tunnel = global_ssh_tunnels()
+            .ensure(spec, explicit_token.is_none())
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+        let token = explicit_token.or(tunnel.token).ok_or_else(|| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("Host {alias} did not return an operator token over SSH"),
+            )
+        })?;
+        (tunnel.local_url, token, true)
+    } else {
+        let endpoint = host
+            .endpoint_url()
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+        let token = std::env::var(&host.token_env).map_err(|_| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!(
+                    "Host {alias} requires environment variable {} on the local daemon",
+                    host.token_env
+                ),
+            )
+        })?;
+        if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("Host {alias} has an invalid operator credential"),
+            ));
+        }
+        (endpoint, token, false)
+    };
+
     let build = |timeout: Option<Duration>| -> Result<reqwest::Client, (StatusCode, String)> {
         let mut builder = atman_runtime::tls::client_builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -394,7 +506,7 @@ fn resolve_remote(alias: &str, path: &Path) -> Result<ResolvedRemote, (StatusCod
         if let Some(timeout) = timeout {
             builder = builder.timeout(timeout);
         }
-        if host.no_proxy == Some(true) {
+        if force_no_proxy || host.no_proxy == Some(true) {
             builder = builder.no_proxy();
         }
         if let Some(ca_path) = &host.ca_cert {
@@ -428,6 +540,7 @@ fn resolve_remote(alias: &str, path: &Path) -> Result<ResolvedRemote, (StatusCod
         token,
         rpc_client: build(Some(Duration::from_secs(30)))?,
         stream_client: build(None)?,
+        ssh_spec,
     })
 }
 
@@ -503,24 +616,8 @@ async fn test_host(
     AxumPath(alias): AxumPath<String>,
 ) -> Json<HostTestResponse> {
     let started = Instant::now();
-    let resolved = match tokio::task::spawn_blocking(move || {
-        let path = resolve_hosts_path(override_path)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-        resolve_remote(&alias, &path)
-    })
-    .await
-    {
-        Ok(Ok(resolved)) => resolved,
-        Ok(Err((_, msg))) => {
-            return Json(HostTestResponse {
-                ok: false,
-                latency_ms: started.elapsed().as_millis() as u64,
-                protocol_revision: None,
-                schema_revision: None,
-                sessions: None,
-                error: Some(msg),
-            });
-        }
+    let path = match resolve_hosts_path(override_path) {
+        Ok(path) => path,
         Err(error) => {
             return Json(HostTestResponse {
                 ok: false,
@@ -528,7 +625,20 @@ async fn test_host(
                 protocol_revision: None,
                 schema_revision: None,
                 sessions: None,
-                error: Some(error.to_string()),
+                error: Some(format!("{error:#}")),
+            });
+        }
+    };
+    let resolved = match resolve_remote(alias, path).await {
+        Ok(resolved) => resolved,
+        Err((_, msg)) => {
+            return Json(HostTestResponse {
+                ok: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                protocol_revision: None,
+                schema_revision: None,
+                sessions: None,
+                error: Some(msg),
             });
         }
     };
@@ -594,14 +704,19 @@ async fn test_host(
             sessions,
             error: None,
         }),
-        Err(error) => Json(HostTestResponse {
-            ok: false,
-            latency_ms,
-            protocol_revision: None,
-            schema_revision: None,
-            sessions: None,
-            error: Some(format!("{error:#}")),
-        }),
+        Err(error) => {
+            if let Some(spec) = &resolved.ssh_spec {
+                global_ssh_tunnels().invalidate(spec);
+            }
+            Json(HostTestResponse {
+                ok: false,
+                latency_ms,
+                protocol_revision: None,
+                schema_revision: None,
+                sessions: None,
+                error: Some(format!("{error:#}")),
+            })
+        }
     }
 }
 
@@ -641,13 +756,9 @@ async fn proxy_rpc(
             "RPC request exceeds byte budget".into(),
         ));
     }
-    let resolved = tokio::task::spawn_blocking(move || {
-        let path = resolve_hosts_path(override_path)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-        resolve_remote(&alias, &path)
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let path = resolve_hosts_path(override_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let resolved = resolve_remote(alias, path).await?;
     let url = resolved
         .endpoint
         .join("rpc")
@@ -662,6 +773,9 @@ async fn proxy_rpc(
         .send()
         .await
         .map_err(|e| {
+            if let Some(spec) = &resolved.ssh_spec {
+                global_ssh_tunnels().invalidate(spec);
+            }
             (
                 StatusCode::BAD_GATEWAY,
                 format!("Remote Host RPC failed: {e}"),
@@ -673,6 +787,11 @@ async fn proxy_rpc(
         .get(atman_proto::hosts::GENERATION_HEADER)
         .cloned();
     if !status.is_success() {
+        if status == StatusCode::UNAUTHORIZED
+            && let Some(spec) = &resolved.ssh_spec
+        {
+            global_ssh_tunnels().invalidate(spec);
+        }
         let detail = read_bounded_error(upstream).await;
         return Err((status, detail));
     }
@@ -730,13 +849,9 @@ async fn proxy_events(
     Query(query): Query<ProxyEventsQuery>,
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
-    let resolved = tokio::task::spawn_blocking(move || {
-        let path = resolve_hosts_path(override_path)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-        resolve_remote(&alias, &path)
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let path = resolve_hosts_path(override_path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let resolved = resolve_remote(alias, path).await?;
     let mut url = resolved
         .endpoint
         .join("events")
@@ -768,12 +883,18 @@ async fn proxy_events(
     let upstream = tokio::time::timeout(Duration::from_secs(15), req.send())
         .await
         .map_err(|_| {
+            if let Some(spec) = &resolved.ssh_spec {
+                global_ssh_tunnels().invalidate(spec);
+            }
             (
                 StatusCode::GATEWAY_TIMEOUT,
                 "Timed out opening remote Host event stream".into(),
             )
         })?
         .map_err(|e| {
+            if let Some(spec) = &resolved.ssh_spec {
+                global_ssh_tunnels().invalidate(spec);
+            }
             (
                 StatusCode::BAD_GATEWAY,
                 format!("Remote Host event stream failed: {e}"),
@@ -781,6 +902,11 @@ async fn proxy_events(
         })?;
     let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     if !status.is_success() {
+        if status == StatusCode::UNAUTHORIZED
+            && let Some(spec) = &resolved.ssh_spec
+        {
+            global_ssh_tunnels().invalidate(spec);
+        }
         let detail = read_bounded_error(upstream).await;
         return Err((status, detail));
     }
@@ -845,6 +971,17 @@ mod tests {
         assert!(duplicate.to_string().contains("already exists"));
         let removed = mutate_catalog_at(&path, None, None, Some("build")).unwrap();
         assert!(removed.hosts.is_empty());
+
+        let ssh_entry = HostEntryInput {
+            alias: "gpu".into(),
+            endpoint: "ssh://alice@gpu-box:2222".into(),
+            token_env: String::new(),
+        };
+        let saved_ssh = mutate_catalog_at(&path, None, Some(ssh_entry), None).unwrap();
+        assert_eq!(saved_ssh.hosts.len(), 1);
+        assert_eq!(saved_ssh.hosts[0].alias, "gpu");
+        assert!(saved_ssh.hosts[0].token_env.is_empty());
+        assert!(saved_ssh.hosts[0].token_present);
     }
 
     #[tokio::test]

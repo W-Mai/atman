@@ -60,7 +60,7 @@ pub(crate) async fn connect_native(root: &Path, target: AttachTarget) -> Result<
 
 pub(crate) async fn connect_configured(name: &str, target: AttachTarget) -> Result<()> {
     validate_target(target)?;
-    let connection = HostCatalog::load()?.connect(name)?;
+    let connection = HostCatalog::load()?.connect(name).await?;
     let description = connection.rpc.describe_host().await?;
     let url = connection.endpoint.join(PATH.trim_start_matches('/'))?;
     connect(
