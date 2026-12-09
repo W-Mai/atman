@@ -1490,14 +1490,14 @@ impl ProjectSidebar {
             .iter()
             .find_map(|(rect, action)| (*action == Action::OpenHostFilter).then_some(*rect))
             .unwrap_or(self.reveal_hosts);
-        let x = if self.area.is_empty() {
-            anchor.right() + 1
+        let (x, width) = if self.area.is_empty() {
+            (anchor.right() + 1, 30)
         } else {
-            self.area.x + 1
+            (self.area.x, self.area.width.max(28))
         };
         if let Some(filter) = &mut self.host_filter {
             let hosts = std::iter::once("local".to_owned()).chain(self.hosts.keys().cloned());
-            filter.render(frame, Rect { x, ..anchor }, hosts, &hidden);
+            filter.render(frame, Rect { x, ..anchor }, width, hosts, &hidden);
         }
     }
 

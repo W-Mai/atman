@@ -30,6 +30,7 @@ impl HostFilter {
         &mut self,
         frame: &mut Frame,
         anchor: Rect,
+        preferred_width: u16,
         hosts: impl Iterator<Item = String>,
         hidden: &BTreeSet<String>,
     ) {
@@ -39,7 +40,9 @@ impl HostFilter {
         let total = hosts.len();
         let show_search = total > 5 || self.search_open || !self.search.buf().is_empty();
         let show_all = hosts.iter().any(|host| hidden.contains(host));
-        let chrome = 4 + u16::from(show_search);
+        // top pad (1) + optional search (1) + breathing gap (1) + primary actions (1) + optional show_all (2) + bottom pad (1)
+        let action_rows: u16 = if show_all { 3 } else { 1 };
+        let chrome = 3 + u16::from(show_search) + action_rows;
         let canvas = frame.area();
         let room = anchor
             .y
@@ -47,9 +50,14 @@ impl HostFilter {
             .max(canvas.bottom().saturating_sub(anchor.bottom()))
             .saturating_sub(1);
         let height = (total.min(8) as u16 + chrome).min(room.max(5));
-        let area = crate::input_reasoning::floating_rect(canvas, anchor, 30, height);
+        let area = crate::input_reasoning::floating_rect(
+            canvas,
+            anchor,
+            preferred_width.max(28),
+            height,
+        );
         self.area = area;
-        if area.width < 14 || area.height <= chrome {
+        if area.width < 16 || area.height <= chrome {
             self.painted.clear();
             return;
         }
@@ -77,7 +85,7 @@ impl HostFilter {
             let rect = row(list_y + (index - offset) as u16);
             let remote = host != "local";
             let body = Rect {
-                width: rect.width - if remote { 6 } else { 0 },
+                width: rect.width.saturating_sub(if remote { 6 } else { 0 }),
                 ..rect
             };
             let hovered = self.pointer.is_some_and(|point| body.contains(point));
@@ -102,7 +110,7 @@ impl HostFilter {
                     ),
                 ]))
                 .style(Style::default().bg(background)),
-                Rect::new(body.x + 1, body.y, body.width - 2, 1),
+                Rect::new(body.x + 1, body.y, body.width.saturating_sub(2), 1),
             );
             self.hits.push((body, Action::HostFilter(host.clone())));
             if remote {
@@ -110,7 +118,7 @@ impl HostFilter {
                     (body.right(), " ✎ ", Action::EditHost(host.clone())),
                     (body.right() + 3, " × ", Action::RemoveHost(host.clone())),
                 ] {
-                    self.button(
+                    self.icon_button(
                         frame,
                         Rect::new(column, body.y, 3, 1),
                         label,
@@ -129,71 +137,52 @@ impl HostFilter {
         }
         self.painted = hosts;
 
-        let footer = row(area.height - 2);
-        if show_all {
-            let add_width = 12.min(footer.width);
-            let ssh_width = 6.min(footer.width.saturating_sub(add_width));
-            let all_width = footer.width.saturating_sub(add_width + ssh_width);
-            self.button(
+        let actions_y = area.height.saturating_sub(1 + action_rows);
+        let footer = row(actions_y);
+        let gap = u16::from(footer.width >= 20);
+        let add_width = footer.width.saturating_sub(gap) / 2;
+        let ssh_width = footer.width.saturating_sub(add_width + gap);
+        self.pill_button(
+            frame,
+            Rect {
+                width: add_width,
+                ..footer
+            },
+            "+ Add host",
+            Action::AddHost,
+            &theme,
+        );
+        if ssh_width > 0 {
+            self.pill_button(
                 frame,
-                Rect {
-                    width: add_width,
-                    ..footer
-                },
-                " + Add host ",
-                Action::AddHost,
-                &theme,
-            );
-            if ssh_width > 0 {
-                self.button(
-                    frame,
-                    Rect::new(footer.x + add_width, footer.y, ssh_width, 1),
-                    " SSH ",
-                    Action::ImportSshHosts,
-                    &theme,
-                );
-            }
-            if all_width > 0 {
-                self.button(
-                    frame,
-                    Rect::new(footer.x + add_width + ssh_width, footer.y, all_width, 1),
-                    " Show all ",
-                    Action::ShowAllHosts,
-                    &theme,
-                );
-            }
-        } else {
-            let add_width = footer.width / 2;
-            self.button(
-                frame,
-                Rect {
-                    width: add_width,
-                    ..footer
-                },
-                " + Add host ",
-                Action::AddHost,
-                &theme,
-            );
-            self.button(
-                frame,
-                Rect::new(footer.x + add_width, footer.y, footer.width - add_width, 1),
-                " Import SSH ",
+                Rect::new(footer.x + add_width + gap, footer.y, ssh_width, 1),
+                "Import SSH",
                 Action::ImportSshHosts,
                 &theme,
             );
         }
-        if list_y + (capacity as u16) < area.height - 2 {
-            let label = match self.pointer.and_then(|point| self.action_at(point)) {
-                Some(Action::EditHost(host)) => format!(" Edit {host}"),
-                Some(Action::RemoveHost(host)) => format!(" Remove {host}"),
-                Some(Action::ImportSshHosts) => " Scan ~/.ssh/config · ^I".into(),
-                _ => " ^N add · ^I ssh · ^E edit".into(),
-            };
-            frame.render_widget(
-                Paragraph::new(crate::width::truncate(&label, usize::from(footer.width)))
-                    .style(Style::default().fg(theme.meta_fg.into())),
-                row(area.height - 3),
+        if show_all && actions_y + 2 < area.height {
+            self.pill_button(
+                frame,
+                row(actions_y + 2),
+                "Show all",
+                Action::ShowAllHosts,
+                &theme,
             );
+        }
+        if actions_y > list_y {
+            let hover_tip = match self.pointer.and_then(|point| self.action_at(point)) {
+                Some(Action::EditHost(host)) => Some(format!(" Edit {host}")),
+                Some(Action::RemoveHost(host)) => Some(format!(" Remove {host}")),
+                _ => None,
+            };
+            if let Some(tip) = hover_tip {
+                frame.render_widget(
+                    Paragraph::new(crate::width::truncate(&tip, usize::from(footer.width)))
+                        .style(Style::default().fg(theme.meta_fg.into())),
+                    row(actions_y - 1),
+                );
+            }
         }
     }
 
@@ -227,7 +216,29 @@ impl HostFilter {
         }
     }
 
-    fn button(
+    fn pill_button(
+        &mut self,
+        frame: &mut Frame,
+        rect: Rect,
+        label: &str,
+        action: Action,
+        theme: &Theme,
+    ) {
+        let hovered = self.pointer.is_some_and(|point| rect.contains(point));
+        settings_form::render_action(
+            frame,
+            rect,
+            &settings_form::Action {
+                label,
+                hovered,
+                ..Default::default()
+            },
+            theme,
+        );
+        self.hits.push((rect, action));
+    }
+
+    fn icon_button(
         &mut self,
         frame: &mut Frame,
         rect: Rect,
@@ -436,6 +447,7 @@ mod tests {
                     filter.render(
                         frame,
                         Rect::new(2, 1, 10, 1),
+                        28,
                         hosts.iter().map(|s| (*s).to_owned()),
                         &hidden,
                     );
