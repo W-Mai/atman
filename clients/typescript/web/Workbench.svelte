@@ -47,6 +47,7 @@
   let content!: HTMLElement;
   let composer!: HTMLElement;
   let status!: HTMLElement;
+  let hostButton!: HTMLButtonElement;
   let disconnectButton!: HTMLButtonElement;
   let settingsButton!: HTMLButtonElement;
   let devicesButton!: HTMLButtonElement;
@@ -137,7 +138,7 @@
     const cleanup = onReady({
       shell, sidebarToggle, connectionState, sidebar, sessions, search,
       showSessionTitle: (title, project) => { sessionTitle = title; projectRoot = project || ""; },
-      tabs, content, composer, status, disconnectButton, settingsButton, devicesButton, indexedHistoryButton, forkStatusButton, newProjectButton, refreshButton,
+      tabs, content, composer, status, hostButton, disconnectButton, settingsButton, devicesButton, indexedHistoryButton, forkStatusButton, newProjectButton, refreshButton,
       showConversationTarget: returnToConversation,
       presentFlowMap,
       presentFlowHub: (connection) => { hubConnection = connection; if (!connection) mapOpen = false; },
@@ -353,6 +354,7 @@
           </svg><span class="top-label">{mapOpen ? "transcript" : "flows"}</span>
         </button>
       {/if}
+      <button bind:this={hostButton} type="button" class="theme-switch host-switch" aria-label="Switch Host" title="Switch Host (hosts.toml)" aria-haspopup="dialog" hidden>@local ▾</button>
       <span bind:this={connectionState} class="connection-state">Disconnected</span>
       <button bind:this={forkStatusButton} type="button" class="icon workspace-pending" aria-label="Resume Session Fork"
         title="Resume Session Fork" aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>⑂</button>

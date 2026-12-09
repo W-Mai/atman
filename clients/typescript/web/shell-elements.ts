@@ -21,6 +21,7 @@ export type WorkbenchElements = {
   content: HTMLElement;
   composer: HTMLElement;
   status: HTMLElement;
+  hostButton?: HTMLButtonElement;
   disconnectButton: HTMLButtonElement;
   settingsButton: HTMLButtonElement;
   devicesButton: HTMLButtonElement;

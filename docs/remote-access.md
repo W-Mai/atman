@@ -1,3 +1,35 @@
+# Remote and device access
+
+Atman supports two remote access modes on the standalone daemon: named **operator Hosts** (`hosts.toml` and optional `operator_remote.toml`) for full multi-project access from the TUI and Web Workbench, and **paired devices** (`remote.toml`) for scoped single-Session access from phones or shared browsers.
+
+## Operator remote Hosts (`hosts.toml`)
+
+Add named remote operator endpoints in `~/.config/atman/hosts.toml` (or manage them inside the TUI with `:hosts` or the Web Workbench Host selector). Each entry points to an HTTPS operator endpoint (or loopback HTTP for SSH tunnels) and names the environment variable holding that host’s `auth_token` from `daemon.toml`.
+
+```toml
+[hosts.build]
+endpoint = "https://atman.example.com:65101/"
+token_env = "ATMAN_BUILD_TOKEN"
+# Optional PEM certificate bundle for a private CA (resolved relative to the config directory).
+# ca_cert = "build-ca.pem"
+# Optional override to ignore system HTTP(S)_PROXY variables for this host.
+# no_proxy = true
+```
+
+Export the token variable before launching `atman` or the local daemon (you can print a host’s token on that machine with `atman daemon token` and inspect its active listeners and config paths with `atman daemon info`). Use `atman host list` and `atman host test [alias]` to verify `hosts.toml` entries, environment variables, and protocol compatibility, or `atman --host build` to open the TUI directly on that remote Host.
+
+In the local Web Workbench, select the Host chip (`@local ▾`) in the top bar to switch between `local` and any configured remote Host from `hosts.toml`. Remote RPC and SSE calls proxy through the authenticated local daemon (`/hosts/<alias>/rpc` and `/hosts/<alias>/events`), keeping remote token environment variables off the browser and preserving same-origin CSP.
+
+### Optional direct operator HTTPS (`operator_remote.toml`)
+
+By default, the operator HTTP listener binds only to `127.0.0.1:65099`, which you can reach via SSH port forwarding or an external TLS reverse proxy. To expose the operator API and Web Workbench directly over HTTPS without a separate proxy, create `operator_remote.toml` beside `daemon.toml`. Relative PEM paths are resolved from that directory, and `/internal/peer/*` stays strictly on the loopback listener.
+
+```toml
+listen = "0.0.0.0:65101"
+certificate = "server-chain.pem"
+private_key = "server-key.pem"
+```
+
 # Device access
 
 The standalone daemon can serve a separate HTTPS endpoint for paired devices. A device receives read access to one Session and can list its Flows, read conversation pages, and observe committed changes. The local operator issues invitations, lists devices, and revokes their credentials.

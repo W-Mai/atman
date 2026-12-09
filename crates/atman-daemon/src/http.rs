@@ -44,8 +44,18 @@ pub(crate) fn router_with_local_routes(
     state: Arc<HttpState>,
     local: Router<Arc<HttpState>>,
 ) -> Router {
+    remote_operator_router(state.clone(), local)
+        .merge(crate::peer_transport::router(state.daemon.clone()))
+}
+
+/// Operator HTTP/HTTPS router without loopback-only `/internal/peer/*` routes.
+pub(crate) fn remote_operator_router(
+    state: Arc<HttpState>,
+    local: Router<Arc<HttpState>>,
+) -> Router {
     Router::new()
         .merge(local)
+        .merge(crate::remote_hosts::routes())
         .route("/rpc", post(rpc_handler))
         .route("/rpc/receipts", post(flow_events::rpc_receipts))
         .route(
@@ -63,8 +73,7 @@ pub(crate) fn router_with_local_routes(
             state.clone(),
             require_bearer,
         ))
-        .with_state(state.clone())
-        .merge(crate::peer_transport::router(state.daemon.clone()))
+        .with_state(state)
         .merge(crate::web::router())
 }
 

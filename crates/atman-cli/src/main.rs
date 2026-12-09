@@ -1022,21 +1022,34 @@ async fn cmd_daemon_info() -> Result<()> {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("remote.toml");
+    let operator_tls_path = cfg_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("operator_remote.toml");
     let hosts_path = config_dir()?.join("hosts.toml");
     match atman_daemon::pidfile::read_pid(&pid_path)? {
         Some(pid) if atman_daemon::pidfile::is_alive(pid) => {
-            println!("status:      running (pid={pid})");
+            println!("status:               running (pid={pid})");
             if let Some(endpoint) = discover_daemon_endpoint(pid) {
-                println!("http:        http://{endpoint}");
+                println!("http:                 http://{endpoint}");
             }
         }
-        Some(pid) => println!("status:      stale pid file (pid={pid} not alive)"),
-        None => println!("status:      not running"),
+        Some(pid) => println!("status:               stale pid file (pid={pid} not alive)"),
+        None => println!("status:               not running"),
     }
-    println!("pid_file:    {}", pid_path.display());
-    println!("daemon.toml: {}", cfg_path.display());
+    println!("pid_file:             {}", pid_path.display());
+    println!("daemon.toml:          {}", cfg_path.display());
     println!(
-        "remote.toml: {} ({})",
+        "operator_remote.toml: {} ({})",
+        operator_tls_path.display(),
+        if operator_tls_path.exists() {
+            "present"
+        } else {
+            "not configured"
+        }
+    );
+    println!(
+        "remote.toml:          {} ({})",
         remote_path.display(),
         if remote_path.exists() {
             "present"
@@ -1045,7 +1058,7 @@ async fn cmd_daemon_info() -> Result<()> {
         }
     );
     println!(
-        "hosts.toml:  {} ({})",
+        "hosts.toml:           {} ({})",
         hosts_path.display(),
         if hosts_path.exists() {
             "present"

@@ -60,6 +60,7 @@ pub async fn serve_standalone_with_routes(
 
     let config = hub.load_or_init_daemon_config()?;
     let remote = RemoteAccess::prepare(state.clone(), &config_path).await?;
+    let operator_tls = crate::operator_tls::OperatorTls::prepare(&config_path).await?;
     state.configure_host_routing(config.auth_token.clone())?;
     state.prepare_peer_transport().await?;
     println!(
@@ -108,10 +109,19 @@ pub async fn serve_standalone_with_routes(
     let publication = HostPublication::start(registration.clone(), host);
     let shutdown = state.shutdown_signal();
     let http_shutdown = shutdown.clone();
-    let mut app = router_with_local_routes(http_state, routes(&state));
+    let local_routes = routes(&state);
+    let mut app = router_with_local_routes(http_state.clone(), local_routes.clone());
     if let Some(remote) = &remote {
-        app = app.merge(remote.operator_routes(config.auth_token));
+        app = app.merge(remote.operator_routes(config.auth_token.clone()));
     }
+    let operator_tls_app = operator_tls.as_ref().map(|_| {
+        let mut tls_app =
+            crate::http::remote_operator_router(http_state.clone(), local_routes);
+        if let Some(remote) = &remote {
+            tls_app = tls_app.merge(remote.operator_routes(config.auth_token.clone()));
+        }
+        tls_app
+    });
     let http_task = tokio::spawn(crate::http::serve(listener, app, http_shutdown));
     if let Err(error) = state.ensure_profile_port().await {
         state.request_shutdown();
@@ -120,6 +130,13 @@ pub async fn serve_standalone_with_routes(
         state.shutdown().await?;
         return Err(error.into());
     }
+    let operator_tls_task = operator_tls.zip(operator_tls_app).map(|(tls, tls_app)| {
+        println!(
+            "[atman-daemon] operator HTTPS listening on https://{}",
+            tls.listen_addr()
+        );
+        tokio::spawn(tls.serve(tls_app, shutdown.clone()))
+    });
     let remote_task = remote.map(|remote| {
         println!(
             "[atman-daemon] device HTTPS listening for {}",
@@ -178,6 +195,9 @@ pub async fn serve_standalone_with_routes(
     }
     if let Some(remote_task) = remote_task {
         remote_task.await??;
+    }
+    if let Some(operator_tls_task) = operator_tls_task {
+        operator_tls_task.await??;
     }
     Ok(())
 }

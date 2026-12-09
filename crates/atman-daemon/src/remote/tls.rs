@@ -19,14 +19,14 @@ const MAX_HANDSHAKES: usize = 32;
 
 type Incoming = io::Result<(TlsStream<TcpStream>, SocketAddr)>;
 
-pub(super) struct TlsListener {
+pub(crate) struct TlsListener {
     listener: TcpListener,
     acceptor: TlsAcceptor,
     pending: FuturesUnordered<BoxFuture<'static, Incoming>>,
 }
 
 impl TlsListener {
-    pub(super) async fn bind(
+    pub(crate) async fn bind(
         address: SocketAddr,
         certificate: &Path,
         private_key: &Path,

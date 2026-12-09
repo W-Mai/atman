@@ -21,6 +21,7 @@ import SessionFork from "./SessionFork.svelte";
 import WorkspacePicker from "./WorkspacePicker.svelte";
 import DeviceManager from "./DeviceManager.svelte";
 import { deviceAdmin } from "./device-admin.ts";
+import { hostCatalogApi } from "./host-catalog.ts";
 import { sameHistoryHead } from "./history-controller.ts";
 import { historyDialog } from "./history-dialog.ts";
 import { showConversation } from "./conversation.ts";
@@ -100,6 +101,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     content,
     composer,
     status,
+    hostButton,
     disconnectButton,
     settingsButton,
     devicesButton, indexedHistoryButton,
@@ -479,14 +481,21 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   const browserKeys = {
     token: "atman.web.token",
+    host: "atman.web.host",
     session: "atman.web.session",
     flows: "atman.web.flows",
     draftScope: "atman.web.draft-scope",
   };
+  let activeHost = "local";
+
+  function storageKey(key: keyof typeof browserKeys): string {
+    if (key === "token" || key === "host" || activeHost === "local") return browserKeys[key];
+    return `${browserKeys[key]}.${activeHost}`;
+  }
 
   function saved(key: keyof typeof browserKeys): string | undefined {
     try {
-      return sessionStorage.getItem(browserKeys[key]) ?? undefined;
+      return sessionStorage.getItem(storageKey(key)) ?? undefined;
     } catch {
       return undefined;
     }
@@ -494,12 +503,21 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   function remember(key: keyof typeof browserKeys, value?: string): void {
     try {
-      if (value === undefined) sessionStorage.removeItem(browserKeys[key]);
-      else sessionStorage.setItem(browserKeys[key], value);
+      if (value === undefined) sessionStorage.removeItem(storageKey(key));
+      else sessionStorage.setItem(storageKey(key), value);
     } catch {
       // Browsing with storage disabled still supports a live connection.
     }
   }
+  activeHost = saved("host") || "local";
+  function syncHostBadge(): void {
+    if (hostButton) {
+      hostButton.textContent = `@${activeHost} ▾`;
+      hostButton.title = activeHost === "local" ? `Host: local (${location.host})` : `Remote Host: ${activeHost}`;
+    }
+    document.title = activeHost === "local" ? `atman · ${location.host}` : `atman · @${activeHost}`;
+  }
+  syncHostBadge();
 
   function rememberedFlows(): Record<string, string> {
     const raw = saved("flows");
@@ -2352,9 +2370,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     if (!auth.node.open) empty("Connecting…", "");
     let unauthorized = false;
     const hostBase = new URL("./", location.href).href;
+    const activeEndpoint = activeHost === "local" ? hostBase : `${hostBase}hosts/${encodeURIComponent(activeHost)}/`;
     try {
       const transport = new HttpClient({
-        endpoint: hostBase,
+        endpoint: activeEndpoint,
         token,
         contract,
         onHostGenerationChange: () => {
@@ -2364,7 +2383,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         },
         fetch: async (input, init) => {
           const response = await fetch(input, init);
-          if (response.status === 401) {
+          if (response.status === 401 && activeHost === "local") {
             unauthorized = true;
             if (attempt === connectionRevision && api !== undefined) {
               disconnect("The connection credential has expired or is invalid.");
@@ -2393,7 +2412,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       }
       remember("draftScope", draftScope);
       api = source;
-      devicesButton.hidden = false;
+      devicesButton.hidden = activeHost !== "local";
+      if (hostButton) hostButton.hidden = false;
+      syncHostBadge();
       flowCatalog = new SessionCatalog(source, connection.signal);
       remember("token", token);
       conversationSupported =
@@ -2501,7 +2522,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       credential.input.value = "";
       disconnectButton.hidden = false;
       refreshButton.hidden = false;
-      document.title = `atman · ${location.host}`;
+      syncHostBadge();
       connectionState.textContent = "Connected";
       auth.node.close();
       refreshDirectory();
@@ -2512,6 +2533,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       connectionState.textContent = "Disconnected";
       disconnectButton.hidden = true;
       refreshButton.hidden = true;
+      if (hostButton) hostButton.hidden = activeHost === "local";
       if (unauthorized && saved("token") === token) remember("token");
       const isCapabilityMismatch = error instanceof ClientError && error.kind === "capability";
       if (isCapabilityMismatch) {
@@ -2530,11 +2552,17 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         credential.input.select();
       } else {
         const canRetry = transientConnectFailure(error);
-        empty(
-          "Couldn’t reconnect",
-          canRetry ? `${message(error)} Retrying automatically…` : message(error),
+        const actions = [
           button("Retry", "Retry connection", () => void connect(token), "primary"),
+          ...(activeHost !== "local"
+            ? [button("Switch to local", "Switch back to local host", () => switchHost("local"))]
+            : []),
           button("Enter token", "Connect to this host", () => { clearStartupRetry(); auth.node.showModal(); }),
+        ];
+        empty(
+          activeHost === "local" ? "Couldn’t reconnect" : `Couldn’t connect to @${activeHost}`,
+          canRetry ? `${message(error)} Retrying automatically…` : message(error),
+          ...actions,
         );
         if (canRetry) scheduleStartupRetry(token);
       }
@@ -2755,7 +2783,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     connectionState.textContent = "Disconnected";
     disconnectButton.hidden = true;
     refreshButton.hidden = true;
-    document.title = `atman · ${location.host}`;
+    if (hostButton) hostButton.hidden = true;
+    syncHostBadge();
     setStatus("");
     renderDisconnected();
     if (!auth.node.open) auth.node.showModal();
@@ -2794,6 +2823,152 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     else if (sidebarOpen) setSidebar(false);
     else focusProjectSearch();
   }, listener);
+  const hostDialog = dialog("Hosts (hosts.toml)");
+  const hostList = element("div", "host-catalog-list");
+  const hostAddAlias = field("Alias", "build");
+  const hostAddEndpoint = field("Endpoint (HTTPS or loopback HTTP)", "https://build.example.com/");
+  const hostAddEnv = field("Operator token env var (on local daemon)", "ATMAN_BUILD_TOKEN");
+  const hostSaveButton = element("button", "primary", "Add / Update Host");
+  hostSaveButton.type = "submit";
+  hostDialog.form.append(
+    element("p", "dialog-copy", "Switch between this host and remote Hosts from hosts.toml. Remote tokens stay on the local daemon."),
+    hostList,
+    hostAddAlias.label,
+    hostAddEndpoint.label,
+    hostAddEnv.label,
+    hostDialog.error,
+    hostSaveButton,
+  );
+
+  function switchHost(nextHost: string): void {
+    const token = originalCredential ?? saved("token");
+    if (!token) return;
+    if (activeHost === nextHost && api !== undefined) {
+      hostDialog.node.close();
+      return;
+    }
+    hostDialog.node.close();
+    clearStartupRetry();
+    activeHost = nextHost;
+    remember("host", nextHost === "local" ? undefined : nextHost);
+    syncHostBadge();
+    selected = undefined;
+    requestedSession = undefined;
+    sessionRows = undefined;
+    projectPage = undefined;
+    closeConversation();
+    windows.reset();
+    questionWindows.clear();
+    mainSessions.clear();
+    views.clear();
+    sessions.replaceChildren();
+    tabs.replaceChildren();
+    showSessionTitle("No Session selected");
+    authRotated = true;
+    void connect(token);
+  }
+
+  async function renderHostDialog(): Promise<void> {
+    const token = originalCredential ?? saved("token");
+    if (!token) return;
+    const hostBase = new URL("./", location.href).href;
+    const catalogApi = hostCatalogApi(token, hostBase, () => {
+      if (api !== undefined) disconnect("The connection credential has expired or is invalid.");
+    });
+    hostDialog.error.textContent = "";
+    hostList.replaceChildren(element("p", "dialog-copy", "Loading hosts.toml…"));
+    try {
+      const snapshot = await catalogApi.list();
+      const rows: HTMLElement[] = [];
+      const addRow = (alias: string, detail: string, statusText: string, remoteEntry?: typeof snapshot.hosts[number]) => {
+        const row = element("div", "setting-row");
+        const meta = element("div", "");
+        meta.append(
+          element("strong", "", `${alias}${alias === activeHost ? " (active)" : ""}`),
+          element("p", "dialog-copy", `${detail}${statusText ? ` · ${statusText}` : ""}`),
+        );
+        const actions = element("div", "dialog-actions");
+        const useBtn = button(alias === activeHost ? "Active" : "Connect", `Switch to ${alias}`, () => switchHost(alias), alias === activeHost ? "" : "primary");
+        useBtn.disabled = alias === activeHost;
+        actions.append(useBtn);
+        if (remoteEntry) {
+          const testResult = element("span", "dialog-copy", "");
+          const testBtn = button("Test", `Test ${alias}`, () => {
+            testBtn.disabled = true;
+            testResult.textContent = "Testing…";
+            void catalogApi.test(alias).then((res) => {
+              testResult.textContent = res.ok
+                ? `OK (${res.latency_ms}ms, ${res.sessions ?? 0} sessions)`
+                : `Failed: ${res.error ?? "unknown error"}`;
+            }).catch((err: unknown) => {
+              testResult.textContent = `Failed: ${message(err)}`;
+            }).finally(() => { testBtn.disabled = false; });
+          });
+          const removeBtn = button("Remove", `Remove ${alias}`, () => {
+            removeBtn.disabled = true;
+            void catalogApi.remove(alias).then(() => {
+              if (activeHost === alias) switchHost("local");
+              else void renderHostDialog();
+            }).catch((err: unknown) => {
+              hostDialog.error.textContent = message(err);
+              removeBtn.disabled = false;
+            });
+          });
+          actions.append(testBtn, removeBtn);
+          meta.append(testResult);
+        }
+        row.append(meta, actions);
+        rows.push(row);
+      };
+      addRow("local", location.host, "This daemon");
+      for (const entry of snapshot.hosts) {
+        addRow(entry.alias, `${entry.endpoint} · $${entry.token_env}`, entry.token_present ? "token set" : "token NOT set on daemon", entry);
+      }
+      for (const [alias, err] of Object.entries(snapshot.errors)) {
+        const row = element("p", "dialog-error", `${alias}: ${err}`);
+        rows.push(row);
+      }
+      hostList.replaceChildren(...rows);
+    } catch (error) {
+      hostList.replaceChildren();
+      hostDialog.error.textContent = message(error);
+    }
+  }
+
+  hostDialog.form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const token = originalCredential ?? saved("token");
+    if (!token) return;
+    const alias = hostAddAlias.input.value.trim();
+    const endpoint = hostAddEndpoint.input.value.trim();
+    const token_env = hostAddEnv.input.value.trim();
+    if (!alias || !endpoint || !token_env) {
+      hostDialog.error.textContent = "Fill in alias, endpoint, and token env var.";
+      return;
+    }
+    hostSaveButton.disabled = true;
+    hostDialog.error.textContent = "";
+    const hostBase = new URL("./", location.href).href;
+    const catalogApi = hostCatalogApi(token, hostBase);
+    void catalogApi.save({ alias, endpoint, token_env }).then((snapshot) => {
+      hostAddAlias.input.value = "";
+      hostAddEndpoint.input.value = "";
+      hostAddEnv.input.value = "";
+      const savedEntry = snapshot.hosts.find((item) => item.alias === alias);
+      if (savedEntry && !savedEntry.token_present) {
+        hostDialog.error.textContent = `Saved ${alias}, but ${token_env} is not set on the local daemon — export it and restart the daemon to connect.`;
+      }
+      void renderHostDialog();
+    }).catch((err: unknown) => {
+      hostDialog.error.textContent = message(err);
+    }).finally(() => { hostSaveButton.disabled = false; });
+  });
+
+  hostButton?.addEventListener("click", () => {
+    if (!hostDialog.node.open) hostDialog.node.showModal();
+    void renderHostDialog();
+  }, listener);
+
   disconnectButton.addEventListener("click", () => disconnect(), listener);
   devicesButton.addEventListener("click", () => {
     if (!api || !originalCredential || !connectionRead) return;
@@ -2843,10 +3018,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }, listener);
 
   const savedToken = saved("token");
-  document.title = `atman · ${location.host}`;
+  syncHostBadge();
   if (savedToken === undefined) {
     disconnectButton.hidden = true;
     refreshButton.hidden = true;
+    if (hostButton) hostButton.hidden = true;
     renderDisconnected();
     auth.node.showModal();
   } else {

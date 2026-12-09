@@ -10,7 +10,7 @@ mod notification_queue;
 pub(crate) mod notification_source;
 mod notification_subscription;
 pub mod push_relay;
-mod tls;
+pub(crate) mod tls;
 mod web_push;
 
 use std::{
