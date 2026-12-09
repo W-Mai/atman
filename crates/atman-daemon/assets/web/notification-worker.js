@@ -10,7 +10,7 @@ self.addEventListener("push", (event) => {
   if (!message) return;
   event.waitUntil(self.registration.showNotification("atman", {
     body: message,
-    icon: "/assets/ATMAN-LOGO.png",
+    icon: new URL("./assets/ATMAN-LOGO.png", self.registration.scope).href,
     tag: `atman-${notice.notification_id}`,
     data: { id: notice.notification_id },
   }));
@@ -20,6 +20,6 @@ self.addEventListener("notificationclick", (event) => {
   const id = event.notification.data?.id;
   event.notification.close();
   if (typeof id === "string" && noticeId.test(id)) {
-    event.waitUntil(self.clients.openWindow(`/#notification=${id}`));
+    event.waitUntil(self.clients.openWindow(new URL(`./#notification=${id}`, self.registration.scope).href));
   }
 });
