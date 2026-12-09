@@ -32,7 +32,7 @@ async function draw(source: string, dark: boolean, signal: AbortSignal): Promise
       renderer = {iframe, port: port1};
       const ready = receive(port1);
       iframe.addEventListener("load", () => iframe.contentWindow?.postMessage("atman-diagram", "*", [port2]), {once: true});
-      iframe.src = "/assets/diagram.html";
+      iframe.src = new URL("./assets/diagram.html", location.href).href;
       document.body.append(iframe);
       if (await ready !== true) throw new Error("Diagram renderer unavailable");
     }

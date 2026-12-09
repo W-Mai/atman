@@ -12,6 +12,7 @@ const appStyles = normalizePath(resolve(root, "app.css"));
 
 export default defineConfig({
   root,
+  base: "./",
   publicDir: false,
   plugins: [
     svelte(),

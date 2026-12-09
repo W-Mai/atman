@@ -445,8 +445,17 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     });
     syncOrigin();
     if (!invitation) form.append(origin);
-    const pair = node("button", "primary", "Pair device");
+    const replacing = invitation !== undefined && !native && wasPaired();
+    const pair = node("button", "primary", replacing ? "Replace pairing" : "Pair device");
     form.append(pair);
+    if (replacing) {
+      form.append(
+        action("Keep current pairing", "", () => {
+          invitation = undefined;
+          void connect();
+        }),
+      );
+    }
     if (native) {
       const scanError = node("p", "dialog-error");
       scanError.hidden = true;
@@ -480,6 +489,14 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       error.setAttribute("role", "alert");
       form.prepend(error);
       if (automatic) recovery = { delay: firstRecoveryDelay, alert: error };
+    }
+    if (replacing) {
+      const notice = node(
+        "p",
+        "dialog-copy",
+        "This browser is already paired on this origin. Pairing with this invitation will replace the existing pairing across tabs.",
+      );
+      form.prepend(notice);
     }
     if (invitation) form.prepend(node("p", "", location.host));
     form.addEventListener("submit", (event) => {

@@ -26,16 +26,27 @@ type Wait = (delay: number, signal: AbortSignal) => Promise<boolean>;
 export function waitForReadRetry(delay: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
-    const slept = () => {
+    const cleanup = () => {
+      clearTimeout(timer);
       signal.removeEventListener("abort", stop);
+      if (typeof window !== "undefined") window.removeEventListener("online", wake);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+    };
+    const wake = () => {
+      cleanup();
       resolve(true);
     };
-    const timer = setTimeout(slept, delay);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") wake();
+    };
     const stop = () => {
-      clearTimeout(timer);
+      cleanup();
       resolve(false);
     };
+    const timer = setTimeout(wake, delay);
     signal.addEventListener("abort", stop, { once: true });
+    if (typeof window !== "undefined") window.addEventListener("online", wake, { once: true });
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
   });
 }
 

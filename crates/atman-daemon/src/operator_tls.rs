@@ -76,3 +76,76 @@ impl OperatorTls {
             .map_err(anyhow::Error::from)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn prepare_skips_when_absent_and_validates_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon_cfg = dir.path().join("daemon.toml");
+        assert!(OperatorTls::prepare(&daemon_cfg).await.unwrap().is_none());
+
+        let remote_cfg = dir.path().join(CONFIG_FILE);
+        std::fs::write(
+            &remote_cfg,
+            "listen = \"127.0.0.1:0\"\ncertificate = \"cert.pem\"\nprivate_key = \"key.pem\"\n",
+        )
+        .unwrap();
+        let err = OperatorTls::prepare(&daemon_cfg).await.err().unwrap();
+        assert!(err.to_string().contains("non-zero"));
+
+        std::fs::write(
+            &remote_cfg,
+            "listen = \"127.0.0.1:8443\"\ncertificate = \"cert.pem\"\nprivate_key = \"key.pem\"\nunknown = true\n",
+        )
+        .unwrap();
+        let err = OperatorTls::prepare(&daemon_cfg).await.err().unwrap();
+        assert!(err.to_string().contains("parse"));
+    }
+
+    #[tokio::test]
+    async fn remote_operator_router_excludes_internal_peer_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::http::HttpState {
+            daemon: Arc::new(crate::DaemonState::new(dir.path().to_path_buf())),
+            auth_token: "operator-tls-test-token".into(),
+        });
+        let app = crate::http::remote_operator_router(state, Router::new());
+
+        // Public web shell is mounted.
+        let index = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(index.status(), StatusCode::OK);
+
+        // Loopback-only internal peer transport endpoints must NOT be mounted on remote TLS router.
+        for path in ["/internal/peer/handshake", "/internal/peer/call"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "{path} must not be exposed on remote operator router"
+            );
+        }
+    }
+}

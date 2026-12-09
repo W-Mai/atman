@@ -248,6 +248,16 @@ fn catalog_view(catalog: &Catalog) -> HostCatalogView {
     }
 }
 
+#[derive(Clone)]
+struct HostsPathOverride(PathBuf);
+
+fn resolve_hosts_path(override_path: Option<Extension<HostsPathOverride>>) -> Result<PathBuf> {
+    match override_path {
+        Some(Extension(HostsPathOverride(path))) => Ok(path),
+        None => hosts_path(),
+    }
+}
+
 fn hosts_path() -> Result<PathBuf> {
     Ok(atman_runtime::storage::config_dir()?.join("hosts.toml"))
 }
@@ -349,9 +359,8 @@ struct ResolvedRemote {
     stream_client: reqwest::Client,
 }
 
-fn resolve_remote(alias: &str) -> Result<ResolvedRemote, (StatusCode, String)> {
-    let path = hosts_path().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-    let catalog = load_catalog_from(&path)
+fn resolve_remote(alias: &str, path: &Path) -> Result<ResolvedRemote, (StatusCode, String)> {
+    let catalog = load_catalog_from(path)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     if let Some(error) = catalog.errors.get(alias) {
         return Err((StatusCode::BAD_REQUEST, error.clone()));
@@ -431,9 +440,11 @@ pub(crate) fn routes() -> Router<Arc<HttpState>> {
         .route("/hosts/{alias}/events", get(proxy_events))
 }
 
-async fn list_hosts() -> Result<Json<HostCatalogView>, (StatusCode, String)> {
-    tokio::task::spawn_blocking(|| {
-        let path = hosts_path()?;
+async fn list_hosts(
+    override_path: Option<Extension<HostsPathOverride>>,
+) -> Result<Json<HostCatalogView>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || {
+        let path = resolve_hosts_path(override_path)?;
         let catalog = load_catalog_from(&path)?;
         Ok::<_, anyhow::Error>(catalog_view(&catalog))
     })
@@ -444,10 +455,11 @@ async fn list_hosts() -> Result<Json<HostCatalogView>, (StatusCode, String)> {
 }
 
 async fn save_host(
+    override_path: Option<Extension<HostsPathOverride>>,
     Json(request): Json<SaveHostRequest>,
 ) -> Result<Json<HostCatalogView>, (StatusCode, String)> {
     tokio::task::spawn_blocking(move || {
-        let path = hosts_path()?;
+        let path = resolve_hosts_path(override_path)?;
         mutate_catalog_at(&path, request.expected, Some(request.entry), None)
     })
     .await
@@ -465,10 +477,11 @@ async fn save_host(
 }
 
 async fn delete_host(
+    override_path: Option<Extension<HostsPathOverride>>,
     AxumPath(alias): AxumPath<String>,
 ) -> Result<Json<HostCatalogView>, (StatusCode, String)> {
     tokio::task::spawn_blocking(move || {
-        let path = hosts_path()?;
+        let path = resolve_hosts_path(override_path)?;
         mutate_catalog_at(&path, None, None, Some(&alias))
     })
     .await
@@ -485,9 +498,18 @@ async fn delete_host(
     })
 }
 
-async fn test_host(AxumPath(alias): AxumPath<String>) -> Json<HostTestResponse> {
+async fn test_host(
+    override_path: Option<Extension<HostsPathOverride>>,
+    AxumPath(alias): AxumPath<String>,
+) -> Json<HostTestResponse> {
     let started = Instant::now();
-    let resolved = match tokio::task::spawn_blocking(move || resolve_remote(&alias)).await {
+    let resolved = match tokio::task::spawn_blocking(move || {
+        let path = resolve_hosts_path(override_path)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        resolve_remote(&alias, &path)
+    })
+    .await
+    {
         Ok(Ok(resolved)) => resolved,
         Ok(Err((_, msg))) => {
             return Json(HostTestResponse {
@@ -609,6 +631,7 @@ async fn read_bounded_error(response: reqwest::Response) -> String {
 }
 
 async fn proxy_rpc(
+    override_path: Option<Extension<HostsPathOverride>>,
     AxumPath(alias): AxumPath<String>,
     body: axum::body::Bytes,
 ) -> Result<Response, (StatusCode, String)> {
@@ -618,9 +641,13 @@ async fn proxy_rpc(
             "RPC request exceeds byte budget".into(),
         ));
     }
-    let resolved = tokio::task::spawn_blocking(move || resolve_remote(&alias))
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let resolved = tokio::task::spawn_blocking(move || {
+        let path = resolve_hosts_path(override_path)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        resolve_remote(&alias, &path)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     let url = resolved
         .endpoint
         .join("rpc")
@@ -698,13 +725,18 @@ struct ProxyEventsQuery {
 async fn proxy_events(
     State(state): State<Arc<HttpState>>,
     listener: Option<Extension<ListenerShutdown>>,
+    override_path: Option<Extension<HostsPathOverride>>,
     AxumPath(alias): AxumPath<String>,
     Query(query): Query<ProxyEventsQuery>,
     headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
-    let resolved = tokio::task::spawn_blocking(move || resolve_remote(&alias))
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let resolved = tokio::task::spawn_blocking(move || {
+        let path = resolve_hosts_path(override_path)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        resolve_remote(&alias, &path)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     let mut url = resolved
         .endpoint
         .join("events")
@@ -813,5 +845,282 @@ mod tests {
         assert!(duplicate.to_string().contains("already exists"));
         let removed = mutate_catalog_at(&path, None, None, Some("build")).unwrap();
         assert!(removed.hosts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn remote_hosts_http_and_sse_proxy_end_to_end() {
+        use axum::body::to_bytes;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let remote_token = "remote-secret-fixture-token-987654";
+        let env_var = "ATMAN_TEST_REMOTE_HOST_E2E_TOKEN";
+        // Unique test-only env var used exclusively by this test.
+        unsafe { std::env::set_var(env_var, remote_token) };
+
+        let remote_generation = uuid::Uuid::now_v7().to_string();
+        let gen_rpc = remote_generation.clone();
+        let gen_sse = remote_generation.clone();
+        let expected_auth = format!("Bearer {remote_token}");
+        let auth_rpc = expected_auth.clone();
+        let auth_sse = expected_auth.clone();
+
+        let mock_remote = Router::new()
+            .route(
+                "/rpc",
+                post(move |headers: HeaderMap, body: axum::body::Bytes| {
+                    let generation = gen_rpc.clone();
+                    let expected = auth_rpc.clone();
+                    async move {
+                        if headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+                            != Some(expected.as_str())
+                        {
+                            return (StatusCode::UNAUTHORIZED, "bad remote token").into_response();
+                        }
+                        let req: atman_proto::JsonRpcRequest =
+                            serde_json::from_slice(&body).unwrap();
+                        if req.method == "fail.forbidden" {
+                            return (StatusCode::FORBIDDEN, "remote denied action").into_response();
+                        }
+                        let result = match req.method.as_str() {
+                            "capabilities" => serde_json::json!({
+                                "protocol_revision": 1,
+                                "schema_revision": 1,
+                                "host_generation": generation,
+                                "methods": {}
+                            }),
+                            "host.describe" => serde_json::to_value(
+                                atman_proto::hosts::HostDescription {
+                                    generation: generation.clone(),
+                                    runtime_generation: uuid::Uuid::now_v7(),
+                                    role: atman_proto::hosts::HostRole::Daemon,
+                                    sessions: vec![atman_proto::SessionId(uuid::Uuid::now_v7())],
+                                    profile_owner: true,
+                                    presentation: atman_proto::hosts::HostPresentation::Headless,
+                                },
+                            )
+                            .unwrap(),
+                            _ => serde_json::json!({ "echo": req.method }),
+                        };
+                        let reply = atman_proto::JsonRpcResponse::ok(req.id, result);
+                        let mut resp = Json(reply).into_response();
+                        resp.headers_mut().insert(
+                            HeaderName::from_static(atman_proto::hosts::GENERATION_HEADER),
+                            HeaderValue::from_str(&generation).unwrap(),
+                        );
+                        resp
+                    }
+                }),
+            )
+            .route(
+                "/events",
+                get(move |headers: HeaderMap| {
+                    let generation = gen_sse.clone();
+                    let expected = auth_sse.clone();
+                    async move {
+                        if headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+                            != Some(expected.as_str())
+                        {
+                            return (StatusCode::UNAUTHORIZED, "bad remote token").into_response();
+                        }
+                        let mut resp =
+                            Body::from(": keepalive\nevent: ready\ndata: {\"ok\":true}\n\n")
+                                .into_response();
+                        resp.headers_mut().insert(
+                            header::CONTENT_TYPE,
+                            HeaderValue::from_static("text/event-stream"),
+                        );
+                        resp.headers_mut().insert(
+                            HeaderName::from_static("x-atman-stream-mode"),
+                            HeaderValue::from_static("catchup"),
+                        );
+                        resp.headers_mut().insert(
+                            HeaderName::from_static(atman_proto::hosts::GENERATION_HEADER),
+                            HeaderValue::from_str(&generation).unwrap(),
+                        );
+                        resp
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let remote_addr = listener.local_addr().unwrap();
+        let remote_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_remote).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let hosts_file = dir.path().join("hosts.toml");
+        let local_token = "local-operator-token-123456";
+        let app = crate::http::router(Arc::new(HttpState {
+            daemon: Arc::new(crate::DaemonState::new(dir.path().to_path_buf())),
+            auth_token: local_token.into(),
+        }))
+        .layer(Extension(HostsPathOverride(hosts_file)));
+
+        // 1. Unauthenticated /hosts is rejected.
+        let unauth = app
+            .clone()
+            .oneshot(Request::builder().uri("/hosts").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Save remote host via POST /hosts (never leaks remote token).
+        let save_body = serde_json::json!({
+            "entry": {
+                "alias": "mockbox",
+                "endpoint": format!("http://{remote_addr}"),
+                "token_env": env_var
+            }
+        });
+        let saved = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/hosts")
+                    .header(header::AUTHORIZATION, format!("Bearer {local_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(save_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), StatusCode::OK);
+        let saved_text = String::from_utf8(
+            to_bytes(saved.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!saved_text.contains(remote_token));
+        let saved_json: serde_json::Value = serde_json::from_str(&saved_text).unwrap();
+        assert_eq!(saved_json["hosts"][0]["alias"], "mockbox");
+        assert_eq!(saved_json["hosts"][0]["token_present"], true);
+
+        // 3. Test remote host via POST /hosts/mockbox/test.
+        let tested = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/hosts/mockbox/test")
+                    .header(header::AUTHORIZATION, format!("Bearer {local_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tested.status(), StatusCode::OK);
+        let tested_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(tested.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tested_json["ok"], true);
+        assert_eq!(tested_json["protocol_revision"], 1);
+        assert_eq!(tested_json["sessions"], 1);
+
+        // 4. Proxy RPC preserves x-atman-host-generation and forwards bounded non-2xx errors.
+        let rpc_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/hosts/mockbox/rpc")
+                    .header(header::AUTHORIZATION, format!("Bearer {local_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","id":7,"method":"ping","params":{}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rpc_ok.status(), StatusCode::OK);
+        assert_eq!(
+            rpc_ok
+                .headers()
+                .get(atman_proto::hosts::GENERATION_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some(remote_generation.as_str())
+        );
+        let rpc_err = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/hosts/mockbox/rpc")
+                    .header(header::AUTHORIZATION, format!("Bearer {local_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","id":8,"method":"fail.forbidden","params":{}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rpc_err.status(), StatusCode::FORBIDDEN);
+        let err_body = String::from_utf8(
+            to_bytes(rpc_err.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(err_body.contains("remote denied action"));
+
+        // 5. Proxy SSE preserves X-Accel-Buffering: no, x-atman-stream-mode, and host generation.
+        let sse = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/hosts/mockbox/events?session_id=00000000-0000-4000-8000-000000000001")
+                    .header(header::AUTHORIZATION, format!("Bearer {local_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sse.status(), StatusCode::OK);
+        assert_eq!(sse.headers()["x-accel-buffering"], "no");
+        assert_eq!(sse.headers()["x-atman-stream-mode"], "catchup");
+        assert_eq!(
+            sse.headers()
+                .get(atman_proto::hosts::GENERATION_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some(remote_generation.as_str())
+        );
+        let sse_body = String::from_utf8(
+            to_bytes(sse.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(sse_body.contains("event: ready"));
+
+        // 6. Delete remote host via DELETE /hosts/mockbox.
+        let deleted = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/hosts/mockbox")
+                    .header(header::AUTHORIZATION, format!("Bearer {local_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::OK);
+        let deleted_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(deleted.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(deleted_json["hosts"].as_array().unwrap().len(), 0);
+
+        remote_task.abort();
+        unsafe { std::env::remove_var(env_var) };
     }
 }

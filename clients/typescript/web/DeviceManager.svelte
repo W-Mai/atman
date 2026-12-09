@@ -185,6 +185,7 @@
     const signal = AbortSignal.any([owner.controller.signal, controller.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let reading = false;
+    let pollDelay = 1500;
     const ownsPreview = () => !signal.aborted && !busy && current(owner) && invitation === preview;
     const shouldObserve = () => ownsPreview() && !document.hidden;
 
@@ -193,17 +194,33 @@
       reading = true;
       try {
         const outcome = await owner.admin.invitationStatus(target, signal);
-        if (ownsPreview()) publishPairing(preview, outcome);
+        pollDelay = 1500;
+        if (ownsPreview()) {
+          if (feedback === "Connection interrupted while waiting for pairing — retrying…") feedback = "";
+          publishPairing(preview, outcome);
+        }
       } catch (failure) {
-        if (failure instanceof ClientError && [401, 403, 404, 405].includes(failure.status ?? 0)) controller.abort();
+        if (!ownsPreview()) return;
+        if (failure instanceof ClientError && (failure.status === 401 || failure.status === 403)) {
+          error = failure.status === 401
+            ? "The daemon token is invalid or expired. Reconnect to manage devices."
+            : "Not authorized to check pairing status.";
+          controller.abort();
+        } else if (failure instanceof ClientError && (failure.status === 404 || failure.status === 405)) {
+          controller.abort();
+        } else {
+          feedback = "Connection interrupted while waiting for pairing — retrying…";
+          pollDelay = Math.min(pollDelay * 2, 15_000);
+        }
       } finally {
         reading = false;
-        if (shouldObserve()) timer = setTimeout(() => void observe(), 1500);
+        if (shouldObserve()) timer = setTimeout(() => void observe(), pollDelay);
       }
     };
 
     document.addEventListener("visibilitychange", () => {
       clearTimeout(timer);
+      pollDelay = 1500;
       void observe();
     }, { signal });
     void observe();

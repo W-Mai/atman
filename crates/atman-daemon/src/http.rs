@@ -315,10 +315,17 @@ async fn authenticated_request(
         )
             .into_response();
     }
+    let is_remote_proxy = {
+        let path = req.uri().path();
+        path.starts_with("/hosts/") && (path.ends_with("/rpc") || path.ends_with("/events"))
+    };
     req.extensions_mut()
         .insert(crate::state::LOCAL_OPERATOR.to_owned());
     let mut response = next.run(req).await;
-    if let Ok(generation) = axum::http::HeaderValue::from_str(state.daemon.daemon_generation()) {
+    if !is_remote_proxy
+        && !response.headers().contains_key(GENERATION_HEADER)
+        && let Ok(generation) = axum::http::HeaderValue::from_str(state.daemon.daemon_generation())
+    {
         response.headers_mut().insert(GENERATION_HEADER, generation);
     }
     response

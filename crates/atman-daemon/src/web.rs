@@ -54,7 +54,7 @@ pub(crate) fn paired_router<S: Clone + Send + Sync + 'static>() -> Router<S> {
                         .replace("id=\"app\"", "id=\"app\" data-auth=\"paired\"")
                         .replace(
                             "</head>",
-                            "  <link rel=\"manifest\" href=\"/manifest.webmanifest\">\n  </head>",
+                            "  <link rel=\"manifest\" href=\"./manifest.webmanifest\">\n  </head>",
                         ),
                 )
             }),
@@ -104,7 +104,7 @@ fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
             get(|| async {
                 protected_asset("text/html; charset=utf-8",
                     "sandbox allow-scripts; default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
-                    r#"<!doctype html><html><head><meta charset="utf-8"><title>Diagram renderer</title><script defer src="/assets/mermaid.js"></script><script defer src="/assets/diagram.js"></script></head><body></body></html>"#)
+                    r#"<!doctype html><html><head><meta charset="utf-8"><title>Diagram renderer</title><script defer src="./mermaid.js"></script><script defer src="./diagram.js"></script></head><body></body></html>"#)
             }),
         )
         .route("/assets/mermaid.js", get(|| async {

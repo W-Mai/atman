@@ -454,9 +454,19 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const hubProjects = new Map<string, boolean>();
   let hubSessions: { directory: HTMLElement; field: HTMLInputElement } | undefined;
   let landingUnmount: (() => void) | undefined;
+  const directoryLinkOwner = {};
+  const transientDirectoryError = (error: unknown): boolean =>
+    error instanceof ClientError &&
+    (error.kind === "transport" ||
+      error.kind === "timeout" ||
+      (error.kind === "http" && (error.status ?? 0) >= 500));
   const projectDirectory = new ProjectDirectory(() => {
     if (projectDirectory.loadingQuery) sidebar.setAttribute("aria-busy", "true");
     else sidebar.removeAttribute("aria-busy");
+    if (directorySupported) {
+      if (projectDirectory.groups.error) link.mark(directoryLinkOwner, "reconnecting");
+      else if (projectDirectory.groups.value) link.mark(directoryLinkOwner, false);
+    }
     renderSessions();
     renderWorkspaceLanding();
   });
@@ -1260,9 +1270,15 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     renderWorkspaceLanding();
     try {
       const rows = await source.listSessions({}, { signal: read.signal });
-      if (api === source && listingRead === read) sessionRows = rows;
+      if (api === source && listingRead === read) {
+        sessionRows = rows;
+        link.mark(directoryLinkOwner, false);
+      }
     } catch (error) {
-      if (api === source && listingRead === read) catalogError = message(error);
+      if (api === source && listingRead === read) {
+        catalogError = message(error);
+        if (transientDirectoryError(error)) link.mark(directoryLinkOwner, "reconnecting");
+      }
     } finally {
       if (listingRead === read) {
         listingRead = undefined;
@@ -1293,8 +1309,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       }
       if (api !== source || projectRead !== read) return;
       projectPage = { ...page, projects };
+      link.mark(directoryLinkOwner, false);
     } catch (error) {
-      if (api === source && projectRead === read) projectError = message(error);
+      if (api === source && projectRead === read) {
+        projectError = message(error);
+        if (transientDirectoryError(error)) link.mark(directoryLinkOwner, "reconnecting");
+      }
     } finally {
       if (projectRead === read) {
         projectRead = undefined;
@@ -2412,7 +2432,23 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       }
       remember("draftScope", draftScope);
       api = source;
-      devicesButton.hidden = activeHost !== "local";
+      devicesButton.hidden = true;
+      if (activeHost === "local") {
+        const probeSignal = connection.signal;
+        void deviceAdmin(token, new URL("./", location.href).href).list(probeSignal).then(
+          () => {
+            if (attempt === connectionRevision && api === source && activeHost === "local" && !probeSignal.aborted) {
+              devicesButton.hidden = false;
+            }
+          },
+          (error: unknown) => {
+            if (attempt !== connectionRevision || api !== source || activeHost !== "local" || probeSignal.aborted) return;
+            if (!(error instanceof ClientError && error.status === 404)) {
+              devicesButton.hidden = false;
+            }
+          },
+        );
+      }
       if (hostButton) hostButton.hidden = false;
       syncHostBadge();
       flowCatalog = new SessionCatalog(source, connection.signal);
@@ -2765,6 +2801,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     createDialog.close();
     sessionRows = undefined;
     projectPage = undefined;
+    link.release(directoryLinkOwner);
     projectDirectory.close();
     directorySupported = false;
     projectsSupported = false;
@@ -2805,11 +2842,19 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   const listener = { signal: lifetime.signal };
-  document.addEventListener("visibilitychange", () => overview.documentVisibilityChanged(), listener);
+  document.addEventListener("visibilitychange", () => {
+    overview.documentVisibilityChanged();
+    if (document.visibilityState === "visible" && api === undefined && reconnectToken !== undefined && !auth.node.open) {
+      reconnectDelay = 2_000;
+      void connect(reconnectToken, true);
+    }
+  }, listener);
   window.addEventListener("online", () => {
     if (api === undefined && reconnectToken !== undefined && !auth.node.open) {
       reconnectDelay = 2_000;
       void connect(reconnectToken, true);
+    } else if (api !== undefined) {
+      refreshDirectory();
     }
   }, listener);
   window.addEventListener("pagehide", () => {
@@ -2828,8 +2873,23 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const hostAddAlias = field("Alias", "build");
   const hostAddEndpoint = field("Endpoint (HTTPS or loopback HTTP)", "https://build.example.com/");
   const hostAddEnv = field("Operator token env var (on local daemon)", "ATMAN_BUILD_TOKEN");
-  const hostSaveButton = element("button", "primary", "Add / Update Host");
+  const hostSaveButton = element("button", "primary", "Add Host");
   hostSaveButton.type = "submit";
+  let editingHost: { alias: string; endpoint: string; token_env: string } | undefined;
+  const hostCancelEditButton = button("Cancel edit", "Cancel editing Host", () => resetHostEditor());
+  hostCancelEditButton.hidden = true;
+  const hostFormActions = element("div", "dialog-actions");
+  hostFormActions.append(hostSaveButton, hostCancelEditButton);
+  function resetHostEditor(): void {
+    editingHost = undefined;
+    hostAddAlias.input.value = "";
+    hostAddAlias.input.readOnly = false;
+    hostAddEndpoint.input.value = "";
+    hostAddEnv.input.value = "";
+    hostSaveButton.textContent = "Add Host";
+    hostCancelEditButton.hidden = true;
+  }
+  hostDialog.node.addEventListener("close", () => resetHostEditor());
   hostDialog.form.append(
     element("p", "dialog-copy", "Switch between this host and remote Hosts from hosts.toml. Remote tokens stay on the local daemon."),
     hostList,
@@ -2837,7 +2897,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     hostAddEndpoint.label,
     hostAddEnv.label,
     hostDialog.error,
-    hostSaveButton,
+    hostFormActions,
   );
 
   function switchHost(nextHost: string): void {
@@ -2849,6 +2909,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     }
     hostDialog.node.close();
     clearStartupRetry();
+    link.release(directoryLinkOwner);
     activeHost = nextHost;
     remember("host", nextHost === "local" ? undefined : nextHost);
     syncHostBadge();
@@ -2904,9 +2965,25 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
               testResult.textContent = `Failed: ${message(err)}`;
             }).finally(() => { testBtn.disabled = false; });
           });
+          const editBtn = button("Edit", `Edit ${alias}`, () => {
+            editingHost = {
+              alias: remoteEntry.alias,
+              endpoint: remoteEntry.endpoint,
+              token_env: remoteEntry.token_env,
+            };
+            hostAddAlias.input.value = remoteEntry.alias;
+            hostAddAlias.input.readOnly = true;
+            hostAddEndpoint.input.value = remoteEntry.endpoint;
+            hostAddEnv.input.value = remoteEntry.token_env;
+            hostSaveButton.textContent = "Update Host";
+            hostCancelEditButton.hidden = false;
+            hostDialog.error.textContent = "";
+            hostAddEndpoint.input.focus();
+          });
           const removeBtn = button("Remove", `Remove ${alias}`, () => {
             removeBtn.disabled = true;
             void catalogApi.remove(alias).then(() => {
+              if (editingHost?.alias === alias) resetHostEditor();
               if (activeHost === alias) switchHost("local");
               else void renderHostDialog();
             }).catch((err: unknown) => {
@@ -2914,7 +2991,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
               removeBtn.disabled = false;
             });
           });
-          actions.append(testBtn, removeBtn);
+          actions.append(editBtn, testBtn, removeBtn);
           meta.append(testResult);
         }
         row.append(meta, actions);
@@ -2950,10 +3027,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     hostDialog.error.textContent = "";
     const hostBase = new URL("./", location.href).href;
     const catalogApi = hostCatalogApi(token, hostBase);
-    void catalogApi.save({ alias, endpoint, token_env }).then((snapshot) => {
-      hostAddAlias.input.value = "";
-      hostAddEndpoint.input.value = "";
-      hostAddEnv.input.value = "";
+    const expected = editingHost;
+    void catalogApi.save({ alias, endpoint, token_env }, expected).then((snapshot) => {
+      resetHostEditor();
       const savedEntry = snapshot.hosts.find((item) => item.alias === alias);
       if (savedEntry && !savedEntry.token_present) {
         hostDialog.error.textContent = `Saved ${alias}, but ${token_env} is not set on the local daemon — export it and restart the daemon to connect.`;
@@ -2977,7 +3053,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       ? selected : read && activityTargets.get(read)?.view;
     const session = view && { id: view.session_id, label: view.title || view.session_id.slice(0, 8) };
     deviceManager.open(
-      deviceAdmin(originalCredential, location.origin, () => {
+      deviceAdmin(originalCredential, new URL("./", location.href).href, () => {
         if (api !== undefined) disconnect("The connection credential has expired or is invalid.");
       }),
       session,

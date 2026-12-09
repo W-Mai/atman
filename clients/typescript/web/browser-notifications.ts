@@ -66,7 +66,9 @@ export function bindBrowserNotifications(button: HTMLButtonElement, api: Browser
     render();
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      const worker = await navigator.serviceWorker.register("/notification-worker.js");
+      const worker = await navigator.serviceWorker.register(
+        new URL("./notification-worker.js", location.href).href,
+      );
       registration = worker.active ? worker : await Promise.race([
         navigator.serviceWorker.ready,
         new Promise<never>((_, reject) => {
@@ -86,8 +88,8 @@ export function bindBrowserNotifications(button: HTMLButtonElement, api: Browser
 
   async function unsubscribe(signal?: AbortSignal): Promise<void> {
     if (!supported) return;
-    const worker = await navigator.serviceWorker.getRegistration("/");
-    if (worker?.active?.scriptURL !== new URL("/notification-worker.js", location.href).href) return;
+    const worker = await navigator.serviceWorker.getRegistration(new URL("./", location.href).href);
+    if (worker?.active?.scriptURL !== new URL("./notification-worker.js", location.href).href) return;
     const subscription = await worker.pushManager.getSubscription();
     signal?.throwIfAborted();
     await subscription?.unsubscribe();

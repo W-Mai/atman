@@ -44,7 +44,7 @@ impl HostRouting {
         Ok(Self {
             token,
             rpc: client()
-                .timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(30))
                 .build()
                 .map_err(io::Error::other)?,
             stream: client().build().map_err(io::Error::other)?,
@@ -911,9 +911,16 @@ async fn forward_rpc_to(
     }
     match outgoing.send().await {
         Ok(response) => decode(response, record, request).await,
-        Err(_) => Err(unavailable(
-            "forwarded request outcome is unknown; query or retry its original identity",
-        )),
+        Err(error) => {
+            let reason = if error.is_timeout() {
+                "forwarded request timed out; query or retry its original identity"
+            } else if error.is_connect() {
+                "host is unreachable; forwarded request was not delivered"
+            } else {
+                "forwarded request outcome is unknown; query or retry its original identity"
+            };
+            Err(unavailable(reason))
+        }
     }
 }
 
@@ -1070,9 +1077,27 @@ async fn decode(
     request: &JsonRpcRequest,
 ) -> Result<JsonRpcResponse, JsonRpcError> {
     if !response.status().is_success() {
-        return Err(unavailable(
-            "host RPC failed; the original request outcome may be unknown",
-        ));
+        let status = response.status();
+        let detail = response
+            .text()
+            .await
+            .ok()
+            .map(|text| {
+                let cleaned: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                cleaned.chars().take(256).collect::<String>()
+            })
+            .filter(|text| !text.is_empty());
+        let message = match detail {
+            Some(detail) => format!(
+                "host RPC failed (HTTP {}): {detail}; the original request outcome may be unknown",
+                status.as_u16()
+            ),
+            None => format!(
+                "host RPC failed (HTTP {}); the original request outcome may be unknown",
+                status.as_u16()
+            ),
+        };
+        return Err(unavailable(&message));
     }
     if response
         .headers()
