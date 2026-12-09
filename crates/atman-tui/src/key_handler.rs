@@ -1254,6 +1254,23 @@ pub(crate) fn handle_key(
                     let consumes_quote = presentation
                         .as_ref()
                         .is_some_and(|value| value.quote.is_some());
+                    if let Some(reason) = app.items.remote.disconnected.as_deref() {
+                        let host = match app.items.remote.address.as_ref() {
+                            Some(crate::control::ViewAddress::Remote { host, .. }) => {
+                                format!("Host {} is disconnected", host.alias)
+                            }
+                            _ => "Host is disconnected".to_owned(),
+                        };
+                        let message = format!("{host} ({reason}) — waiting to reconnect");
+                        app.push_toast(
+                            message,
+                            crate::app::NoteLevel::Warn,
+                            std::time::Duration::from_secs(5),
+                            crate::app::ToastPosition::BottomRight,
+                        );
+                        *interrupt_prompt = None;
+                        return;
+                    }
                     if let Some(tx) = control_tx.filter(|tx| tx.binding().is_some()) {
                         match tx.send_tracked(TuiControl::Submit(submission)) {
                             Ok(Some(ticket)) => {

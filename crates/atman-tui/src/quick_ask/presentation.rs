@@ -95,6 +95,7 @@ pub(crate) struct Snapshot<'a> {
     pub retry: bool,
     pub frozen: bool,
     pub operation: Option<Operation>,
+    pub disconnected: Option<&'a str>,
     pub frame: u32,
 }
 
@@ -373,22 +374,27 @@ impl Chrome {
                 stamp,
             );
         }
-        let status = if let Some(action) = hovered {
-            snapshot.hint(action).to_owned()
+        let (status, status_fg) = if let Some(action) = hovered {
+            (snapshot.hint(action).to_owned(), theme.subtle_fg)
+        } else if let Some(reason) = snapshot.disconnected {
+            (format!("⚠ Disconnected · {reason}"), theme.warn)
         } else if let Some(operation) = snapshot.operation {
-            format!(
-                "{} {}",
-                crate::loading::glyph(snapshot.frame),
-                operation.label()
+            (
+                format!(
+                    "{} {}",
+                    crate::loading::glyph(snapshot.frame),
+                    operation.label()
+                ),
+                theme.subtle_fg,
             )
         } else {
-            String::new()
+            (String::new(), theme.subtle_fg)
         };
         if footer.width > 25 && footer.height > 0 {
             let status_area = Rect::new(footer.x + 8, footer.y, footer.width - 25, 1);
             frame.render_widget(
                 Paragraph::new(crate::width::truncate(&status, status_area.width as usize))
-                    .style(Style::default().fg(theme.subtle_fg.into()).bg(Color::Reset)),
+                    .style(Style::default().fg(status_fg.into()).bg(Color::Reset)),
                 status_area,
             );
         }
@@ -434,6 +440,7 @@ mod tests {
             retry: false,
             frozen: true,
             operation: None,
+            disconnected: None,
             frame: 0,
         };
         assert!(snapshot.enabled(Action::Keep));

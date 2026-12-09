@@ -367,12 +367,24 @@ pub(crate) fn render_flow(
         .snapshot()
         .map(|snapshot| snapshot.display_title.as_str())
         .or(app.session_name.as_deref()));
+    let remote_host = match app.items.remote.address.as_ref() {
+        Some(crate::control::ViewAddress::Remote { host, .. }) => Some(host.alias.as_ref()),
+        _ => None,
+    };
+    let disconnect_reason = app
+        .items
+        .remote
+        .disconnected
+        .as_deref()
+        .or(app.flow_view_error.as_deref());
     f.render_widget(
         status::render_bar(status::StatusInputs {
             width: l.status.width,
             embedded: app.header_embedded,
             state: app.header_state(),
             frame: app.animation_frame,
+            host: remote_host,
+            disconnect_reason,
             title,
             goal: app.goal.as_deref(),
             approvals: pending_count,

@@ -1,6 +1,10 @@
 //! Observe and control an existing owner with the ordinary terminal interface.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use atman_client::{EventSubscription, HttpClient};
@@ -61,6 +65,37 @@ pub(crate) mod worktrees;
 
 pub(crate) type NativeControls = mpsc::UnboundedSender<BoundControl>;
 
+static HOST_CATALOG_CHANGES: OnceLock<watch::Sender<u64>> = OnceLock::new();
+
+fn host_catalog_sender() -> &'static watch::Sender<u64> {
+    HOST_CATALOG_CHANGES.get_or_init(|| watch::channel(0).0)
+}
+
+pub(crate) fn notify_host_catalog_changed() {
+    host_catalog_sender().send_modify(|revision| *revision = revision.wrapping_add(1));
+}
+
+fn subscribe_host_catalog_changes() -> watch::Receiver<u64> {
+    host_catalog_sender().subscribe()
+}
+
+fn is_permanent_reconnect_error(error: &anyhow::Error) -> bool {
+    for cause in error.chain() {
+        if let Some(client_error) = cause.downcast_ref::<atman_client::ClientError>()
+            && matches!(client_error.http_status(), Some(401 | 403))
+        {
+            return true;
+        }
+    }
+    let text = format!("{error:#}");
+    text.contains("Unknown Host ")
+        || text.contains("now serves a different Profile")
+        || text.contains("has an invalid operator credential")
+        || text.contains("requires ")
+        || text.contains("HTTP 401")
+        || text.contains("HTTP 403")
+}
+
 pub(crate) fn local_navigation(command: &TuiControl) -> bool {
     matches!(
         command,
@@ -80,6 +115,7 @@ pub(crate) fn local_navigation(command: &TuiControl) -> bool {
             | TuiControl::SearchSelectedHistory { .. }
             | TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedActivity(_))
             | TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedSessions(_))
+            | TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::SelectedManagement { .. })
             | TuiControl::LoadSessionDetails { .. }
             | TuiControl::LoadIndexedSessions { .. }
             | TuiControl::OpenSession(_)
@@ -827,12 +863,16 @@ async fn observe(
     let mut client = connections.borrow().clone();
     let mut resumed = None;
     let mut offset = 0;
+    let mut catalog_changes = subscribe_host_catalog_changes();
+    let mut registration = HostCatalog::load()
+        .ok()
+        .and_then(|catalog| catalog.registration(&host.alias));
     loop {
         let stream = match resumed.take() {
             Some(stream) => Ok(stream),
             None => open_events(&client, flow, &cursor).await,
         };
-        let error = match stream {
+        let (error, immediate_reconnect) = match stream {
             Ok(mut events) => loop {
                 let updated = tokio::select! {
                     update = events.next() => Some(update),
@@ -841,12 +881,27 @@ async fn observe(
                         offset = *inbox.borrow_and_update();
                         None
                     },
+                    Ok(()) = catalog_changes.changed() => {
+                        let next_registration = HostCatalog::load()
+                            .ok()
+                            .and_then(|catalog| catalog.registration(&host.alias));
+                        if next_registration != registration {
+                            registration = next_registration;
+                            let reason = if registration.is_none() {
+                                format!("Host {} was removed from hosts.toml", host.alias)
+                            } else {
+                                format!("Host {} configuration changed; reconnecting", host.alias)
+                            };
+                            break (reason, true);
+                        }
+                        continue;
+                    }
                 };
                 let from_event = updated.is_some();
                 match updated {
                     Some(Some(Ok(batch))) if batch.receipt.sequence <= cursor.sequence => continue,
-                    Some(Some(Err(error))) => break error.to_string(),
-                    Some(None) => break "Host ended the update stream".into(),
+                    Some(Some(Err(error))) => break (error.to_string(), false),
+                    Some(None) => break ("Host ended the update stream".into(), false),
                     None | Some(Some(Ok(_))) => {}
                 }
                 match capture(&client, flow, offset).await {
@@ -857,19 +912,52 @@ async fn observe(
                         cursor = observed;
                         projection.send_replace(Arc::new(view));
                     }
-                    Err(error) if from_event => break error.to_string(),
+                    Err(error) if from_event => break (error.to_string(), false),
                     _ => {}
                 }
             },
-            Err(error) => error.to_string(),
+            Err(error) => (error.to_string(), false),
         };
         projection.send_modify(|view| {
             let view = Arc::make_mut(view);
-            view.disconnected = Some(error);
+            view.disconnected = Some(if immediate_reconnect && registration.is_none() {
+                error.clone()
+            } else {
+                format!("Reconnecting · {error}")
+            });
             Arc::make_mut(&mut view.goal).editable = false;
         });
+        let mut backoff = Duration::from_secs(2);
+        let mut attempt_now = immediate_reconnect;
+        let mut paused_on_permanent = immediate_reconnect && registration.is_none();
         loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            if paused_on_permanent {
+                tokio::select! {
+                    Some(()) = refresh.recv() => {
+                        paused_on_permanent = false;
+                        backoff = Duration::from_secs(2);
+                    }
+                    Ok(()) = catalog_changes.changed() => {
+                        paused_on_permanent = false;
+                        backoff = Duration::from_secs(2);
+                    }
+                    else => return,
+                }
+            } else if !attempt_now {
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff) => {}
+                    Some(()) = refresh.recv() => {
+                        backoff = Duration::from_secs(2);
+                    }
+                    Ok(()) = catalog_changes.changed() => {
+                        backoff = Duration::from_secs(2);
+                    }
+                }
+            }
+            attempt_now = false;
+            registration = HostCatalog::load()
+                .ok()
+                .and_then(|catalog| catalog.registration(&host.alias));
             let result = async {
                 let (candidate, _, _) =
                     connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
@@ -903,9 +991,19 @@ async fn observe(
                     projection.send_replace(Arc::new(view));
                     break;
                 }
-                Err(error) => projection.send_modify(|view| {
-                    Arc::make_mut(view).disconnected = Some(format!("{error:#}"))
-                }),
+                Err(error) => {
+                    let permanent = is_permanent_reconnect_error(&error);
+                    let message = if permanent {
+                        paused_on_permanent = true;
+                        format!("{error:#} (retry paused — fix host config or refresh)")
+                    } else {
+                        backoff = (backoff * 2).min(Duration::from_secs(15));
+                        format!("Reconnecting · {error:#}")
+                    };
+                    projection.send_modify(|view| {
+                        Arc::make_mut(view).disconnected = Some(message);
+                    });
+                }
             }
         }
     }
@@ -937,6 +1035,7 @@ async fn control(
     native: NativeControls,
     mut keep: Option<question::KeepInstall>,
 ) {
+    let mut resize_channels: HashMap<String, watch::Sender<(u16, u16)>> = HashMap::new();
     while let Some(request) = incoming.recv().await {
         if request.ticket.binding != binding {
             continue;
@@ -947,8 +1046,24 @@ async fn control(
         }
         match request.command {
             TuiControl::TermResize { handle, rows, cols } => {
-                let client = clients.borrow().clone();
-                let _ = terminals::resize(&client, &flow, &handle, rows, cols).await;
+                if let Some(tx) = resize_channels.get(&handle) {
+                    let _ = tx.send((rows, cols));
+                } else {
+                    let (tx, mut rx) = watch::channel((rows, cols));
+                    resize_channels.insert(handle.clone(), tx);
+                    let clients = clients.clone();
+                    let flow = flow.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            let (rows, cols) = *rx.borrow_and_update();
+                            let client = clients.borrow().clone();
+                            let _ = terminals::resize(&client, &flow, &handle, rows, cols).await;
+                            if rx.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
             }
             TuiControl::Question(atman_tui::quick_ask::Command::Installed {
                 kind: atman_tui::quick_ask::HandoffKind::Keep,
@@ -960,19 +1075,17 @@ async fn control(
                     request_id,
                 },
             )) => {
-                if let Some(retention) = keep
+                if keep
                     .as_ref()
-                    .filter(|retention| retention.request == request_id)
+                    .is_some_and(|retention| retention.request == request_id)
                 {
                     let Some(replies) = request.replies.begin_publication() else {
                         continue;
                     };
                     let client = clients.borrow().clone();
-                    match retention.confirm(&client).await {
-                        Ok(()) => {
-                            keep = None;
-                        }
-                        Err(error) => {
+                    let retention = keep.take().expect("checked above");
+                    tokio::spawn(async move {
+                        if let Err(error) = retention.confirm(&client).await {
                             retention.retry();
                             let _ = replies.send(TuiCommand::Toast {
                                 message: format!(
@@ -981,7 +1094,7 @@ async fn control(
                                 level: NoteLevel::Warn,
                             });
                         }
-                    }
+                    });
                 }
             }
             TuiControl::Question(atman_tui::quick_ask::Command::Open(ask)) => {
@@ -1214,33 +1327,38 @@ async fn control(
                     continue;
                 };
                 let client = clients.borrow().clone();
-                let result = async {
-                    ensure!(edit.flow == flow, "Goal belongs to another Flow");
-                    if let Err(error) = client.edit_goal(&edit).await {
-                        let status = client
-                            .goal_panel(atman_proto::overview::FlowGoalPanelRequest {
-                                flow: edit.flow,
-                                request_id: Some(edit.request_id),
-                            })
-                            .await;
-                        if !status.is_ok_and(|view| view.committed_request == Some(edit.request_id))
-                        {
-                            return Err(error.into());
+                let flow = flow.clone();
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = async {
+                        ensure!(edit.flow == flow, "Goal belongs to another Flow");
+                        if let Err(error) = client.edit_goal(&edit).await {
+                            let status = client
+                                .goal_panel(atman_proto::overview::FlowGoalPanelRequest {
+                                    flow: edit.flow,
+                                    request_id: Some(edit.request_id),
+                                })
+                                .await;
+                            if !status
+                                .is_ok_and(|view| view.committed_request == Some(edit.request_id))
+                            {
+                                return Err(error.into());
+                            }
                         }
+                        Ok::<_, anyhow::Error>(())
                     }
-                    Ok::<_, anyhow::Error>(())
-                }
-                .await
-                .map_err(|error| format!("{error:#}"));
-                let _ = refresh.try_send(());
-                if let Some(request_id) = request_id {
-                    let _ = replies.send(TuiCommand::GoalSaved { request_id, result });
-                } else if let Err(message) = result {
-                    let _ = replies.send(TuiCommand::Toast {
-                        message,
-                        level: NoteLevel::Warn,
-                    });
-                }
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                    let _ = refresh.try_send(());
+                    if let Some(request_id) = request_id {
+                        let _ = replies.send(TuiCommand::GoalSaved { request_id, result });
+                    } else if let Err(message) = result {
+                        let _ = replies.send(TuiCommand::Toast {
+                            message,
+                            level: NoteLevel::Warn,
+                        });
+                    }
+                });
             }
             TuiControl::ReadRemoteInbox { offset } => {
                 inbox_page.send_replace(offset);
@@ -1251,24 +1369,28 @@ async fn control(
                 };
                 let request_id = edit.request_id;
                 let client = clients.borrow().clone();
-                let result = if edit.flow == flow {
-                    client
-                        .edit_inbox(*edit)
-                        .await
-                        .map(|edited| {
-                            atman_runtime::event_log::journal::CommitReceipt {
-                                journal_id: edited.receipt.journal_id,
-                                sequence: edited.receipt.sequence,
-                                digest: edited.receipt.digest,
-                            }
-                            .into()
-                        })
-                        .map_err(|error| error.to_string())
-                } else {
-                    Err("Input belongs to another Flow".into())
-                };
-                let _ = refresh.try_send(());
-                let _ = replies.send(TuiCommand::InboxEdited { request_id, result });
+                let flow = flow.clone();
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = if edit.flow == flow {
+                        client
+                            .edit_inbox(*edit)
+                            .await
+                            .map(|edited| {
+                                atman_runtime::event_log::journal::CommitReceipt {
+                                    journal_id: edited.receipt.journal_id,
+                                    sequence: edited.receipt.sequence,
+                                    digest: edited.receipt.digest,
+                                }
+                                .into()
+                            })
+                            .map_err(|error| error.to_string())
+                    } else {
+                        Err("Input belongs to another Flow".into())
+                    };
+                    let _ = refresh.try_send(());
+                    let _ = replies.send(TuiCommand::InboxEdited { request_id, result });
+                });
             }
             TuiControl::ResolvePermission(decision) => {
                 let Some(replies) = request.replies.begin_publication() else {
@@ -1276,29 +1398,37 @@ async fn control(
                 };
                 let client = clients.borrow().clone();
                 let queue = approval_view.borrow().approvals.clone();
-                let result =
-                    approvals::apply(&client, &flow, &request.ticket, &decision, queue).await;
-                let id = decision.id;
-                let _ = replies.send(match result {
-                    Ok(decisions) => TuiCommand::RemoteApprovalApplied { id, decisions },
-                    Err(error) => TuiCommand::PermissionDecisionResult {
-                        id,
-                        result: Err(format!("{error:#}")),
-                    },
+                let flow = flow.clone();
+                let ticket = request.ticket;
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = approvals::apply(&client, &flow, &ticket, &decision, queue).await;
+                    let id = decision.id;
+                    let _ = replies.send(match result {
+                        Ok(decisions) => TuiCommand::RemoteApprovalApplied { id, decisions },
+                        Err(error) => TuiCommand::PermissionDecisionResult {
+                            id,
+                            result: Err(format!("{error:#}")),
+                        },
+                    });
+                    let _ = refresh.try_send(());
                 });
-                let _ = refresh.try_send(());
             }
             TuiControl::CancelFlow | TuiControl::HardStop => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
                 let client = clients.borrow().clone();
-                if let Err(error) = cancel(&client, &flow, request.ticket.request_id).await {
-                    let _ = replies.send(TuiCommand::Toast {
-                        message: format!("{error:#}"),
-                        level: NoteLevel::Error,
-                    });
-                }
+                let flow = flow.clone();
+                let request_id = request.ticket.request_id;
+                tokio::spawn(async move {
+                    if let Err(error) = cancel(&client, &flow, request_id).await {
+                        let _ = replies.send(TuiCommand::Toast {
+                            message: format!("{error:#}"),
+                            level: NoteLevel::Error,
+                        });
+                    }
+                });
             }
             TuiControl::FormSubmit {
                 request_id,
@@ -1309,19 +1439,24 @@ async fn control(
                     continue;
                 };
                 let client = clients.borrow().clone();
-                let result = pending
-                    .reply(
-                        &client,
-                        &flow,
-                        request.ticket.request_id,
-                        &form_id,
-                        interactions::form_reply(submission),
-                    )
-                    .await;
-                let _ = replies.send(TuiCommand::FormSubmissionResult {
-                    request_id,
-                    form_id,
-                    result: result.map_err(|error| format!("{error:#}")),
+                let flow = flow.clone();
+                let pending = pending.clone();
+                let ticket_id = request.ticket.request_id;
+                tokio::spawn(async move {
+                    let result = pending
+                        .reply(
+                            &client,
+                            &flow,
+                            ticket_id,
+                            &form_id,
+                            interactions::form_reply(submission),
+                        )
+                        .await;
+                    let _ = replies.send(TuiCommand::FormSubmissionResult {
+                        request_id,
+                        form_id,
+                        result: result.map_err(|error| format!("{error:#}")),
+                    });
                 });
             }
             TuiControl::CompactReviewAccept { ref review_id, .. }
@@ -1329,6 +1464,7 @@ async fn control(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
+                let review_id = review_id.clone();
                 let reply = match request.command {
                     TuiControl::CompactReviewAccept {
                         edited: Some(summary),
@@ -1338,15 +1474,20 @@ async fn control(
                     _ => FlowInteractionReply::RejectSummary,
                 };
                 let client = clients.borrow().clone();
-                if let Err(error) = pending
-                    .reply(&client, &flow, request.ticket.request_id, review_id, reply)
-                    .await
-                {
-                    let _ = replies.send(TuiCommand::Toast {
-                        message: format!("{error:#}"),
-                        level: NoteLevel::Error,
-                    });
-                }
+                let flow = flow.clone();
+                let pending = pending.clone();
+                let ticket_id = request.ticket.request_id;
+                tokio::spawn(async move {
+                    if let Err(error) = pending
+                        .reply(&client, &flow, ticket_id, &review_id, reply)
+                        .await
+                    {
+                        let _ = replies.send(TuiCommand::Toast {
+                            message: format!("{error:#}"),
+                            level: NoteLevel::Error,
+                        });
+                    }
+                });
             }
             TuiControl::RetryHostDirectory(alias) => {
                 tokio::spawn(async move {
@@ -1516,9 +1657,13 @@ async fn control(
                     continue;
                 };
                 let client = clients.borrow().clone();
-                let result = submit(&client, &flow, &request.ticket, submission).await;
-                let _ = replies.send(TuiCommand::SubmissionResult {
-                    result: result.map_err(|error| format!("{error:#}")),
+                let flow = flow.clone();
+                let ticket = request.ticket;
+                tokio::spawn(async move {
+                    let result = submit(&client, &flow, &ticket, submission).await;
+                    let _ = replies.send(TuiCommand::SubmissionResult {
+                        result: result.map_err(|error| format!("{error:#}")),
+                    });
                 });
             }
             TuiControl::SwitchRemoteModel {
@@ -1531,38 +1676,47 @@ async fn control(
                     continue;
                 };
                 let client = clients.borrow().clone();
-                let result = model::switch(
-                    &client,
-                    &flow,
-                    request.ticket.request_id,
-                    &model,
-                    &expected_model,
-                    expected_revision,
-                )
-                .await
-                .map_err(|error| format!("{error:#}"));
-                let _ = refresh.try_send(());
-                let _ = replies.send(TuiCommand::ModelSwitchResult {
-                    request_id,
-                    model,
-                    result,
+                let flow = flow.clone();
+                let ticket_id = request.ticket.request_id;
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = model::switch(
+                        &client,
+                        &flow,
+                        ticket_id,
+                        &model,
+                        &expected_model,
+                        expected_revision,
+                    )
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                    let _ = refresh.try_send(());
+                    let _ = replies.send(TuiCommand::ModelSwitchResult {
+                        request_id,
+                        model,
+                        result,
+                    });
                 });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteFlowWorkspace {
                 host,
                 owner,
             }) => {
-                let result = read_workspace(host, owner)
-                    .await
-                    .map(|page| Box::new(atman_tui::flow_hub::FlowHubPage::FlowWorkspace(page)))
-                    .map_err(|error| format!("{error:#}"));
-                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = read_workspace(host, owner)
+                        .await
+                        .map(|page| Box::new(atman_tui::flow_hub::FlowHubPage::FlowWorkspace(page)))
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteWorktrees(read)) => {
-                let result = worktrees::browse(read)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = worktrees::browse(read)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteSessions {
                 host,
@@ -1634,20 +1788,24 @@ async fn control(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = worktrees::change(*change)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = worktrees::change(*change)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteFlows {
                 host,
                 session,
                 before,
             }) => {
-                let result = read_flows(host, session, before)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = read_flows(host, session, before)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteProject(read)) => {
                 tokio::spawn(async move {
@@ -1749,20 +1907,24 @@ async fn control(
                 source,
                 owner,
             }) => {
-                let result = read_flow_details(source, owner)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = read_flow_details(source, owner)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteLinks {
                 source,
                 focus,
                 range,
             }) => {
-                let result = links::read(source, focus, range)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = links::read(source, focus, range)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::Watchers { owner }) => {
                 tokio::spawn(async move {
@@ -1783,19 +1945,23 @@ async fn control(
                 | atman_tui::flow_hub::HubRequest::RemoteWatchCatalog { .. }
                 | atman_tui::flow_hub::HubRequest::RemoteProcessSources { .. }),
             ) => {
-                let result = watchers::browse(read)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = watchers::browse(read)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::CancelRemoteWatcher { owner, id } => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = watchers::cancel(owner, id)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = watchers::cancel(owner, id)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::SaveRemoteWatcher {
                 owner,
@@ -1804,19 +1970,23 @@ async fn control(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = watchers::save(owner, *save)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = watchers::save(owner, *save)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::SelectDefaultFlow(change) if change.remote.is_some() => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = edit_flow_catalog(*change, None)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = edit_flow_catalog(*change, None)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::CreateRemoteFlow {
                 host,
@@ -1826,19 +1996,24 @@ async fn control(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = create_flow(host, session, expected, request.ticket.request_id)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                let request_id = request.ticket.request_id;
+                tokio::spawn(async move {
+                    let result = create_flow(host, session, expected, request_id)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::ArchiveFlow(change) if change.selection.remote.is_some() => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = edit_flow_catalog(change.selection, Some(change.archived))
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = edit_flow_catalog(change.selection, Some(change.archived))
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(atman_tui::flow_hub::HubRequest::RemoteInbox {
                 host,
@@ -1846,10 +2021,12 @@ async fn control(
                 side,
                 before,
             }) => {
-                let result = read_inbox_history(host, flow, side, before)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                tokio::spawn(async move {
+                    let result = read_inbox_history(host, flow, side, before)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = request.replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::BrowseFlows(
                 read @ (atman_tui::flow_hub::HubRequest::SettingsHosts
@@ -1877,51 +2054,66 @@ async fn control(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = settings::save_definition(*save)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = refresh.try_send(());
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = settings::save_definition(*save)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = refresh.try_send(());
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::SaveHostMcp(save) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = settings::save_mcp(*save)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = refresh.try_send(());
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = settings::save_mcp(*save)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = refresh.try_send(());
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::SaveHostMedia(save) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = settings::save_media(*save)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = refresh.try_send(());
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = settings::save_media(*save)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = refresh.try_send(());
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::SaveHostProvider(save) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = settings::save_provider(*save)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = refresh.try_send(());
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = settings::save_provider(*save)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = refresh.try_send(());
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::SaveHostAccount(save) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = settings::save_account(*save)
-                    .await
-                    .map_err(|error| format!("{error:#}"));
-                let _ = refresh.try_send(());
-                let _ = replies.send(TuiCommand::FlowCatalog { result });
+                let refresh = refresh.clone();
+                tokio::spawn(async move {
+                    let result = settings::save_account(*save)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = refresh.try_send(());
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
             }
             TuiControl::StartHostLogin(login) => {
                 let refresh = refresh.clone();
@@ -1938,6 +2130,88 @@ async fn control(
                     }
                     let _ = request.replies.send(TuiCommand::FlowCatalog { result });
                 });
+            }
+            TuiControl::AutoNameSession => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                let ViewAddress::Remote { host, .. } = &binding.flow else {
+                    continue;
+                };
+                let host = host.clone();
+                let client = clients.borrow().clone();
+                let flow = flow.clone();
+                tokio::spawn(async move {
+                    let result = async {
+                        let opened = client
+                            .open_session(SessionRequest {
+                                session_id: flow.session_id.clone(),
+                            })
+                            .await?;
+                        let view = client
+                            .auto_name_session(atman_proto::projects::NameSessionRequest {
+                                flow: flow.clone(),
+                                expected_catalog: opened.catalog,
+                            })
+                            .await?;
+                        let selection = atman_tui::session_switcher::SessionSelection {
+                            target: atman_tui::project_hub::SessionTarget::Remote {
+                                host,
+                                session: flow.session_id.0,
+                            },
+                            destination: None,
+                            expected: Some(atman_runtime::event_log::journal::CommitReceipt {
+                                journal_id: view.catalog.journal_id,
+                                sequence: view.catalog.sequence,
+                                digest: view.catalog.digest,
+                            }),
+                            unavailable: None,
+                        };
+                        Ok::<_, anyhow::Error>(atman_tui::session_switcher::RenameChoice {
+                            selection,
+                            title: view.title,
+                        })
+                    }
+                    .await
+                    .map_err(|error| format!("{error:#}"));
+                    if let Err(message) = &result {
+                        let _ = replies.send(TuiCommand::Toast {
+                            message: format!("Auto-name failed: {message}"),
+                            level: NoteLevel::Warn,
+                        });
+                    }
+                    let _ = replies.send(TuiCommand::SessionChoiceRenamed { result });
+                });
+            }
+            TuiControl::MutateSettings(mutation) => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                if matches!(
+                    mutation.action,
+                    atman_tui::settings::SettingsMutation::MathRendering { .. }
+                        | atman_tui::settings::SettingsMutation::GitCoAuthor { .. }
+                ) {
+                    tokio::spawn(async move {
+                        let action = mutation.action.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            let config = atman_runtime::config_hub::ConfigHub::global()?;
+                            crate::tui_panels::mutate_settings(&config, None, &action)
+                        })
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|res| res.map_err(|error| error.to_string()));
+                        let _ = replies.send(TuiCommand::SettingsMutationResult {
+                            request: mutation,
+                            result,
+                        });
+                    });
+                } else {
+                    let _ = replies.send(TuiCommand::SettingsMutationResult {
+                        request: mutation,
+                        result: Err("This setting is unavailable on the connected Host".into()),
+                    });
+                }
             }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
@@ -2424,7 +2698,7 @@ async fn submit(
     };
     match client.submit_with_delivery(request, delivery).await {
         Ok(_) => Ok(()),
-        Err(error @ atman_client::ClientError::Transport(_)) => {
+        Err(error) if error.is_unknown_outcome() => {
             let observed = client
                 .input_status(InputStatusRequest {
                     flow: flow.clone(),
@@ -2434,8 +2708,7 @@ async fn submit(
             if observed.is_ok_and(|result| result.observation.is_some()) {
                 return Ok(());
             }
-            Err(error)
-                .with_context(|| format!("Could not confirm submission {}", ticket.request_id))
+            Err(error).context("Could not confirm submission")
         }
         Err(error) => Err(error.into()),
     }

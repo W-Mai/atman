@@ -545,7 +545,7 @@ fn answer(ui: &UiState) -> Option<String> {
 }
 
 fn action_snapshot<'a>(
-    ui: &UiState,
+    ui: &'a UiState,
     question: &QuickAsk,
     binding: &'a ViewBinding,
     phase: &'a Phase,
@@ -563,6 +563,7 @@ fn action_snapshot<'a>(
         retry: question.retry().is_some(),
         frozen: question.retention_pending(),
         operation: question_operation(ui, question),
+        disconnected: ui.app.items.remote.disconnected.as_deref(),
         frame: ui.app.animation_frame,
     }
 }
@@ -638,6 +639,7 @@ pub(super) fn render_chrome(
         retry: question.retry().is_some(),
         frozen: question.retention_pending(),
         operation,
+        disconnected: ui.app.items.remote.disconnected.as_deref(),
         frame: ui.app.animation_frame,
     };
     ui.app

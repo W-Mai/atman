@@ -41,6 +41,7 @@ impl Target {
 
 type Targets = HashMap<String, Target>;
 
+#[derive(Clone)]
 pub(super) struct Interactions(watch::Receiver<Targets>);
 
 impl Interactions {

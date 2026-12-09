@@ -1122,11 +1122,21 @@ impl WindowManager {
             PaletteEntryId::CopyLastTool => crate::key_handler::copy_last_tool(app),
             PaletteEntryId::CompactNow => {
                 if let Some(tx) = control_tx {
-                    let _ = tx.send(crate::TuiControl::CompactNow);
-                    app.push_note(
-                        "requested transcript compaction",
-                        crate::app::NoteLevel::Info,
-                    );
+                    if matches!(
+                        tx.binding().map(|b| &b.flow),
+                        Some(crate::control::ViewAddress::Remote { .. })
+                    ) {
+                        app.push_note(
+                            "Transcript compaction is unavailable on remote Hosts",
+                            crate::app::NoteLevel::Warn,
+                        );
+                    } else {
+                        let _ = tx.send(crate::TuiControl::CompactNow);
+                        app.push_note(
+                            "requested transcript compaction",
+                            crate::app::NoteLevel::Info,
+                        );
+                    }
                 }
             }
             PaletteEntryId::SwitchSession => {
@@ -1185,7 +1195,17 @@ impl WindowManager {
                 }
             }
             PaletteEntryId::DeleteSession => {
-                if control_tx.is_some_and(|tx| tx.binding().is_some()) {
+                if let Some(crate::control::ViewAddress::Remote { host, .. }) = control_tx
+                    .and_then(|tx| tx.binding())
+                    .map(|binding| &binding.flow)
+                {
+                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(
+                        crate::flow_hub::HubRequest::RemoteSessions {
+                            host: host.clone(),
+                            before: None,
+                        },
+                    ));
+                } else if control_tx.is_some_and(|tx| tx.binding().is_some()) {
                     app.open_flow_hub = Some(crate::flow_hub::Action::Load(
                         crate::flow_hub::HubRequest::Sessions { before: None },
                     ));

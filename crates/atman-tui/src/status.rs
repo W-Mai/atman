@@ -107,6 +107,8 @@ pub struct StatusInputs<'a> {
     pub state: Option<HeaderState>,
     /// Spinner clock, the same frame the other loading notes use.
     pub frame: u32,
+    pub host: Option<&'a str>,
+    pub disconnect_reason: Option<&'a str>,
     pub title: Option<&'a str>,
     pub goal: Option<&'a str>,
     pub approvals: usize,
@@ -156,6 +158,18 @@ fn top_line(inputs: &StatusInputs<'_>) -> Line<'static> {
                 .bg(t.accent.into())
                 .add_modifier(Modifier::BOLD),
         ));
+        if let Some(host) = inputs.host.filter(|host| !host.is_empty()) {
+            let max_host = if width >= 80 { 20 } else { 12 };
+            let badge = crate::width::truncate(host, max_host);
+            left.push(spaces(1));
+            left.push(Span::styled(
+                format!(" @{badge} "),
+                Style::default()
+                    .fg(t.accent.into())
+                    .bg(t.code_bg.into())
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
         left.push(spaces(1));
     }
     if let Some(state) = inputs.state {
@@ -201,7 +215,12 @@ fn top_line(inputs: &StatusInputs<'_>) -> Line<'static> {
     // The reconnect action is part of the transient slot so it is never cut before metadata;
     // it shortens instead of running past the terminal edge.
     if shown == 0 && inputs.state == Some(HeaderState::Disconnected) {
-        let hint = crate::width::truncate("Switch session to reconnect", note_room(&left));
+        let raw_hint = inputs
+            .disconnect_reason
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .unwrap_or("Switch session to reconnect");
+        let hint = crate::width::truncate(raw_hint, note_room(&left));
         if crate::width::width(&hint) >= 4 {
             left.push(spaces(2));
             left.push(Span::styled(hint, Style::default().fg(t.tinted_fg.into())));
@@ -314,6 +333,8 @@ mod tests {
             embedded: false,
             state: Some(HeaderState::Running),
             frame: 0,
+            host: None,
+            disconnect_reason: None,
             title: Some("Fix flaky vm cancel test"),
             goal: Some("Make vm::cancel_wins stable on CI and keep the retry budget"),
             approvals: 0,
@@ -630,5 +651,17 @@ mod tests {
         });
         assert!(text.contains("⚠ Disconnected"), "{text}");
         assert!(text.contains("Switch session to reconnect"), "{text}");
+
+        let remote_text = row(StatusInputs {
+            state: Some(HeaderState::Disconnected),
+            host: Some("build-box"),
+            disconnect_reason: Some("Reconnecting · HTTP 401: invalid token"),
+            ..inputs(&notes, 120)
+        });
+        assert!(remote_text.contains("@build-box"), "{remote_text}");
+        assert!(
+            remote_text.contains("Reconnecting · HTTP 401: invalid token"),
+            "{remote_text}"
+        );
     }
 }

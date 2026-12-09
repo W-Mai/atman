@@ -67,7 +67,7 @@ pub(crate) fn resolve_permission(
     }
 }
 
-fn mutate_settings(
+pub(crate) fn mutate_settings(
     config: &atman_runtime::config_hub::ConfigHub,
     project_root: Option<&std::path::Path>,
     action: &atman_tui::settings::SettingsMutation,

@@ -49,7 +49,7 @@ impl Attachment {
         scopes: Arc<scopes::Scopes>,
         terminal: atman_tui::InheritedTerminal,
         notifications: Vec<atman_runtime::notify::Notification>,
-    ) -> Result<Option<Uuid>> {
+    ) -> Result<Option<ExitSession>> {
         let catalog = self.session.snapshot().await?;
         let worker = self
             .session
@@ -576,11 +576,17 @@ impl Attachment {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum ExitSession {
+    Local(Uuid),
+    Remote { alias: String, session: Uuid },
+}
+
 pub(super) async fn interact_remote(
     scopes: Arc<scopes::Scopes>,
     alias: &str,
     requested: Option<Uuid>,
-) -> Result<Option<Uuid>> {
+) -> Result<Option<ExitSession>> {
     let (controls, input) = mpsc::unbounded_channel();
     let (updates, receiver) = mpsc::unbounded_channel();
     let (mut handle, service) =
@@ -633,7 +639,7 @@ pub(super) async fn interact_archive(
     scopes: Arc<scopes::Scopes>,
     terminal: atman_tui::InheritedTerminal,
     notifications: Vec<atman_runtime::notify::Notification>,
-) -> Result<Option<Uuid>> {
+) -> Result<Option<ExitSession>> {
     let (controls, input) = mpsc::unbounded_channel();
     let (handle, service) = archive_attachment(archive, controls.clone())?;
     Workspace {
@@ -693,7 +699,7 @@ pub(super) async fn interact_legacy(
     scopes: Arc<scopes::Scopes>,
     terminal: atman_tui::InheritedTerminal,
     notifications: Vec<atman_runtime::notify::Notification>,
-) -> Result<Option<Uuid>> {
+) -> Result<Option<ExitSession>> {
     let (controls, input) = mpsc::unbounded_channel();
     let (handle, service) = legacy_attachment(view, meta, controls.clone())?;
     Workspace {
@@ -762,7 +768,7 @@ impl Workspace {
         self,
         terminal: Option<atman_tui::InheritedTerminal>,
         notifications: Vec<atman_runtime::notify::Notification>,
-    ) -> Result<Option<Uuid>> {
+    ) -> Result<Option<ExitSession>> {
         let Self {
             scopes,
             controls,
@@ -985,6 +991,9 @@ impl Workspace {
                                             .map_err(anyhow::Error::from)
                                             .and_then(|result| result)
                                             .map_err(|error| format!("{error:#}"));
+                                        if result.is_ok() {
+                                            crate::remote_tui::notify_host_catalog_changed();
+                                        }
                                         (replies, Ok(Navigation::Reply(Box::new(TuiCommand::HostRegistrationSaved(result)))))
                                     });
                                     continue;
@@ -1706,8 +1715,11 @@ impl Workspace {
             return Err(error);
         }
         Ok(exited.try_recv().ok().and_then(|flow| match flow {
-            ViewAddress::Remote { .. } => None,
-            flow => flow.session_id(),
+            ViewAddress::Remote { host, flow } => Some(ExitSession::Remote {
+                alias: host.alias.to_string(),
+                session: flow.session_id.0,
+            }),
+            flow => flow.session_id().map(ExitSession::Local),
         }))
     }
 }

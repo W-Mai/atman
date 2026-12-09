@@ -248,9 +248,10 @@ async fn run_workspace(
         } else {
             let id = setup.await?;
             match prepare(&scopes, id).await? {
-                Prepared::Live(attachment) => {
-                    attachment.interact(prompt_rx).await.map(|()| Some(id))
-                }
+                Prepared::Live(attachment) => attachment
+                    .interact(prompt_rx)
+                    .await
+                    .map(|()| Some(tui::ExitSession::Local(id))),
                 Prepared::Archive(archive) => {
                     print_archive(&archive.view.transcript().archived_transcript()?)?;
                     continuation::interact_history(
@@ -259,7 +260,7 @@ async fn run_workspace(
                         prompt_rx,
                     )
                     .await
-                    .map(Some)
+                    .map(|id| Some(tui::ExitSession::Local(id)))
                 }
                 Prepared::Legacy(view, _) => {
                     print_archive(view.transcript())?;
@@ -269,13 +270,15 @@ async fn run_workspace(
                     };
                     continuation::interact_history(scopes.clone(), address, prompt_rx)
                         .await
-                        .map(Some)
+                        .map(|id| Some(tui::ExitSession::Local(id)))
                 }
             }
         }
     }
     .await;
-    let mut summary = if tui && let Ok(Some(session)) = &outcome {
+    let mut summary = if tui
+        && let Ok(Some(tui::ExitSession::Local(session))) = &outcome
+    {
         match crate::exit_summary::Capture::from_host(&host, *session).await {
             Ok(summary) => summary,
             Err(error) => {
@@ -301,15 +304,17 @@ async fn run_workspace(
         scopes.retire_presentation().await?;
         drop(notification_sink.take());
         drop(terminal_guard.take());
-        let session = outcome
-            .as_ref()
-            .ok()
-            .copied()
-            .flatten()
-            .filter(|id| !discarded.contains(id));
-        let summary_printed = if let Some(session) = session {
+        let exit_session = outcome.as_ref().ok().and_then(|value| value.as_ref());
+        let local_session = exit_session.and_then(|exit| match exit {
+            tui::ExitSession::Local(id) if !discarded.contains(id) => Some(*id),
+            _ => None,
+        });
+        let summary_printed = if let Some(session) = local_session {
             crate::exit_summary::show_retired(root, session, summary.take(), started.elapsed())
                 .await?
+        } else if let Some(tui::ExitSession::Remote { alias, session }) = exit_session {
+            println!("\n  atman --host {alias} --continue {session}\n");
+            true
         } else {
             false
         };
@@ -323,7 +328,7 @@ async fn run_workspace(
             .expect("supervised host")
             .retire(
                 diagnostics.file(),
-                session,
+                local_session,
                 summary_printed,
                 i32::from(outcome.is_err()),
             )?;
@@ -342,14 +347,20 @@ async fn run_workspace(
     }
     drop(notification_sink);
     drop(terminal_guard);
-    let session = outcome?;
+    let exit_session = outcome?;
     shutdown?;
-    if let Some(session) = session.filter(|session| !discarded.contains(session)) {
-        if tui && !retain {
-            crate::exit_summary::show(root, session, summary, started.elapsed()).await?;
-        } else if !tui {
-            println!("\n  atman --continue {session}\n");
+    match exit_session {
+        Some(tui::ExitSession::Local(session)) if !discarded.contains(&session) => {
+            if tui && !retain {
+                crate::exit_summary::show(root, session, summary, started.elapsed()).await?;
+            } else if !tui {
+                println!("\n  atman --continue {session}\n");
+            }
         }
+        Some(tui::ExitSession::Remote { alias, session }) if !retain => {
+            println!("\n  atman --host {alias} --continue {session}\n");
+        }
+        _ => {}
     }
     Ok(())
 }

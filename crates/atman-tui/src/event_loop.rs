@@ -2877,7 +2877,10 @@ fn apply_view_command(
                     .as_ref()
                     == Some(&change.selection.target)
                 {
-                    app.app.session_name.clone_from(&change.title);
+                    app.app.session_name = Some(match &change.title {
+                        Some(title) if !title.is_empty() => format!("{} · {title}", host.alias),
+                        _ => host.alias.to_string(),
+                    });
                 }
                 let _ = tx.send(TuiControl::RetryHostDirectory(host.alias.to_string()));
             }

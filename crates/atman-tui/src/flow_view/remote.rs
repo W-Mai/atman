@@ -64,6 +64,7 @@ pub(crate) struct RemoteDocument {
     pub(crate) turn_active: bool,
     /// Typed header state observed from the host; `None` before the first conversation capture.
     pub(crate) header_state: Option<crate::status::HeaderState>,
+    pub(crate) disconnected: Option<String>,
     drafts: Option<Arc<FlowDraftSnapshot>>,
     question_drafts: Option<Arc<atman_proto::questions::QuestionDraftSnapshot>>,
     previews: Vec<PreviewKey>,
@@ -216,6 +217,7 @@ impl FlowViewModel {
         self.updated_workflows.clear();
         let head = remote.head();
         self.remote.turn_active = remote.turn_active && remote.disconnected.is_none();
+        self.remote.disconnected = remote.disconnected.clone();
         self.remote.header_state = Some(if remote.disconnected.is_some() {
             crate::status::HeaderState::Disconnected
         } else {
@@ -445,8 +447,11 @@ impl FlowViewModel {
             ));
         }
         self.remote.address = Some(address);
+        let disconnect_changed = self.remote.disconnected != view.disconnected;
+        self.remote.disconnected = view.disconnected.clone();
         self.remote.turn_active = view.running && view.disconnected.is_none();
-        if previous == Some(&position)
+        if !disconnect_changed
+            && previous == Some(&position)
             && self.remote.question_drafts.as_ref().map(Arc::as_ptr)
                 == view.drafts.as_ref().map(Arc::as_ptr)
         {

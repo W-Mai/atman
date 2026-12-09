@@ -248,6 +248,8 @@ fn render(
             embedded: false,
             state: None,
             frame,
+            host: None,
+            disconnect_reason: None,
             title: None,
             goal: None,
             approvals: 0,
