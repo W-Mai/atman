@@ -81,6 +81,7 @@ pub struct ProjectPanelContent {
     sessions_per_page: usize,
     back_rect: Option<Rect>,
     back_hovered: bool,
+    remote_hosts: Vec<String>,
 }
 
 impl ProjectPanelContent {
@@ -150,7 +151,13 @@ impl ProjectPanelContent {
             sessions_per_page: 1,
             back_rect: None,
             back_hovered: false,
+            remote_hosts: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_remote_hosts(mut self, remote_hosts: Vec<String>) -> Self {
+        self.remote_hosts = remote_hosts;
+        self
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -351,11 +358,18 @@ impl ProjectPanelContent {
         self.page = self.selected / self.cards_per_page;
 
         if self.projects.is_empty() {
-            frame.render_widget(
-                Paragraph::new(
-                    "No projects registered yet. Start atman inside a project to add it.",
+            let empty_text = if self.remote_hosts.is_empty() {
+                "No projects registered yet. Start atman inside a project to add it.".to_string()
+            } else {
+                format!(
+                    "No local projects registered yet.\n\nConfigured remote Hosts: {}\nUse the Sidebar (H) or :sessions to browse remote projects.",
+                    self.remote_hosts.join("  ·  ")
                 )
-                .style(Style::default().fg(t.subtle_fg.into())),
+            };
+            frame.render_widget(
+                Paragraph::new(empty_text)
+                    .style(Style::default().fg(t.subtle_fg.into()))
+                    .wrap(Wrap { trim: true }),
                 Rect::new(area.x, area.y, area.width, body_height),
             );
             return;
@@ -592,11 +606,26 @@ impl ProjectPanelContent {
     fn render_header(&mut self, area: Rect, frame: &mut Frame, animation_frame: u32) {
         let t = crate::theme::theme();
         let (eyebrow, title, subtitle) = match self.view {
-            ProjectView::Grid => (
-                format!("ALL WORKSPACES  /  {} KNOWN", self.projects.len()),
-                "Projects".to_string(),
-                "Resume work from a project, then choose its session.".to_string(),
-            ),
+            ProjectView::Grid => {
+                if self.remote_hosts.is_empty() {
+                    (
+                        format!("ALL WORKSPACES  /  {} KNOWN", self.projects.len()),
+                        "Projects".to_string(),
+                        "Resume work from a project, then choose its session.".to_string(),
+                    )
+                } else {
+                    (
+                        format!(
+                            "LOCAL WORKSPACES  /  {} KNOWN  ·  REMOTE: {}",
+                            self.projects.len(),
+                            self.remote_hosts.join(", ")
+                        ),
+                        "Projects".to_string(),
+                        "Resume local projects here, or use Sidebar (H) / :sessions for remote Hosts."
+                            .to_string(),
+                    )
+                }
+            }
             ProjectView::Detail => {
                 let name = self
                     .projects

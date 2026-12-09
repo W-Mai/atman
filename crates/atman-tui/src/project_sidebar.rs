@@ -323,6 +323,17 @@ impl ProjectSidebar {
         self.startup_host = Some(host);
     }
 
+    pub(crate) fn remote_host_summaries(&self) -> Vec<String> {
+        self.hosts
+            .iter()
+            .map(|(alias, state)| match state {
+                Some(Ok(remote)) => format!("@{alias} ({})", remote.groups.len()),
+                Some(Err(_)) => format!("@{alias} (offline)"),
+                None => format!("@{alias} (loading)"),
+            })
+            .collect()
+    }
+
     pub(crate) fn open_host_filter(&mut self, tx: Option<&ControlSender>) {
         self.focused = true;
         self.host_filter = Some(host_filter::HostFilter::default());

@@ -16,7 +16,7 @@ token_env = "ATMAN_BUILD_TOKEN"
 # no_proxy = true
 ```
 
-Export the token variable before launching `atman` or the local daemon (you can print a host’s token on that machine with `atman daemon token` and inspect its active listeners and config paths with `atman daemon info`). Use `atman host list` and `atman host test [alias]` to verify `hosts.toml` entries, environment variables, and protocol compatibility, or `atman --host build` to open the TUI directly on that remote Host.
+Export the token variable before launching `atman` or the local daemon (you can print a host’s token on that machine with `atman daemon token` and inspect its active listeners and config paths with `atman daemon info`). Use `atman host add <alias> <endpoint> <token_env>`, `atman host remove <alias>`, `atman host list`, and `atman host test [alias]` to manage and verify `hosts.toml` entries, environment variables, and protocol compatibility, or `atman --host build` to open the TUI directly on that remote Host.
 
 In the local Web Workbench, select the Host chip (`@local ▾`) in the top bar to switch between `local` and any configured remote Host from `hosts.toml`. Remote RPC and SSE calls proxy through the authenticated local daemon (`/hosts/<alias>/rpc` and `/hosts/<alias>/events`), keeping remote token environment variables off the browser and preserving same-origin CSP.
 

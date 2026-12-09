@@ -554,6 +554,8 @@ async fn observe(
     updates: watch::Sender<Arc<RemoteQuestionView>>,
     mut capture: Capture,
 ) {
+    let mut catalog_changes = super::subscribe_host_catalog_changes();
+    let mut backoff = Duration::from_secs(1);
     loop {
         let client = clients.borrow().clone();
         let next = tokio::select! {
@@ -562,19 +564,45 @@ async fn observe(
         };
         match next {
             Ok(_) => {
+                backoff = Duration::from_secs(1);
                 if let Some(view) = capture.snapshot() {
                     updates.send_replace(Arc::new(view));
                 }
             }
             Err(error) => {
+                let permanent = super::is_permanent_reconnect_error(&error);
+                let message = if permanent {
+                    format!("{error:#} (reconnect paused — update host config to retry)")
+                } else {
+                    format!("{error:#}")
+                };
                 updates.send_modify(|view| {
                     let view = Arc::make_mut(view);
-                    view.disconnected = Some(error.to_string());
+                    view.disconnected = Some(message);
                     view.running = false;
                 });
-                tokio::select! {
-                    _ = updates.closed() => return,
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                if permanent {
+                    tokio::select! {
+                        _ = updates.closed() => return,
+                        changed = catalog_changes.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            backoff = Duration::from_secs(1);
+                        }
+                    }
+                } else {
+                    tokio::select! {
+                        _ = updates.closed() => return,
+                        changed = catalog_changes.changed() => {
+                            if changed.is_ok() {
+                                backoff = Duration::from_secs(1);
+                            }
+                        }
+                        _ = tokio::time::sleep(backoff) => {
+                            backoff = (backoff * 2).min(Duration::from_secs(15));
+                        }
+                    }
                 }
             }
         }
@@ -588,9 +616,37 @@ async fn live(
     mut incoming: mpsc::UnboundedReceiver<BoundControl>,
     models: mpsc::UnboundedSender<TuiCommand>,
 ) {
-    publish_models(&origin, Some(&target), &models).await;
-    let mut keeping = None;
-    while let Some(request) = incoming.recv().await {
+    let models_init_origin = origin.clone();
+    let models_init_target = target.clone();
+    let models_init_tx = models.clone();
+    tokio::spawn(async move {
+        publish_models(&models_init_origin, Some(&models_init_target), &models_init_tx).await;
+    });
+    let mut keeping: Option<PendingKeep> = None;
+    let mut keep_in_flight = false;
+    let (keep_done_tx, mut keep_done_rx) = mpsc::unbounded_channel::<Option<PendingKeep>>();
+    let (discarded_tx, mut discarded_rx) = watch::channel(false);
+    loop {
+        let request = tokio::select! {
+            biased;
+            changed = discarded_rx.changed() => {
+                if changed.is_err() || *discarded_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            returned = keep_done_rx.recv() => {
+                keep_in_flight = false;
+                keeping = returned.flatten();
+                continue;
+            }
+            next = incoming.recv() => {
+                let Some(request) = next else {
+                    break;
+                };
+                request
+            }
+        };
         if request.ticket.binding != binding {
             continue;
         }
@@ -616,27 +672,32 @@ async fn live(
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = followup(
-                    &client,
-                    &origin.ask,
-                    &target,
-                    request.ticket.request_id,
-                    submission,
-                )
-                .await;
-                let _ = replies.send(TuiCommand::SubmissionResult {
-                    result: result.map_err(|error| format!("{error:#}")),
+                let ask = origin.ask.clone();
+                let target = target.clone();
+                let request_id = request.ticket.request_id;
+                tokio::spawn(async move {
+                    let result = followup(&client, &ask, &target, request_id, submission).await;
+                    let _ = replies.send(TuiCommand::SubmissionResult {
+                        result: result.map_err(|error| format!("{error:#}")),
+                    });
                 });
             }
             TuiControl::CancelFlow | TuiControl::HardStop => {
-                if let Err(error) = stop(&client, &target, request.ticket.request_id).await {
-                    let _ = request.replies.send(TuiCommand::Toast {
-                        message: error.to_string(),
-                        level: NoteLevel::Warn,
-                    });
-                }
+                let target = target.clone();
+                let request_id = request.ticket.request_id;
+                let replies = request.replies;
+                tokio::spawn(async move {
+                    if let Err(error) = stop(&client, &target, request_id).await {
+                        let _ = replies.send(TuiCommand::Toast {
+                            message: error.to_string(),
+                            level: NoteLevel::Warn,
+                        });
+                    }
+                });
             }
-            TuiControl::Question(Command::Operate(Operation::Keep, _)) if keeping.is_none() => {
+            TuiControl::Question(Command::Operate(Operation::Keep, _))
+                if keeping.is_none() && !keep_in_flight =>
+            {
                 let Some(delivery) = request.replies.begin_publication() else {
                     continue;
                 };
@@ -656,38 +717,55 @@ async fn live(
                     delivery,
                     receipt: None,
                 };
-                if keep(&origin, &binding, &client, &mut pending).await {
-                    keeping = Some(pending);
-                }
+                keep_in_flight = true;
+                let keep_origin = origin.clone();
+                let keep_binding = binding.clone();
+                let done = keep_done_tx.clone();
+                tokio::spawn(async move {
+                    let retained = keep(&keep_origin, &keep_binding, &client, &mut pending).await;
+                    let _ = done.send(retained.then_some(pending));
+                });
             }
             TuiControl::Question(Command::Retry(Retry::Handoff {
                 kind: HandoffKind::Keep,
                 request_id,
-            })) => {
+            })) if !keep_in_flight => {
                 if keeping
                     .as_ref()
                     .is_some_and(|pending| pending.command.keep_request_id == request_id)
                     && let Some(mut pending) = keeping.take()
-                    && keep(&origin, &binding, &client, &mut pending).await
                 {
-                    keeping = Some(pending);
+                    keep_in_flight = true;
+                    let keep_origin = origin.clone();
+                    let keep_binding = binding.clone();
+                    let done = keep_done_tx.clone();
+                    tokio::spawn(async move {
+                        let retained =
+                            keep(&keep_origin, &keep_binding, &client, &mut pending).await;
+                        let _ = done.send(retained.then_some(pending));
+                    });
                 }
             }
             TuiControl::Question(Command::Operate(Operation::Refresh, effort)) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result = refresh(
-                    &client,
-                    &origin,
-                    &target,
-                    request.ticket.request_id,
-                    effort.map(|value| value.to_string()),
-                )
-                .await;
-                let _ = replies.send(TuiCommand::QuestionOperationResult {
-                    operation: Operation::Refresh,
-                    result: result.map(Some).map_err(|error| format!("{error:#}")),
+                let origin = origin.clone();
+                let target = target.clone();
+                let request_id = request.ticket.request_id;
+                tokio::spawn(async move {
+                    let result = refresh(
+                        &client,
+                        &origin,
+                        &target,
+                        request_id,
+                        effort.map(|value| value.to_string()),
+                    )
+                    .await;
+                    let _ = replies.send(TuiCommand::QuestionOperationResult {
+                        operation: Operation::Refresh,
+                        result: result.map(Some).map_err(|error| format!("{error:#}")),
+                    });
                 });
             }
             TuiControl::SearchRemoteModels { query, cancel } => {
@@ -704,44 +782,55 @@ async fn live(
                 model,
                 effort,
             }) => {
-                let result = async {
-                    let expected = origin
-                        .ask
-                        .remote_position()
-                        .context("Wait for the Question transcript")?;
-                    let response = client
-                        .question_model_check(&QuestionModelCheckRequest {
-                            question: target.clone(),
-                            expected,
-                            model: model.clone(),
-                            effort: effort.map(|value| value.to_string()),
-                        })
-                        .await?;
-                    origin.ask.set_model(response.model.clone());
-                    publish_models(&origin, Some(&target), &models).await;
-                    Ok::<_, anyhow::Error>(response.model)
-                }
-                .await;
-                let _ = request.replies.send(TuiCommand::ModelSwitchResult {
-                    request_id,
-                    model,
-                    result: result.map_err(|error| error.to_string()),
+                let origin = origin.clone();
+                let target = target.clone();
+                let models = models.clone();
+                let replies = request.replies;
+                tokio::spawn(async move {
+                    let result = async {
+                        let expected = origin
+                            .ask
+                            .remote_position()
+                            .context("Wait for the Question transcript")?;
+                        let response = client
+                            .question_model_check(&QuestionModelCheckRequest {
+                                question: target.clone(),
+                                expected,
+                                model: model.clone(),
+                                effort: effort.map(|value| value.to_string()),
+                            })
+                            .await?;
+                        origin.ask.set_model(response.model.clone());
+                        publish_models(&origin, Some(&target), &models).await;
+                        Ok::<_, anyhow::Error>(response.model)
+                    }
+                    .await;
+                    let _ = replies.send(TuiCommand::ModelSwitchResult {
+                        request_id,
+                        model,
+                        result: result.map_err(|error| error.to_string()),
+                    });
                 });
             }
             TuiControl::Question(Command::Operate(Operation::Discard, _)) => {
                 let Some(replies) = request.replies.begin_publication() else {
                     continue;
                 };
-                let result =
-                    discard(&client, &origin.ask, &target, request.ticket.request_id).await;
-                let done = result.is_ok();
-                let _ = replies.send(TuiCommand::QuestionOperationResult {
-                    operation: Operation::Discard,
-                    result: result.map(|()| None).map_err(|error| error.to_string()),
+                let ask = origin.ask.clone();
+                let target = target.clone();
+                let request_id = request.ticket.request_id;
+                let discarded = discarded_tx.clone();
+                tokio::spawn(async move {
+                    let result = discard(&client, &ask, &target, request_id).await;
+                    let done = result.is_ok();
+                    let _ = replies.send(TuiCommand::QuestionOperationResult {
+                        operation: Operation::Discard,
+                        result: result.map(|()| None).map_err(|error| error.to_string()),
+                    });
+                    if done {
+                        let _ = discarded.send(true);
+                    }
                 });
-                if done {
-                    break;
-                }
             }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {

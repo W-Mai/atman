@@ -15,6 +15,7 @@ use crate::{input::InputEditor, keys::map as map_key, settings_form, theme::Them
 #[derive(Default)]
 pub(super) struct HostFilter {
     search: InputEditor,
+    search_open: bool,
     selected: usize,
     keyboard_selection: bool,
     painted: Vec<String>,
@@ -36,7 +37,7 @@ impl HostFilter {
         self.search_hit = None;
         let mut hosts: Vec<_> = hosts.collect();
         let total = hosts.len();
-        let show_search = total > 5 || !self.search.buf().is_empty();
+        let show_search = total > 5 || self.search_open || !self.search.buf().is_empty();
         let show_all = hosts.iter().any(|host| hidden.contains(host));
         let chrome = 4 + u16::from(show_search);
         let canvas = frame.area();
@@ -269,7 +270,40 @@ impl HostFilter {
                 }
                 KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.search.clear();
+                    self.search_open = false;
                     self.reset_rows();
+                    Action::Consume
+                }
+                KeyCode::Char('j')
+                    if self.search_hit.is_none()
+                        && !self.search_open
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.keyboard_selection = true;
+                    self.selected = (self.selected + 1).min(self.painted.len().saturating_sub(1));
+                    Action::Consume
+                }
+                KeyCode::Char('k')
+                    if self.search_hit.is_none()
+                        && !self.search_open
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.keyboard_selection = true;
+                    self.selected = self.selected.saturating_sub(1);
+                    Action::Consume
+                }
+                KeyCode::Char('/')
+                    if self.search_hit.is_none()
+                        && !self.search_open
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    self.search_open = true;
                     Action::Consume
                 }
                 KeyCode::Char(' ') => self
@@ -278,15 +312,18 @@ impl HostFilter {
                     .cloned()
                     .map_or(Action::Consume, Action::HostFilter),
                 _ => {
-                    let previous = self.search.buf().to_owned();
-                    self.search.handle_key(&map_key(*key));
-                    if self.search.buf() != previous {
-                        self.reset_rows();
+                    if self.search_hit.is_some() || self.search_open {
+                        let previous = self.search.buf().to_owned();
+                        self.search.handle_key(&map_key(*key));
+                        if self.search.buf() != previous {
+                            self.reset_rows();
+                        }
                     }
                     Action::Consume
                 }
             },
             Event::Paste(text) => {
+                self.search_open = true;
                 self.search.paste_single_line(text);
                 self.reset_rows();
                 Action::Consume
@@ -346,5 +383,50 @@ impl HostFilter {
             .get(self.selected)
             .map(String::as_str)
             .filter(|host| *host != "local")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyEvent;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn small_host_list_navigates_with_jk_and_opens_search_on_slash() {
+        let mut filter = HostFilter::default();
+        let hidden = BTreeSet::new();
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let hosts = ["local", "alpha", "beta"];
+        let draw = |filter: &mut HostFilter, terminal: &mut Terminal<TestBackend>| {
+            terminal
+                .draw(|frame| {
+                    filter.render(
+                        frame,
+                        Rect::new(2, 1, 10, 1),
+                        hosts.iter().map(|s| (*s).to_owned()),
+                        &hidden,
+                    );
+                })
+                .unwrap();
+        };
+
+        draw(&mut filter, &mut terminal);
+        assert!(filter.search_hit.is_none());
+        assert_eq!(filter.selected, 0);
+
+        let key = |c: char| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        assert_eq!(filter.event(&key('j')), Action::Consume);
+        assert_eq!(filter.selected, 1);
+        assert!(filter.search.buf().is_empty());
+        assert!(!filter.search_open);
+
+        assert_eq!(filter.event(&key('k')), Action::Consume);
+        assert_eq!(filter.selected, 0);
+
+        assert_eq!(filter.event(&key('/')), Action::Consume);
+        assert!(filter.search_open);
+        assert_eq!(filter.event(&key('b')), Action::Consume);
+        assert_eq!(filter.search.buf(), "b");
     }
 }

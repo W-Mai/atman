@@ -167,6 +167,23 @@ enum HostAction {
         /// Optional Host alias to test (tests all configured Hosts if omitted).
         alias: Option<String>,
     },
+    /// Add or update a remote Host registration in hosts.toml.
+    Add {
+        /// Short alias used with --host <alias> (letters, digits, '.', '_', '-').
+        alias: String,
+        /// Remote daemon endpoint URL (https://... or loopback http://...).
+        endpoint: String,
+        /// Environment variable name holding the remote daemon bearer token.
+        token_env: String,
+        /// Overwrite an existing Host entry with the same alias.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove a remote Host registration from hosts.toml.
+    Remove {
+        /// Alias of the remote Host to remove.
+        alias: String,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -1154,6 +1171,51 @@ async fn cmd_host(action: HostAction) -> Result<()> {
             if failed > 0 {
                 anyhow::bail!("{failed} Host check(s) failed");
             }
+            Ok(())
+        }
+        HostAction::Add {
+            alias,
+            endpoint,
+            token_env,
+            force,
+        } => {
+            let expected = catalog.registration(&alias);
+            if expected.is_some() && !force {
+                anyhow::bail!(
+                    "Host '{alias}' already exists in {} (pass --force to overwrite)",
+                    path.display()
+                );
+            }
+            let entry = atman_tui::host_registration::HostRegistration {
+                alias: alias.clone(),
+                endpoint: endpoint.clone(),
+                token_env: token_env.clone(),
+            };
+            host_catalog::HostCatalog::save(
+                atman_tui::host_registration::HostRegistrationChange::Save { expected, entry },
+            )?;
+            println!(
+                "Saved Host '{alias}' -> {endpoint} (token_env={token_env}) in {}",
+                path.display()
+            );
+            let env_ok = std::env::var(&token_env).is_ok_and(|value| {
+                !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic())
+            });
+            if !env_ok {
+                println!(
+                    "Note: {token_env} is not set in this shell. Export it before connecting (e.g. export {token_env}=<token>)."
+                );
+            }
+            Ok(())
+        }
+        HostAction::Remove { alias } => {
+            let Some(existing) = catalog.registration(&alias) else {
+                anyhow::bail!("Unknown Host '{alias}' in {}", path.display());
+            };
+            host_catalog::HostCatalog::save(
+                atman_tui::host_registration::HostRegistrationChange::Remove(existing),
+            )?;
+            println!("Removed Host '{alias}' from {}", path.display());
             Ok(())
         }
     }

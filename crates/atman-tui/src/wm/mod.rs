@@ -380,7 +380,8 @@ impl WindowManager {
                             root,
                         ))
                     }),
-                ),
+                )
+                .with_remote_hosts(sidebar.remote_host_summaries()),
             ));
         }
         if self
