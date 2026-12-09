@@ -2925,42 +2925,69 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         hostSshSection.replaceChildren(element("p", "dialog-copy", "No concrete SSH hosts found in ~/.ssh/config."));
         return;
       }
-      const rows = scanned.map((entry) => {
-        const row = element("div", "setting-row");
-        const hostLabel = entry.hostname ?? entry.alias;
-        const target = `${entry.user ? `${entry.user}@` : ""}${hostLabel}${entry.port && entry.port !== 22 ? `:${entry.port}` : ""}${entry.proxy_jump ? ` via ${entry.proxy_jump}` : ""}`;
-        const meta = element("div", "");
-        meta.append(
-          element("strong", "", entry.alias),
-          element("p", "dialog-copy", `${target} · ${entry.source}`),
-        );
-        const actions = element("div", "dialog-actions");
-        const imported = entry.registered_as !== undefined;
-        const importBtn = button(
-          imported ? `Imported (${entry.registered_as})` : "Import",
-          `Import ${entry.alias}`,
-          () => {
-            importBtn.disabled = true;
-            void catalogApi.save({
-              alias: entry.suggested_alias,
-              endpoint: entry.endpoint,
-              token_env: "",
-            }).then(() => {
-              void renderHostDialog();
-              void renderSshScanList();
-            }).catch((err: unknown) => {
-              hostDialog.error.textContent = message(err);
-              importBtn.disabled = false;
-            });
-          },
-          imported ? "" : "primary",
-        );
-        importBtn.disabled = imported;
-        actions.append(importBtn);
-        row.append(meta, actions);
-        return row;
-      });
-      hostSshSection.replaceChildren(...rows);
+      const listContainer = element("div", "host-catalog-list");
+      const paintRows = (query: string) => {
+        const needle = query.trim().toLowerCase();
+        const filtered = needle
+          ? scanned.filter((entry) =>
+              entry.alias.toLowerCase().includes(needle)
+              || (entry.hostname?.toLowerCase().includes(needle) ?? false)
+              || (entry.user?.toLowerCase().includes(needle) ?? false)
+              || (entry.proxy_jump?.toLowerCase().includes(needle) ?? false)
+              || entry.source.toLowerCase().includes(needle))
+          : scanned;
+        if (!filtered.length) {
+          listContainer.replaceChildren(element("p", "dialog-copy", "No matching SSH hosts."));
+          return;
+        }
+        const rows = filtered.map((entry) => {
+          const row = element("div", "setting-row");
+          const hostLabel = entry.hostname ?? entry.alias;
+          const target = `${entry.user ? `${entry.user}@` : ""}${hostLabel}${entry.port && entry.port !== 22 ? `:${entry.port}` : ""}${entry.proxy_jump ? ` via ${entry.proxy_jump}` : ""}`;
+          const meta = element("div", "");
+          meta.append(
+            element("strong", "", entry.alias),
+            element("p", "dialog-copy", `${target} · ${entry.source}`),
+          );
+          const actions = element("div", "dialog-actions");
+          const imported = entry.registered_as !== undefined;
+          const importBtn = button(
+            imported ? `Imported (${entry.registered_as})` : "Import",
+            `Import ${entry.alias}`,
+            () => {
+              importBtn.disabled = true;
+              void catalogApi.save({
+                alias: entry.suggested_alias,
+                endpoint: entry.endpoint,
+                token_env: "",
+              }).then(() => {
+                void renderHostDialog();
+                void renderSshScanList();
+              }).catch((err: unknown) => {
+                hostDialog.error.textContent = message(err);
+                importBtn.disabled = false;
+              });
+            },
+            imported ? "" : "primary",
+          );
+          importBtn.disabled = imported;
+          actions.append(importBtn);
+          row.append(meta, actions);
+          return row;
+        });
+        listContainer.replaceChildren(...rows);
+      };
+      if (scanned.length > 5) {
+        const filterInput = element("input", "");
+        filterInput.type = "search";
+        filterInput.placeholder = "Filter SSH hosts…";
+        filterInput.setAttribute("aria-label", "Filter SSH hosts");
+        filterInput.addEventListener("input", () => paintRows(filterInput.value));
+        hostSshSection.replaceChildren(filterInput, listContainer);
+      } else {
+        hostSshSection.replaceChildren(listContainer);
+      }
+      paintRows("");
     } catch (error) {
       hostSshSection.replaceChildren();
       hostDialog.error.textContent = message(error);

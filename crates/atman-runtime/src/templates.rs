@@ -442,7 +442,7 @@ flow research_loop(goal: string, model: string, max_iter: int) -> string {
             cache: true,
             retry: 12,
             tools: [
-                "fs.read", "image.read", "output.read", "fs.list", "fs.grep",
+                "fs.read", "image.read", "output.read", "fs.list", "fs.grep", "host.list",
                 "bash.spawn", "bash.status", "bash.output", "bash.kill",
                 "web.fetch", "web.search",
                 "git.diff", "git.show", "git.log", "git.status",
@@ -527,7 +527,7 @@ flow verify_loop(goal: string, model: string, max_iter: int) -> string {
             cache: true,
             retry: 12,
             tools: [
-                "fs.read", "image.read", "output.read", "fs.list", "fs.grep",
+                "fs.read", "image.read", "output.read", "fs.list", "fs.grep", "host.list",
                 "bash.spawn", "bash.status", "bash.output", "bash.kill",
                 "term.spawn", "term.input", "term.capture", "term.resize", "term.kill", "term.list", "term.find",
                 "web.fetch", "web.search",
@@ -614,7 +614,7 @@ flow implement_loop(goal: string, model: string, max_iter: int) -> string {
             cache: true,
             retry: 12,
             tools: [
-                "fs.read", "image.read", "output.read", "fs.write", "fs.edit", "fs.list", "fs.grep",
+                "fs.read", "image.read", "output.read", "fs.write", "fs.edit", "fs.list", "fs.grep", "host.list",
                 "bash.spawn", "bash.status", "bash.output", "bash.kill", "bash.list",
                 "term.spawn", "term.input", "term.capture", "term.resize", "term.kill", "term.list", "term.find",
                 "test.run",
@@ -701,7 +701,7 @@ flow review_loop(goal: string, model: string, max_iter: int) -> string {
             cache: true,
             retry: 12,
             tools: [
-                "fs.read", "image.read", "output.read", "fs.list", "fs.grep",
+                "fs.read", "image.read", "output.read", "fs.list", "fs.grep", "host.list",
                 "git.diff", "git.show", "git.log", "git.status",
                 "memory.fetch_confessions",
                 "rule.fetch",

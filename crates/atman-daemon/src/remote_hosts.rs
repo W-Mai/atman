@@ -1112,13 +1112,43 @@ mod tests {
         }))
         .layer(Extension(HostsPathOverride(hosts_file)));
 
-        // 1. Unauthenticated /hosts is rejected.
+        // 1. Unauthenticated /hosts and /hosts/ssh-config are rejected.
         let unauth = app
             .clone()
             .oneshot(Request::builder().uri("/hosts").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        let unauth_ssh = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/hosts/ssh-config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_ssh.status(), StatusCode::UNAUTHORIZED);
+
+        // Authenticated /hosts/ssh-config returns a JSON array without leaking secrets.
+        let scanned_ssh = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/hosts/ssh-config")
+                    .header(header::AUTHORIZATION, format!("Bearer {local_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(scanned_ssh.status(), StatusCode::OK);
+        let scanned_json: serde_json::Value = serde_json::from_slice(
+            &to_bytes(scanned_ssh.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert!(scanned_json.is_array());
 
         // 2. Save remote host via POST /hosts (never leaks remote token).
         let save_body = serde_json::json!({

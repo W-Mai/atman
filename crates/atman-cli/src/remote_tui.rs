@@ -340,7 +340,20 @@ async fn connect(
     alias: &str,
     expected_profile: Option<Uuid>,
 ) -> Result<(HttpClient, RemoteHost, HostDescription)> {
-    let (client, description) = catalog.connect(alias).await?.rpc.bind_host().await?;
+    let (client, description) = match catalog.connect(alias).await?.rpc.bind_host().await {
+        Ok(bound) => bound,
+        Err(error)
+            if catalog.is_ssh(alias)
+                && (matches!(error, atman_client::ClientError::Transport(_))
+                    || error.http_status() == Some(401)) =>
+        {
+            // Cached SSH tunnel may still be alive after a remote daemon crash or token rotation;
+            // rebuild it once so auto_start / auto-token can recover cleanly.
+            catalog.invalidate_ssh(alias);
+            catalog.connect(alias).await?.rpc.bind_host().await?
+        }
+        Err(error) => return Err(error.into()),
+    };
     let profile = client.management_profile().await?;
     let id = profile.profile.profile_id;
     ensure!(

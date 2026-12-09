@@ -175,6 +175,15 @@ enum HostAction {
         endpoint: String,
         /// Environment variable name holding the remote daemon bearer token (optional for ssh://).
         token_env: Option<String>,
+        /// Optional remote daemon loopback port for ssh:// hosts (defaults to 65099).
+        #[arg(long, value_name = "PORT")]
+        remote_port: Option<u16>,
+        /// Disable auto-starting the remote daemon over SSH when stopped.
+        #[arg(long)]
+        no_auto_start: bool,
+        /// Custom path to the `atman` binary on the remote SSH host.
+        #[arg(long, value_name = "PATH")]
+        remote_atman: Option<String>,
         /// Overwrite an existing Host entry with the same alias.
         #[arg(long)]
         force: bool,
@@ -1212,6 +1221,9 @@ async fn cmd_host(action: HostAction) -> Result<()> {
             alias,
             endpoint,
             token_env,
+            remote_port,
+            no_auto_start,
+            remote_atman,
             force,
         } => {
             let is_ssh = atman_runtime::ssh_tunnel::SshEndpoint::is_ssh_url(&endpoint);
@@ -1233,8 +1245,12 @@ async fn cmd_host(action: HostAction) -> Result<()> {
                 endpoint: endpoint.clone(),
                 token_env: token_env.clone(),
             };
-            host_catalog::HostCatalog::save(
+            let auto_start = no_auto_start.then_some(false);
+            host_catalog::HostCatalog::save_with_ssh_options(
                 atman_tui::host_registration::HostRegistrationChange::Save { expected, entry },
+                remote_port,
+                auto_start,
+                remote_atman,
             )?;
             if is_ssh && token_env.is_empty() {
                 println!(
@@ -4685,6 +4701,17 @@ async fn cmd_doctor(fix: bool) -> Result<()> {
             }
             Err(error) => println!("  [✗] {error:#}"),
         }
+    }
+    let ssh_inventory = atman_runtime::ssh_config::load_remote_host_inventory(None);
+    let unregistered_ssh = ssh_inventory
+        .ssh_config_hosts
+        .iter()
+        .filter(|entry| entry.registered_as.is_none())
+        .count();
+    if unregistered_ssh > 0 {
+        println!(
+            "  [i] ~/.ssh/config: {unregistered_ssh} unregistered SSH host(s) available (run `atman host scan-ssh`)"
+        );
     }
     println!();
 

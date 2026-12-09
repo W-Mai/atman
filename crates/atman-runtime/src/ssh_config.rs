@@ -151,9 +151,12 @@ pub fn build_inventory(
     ssh_hosts: Vec<SshConfigHost>,
     filter: Option<&str>,
 ) -> RemoteHostInventory {
-    // Map ssh endpoint destination (and alias) -> registered hosts.toml alias.
+    // Map ssh endpoint destination (and alias) -> registered hosts.toml alias,
+    // and track occupied aliases so suggested_alias never collides across entries.
     let mut registered_by_ssh_target: BTreeMap<String, String> = BTreeMap::new();
+    let mut used_aliases: HashSet<String> = HashSet::new();
     for host in &configured {
+        used_aliases.insert(host.alias.clone());
         if let Ok(parsed) = SshEndpoint::parse(&host.endpoint) {
             registered_by_ssh_target
                 .entry(parsed.host.clone())
@@ -184,8 +187,22 @@ pub fn build_inventory(
     let ssh_config_hosts = ssh_hosts
         .into_iter()
         .filter_map(|host| {
-            let suggested_alias = suggest_host_alias(&host.alias)?;
             let registered_as = registered_by_ssh_target.get(&host.alias).cloned();
+            let suggested_alias = if let Some(existing) = &registered_as {
+                existing.clone()
+            } else {
+                let base = suggest_host_alias(&host.alias)?;
+                let mut candidate = base.clone();
+                let mut suffix = 2usize;
+                while used_aliases.contains(&candidate) {
+                    let tail = format!("-{suffix}");
+                    let prefix_len = 64usize.saturating_sub(tail.len());
+                    candidate = format!("{}{tail}", &base[..base.len().min(prefix_len)]);
+                    suffix += 1;
+                }
+                used_aliases.insert(candidate.clone());
+                candidate
+            };
             let entry = ScannedSshHostEntry {
                 endpoint: host.ssh_endpoint_url(),
                 alias: host.alias,
@@ -608,28 +625,54 @@ fn expand_include(pattern: &str, ssh_dir: &Path) -> Vec<PathBuf> {
         return resolved.is_file().then_some(resolved).into_iter().collect();
     }
 
-    let Some(parent) = resolved.parent() else {
-        return Vec::new();
-    };
-    let Some(file_pat) = resolved.file_name().and_then(|s| s.to_str()) else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_dir(parent) else {
-        return Vec::new();
-    };
-    let mut matches: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|name| wildcard_match(file_pat, name))
-        })
-        .collect();
-    matches.sort();
-    matches
+    let components: Vec<std::path::Component<'_>> = resolved.components().collect();
+    let mut current = vec![PathBuf::new()];
+    for comp in components {
+        let mut next = Vec::new();
+        match comp {
+            std::path::Component::Normal(os_seg) => {
+                let seg = os_seg.to_string_lossy();
+                let is_glob = seg.contains('*') || seg.contains('?');
+                for base in &current {
+                    if !is_glob {
+                        next.push(base.join(os_seg));
+                    } else if let Ok(entries) = fs::read_dir(base) {
+                        let mut matched: Vec<PathBuf> = entries
+                            .filter_map(|entry| entry.ok())
+                            .map(|entry| entry.path())
+                            .filter(|path| {
+                                path.file_name()
+                                    .and_then(|s| s.to_str())
+                                    .is_some_and(|name| wildcard_match(&seg, name))
+                            })
+                            .collect();
+                        matched.sort();
+                        for path in matched {
+                            next.push(path);
+                            if next.len() >= MAX_CONFIG_FILES {
+                                break;
+                            }
+                        }
+                    }
+                    if next.len() >= MAX_CONFIG_FILES {
+                        break;
+                    }
+                }
+            }
+            other => {
+                for base in &current {
+                    next.push(base.join(other.as_os_str()));
+                }
+            }
+        }
+        current = next;
+        if current.is_empty() {
+            break;
+        }
+    }
+    let mut files: Vec<PathBuf> = current.into_iter().filter(|path| path.is_file()).collect();
+    files.sort();
+    files
 }
 
 #[cfg(test)]
@@ -742,5 +785,25 @@ Host *
         assert!(filtered.configured_hosts.is_empty());
         assert_eq!(filtered.ssh_config_hosts.len(), 1);
         assert_eq!(filtered.ssh_config_hosts[0].alias, "staging");
+    }
+
+    #[test]
+    fn nested_directory_includes_and_alias_collision_dedup_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh_dir = dir.path().join(".ssh");
+        let env_dir = ssh_dir.join("conf.d").join("prod");
+        fs::create_dir_all(&env_dir).unwrap();
+        fs::write(
+            env_dir.join("gpu.conf"),
+            "Host prod.gpu\n  HostName 10.0.0.1\nHost prod-gpu\n  HostName 10.0.0.2\n",
+        )
+        .unwrap();
+        fs::write(ssh_dir.join("config"), "Include conf.d/*/*.conf\n").unwrap();
+
+        let scanned = scan_ssh_config_at(&ssh_dir.join("config"), &ssh_dir);
+        assert_eq!(scanned.len(), 2);
+        let inv = build_inventory(Vec::new(), scanned, None);
+        assert_eq!(inv.ssh_config_hosts[0].suggested_alias, "prod-gpu");
+        assert_eq!(inv.ssh_config_hosts[1].suggested_alias, "prod-gpu-2");
     }
 }

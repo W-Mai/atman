@@ -440,7 +440,9 @@ impl SshTunnelManager {
             .args(["-o", "ServerAliveCountMax=3"])
             .args(["-o", "ConnectTimeout=10"])
             .args(["-o", "BatchMode=yes"])
-            .args(["-o", "StrictHostKeyChecking=accept-new"]);
+            .args(["-o", "StrictHostKeyChecking=accept-new"])
+            .args(["-o", "ControlMaster=no"])
+            .args(["-o", "ControlPath=none"]);
         if let Some(port) = spec.endpoint.ssh_port {
             command.args(["-p", &port.to_string()]);
         }
@@ -544,14 +546,16 @@ fn remote_bootstrap_script(
     auto_start: bool,
     need_token: bool,
 ) -> String {
+    // Keep inner script free of single quotes and invoke via `sh -c '...'` so it works
+    // identically even when the remote login shell is fish, csh, or tcsh.
     let locate = match remote_atman {
-        Some(path) => format!("ATMAN={}", posix_quote(path)),
+        Some(_) => "ATMAN=\"$1\"".to_owned(),
         None => concat!(
             "ATMAN=$(command -v atman 2>/dev/null || true); ",
             "for p in \"$HOME/.local/bin/atman\" \"$HOME/.cargo/bin/atman\" \"/usr/local/bin/atman\" \"/opt/homebrew/bin/atman\"; do ",
             "if [ -z \"$ATMAN\" ] && [ -x \"$p\" ]; then ATMAN=\"$p\"; fi; ",
             "done; ",
-            "if [ -z \"$ATMAN\" ]; then echo 'atman binary not found on remote host (set remote_atman in hosts.toml)' >&2; exit 127; fi"
+            "if [ -z \"$ATMAN\" ]; then echo \"atman binary not found on remote host (set remote_atman in hosts.toml)\" >&2; exit 127; fi"
         )
         .to_owned(),
     };
@@ -565,7 +569,11 @@ fn remote_bootstrap_script(
     if need_token {
         parts.push("\"$ATMAN\" daemon token".to_owned());
     }
-    parts.join("; ")
+    let inner = parts.join("; ");
+    match remote_atman {
+        Some(path) => format!("sh -c {} _ {}", posix_quote(&inner), posix_quote(path)),
+        None => format!("sh -c {}", posix_quote(&inner)),
+    }
 }
 
 fn sanitize_stderr(bytes: &[u8]) -> String {
@@ -674,5 +682,18 @@ else:
         assert_eq!(c.token.as_deref(), Some("fake-remote-token-123456"));
 
         manager.shutdown_all();
+    }
+
+    #[test]
+    fn remote_bootstrap_script_wraps_posix_sh_for_fish_and_tcsh_compatibility() {
+        let default_cmd = remote_bootstrap_script(None, true, true);
+        assert!(default_cmd.starts_with("sh -c '"));
+        assert!(!default_cmd.contains("'\\''"));
+        assert!(default_cmd.contains("daemon start"));
+        assert!(default_cmd.contains("daemon token"));
+
+        let custom_cmd = remote_bootstrap_script(Some("/opt/my bin/atman"), false, true);
+        assert!(custom_cmd.starts_with("sh -c 'ATMAN=\"$1\";"));
+        assert!(custom_cmd.ends_with(" _ '/opt/my bin/atman'"));
     }
 }

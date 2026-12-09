@@ -201,6 +201,15 @@ impl HostCatalog {
     }
 
     pub(crate) fn save(change: HostRegistrationChange) -> Result<HostRegistrationSaved> {
+        Self::save_with_ssh_options(change, None, None, None)
+    }
+
+    pub(crate) fn save_with_ssh_options(
+        change: HostRegistrationChange,
+        remote_port: Option<u16>,
+        auto_start: Option<bool>,
+        remote_atman: Option<String>,
+    ) -> Result<HostRegistrationSaved> {
         let directory = atman_runtime::storage::config_dir()?;
         std::fs::create_dir_all(&directory)?;
         let path = directory.join("hosts.toml");
@@ -225,8 +234,11 @@ impl HostCatalog {
                 .entry("hosts")
                 .or_insert(toml_edit::Item::Table(implicit));
             let mut imported = 0usize;
+            let mut seen_in_batch = std::collections::HashSet::new();
             for entry in entries {
-                if current.registration(&entry.alias).is_some() {
+                if current.registration(&entry.alias).is_some()
+                    || !seen_in_batch.insert(entry.alias.clone())
+                {
                     continue;
                 }
                 Self::validate_host(
@@ -296,9 +308,11 @@ impl HostCatalog {
                     token_env: entry.token_env.clone(),
                     ca_cert: existing_cfg.and_then(|h| h.ca_cert.clone()),
                     no_proxy: existing_cfg.and_then(|h| h.no_proxy),
-                    remote_port: existing_cfg.and_then(|h| h.remote_port),
-                    auto_start: existing_cfg.and_then(|h| h.auto_start),
-                    remote_atman: existing_cfg.and_then(|h| h.remote_atman.clone()),
+                    remote_port: remote_port.or_else(|| existing_cfg.and_then(|h| h.remote_port)),
+                    auto_start: auto_start.or_else(|| existing_cfg.and_then(|h| h.auto_start)),
+                    remote_atman: remote_atman
+                        .clone()
+                        .or_else(|| existing_cfg.and_then(|h| h.remote_atman.clone())),
                 },
             )?;
         }
@@ -334,6 +348,15 @@ impl HostCatalog {
             } else {
                 set_field(registration, "token_env", &entry.token_env);
             }
+            if let Some(port) = remote_port {
+                registration["remote_port"] = toml_edit::Item::Value(toml_edit::Value::from(i64::from(port)));
+            }
+            if let Some(enabled) = auto_start {
+                registration["auto_start"] = toml_edit::Item::Value(toml_edit::Value::from(enabled));
+            }
+            if let Some(bin) = &remote_atman {
+                set_field(registration, "remote_atman", bin);
+            }
         } else if let Some(hosts) = document
             .get_mut("hosts")
             .and_then(toml_edit::Item::as_table_like_mut)
@@ -354,6 +377,12 @@ impl HostCatalog {
             alias: alias.clone(),
             registrations,
         })
+    }
+
+    pub(crate) fn is_ssh(&self, name: &str) -> bool {
+        self.hosts
+            .get(name)
+            .is_some_and(|host| SshEndpoint::is_ssh_url(&host.endpoint))
     }
 
     pub(crate) fn invalidate_ssh(&self, name: &str) {

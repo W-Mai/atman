@@ -2197,13 +2197,14 @@ pub(crate) fn handle_event(
             sidebar.host_filter = None;
             drop(sidebar);
             let inventory = atman_runtime::ssh_config::load_remote_host_inventory(None);
+            let total_scanned = inventory.ssh_config_hosts.len();
             let candidates: Vec<_> = inventory
                 .ssh_config_hosts
                 .into_iter()
                 .filter(|entry| entry.registered_as.is_none())
                 .collect();
             if candidates.is_empty() {
-                let message = if atman_runtime::ssh_config::scan_default_ssh_config().is_empty() {
+                let message = if total_scanned == 0 {
                     "No concrete SSH hosts found in ~/.ssh/config"
                 } else {
                     "All SSH hosts from ~/.ssh/config are already registered"
