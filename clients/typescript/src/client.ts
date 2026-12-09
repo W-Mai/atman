@@ -56,16 +56,22 @@ export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Re
 export interface HttpTransportOptions {
   readonly fetch?: Fetch;
   readonly requestTimeoutMs?: number;
+  readonly eventIdleTimeoutMs?: number;
   readonly maxResponseBytes?: number;
 }
 
 export type HttpClientOptions = HttpTransportOptions & {
   readonly endpoint: string;
   readonly contract: ContractRevision;
+  readonly onHostGenerationChange?: (next: string, previous: string) => void;
 } & ({ readonly token: string; readonly cookie?: never } | { readonly cookie: "same-origin"; readonly token?: never });
+
+const DEFAULT_EVENT_IDLE_TIMEOUT_MS = 45_000;
+const ERROR_BODY_BYTES = 512;
 
 export function transportSettings(options: HttpTransportOptions, cookie?: "same-origin") {
   const timeout = boundedTimeout(options.requestTimeoutMs ?? 30_000);
+  const eventIdleTimeout = boundedTimeout(options.eventIdleTimeoutMs ?? DEFAULT_EVENT_IDLE_TIMEOUT_MS);
   const maxBytes = options.maxResponseBytes ?? 16 * 1024 * 1024;
 
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16 * 1024 * 1024) {
@@ -75,7 +81,7 @@ export function transportSettings(options: HttpTransportOptions, cookie?: "same-
   const fetch: Fetch = cookie === undefined ? send : (input, init) => send(input, {
     ...init, mode: "same-origin", credentials: "same-origin", referrerPolicy: "same-origin",
   });
-  return { fetch, timeout, maxBytes };
+  return { fetch, timeout, eventIdleTimeout, maxBytes };
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -142,8 +148,10 @@ function checkAborted(signal?: AbortSignal): void {
 }
 
 function captureObservation(options: RequestOptions): RequestOptions {
-  const signal = options.signal;
-  return signal === undefined ? Object.freeze({}) : Object.freeze({ signal });
+  const captured: { signal?: AbortSignal; timeoutMs?: number } = {};
+  if (options.signal !== undefined) captured.signal = options.signal;
+  if (options.timeoutMs !== undefined) captured.timeoutMs = boundedTimeout(options.timeoutMs);
+  return Object.freeze(captured);
 }
 
 function captureParameters<Parameters>(parameters: Parameters): Parameters {
@@ -234,6 +242,30 @@ async function readJson(response: Response, maximum: number): Promise<unknown> {
   }
 }
 
+async function readErrorDetail(response: Response): Promise<string | undefined> {
+  if (response.body === null) return undefined;
+  const reader = response.body.getReader();
+  const buffer = new Uint8Array(ERROR_BODY_BYTES);
+  let length = 0;
+  let finished = false;
+  try {
+    while (length < ERROR_BODY_BYTES) {
+      const next = await reader.read();
+      if (next.done) { finished = true; break; }
+      const take = Math.min(next.value.byteLength, ERROR_BODY_BYTES - length);
+      buffer.set(next.value.subarray(0, take), length);
+      length += take;
+    }
+    const text = new TextDecoder("utf-8").decode(buffer.subarray(0, length)).replace(/\s+/g, " ").trim();
+    return text.length > 0 ? text : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (!finished) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 /** Send bounded JSON over the same bearer transport used by RPC and device authentication. */
 export async function requestJson(
   transport: ReturnType<typeof transportSettings>,
@@ -241,6 +273,7 @@ export async function requestJson(
   init: Pick<RequestInit, "method" | "headers" | "body">,
   options: RequestOptions,
   outcome: CommandOutcome,
+  onResponse?: (response: Response) => void,
 ): Promise<unknown> {
   checkAborted(options.signal);
   const lease = requestLease(options.signal, options.timeoutMs === undefined ? transport.timeout : boundedTimeout(options.timeoutMs));
@@ -249,11 +282,16 @@ export async function requestJson(
       ...init, signal: lease.signal, credentials: "omit", redirect: "error",
       referrerPolicy: "no-referrer", cache: "no-store",
     });
-    if (lease.signal.aborted || !response.ok) {
+    if (lease.signal.aborted) {
       await response.body?.cancel().catch(() => {});
-      if (lease.signal.aborted) throw new ClientError("aborted", "Request observation was cancelled", outcome);
-      throw new ClientError("http", `Request failed with HTTP ${response.status}`, outcome, response.status);
+      throw new ClientError("aborted", "Request observation was cancelled", outcome);
     }
+    if (!response.ok) {
+      const detail = await readErrorDetail(response);
+      const message = detail ? `Request failed with HTTP ${response.status}: ${detail}` : `Request failed with HTTP ${response.status}`;
+      throw new ClientError("http", message, outcome, response.status);
+    }
+    onResponse?.(response);
     const raw = await readJson(response, transport.maxBytes);
     if (lease.signal.aborted) throw new ClientError("aborted", "Request observation was cancelled", outcome);
     return raw;
@@ -261,7 +299,10 @@ export async function requestJson(
     if (lease.timedOut) throw new ClientError("timeout", "Request deadline expired", outcome);
     if (lease.signal.aborted) throw new ClientError("aborted", "Request observation was cancelled", outcome);
     if (error instanceof ClientError) throw new ClientError(error.kind, error.message, outcome, error.status);
-    throw new ClientError("transport", "HTTP request failed", outcome);
+    const redirectHint = error instanceof TypeError && /redirect/i.test(error.message)
+      ? "HTTP request was redirected (reload to re-authenticate with proxy)"
+      : "HTTP request failed";
+    throw new ClientError("transport", redirectHint, outcome);
   } finally { lease.dispose(); }
 }
 
@@ -306,9 +347,11 @@ export class HttpClient {
   readonly #token: string | undefined;
   readonly #contract: ContractRevision;
   readonly #transport: ReturnType<typeof transportSettings>;
+  readonly #onHostGenerationChange: ((next: string, previous: string) => void) | undefined;
   #nextId = 1;
   #capabilities: CapabilityCatalog | undefined;
   #negotiating: Promise<CapabilityCatalog> | undefined;
+  #hostGeneration: string | undefined;
 
   constructor(options: HttpClientOptions) {
     let base: URL;
@@ -331,9 +374,27 @@ export class HttpClient {
       schema_revision: revision(options.contract.schema_revision),
     });
     this.#transport = transportSettings(options, options.cookie);
+    this.#onHostGenerationChange = options.onHostGenerationChange;
     this.#rpc = new URL("rpc", base);
     this.#events = new URL("events", base);
     this.#token = options.token;
+  }
+
+  get hostGeneration(): string | undefined { return this.#hostGeneration; }
+
+  #observeGeneration(generation: string | null | undefined): void {
+    const next = generation?.trim();
+    if (!next) return;
+    if (this.#hostGeneration === undefined) {
+      this.#hostGeneration = next;
+      return;
+    }
+    if (this.#hostGeneration !== next) {
+      const previous = this.#hostGeneration;
+      this.#hostGeneration = next;
+      this.#capabilities = undefined;
+      this.#onHostGenerationChange?.(next, previous);
+    }
   }
 
   async capabilities(options: RequestOptions = {}): Promise<CapabilityCatalog> {
@@ -341,13 +402,20 @@ export class HttpClient {
     checkAborted(observation.signal);
     if (this.#capabilities !== undefined) return this.#capabilities;
     if (this.#negotiating === undefined) {
-      this.#negotiating = this.#call("capabilities", {}, "query")
+      this.#negotiating = this.#call("capabilities", {}, "query", observation.timeoutMs === undefined ? {} : { timeoutMs: observation.timeoutMs })
         .then((value) => {
           const catalog = decodeCapabilities(value);
           if (
             catalog.protocol_revision !== this.#contract.protocol_revision
             || catalog.schema_revision !== this.#contract.schema_revision
-          ) throw new ClientError("capability", "Host protocol or schema revision is unsupported", "not_sent");
+          ) {
+            throw new ClientError(
+              "capability",
+              `Host protocol or schema revision is unsupported (host ${catalog.protocol_revision}/${catalog.schema_revision}, client ${this.#contract.protocol_revision}/${this.#contract.schema_revision})`,
+              "not_sent",
+            );
+          }
+          this.#observeGeneration(catalog.host_generation);
           this.#capabilities = catalog;
           return catalog;
         })
@@ -437,7 +505,14 @@ export class HttpClient {
     const headers = this.#headers("application/json");
     headers.set("content-type", "application/json");
     const outcome: CommandOutcome = operation === "command" ? "unknown" : "not_applicable";
-    const raw = await requestJson(this.#transport, this.#rpc.href, { method: "POST", headers, body }, options, outcome);
+    const raw = await requestJson(
+      this.#transport,
+      this.#rpc.href,
+      { method: "POST", headers, body },
+      options,
+      outcome,
+      (response) => this.#observeGeneration(response.headers.get("x-atman-host-generation")),
+    );
     try {
       return decodeEnvelope(raw, id);
     } catch (error) {
@@ -458,9 +533,13 @@ export class HttpClient {
         throw new ClientError("aborted", "Event observation was cancelled");
       }
       if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
-        throw new ClientError("http", `Event subscription failed with HTTP ${response.status}`, "not_applicable", response.status);
+        const detail = await readErrorDetail(response);
+        const message = detail
+          ? `Event subscription failed with HTTP ${response.status}: ${detail}`
+          : `Event subscription failed with HTTP ${response.status}`;
+        throw new ClientError("http", message, "not_applicable", response.status);
       }
+      this.#observeGeneration(response.headers.get("x-atman-host-generation"));
       const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
       if (media !== "text/event-stream" || response.body === null) {
         await response.body?.cancel().catch(() => {});
@@ -473,7 +552,11 @@ export class HttpClient {
         lease.dispose();
       };
       lease.signal.addEventListener("abort", cancelUnread, { once: true });
-      const parsed = parseSse(body, { signal: lease.signal, maxEventBytes: this.#transport.maxBytes });
+      const parsed = parseSse(body, {
+        signal: lease.signal,
+        maxEventBytes: this.#transport.maxBytes,
+        idleTimeoutMs: this.#transport.eventIdleTimeout,
+      });
       const events = (async function* () {
         try { yield* parsed; }
         finally {
@@ -502,7 +585,10 @@ export class HttpClient {
       if (error instanceof ClientError) throw error;
       if (lease.timedOut) throw new ClientError("timeout", "Event connection deadline expired");
       if (lease.signal.aborted) throw new ClientError("aborted", "Event observation was cancelled");
-      throw new ClientError("transport", "Event connection failed");
+      const redirectHint = error instanceof TypeError && /redirect/i.test(error.message)
+        ? "Event connection was redirected (reload to re-authenticate with proxy)"
+        : "Event connection failed";
+      throw new ClientError("transport", redirectHint);
     }
   }
 }

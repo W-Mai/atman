@@ -61,8 +61,12 @@ impl Listener for TlsListener {
             tokio::select! {
                 biased;
                 completed = self.pending.next(), if !self.pending.is_empty() => {
-                    if let Some(Ok(connection)) = completed {
-                        return connection;
+                    match completed {
+                        Some(Ok(connection)) => return connection,
+                        Some(Err(error)) => {
+                            eprintln!("[atman-daemon] remote TLS handshake failed: {error}");
+                        }
+                        None => {}
                     }
                 }
                 connection = self.listener.accept(), if self.pending.len() < MAX_HANDSHAKES => {

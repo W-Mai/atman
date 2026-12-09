@@ -203,3 +203,126 @@ fn credentials_and_queries_cannot_be_embedded_in_an_endpoint() {
         assert!(HttpClient::new(endpoint, "separate-token").is_err());
     }
 }
+
+#[tokio::test]
+async fn http_client_preserves_error_body_and_detects_silent_sse_streams() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    // 1. Non-2xx response preserves server error body text.
+    let err_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err_addr = err_listener.local_addr().unwrap();
+    let err_server = tokio::spawn(async move {
+        let (mut socket, _) = err_listener.accept().await.unwrap();
+        let _ = read_http_request(&mut socket).await;
+        let body = "remote origin mismatch";
+        let resp = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let client = HttpClient::new(&format!("http://{err_addr}"), "test-token")
+        .unwrap()
+        .with_event_idle_timeout(std::time::Duration::from_millis(80));
+    let err = client
+        .capabilities(atman_proto::capabilities::CapabilitiesRequest::default())
+        .await
+        .unwrap_err();
+    match &err {
+        crate::ClientError::HttpStatus { status, message } => {
+            assert_eq!(*status, 403);
+            assert_eq!(message, "remote origin mismatch");
+        }
+        other => panic!("expected HttpStatus, got {other:?}"),
+    }
+    assert_eq!(err.http_status(), Some(403));
+    assert!(!err.is_unknown_outcome());
+    err_server.await.unwrap();
+
+    // 2. Silent SSE stream trips the keepalive idle timeout.
+    let sse_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sse_addr = sse_listener.local_addr().unwrap();
+    let sse_server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = sse_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let req = read_http_request(&mut socket).await;
+                if req.starts_with("POST /rpc") {
+                    let mut methods = std::collections::BTreeMap::new();
+                    methods.insert(
+                        "flow.events".to_owned(),
+                        atman_proto::capabilities::MethodCapability {
+                            revision: 1,
+                            request_schema: None,
+                            response_schema: None,
+                            features: Vec::new(),
+                        },
+                    );
+                    let cap = atman_proto::capabilities::CapabilitiesResponse {
+                        protocol_revision: atman_proto::capabilities::PROTOCOL_REVISION,
+                        schema_revision: atman_proto::capabilities::SCHEMA_REVISION,
+                        host_generation: "test-gen".to_owned(),
+                        methods,
+                    };
+                    let body = serde_json::to_string(&atman_proto::JsonRpcResponse::ok(
+                        Some(serde_json::Value::from(1u64)),
+                        serde_json::to_value(cap).unwrap(),
+                    ))
+                    .unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else if req.starts_with("GET /events") {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.flush().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            });
+        }
+    });
+
+    let sse_client = HttpClient::new(&format!("http://{sse_addr}"), "test-token")
+        .unwrap()
+        .with_event_idle_timeout(std::time::Duration::from_millis(80));
+    let mut sub = sse_client
+        .subscribe_events(atman_proto::flows::ReadFlowEventsRequest {
+            flow: atman_proto::flows::FlowAddress {
+                session_id: atman_proto::SessionId(uuid::Uuid::now_v7()),
+                instance_id: uuid::Uuid::now_v7(),
+            },
+            after: None,
+            limit: 16,
+        })
+        .await
+        .unwrap();
+    let stream_err = sub.next().await.unwrap().unwrap_err();
+    assert!(
+        stream_err.to_string().contains("keepalive"),
+        "unexpected error: {stream_err}"
+    );
+    sse_server.abort();
+}

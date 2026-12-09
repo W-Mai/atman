@@ -104,15 +104,28 @@ impl Takeover {
             .get(GENERATION_HEADER)
             .and_then(|value| value.to_str().ok())
             != Some(self.generation.as_str())
-            || headers.get(UPGRADE).and_then(|value| value.to_str().ok()) != Some(PROTOCOL)
-            || request
-                .extensions()
-                .get::<hyper::upgrade::OnUpgrade>()
-                .is_none()
         {
             return (
                 StatusCode::BAD_REQUEST,
                 "ACP upgrade requires the host generation",
+            )
+                .into_response();
+        }
+        if headers.get(UPGRADE).and_then(|value| value.to_str().ok()) != Some(PROTOCOL) {
+            return (
+                StatusCode::BAD_REQUEST,
+                "ACP upgrade requires Upgrade: atman-acp",
+            )
+                .into_response();
+        }
+        if request
+            .extensions()
+            .get::<hyper::upgrade::OnUpgrade>()
+            .is_none()
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                "ACP upgrade was not negotiated; ensure proxies forward Upgrade: atman-acp",
             )
                 .into_response();
         }

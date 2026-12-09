@@ -255,7 +255,7 @@ async fn require_operator(
     {
         next.run(request).await
     } else {
-        DeviceError::Unauthorized.into_response()
+        DeviceError::OperatorUnauthorized.into_response()
     }
 }
 
@@ -333,7 +333,7 @@ async fn invite(
         RuntimeStore::inspect_session(state.daemon.data_dir(), request.scope.session_id).map_err(
             |error| {
                 if error.kind() == std::io::ErrorKind::NotFound {
-                    DeviceError::Missing
+                    DeviceError::SessionMissing
                 } else {
                     DeviceError::Storage(error)
                 }
@@ -572,7 +572,7 @@ async fn shared_session(
         biased;
         _ = grant.retired() => return Err(DeviceError::Unauthorized),
         summary = catalog.overview(id) => summary.map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound { DeviceError::Missing } else { error.into() }
+            if error.kind() == std::io::ErrorKind::NotFound { DeviceError::SessionMissing } else { error.into() }
         })?.summary,
     };
     Ok(Json(SharedSession {
@@ -863,11 +863,13 @@ impl DeviceError {
     fn response_parts(self) -> (StatusCode, String) {
         let code = match self {
             Self::Invalid => StatusCode::BAD_REQUEST,
-            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::OperatorUnauthorized | Self::InvitationInvalid | Self::Unauthorized => {
+                StatusCode::UNAUTHORIZED
+            }
             Self::Origin => StatusCode::FORBIDDEN,
             Self::DeviceChanged => StatusCode::CONFLICT,
             Self::SubscriptionChanged => StatusCode::CONFLICT,
-            Self::Missing => StatusCode::NOT_FOUND,
+            Self::SessionMissing | Self::Missing => StatusCode::NOT_FOUND,
             Self::Capacity => StatusCode::TOO_MANY_REQUESTS,
             Self::Storage(_) => StatusCode::SERVICE_UNAVAILABLE,
         };

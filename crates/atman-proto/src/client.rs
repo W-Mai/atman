@@ -137,12 +137,29 @@ impl CapabilitySet {
 
 /// A client-side capability requirement mismatch.
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
-#[error("capability mismatch: {kind:?} requested revision {requested}, supported {supported:?}")]
 pub struct CapabilityRequirementError {
     pub kind: CapabilityMismatchKind,
     pub requested: u32,
     pub supported: Option<u32>,
     pub method: Option<String>,
+}
+
+impl std::fmt::Display for CapabilityRequirementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(method) = &self.method {
+            write!(
+                f,
+                "capability mismatch for {method}: {:?} requested revision {}, supported {:?}",
+                self.kind, self.requested, self.supported
+            )
+        } else {
+            write!(
+                f,
+                "capability mismatch: {:?} requested revision {}, supported {:?}",
+                self.kind, self.requested, self.supported
+            )
+        }
+    }
 }
 
 impl CapabilityRequirementError {

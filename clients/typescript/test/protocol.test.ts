@@ -242,3 +242,98 @@ test("cancelling an unread or pending observer releases its response without adv
   expect(cancellations).toBe(2);
   expect(pending.last).toBeUndefined();
 });
+
+test("HTTP error responses preserve bounded server detail and per-request timeoutMs is honored", async () => {
+  const transport = client(async (_url, init) => {
+    if (init?.method === "POST") {
+      const rpc = request(init);
+      if (rpc.method === "capabilities") return response(rpc, catalog());
+      return new Response("remote origin mismatch\nwith extra whitespace", { status: 403 });
+    }
+    return new Response("event target is outside the device scope", { status: 403 });
+  });
+  await expect(transport.request(invoke, { request_id: "r1", flow })).rejects.toMatchObject({
+    kind: "http",
+    status: 403,
+    message: "Request failed with HTTP 403: remote origin mismatch with extra whitespace",
+  });
+  await expect(transport.subscribeFlowEvents(eventsContract, { flow })).rejects.toMatchObject({
+    kind: "http",
+    status: 403,
+    message: "Event subscription failed with HTTP 403: event target is outside the device scope",
+  });
+
+  const slow = client(async (_url, init) => {
+    const rpc = request(init);
+    if (rpc.method === "capabilities") return response(rpc, catalog());
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    });
+  }, 5000);
+  await expect(slow.request(invoke, { request_id: "r2", flow }, { timeoutMs: 25 })).rejects.toMatchObject({
+    kind: "timeout",
+    outcome: "unknown",
+  });
+});
+
+test("SSE idle timeout fires on silent streams and resets on keepalive comments", async () => {
+  const silent = parseSse(new ReadableStream<Uint8Array>({}), { idleTimeoutMs: 30 });
+  await expect(silent.next()).rejects.toMatchObject({
+    kind: "timeout",
+    message: "Event stream timed out waiting for keepalive",
+  });
+
+  const keepalive = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const enc = new TextEncoder();
+      let count = 0;
+      const timer = setInterval(() => {
+        count += 1;
+        if (count <= 3) {
+          controller.enqueue(enc.encode(": keepalive\n\n"));
+        } else {
+          clearInterval(timer);
+          controller.enqueue(enc.encode("event: flow_update\nid: 1\ndata: ok\n\n"));
+          controller.close();
+        }
+      }, 20);
+    },
+  });
+  const events = [];
+  for await (const event of parseSse(keepalive, { idleTimeoutMs: 60 })) events.push(event);
+  expect(events).toEqual([{ event: "flow_update", id: "1", data: "ok" }]);
+});
+
+test("x-atman-host-generation changes invalidate cached capabilities and notify observers", async () => {
+  let generation = "gen-1";
+  let capabilityCalls = 0;
+  const changes: Array<[string, string]> = [];
+  const transport = new HttpClient({
+    endpoint: "http://127.0.0.1:1234/api",
+    token: "test-credential",
+    contract: { protocol_revision: 1, schema_revision: 1 },
+    onHostGenerationChange: (next, prev) => changes.push([next, prev]),
+    fetch: async (_url, init) => {
+      const rpc = request(init);
+      if (rpc.method === "capabilities") {
+        capabilityCalls += 1;
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { ...catalog(), host_generation: generation } }),
+          { headers: { "content-type": "application/json", "x-atman-host-generation": generation } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: {} }),
+        { headers: { "content-type": "application/json", "x-atman-host-generation": generation } },
+      );
+    },
+  });
+  await transport.capabilities();
+  expect(capabilityCalls).toBe(1);
+  generation = "gen-2";
+  await transport.request(invoke, { request_id: "r3", flow });
+  expect(changes).toEqual([["gen-2", "gen-1"]]);
+  expect(transport.hostGeneration).toBe("gen-2");
+  await transport.capabilities();
+  expect(capabilityCalls).toBe(2);
+});

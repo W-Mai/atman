@@ -1202,6 +1202,10 @@ pub(crate) async fn events(
         header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-cache"),
     );
+    response.headers_mut().insert(
+        axum::http::HeaderName::from_static("x-accel-buffering"),
+        axum::http::HeaderValue::from_static("no"),
+    );
     Ok(Some(response))
 }
 

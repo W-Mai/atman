@@ -57,6 +57,8 @@ pub enum ClientError {
     Runtime(#[from] std::io::Error),
     #[error(transparent)]
     Attachment(#[from] Box<atman_runtime::RuntimeError>),
+    #[error("HTTP {status}: {message}")]
+    HttpStatus { status: u16, message: String },
     #[error(transparent)]
     Transport(#[from] reqwest::Error),
     #[error(transparent)]
@@ -81,6 +83,27 @@ pub enum ClientError {
     NativeRequired,
     #[error("the request identity exists in both retained operator namespaces")]
     AmbiguousRequest,
+}
+
+impl ClientError {
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::HttpStatus { status, .. } => Some(*status),
+            Self::Transport(error) => error.status().map(|status| status.as_u16()),
+            _ => None,
+        }
+    }
+
+    pub fn is_unknown_outcome(&self) -> bool {
+        matches!(
+            self,
+            Self::Transport(_)
+                | Self::HttpStatus {
+                    status: 500..=599,
+                    ..
+                }
+        )
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;

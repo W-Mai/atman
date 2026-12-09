@@ -117,6 +117,9 @@ mod terminals;
 const RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// HTTP credentials stay in the Authorization header and are excluded from Debug output.
+const DEFAULT_EVENT_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+const ERROR_BODY_BYTES: usize = 512;
+
 #[derive(Clone)]
 pub struct HttpClient {
     client: reqwest::Client,
@@ -126,6 +129,7 @@ pub struct HttpClient {
     next_id: Arc<AtomicU64>,
     capabilities: Arc<OnceCell<CapabilitiesResponse>>,
     generation: Option<reqwest::header::HeaderValue>,
+    event_idle_timeout: Duration,
 }
 
 impl HttpClient {
@@ -175,7 +179,13 @@ impl HttpClient {
             next_id: Arc::new(AtomicU64::new(1)),
             capabilities: Arc::new(OnceCell::new()),
             generation: None,
+            event_idle_timeout: DEFAULT_EVENT_IDLE_TIMEOUT,
         })
+    }
+
+    pub fn with_event_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.event_idle_timeout = timeout;
+        self
     }
 
     pub async fn capabilities(&self, request: CapabilitiesRequest) -> Result<CapabilitiesResponse> {
@@ -1891,8 +1901,8 @@ impl HttpClient {
                 .send(),
         )
         .await
-        .map_err(|_| ClientError::EventStream("Timed out opening the event stream".into()))??
-        .error_for_status()?;
+        .map_err(|_| ClientError::EventStream("Timed out opening the event stream".into()))??;
+        let response = Self::check_status(response).await?;
         self.check_generation(&response)?;
         if !response
             .headers()
@@ -1909,12 +1919,20 @@ impl HttpClient {
                 "expected text/event-stream".into(),
             ));
         }
+        let idle_timeout = self.event_idle_timeout;
         let input = response.bytes_stream();
         // Bound the parser's pending event before it can accumulate an oversized data field.
         let input = futures::stream::try_unfold(
             (Box::pin(input), 0usize, 0usize),
-            |(mut input, mut bytes, mut line)| async move {
-                let Some(chunk) = input.next().await else {
+            move |(mut input, mut bytes, mut line)| async move {
+                let next = tokio::time::timeout(idle_timeout, input.next())
+                    .await
+                    .map_err(|_| {
+                        ClientError::EventStream(
+                            "event stream timed out waiting for keepalive".into(),
+                        )
+                    })?;
+                let Some(chunk) = next else {
                     return Ok(None);
                 };
                 let chunk = chunk.map_err(ClientError::from)?;
@@ -2053,8 +2071,8 @@ impl HttpClient {
             .timeout(Duration::from_secs(30))
             .json(&request)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        let response = Self::check_status(response).await?;
         self.check_generation(&response)?;
         let generation = response.headers().get(GENERATION_HEADER).cloned();
         let mut chunks = response.bytes_stream();
@@ -2087,6 +2105,38 @@ impl HttpClient {
             return Err(ClientError::ResponseSource);
         }
         Ok(())
+    }
+
+    async fn check_status(response: reqwest::Response) -> Result<reqwest::Response> {
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let mut chunks = response.bytes_stream();
+        let mut body = Vec::new();
+        while body.len() < ERROR_BODY_BYTES {
+            match tokio::time::timeout(Duration::from_secs(2), chunks.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    let take = chunk.len().min(ERROR_BODY_BYTES - body.len());
+                    body.extend_from_slice(&chunk[..take]);
+                }
+                _ => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&body);
+        let detail: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let message = if detail.is_empty() {
+            status
+                .canonical_reason()
+                .unwrap_or("request failed")
+                .to_owned()
+        } else {
+            detail
+        };
+        Err(ClientError::HttpStatus {
+            status: status.as_u16(),
+            message,
+        })
     }
 }
 

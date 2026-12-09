@@ -215,6 +215,10 @@ pub(super) struct NotificationDelivery {
 pub(super) enum DeviceError {
     #[error("invalid device request")]
     Invalid,
+    #[error("invalid operator credential")]
+    OperatorUnauthorized,
+    #[error("invitation expired or already used")]
+    InvitationInvalid,
     #[error("invalid or expired device credential")]
     Unauthorized,
     #[error("browser request must come from the device origin")]
@@ -223,6 +227,8 @@ pub(super) enum DeviceError {
     DeviceChanged,
     #[error("notification subscription has changed")]
     SubscriptionChanged,
+    #[error("session not found")]
+    SessionMissing,
     #[error("device not found")]
     Missing,
     #[error("device capacity reached")]
@@ -570,13 +576,14 @@ impl Registry {
         code: &str,
         now: DateTime<Utc>,
     ) -> Result<IssuedCredentials, DeviceError> {
-        let (invite_id, input) = decode("pair-v1", code)?;
+        let (invite_id, input) =
+            decode("pair-v1", code).map_err(|_| DeviceError::InvitationInvalid)?;
         let mut state = self.state.lock().unwrap();
         let invite = state
             .invitations
             .get(&invite_id)
             .filter(|invite| invite.expires_at > now && matches_digest(&invite.digest, &input))
-            .ok_or(DeviceError::Unauthorized)?;
+            .ok_or(DeviceError::InvitationInvalid)?;
         let expires_at = if let Some(parent) = invite.fork_from {
             state
                 .devices
@@ -1181,7 +1188,7 @@ mod tests {
         assert!(!registry.revoke_invite(cancel.view.id, now));
         assert!(matches!(
             registry.pair(&cancel.code, now),
-            Err(DeviceError::Unauthorized)
+            Err(DeviceError::InvitationInvalid)
         ));
         let paired = registry.pair(&claim.code, now).unwrap();
         assert!(!registry.revoke_invite(claim.view.id, now));
@@ -1256,7 +1263,7 @@ mod tests {
         let ticket = registry.invite("Desktop".into(), scope, now).unwrap();
         assert!(matches!(
             registry.pair(&ticket.code, ticket.view.expires_at),
-            Err(DeviceError::Unauthorized)
+            Err(DeviceError::InvitationInvalid)
         ));
         let ticket = registry.invite("Phone".into(), scope, now).unwrap();
         let paired = registry.pair(&ticket.code, now).unwrap();
@@ -1465,7 +1472,7 @@ mod tests {
         assert!(registry.pair(&ticket.code, now).is_ok());
         assert!(matches!(
             registry.pair(&ticket.code, now),
-            Err(DeviceError::Unauthorized)
+            Err(DeviceError::InvitationInvalid)
         ));
     }
 }

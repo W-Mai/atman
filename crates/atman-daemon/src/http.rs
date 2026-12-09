@@ -173,11 +173,17 @@ async fn sse_handler(
     .into_response())
 }
 
-fn event_stream(stream: EventStream) -> Sse<impl Stream<Item = Result<Event, std::io::Error>>> {
+fn event_stream(stream: EventStream) -> Response {
     let prelude =
         futures::stream::once(async { Ok(Event::default().retry(Duration::from_millis(3000))) });
-    Sse::new(prelude.chain(stream).boxed())
+    let mut response = Sse::new(prelude.chain(stream).boxed())
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response();
+    response.headers_mut().insert(
+        axum::http::HeaderName::from_static("x-accel-buffering"),
+        axum::http::HeaderValue::from_static("no"),
+    );
+    response
 }
 
 fn last_event_id(headers: &HeaderMap) -> Option<u64> {
