@@ -6,17 +6,30 @@ All notable changes to atman are documented in this file.
 
 ## [Unreleased]
 
-- Web Projects shows a travelling highlight while any Flow in a Session runs. A pending form changes the rail to a question mark, and committed completion, cancellation and failure use their own colors.
-- Configure a dedicated external checkout directory per bare repository with `[workspace.bare_roots]`. Managed child Flows and their nested checkouts use the same workspace registry.
-- Open Web histories with individual encoded journal records up to 16 MiB and keep their text available in bounded reader pages.
-- Compact closed batches of older tool results before asking a model for a summary. Existing output references stay readable, and recent and incomplete batches keep their original content.
-- In the local Web Console, use `!nudge` to deliver a message at the next model boundary and `!stop` to cancel the focused turn.
-- Connect an ACP editor to the Atman agent on another machine with `atman acp --ssh HOST`.
-- Open `:workspace` in the local Web workbench to inspect the focused Flow’s workspace binding, registry state and checkout.
-- Complete `@` paths from configured workspace roots on Windows drive paths. The host omits reparse points and hidden entries.
-- Build the explicit and wildcard tool declarations for a model call from the same registry snapshot during MCP changes.
-- Open `:inbox` in the Web workbench to browse the focused Flow’s received and sent delivery history.
-- Limit one generated image with `max_pixels` (default 4,194,304, which is 2048x2048). An existing `[media.image]` section whose `size` is larger than `max_pixels` stops loading, with a notice that names `max_pixels`, until `max_pixels` is raised in that section.
+## [1.26.0] — 2026-12-09
+
+### Remote hosts and ACP
+
+- Show Sessions, Projects, and Activity from multiple selected hosts in one TUI. Open remote Flows in the native conversation and Workflow views, and manage Settings on the selected host.
+- Connect to a remote daemon over `ssh://` using system SSH. Import aliases from `~/.ssh/config` with `atman host scan-ssh`, the TUI Hosts menu, or the Web Workbench. Atman can start the remote daemon, obtain its connection credential over SSH, and reconnect the tunnel when needed.
+- Switch hosts in the Web Workbench through a local daemon, or configure a separate HTTPS listener for remote operators.
+- Run an ACP agent on another machine with `atman acp --ssh HOST`. Attach an ACP editor to an existing native or daemon-owned Session, including one on a configured host. Both ACP protocol versions support audio prompts and experimental provider configuration scoped to the editor connection.
+
+### TUI and Web Workbench
+
+- Show the actual tool name on deferred calls. Inspect tool arguments and results in cards for files, diffs, terminals, Git, MCP, Flows, and more. TUI cards support keyboard navigation and Web Work highlights failed calls.
+- Browse Projects as cards in Web with pinning, sorting, archive controls, Session goals, and workspace status. The Session rail shows where work is running, waiting for an answer, completed, cancelled, or failed.
+- Follow long conversations with paged text and tool output, including individual journal records up to 16 MiB. Catch up after disconnects and inspect retained Workflow nodes, logs, and diffs on demand.
+- Review pending approvals, forms, and compaction in Web with direct keyboard actions. Keep forms reachable after a Session transfer or when saving a Quick Ask.
+- Use `!nudge` to deliver an intervention at a model boundary and `!stop` to cancel the focused turn in the local Web Console. Browse Flow links, deliveries, timers, watchers, worktrees, and Profile grants.
+
+### Tools, media, and runtime
+
+- Discover and invoke deferred tools on demand. Tool declarations use a consistent catalog snapshot when MCP registrations change.
+- Generate images, speech, and video through configured media services. Set request options and usage limits in TUI or Web, preview generated images, and download audio and video.
+- Image generation defaults to a limit of 4,194,304 pixels (2048×2048). Set `[media.image].max_pixels` higher for an existing configuration that requests larger images.
+- Compact older completed tool-result batches before model summarization while preserving their original output references. Active streams keep their timeout alive when data is arriving, and rejected tool images can surface an error to the agent so it can continue the turn.
+- Put managed checkouts for bare repositories under the configured `[workspace.bare_roots]` directories. Browse and open authorized Windows workspace roots, with `@` completion for supported paths.
 
 ## [1.25.1] — 2026-12-02
 
