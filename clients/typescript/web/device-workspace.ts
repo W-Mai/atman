@@ -139,7 +139,23 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   const linkState = createLinkState(connectionState);
   const life = new AbortController();
   const listener = { signal: life.signal };
-  const auth = native ? undefined : new BrowserDeviceClient({ origin: location.origin });
+  const pairedKey = "atman.device.paired";
+  const wasPaired = (value?: boolean): boolean => {
+    try {
+      if (value === true) localStorage.setItem(pairedKey, "1");
+      else if (value === false) localStorage.removeItem(pairedKey);
+      return localStorage.getItem(pairedKey) === "1";
+    } catch { return false; }
+  };
+  let auth: BrowserDeviceClient | undefined;
+  let authInitError: string | undefined;
+  if (!native) {
+    try {
+      auth = new BrowserDeviceClient({ origin: location.origin });
+    } catch (error) {
+      authInitError = error instanceof Error ? error.message : "Browser pairing requires HTTPS.";
+    }
+  }
   const narrow = matchMedia(mediaRailDrawer);
   const memory = new Map<string, ConversationMemory>();
   const storage = viewStorage(native !== undefined);
@@ -262,41 +278,45 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     return pending;
   }
 
-  function exclusive<T>(work: () => Promise<T>): Promise<T> {
-    return navigator.locks?.request(renewalKey, listener, work) ?? work();
+  function exclusive<T>(work: () => Promise<T>, signal: AbortSignal = life.signal): Promise<T> {
+    return navigator.locks?.request(renewalKey, { signal }, work) ?? work();
   }
 
-  function grant(expected?: BrowserDeviceSession): Promise<BrowserDeviceSession> {
+  function grant(expected?: BrowserDeviceSession, signal: AbortSignal = life.signal): Promise<BrowserDeviceSession> {
     const browser = auth;
     if (!browser) throw new Error("Browser pairing is unavailable");
     if (renewing) return renewing.then((value) => { checkDevice(expected, value); return value; });
+    const req = { signal };
     const work = exclusive(async () => {
-      const current = await browser.me(listener).catch((error: unknown) => {
+      const current = await browser.me(req).catch((error: unknown) => {
         if (rejected(error)) return undefined;
         throw error;
       });
       if (current) checkDevice(expected, current);
       const previous = renewId();
       if (!previous && current && Date.parse(current.access_expires_at) > Date.now() + accessMargin) return current;
+      if (!previous && !current && !expected && !wasPaired()) {
+        throw new ClientError("http", "Browser is not paired", "not_applicable", 401);
+      }
       const id = previous ?? crypto.randomUUID();
       renewId(id);
       try {
-        let next = await browser.refresh(id, listener);
+        let next = await browser.refresh(id, req);
         checkDevice(expected ?? current, next);
         renewId("");
         if (Date.parse(next.access_expires_at) <= Date.now()) {
           const retry = crypto.randomUUID();
           renewId(retry);
-          next = await browser.refresh(retry, listener);
+          next = await browser.refresh(retry, req);
           checkDevice(expected ?? current, next);
           renewId("");
         }
         return next;
       } catch (error) {
-        if (rejected(error)) renewId("");
+        if (rejected(error) || (error instanceof ClientError && error.kind === "source")) renewId("");
         throw error;
       }
-    });
+    }, signal);
     renewing = work.finally(() => { renewing = undefined; });
     return renewing;
   }
@@ -389,7 +409,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     feedback();
   }
 
-  function signedOut(reason?: string, retry = false, automatic = false): void {
+  let draftInvitation = "";
+
+  function signedOut(reason?: string, retry = false, automatic = false, reload = false): void {
     clearRecovery();
     if (!retry) notice = undefined;
     retire();
@@ -408,18 +430,21 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     field.required = invitation === undefined;
     field.placeholder = "https://…";
     field.setAttribute("aria-label", "Invitation link");
+    if (!invitation && draftInvitation) field.value = draftInvitation;
     if (!invitation) form.append(field);
-    if (native) {
-      const origin = node("p", "");
-      origin.hidden = true;
-      field.addEventListener("input", () => {
-        editInvitation();
-        try { origin.textContent = deviceInvitationOrigin(field.value.trim()); }
-        catch { origin.textContent = ""; }
-        origin.hidden = !origin.textContent;
-      });
-      form.append(origin);
-    }
+    const origin = node("p", "");
+    origin.hidden = true;
+    const syncOrigin = () => {
+      try { origin.textContent = deviceInvitationOrigin(field.value.trim()); }
+      catch { origin.textContent = ""; }
+      origin.hidden = !origin.textContent;
+    };
+    field.addEventListener("input", () => {
+      if (native) editInvitation();
+      syncOrigin();
+    });
+    syncOrigin();
+    if (!invitation) form.append(origin);
     const pair = node("button", "primary", "Pair device");
     form.append(pair);
     if (native) {
@@ -448,6 +473,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       });
       form.append(scan, scanError);
     }
+    if (reload) form.append(action("Reload page", "primary", () => location.reload()));
     if (retry) form.append(action("Reconnect", "", () => void connect()));
     if (reason) {
       const error = node("p", "dialog-error", reason);
@@ -459,8 +485,9 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       pair.disabled = true;
+      pair.textContent = "Pairing…";
       const link = invitation ?? field.value.trim();
-      field.value = "";
+      draftInvitation = invitation ? "" : link;
       void connect(link);
     });
     box.append(form);
@@ -836,9 +863,18 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       }
       if (!active) {
         const preferred = savedFlow(storage, current.key);
-        const open = preferred ?? current.info.default_flow ?? page.instances.find((item) => item.unavailable == null)?.flow.instance_id;
+        const validPreferred = preferred && page.instances.some((item) => item.flow.instance_id === preferred && item.unavailable == null)
+          ? preferred : undefined;
+        const open = validPreferred ?? current.info.default_flow ?? page.instances.find((item) => item.unavailable == null)?.flow.instance_id;
         if (open) openFlow(open);
-        else content.replaceChildren(node("p", "empty", "This Session has no Flows yet."));
+        else {
+          const emptyBox = node("section", "empty");
+          emptyBox.append(
+            node("p", "", "This Session has no Flows yet."),
+            action("Refresh", "primary", () => void loadDirectory()),
+          );
+          content.replaceChildren(emptyBox);
+        }
       }
       directory();
     } catch (error) {
@@ -869,8 +905,14 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         try {
           await foregroundCheck;
           if (!isCurrent() || init?.signal?.aborted) throw new DOMException("Device view retired", "AbortError");
-          const response = await send(url, init);
+          let response = await send(url, init);
+          if (isCurrent() && response.status === 401 && !native) {
+            await revalidate();
+            if (!isCurrent() || init?.signal?.aborted) throw new DOMException("Device view retired", "AbortError");
+            response = await send(url, init);
+          }
           if (isCurrent() && response.status === 401) {
+            wasPaired(false);
             signedOut("Device access expired or was revoked. Open a new invitation.");
           } else if (isCurrent() && response.status === 409) {
             await revalidate();
@@ -878,7 +920,12 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
           return response;
         } catch (error) {
           if (isCurrent() && (rejected(error) || (error instanceof ClientError && error.kind === "source"))) {
-            signedOut(rejected(error) ? "Device access expired or was revoked. Open a new invitation." : errorMessage(error));
+            const isSourceConflict = error instanceof ClientError && error.kind === "source";
+            if (!isSourceConflict) wasPaired(false);
+            signedOut(
+              rejected(error) ? "Device access expired or was revoked. Open a new invitation." : errorMessage(error),
+              isSourceConflict,
+            );
           }
           throw error;
         }
@@ -918,8 +965,10 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
             }
             throw error;
           }
-        }) : await grant();
+        }, signal) : await grant(undefined, signal);
         if (!valid()) return;
+        wasPaired(true);
+        draftInvitation = "";
         if (link) invitation = undefined;
         open = await browser.session(credentials, { signal });
         revalidate = async () => { credentials = await grant(credentials); };
@@ -1025,16 +1074,15 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         if (!valid() || binding !== current) return;
         openFlow(expectedFork.destination.instance_id, false, { page: result.page, followingTail: true });
       }
-      if (native) {
-        await loadDirectory(false, signal);
-        if (!valid() || binding !== current) return;
-      }
+      await loadDirectory(false, signal);
+      if (!valid() || binding !== current) return;
       clearRecovery();
       disconnectButton.hidden = false;
       refreshButton.hidden = false;
       sidebarToggle.disabled = false;
       const title = open.title || "Shared Session";
       showSessionTitle(title, open.project);
+      document.title = `${title} · atman`;
       connectionState.textContent = input || current.approvals || current.interactions || (current.execution && canControl)
         ? "Connected" : "Read only";
       const row = action("", "session-row", () => { if (narrow.matches) drawer(false); showConversationTarget(content); });
@@ -1043,13 +1091,12 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       row.append(marker, node("span", "session-title", title));
       row.setAttribute("aria-current", "true");
       sessions.replaceChildren(...(open.project ? [node("p", "sidebar-message", open.project)] : []), row);
-      if (!native || !active) feedback();
+      if (!active) feedback();
       current.ready = true;
       if (client.webPush) browserNotifications = bindBrowserNotifications(settingsButton, client.webPush);
       if (native) nativeNotifications = native.bindNotifications?.(settingsButton, client);
       if (native) void discoverNativeNotice();
       else void followNotification();
-      if (!native) await loadDirectory();
     } catch (error) {
       if (valid()) {
         if (expectedFork && binding === previous) {
@@ -1057,16 +1104,31 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
           feedback();
           throw error;
         }
-        if (link && rejected(error)) invitation = undefined;
-        const reason = rejected(error) ? (link ? "The invitation is expired or already used." :
-          native ? "Device access expired or was revoked. Open a new invitation." : undefined) : errorMessage(error);
-        const recover = native !== undefined && !link && transientFailure(error);
+        const previouslyPaired = !native && wasPaired();
+        if (link && rejected(error)) {
+          invitation = undefined;
+          draftInvitation = "";
+        }
+        if (!link && rejected(error)) wasPaired(false);
+        const isCapabilityMismatch = error instanceof ClientError && error.kind === "capability";
+        const reason = rejected(error)
+          ? (link
+              ? "The invitation is expired or already used."
+              : (native || previouslyPaired)
+                ? "Device access expired or was revoked. Open a new invitation."
+                : undefined)
+          : isCapabilityMismatch
+            ? `${errorMessage(error)} Reload the page to load the updated web client.`
+            : errorMessage(error);
+        const recover = !link && transientFailure(error);
         if (recover && recovery) {
           retire();
           connectionState.textContent = "Disconnected";
           feedback();
           recovery.alert.textContent = reason ?? "";
-        } else signedOut(reason, !rejected(error), recover);
+        } else {
+          signedOut(reason, !rejected(error) && !link && !isCapabilityMismatch, recover, isCapabilityMismatch);
+        }
       }
     } finally {
       if (attempt === ticket) {
@@ -1089,10 +1151,12 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       else if (auth) {
         const notifications = browserNotifications;
         const browser = auth;
+        await notifications?.beforeSignOut().catch(() => {});
+        if (binding !== current || life.signal.aborted) return;
         await exclusive(async () => {
           await browser.signOut({ ...listener, deviceId: current.device.id });
           renewId("");
-          await notifications?.unsubscribe().catch(() => {});
+          wasPaired(false);
         });
       }
       if (!life.signal.aborted) signedOut();
@@ -1112,7 +1176,12 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     } catch (error) {
       if (binding !== current) return;
       if (rejected(error) || (error instanceof ClientError && error.kind === "source")) {
-        signedOut(rejected(error) ? "Device access expired or was revoked. Open a new invitation." : errorMessage(error));
+        const isSourceConflict = error instanceof ClientError && error.kind === "source";
+        if (!isSourceConflict) wasPaired(false);
+        signedOut(
+          rejected(error) ? "Device access expired or was revoked. Open a new invitation." : errorMessage(error),
+          isSourceConflict,
+        );
       }
     }
   }
@@ -1161,7 +1230,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       else life.signal.addEventListener("abort", () => void unwatch().catch(() => {}), { once: true });
     }).finally(wake).catch(() => {});
   }
-  if (native) window.addEventListener("online", wakeRecovery, listener);
+  window.addEventListener("online", wakeRecovery, listener);
   document.addEventListener("visibilitychange", () => {
     overview.documentVisibilityChanged();
     if (document.visibilityState === "hidden") {
@@ -1180,7 +1249,16 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     syncActivity();
   }, listener);
   drawer(!narrow.matches);
-  if (invitation) signedOut();
+  if (authInitError) {
+    connectionState.textContent = "Disconnected";
+    showSessionTitle("Shared Session");
+    const box = node("section", "empty");
+    box.append(
+      node("h2", "", "HTTPS required"),
+      node("p", "dialog-error", `${authInitError} Open this paired workbench over HTTPS.`),
+    );
+    content.replaceChildren(box);
+  } else if (invitation) signedOut();
   else void connect();
   return () => { life.abort(); clearRecovery(); attempt?.abort(); retire(); windows.destroy(); void unmount(fork); historyUI.destroy(); };
 }

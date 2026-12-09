@@ -3,7 +3,7 @@ import type { Dtos, DurableCursor, FlowClient, FlowSource } from "../src/index.t
 
 type Subscription = Awaited<ReturnType<FlowClient["observeEvents"]>>;
 type Snapshot = Dtos["ConversationPage"];
-type Continuation = "retry" | "reset";
+type Continuation = "retry" | "poll" | "reset";
 type Stopped = "authentication" | "authorization" | "contract" | "source" | "unavailable";
 
 export type DurableObservationState =
@@ -133,7 +133,7 @@ export async function observeDurable(
           retries = 0;
           resetSinceDelivery = false;
         }
-        next = "retry";
+        next = subscription.catchupOnly ? "poll" : "retry";
       } catch (error) {
         next = recovery(error);
       } finally {
@@ -143,6 +143,12 @@ export async function observeDurable(
     }
     if (signal.aborted) return;
 
+    if (next === "poll") {
+      const ceiling = Math.min(12_000, 1_500 * 2 ** Math.min(retries, 3));
+      retries = Math.min(retries + 1, 3);
+      if (!await wait(Math.round(ceiling * (0.85 + 0.15 * Math.random())), signal)) return;
+      continue;
+    }
     if (next === "reset") {
       if (resetSinceDelivery) {
         emit({ state: "stopped", reason: "source" });

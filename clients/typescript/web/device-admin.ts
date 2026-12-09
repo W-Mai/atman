@@ -7,8 +7,15 @@ export type PairingSession = Readonly<{ id: string; label: string }>;
 export type Invitation = Readonly<{ url: string; expires_at: string; pending?: DevicePairing }>;
 export type InvitationStatus = { state: "pending" | "unavailable" } | { state: "paired"; device: DeviceView };
 
-export function deviceAdmin(token: string, origin = location.origin) {
-  const transport = transportSettings({ maxResponseBytes: 256 * 1024 });
+export function deviceAdmin(token: string, origin = location.origin, onUnauthorized?: () => void) {
+  const transport = transportSettings({
+    maxResponseBytes: 256 * 1024,
+    fetch: async (input, init) => {
+      const response = await fetch(input, init);
+      if (response.status === 401) onUnauthorized?.();
+      return response;
+    },
+  });
   function request(path: string, method: "GET" | "POST" | "DELETE", signal: AbortSignal, body?: object) {
     const headers = new Headers({ Authorization: "Bearer " + token });
     if (body !== undefined) headers.set("Content-Type", "application/json");

@@ -214,3 +214,27 @@ test("retiring a view cancels an in-flight wait and does not open another subscr
   expect(simulation.opened).toHaveLength(1);
   expect(batches).toEqual([]);
 });
+
+test("idle catchup-only stream stays connected across polls instead of flashing reconnecting", async () => {
+  const closed = new AbortController();
+  let polls = 0;
+  const simulation = setup(() => {
+    polls += 1;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.close(); },
+    });
+    return new Response(body, {
+      headers: { "content-type": "text/event-stream", "x-atman-stream-mode": "catchup" },
+    });
+  });
+  const { options, states } = watch(simulation, closed.signal);
+  await observeDurable(options, async () => {
+    if (polls >= 3) {
+      closed.abort();
+      return false;
+    }
+    return true;
+  });
+  expect(polls).toBe(3);
+  expect(states).toEqual([{ state: "connected" }]);
+});

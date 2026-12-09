@@ -2300,33 +2300,68 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     element(
       "p",
       "dialog-copy",
-      "Use the auth_token from this host’s daemon.toml. This tab remembers your connection across refreshes.",
+      `Use the auth_token from ${location.host}’s daemon.toml (run \`atman daemon token\` on the host). This tab remembers your connection across refreshes.`,
     ),
     credential.label,
     auth.error,
     connectButton,
   );
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let reconnectDelay = 2_000;
+  let reconnectToken: string | undefined;
+  let authRotated = false;
+  function clearStartupRetry(): void {
+    if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+    reconnectToken = undefined;
+    reconnectDelay = 2_000;
+  }
+  function scheduleStartupRetry(token: string): void {
+    clearStartupRetry();
+    reconnectToken = token;
+    const delay = reconnectDelay;
+    reconnectDelay = Math.min(15_000, reconnectDelay * 2);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined;
+      if (api === undefined && reconnectToken === token && !auth.node.open) {
+        void connect(token, true);
+      }
+    }, delay);
+  }
+  function transientConnectFailure(error: unknown): boolean {
+    if (!(error instanceof ClientError)) return false;
+    return error.kind === "transport" || error.kind === "timeout"
+      || (error.kind === "http" && (error.status === 408 || error.status === 429 || (error.status !== undefined && error.status >= 500)));
+  }
   auth.form.addEventListener("submit", (event) => {
     event.preventDefault();
     void connect(credential.input.value.trim());
   });
 
-  async function connect(token: string): Promise<void> {
+  async function connect(token: string, automatic = false): Promise<void> {
+    if (!automatic) clearStartupRetry();
     const attempt = ++connectionRevision;
     retireProjectPreviews();
     connectionRead?.abort();
     const connection = new AbortController();
     connectionRead = connection;
     connectButton.disabled = true;
+    connectButton.textContent = "Connecting…";
     auth.error.textContent = "";
     connectionState.textContent = "Connecting…";
     if (!auth.node.open) empty("Connecting…", "");
     let unauthorized = false;
+    const hostBase = new URL("./", location.href).href;
     try {
       const transport = new HttpClient({
-        endpoint: `${location.origin}/`,
+        endpoint: hostBase,
         token,
         contract,
+        onHostGenerationChange: () => {
+          if (attempt !== connectionRevision || api === undefined) return;
+          setStatus("Host restarted — refreshed workspace.");
+          refreshDirectory();
+        },
         fetch: async (input, init) => {
           const response = await fetch(input, init);
           if (response.status === 401) {
@@ -2341,12 +2376,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       const source = new AtmanClient(transport);
       const negotiated = await source.capabilities({ signal: connection.signal });
       if (attempt !== connectionRevision) return;
-      if ((originalCredential ?? saved("token")) !== token) {
+      if (!authRotated && (originalCredential ?? saved("token")) !== token) {
         remember("session");
         remember("flows");
         remember("draftScope");
         drafts.clear();
       }
+      authRotated = false;
+      clearStartupRetry();
       originalCredential = token;
       const storedScope = saved("draftScope");
       try {
@@ -2462,6 +2499,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         composeControls: ["flow.control_batch", "flow.execution"].every(available),
         ...(["flow.control_history", "flow.control_status"].every(available) ? { controls: source } : {}) });
       credential.input.value = "";
+      disconnectButton.hidden = false;
+      refreshButton.hidden = false;
+      document.title = `atman · ${location.host}`;
       connectionState.textContent = "Connected";
       auth.node.close();
       refreshDirectory();
@@ -2470,8 +2510,18 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     } catch (error) {
       if (attempt !== connectionRevision) return;
       connectionState.textContent = "Disconnected";
+      disconnectButton.hidden = true;
+      refreshButton.hidden = true;
       if (unauthorized && saved("token") === token) remember("token");
-      if (auth.node.open || unauthorized) {
+      const isCapabilityMismatch = error instanceof ClientError && error.kind === "capability";
+      if (isCapabilityMismatch) {
+        auth.node.close();
+        empty(
+          "Web client update required",
+          `${message(error)} Reload the page to load the updated bundle.`,
+          button("Reload page", "Reload page", () => location.reload(), "primary"),
+        );
+      } else if (auth.node.open || unauthorized) {
         renderDisconnected();
         if (!auth.node.open) auth.node.showModal();
         auth.error.textContent = unauthorized ? "The daemon token is invalid." : message(error);
@@ -2479,15 +2529,20 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         credential.input.focus();
         credential.input.select();
       } else {
+        const canRetry = transientConnectFailure(error);
         empty(
           "Couldn’t reconnect",
-          message(error),
+          canRetry ? `${message(error)} Retrying automatically…` : message(error),
           button("Retry", "Retry connection", () => void connect(token), "primary"),
-          button("Enter token", "Connect to this host", () => auth.node.showModal()),
+          button("Enter token", "Connect to this host", () => { clearStartupRetry(); auth.node.showModal(); }),
         );
+        if (canRetry) scheduleStartupRetry(token);
       }
     } finally {
-      if (attempt === connectionRevision) connectButton.disabled = false;
+      if (attempt === connectionRevision) {
+        connectButton.disabled = false;
+        connectButton.textContent = "Connect";
+      }
     }
   }
 
@@ -2634,6 +2689,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     approvals.disconnect();
     interactions.disconnect(!reason);
     remember("token");
+    clearStartupRetry();
+    authRotated = Boolean(reason);
     if (!reason) {
       remember("session");
       remember("flows");
@@ -2696,6 +2753,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     tabs.replaceChildren();
     showSessionTitle("No Session selected");
     connectionState.textContent = "Disconnected";
+    disconnectButton.hidden = true;
+    refreshButton.hidden = true;
+    document.title = `atman · ${location.host}`;
     setStatus("");
     renderDisconnected();
     if (!auth.node.open) auth.node.showModal();
@@ -2717,6 +2777,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   const listener = { signal: lifetime.signal };
   document.addEventListener("visibilitychange", () => overview.documentVisibilityChanged(), listener);
+  window.addEventListener("online", () => {
+    if (api === undefined && reconnectToken !== undefined && !auth.node.open) {
+      reconnectDelay = 2_000;
+      void connect(reconnectToken, true);
+    }
+  }, listener);
   window.addEventListener("pagehide", () => {
     for (const question of questionWindows.values()) question.flushDraft();
   }, listener);
@@ -2735,7 +2801,13 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const view = openingSession ? undefined : activeWindow === undefined
       ? selected : read && activityTargets.get(read)?.view;
     const session = view && { id: view.session_id, label: view.title || view.session_id.slice(0, 8) };
-    deviceManager.open(deviceAdmin(originalCredential), session, connectionRead.signal);
+    deviceManager.open(
+      deviceAdmin(originalCredential, location.origin, () => {
+        if (api !== undefined) disconnect("The connection credential has expired or is invalid.");
+      }),
+      session,
+      connectionRead.signal,
+    );
   }, listener);
   function openSettings(focusCoAuthor: boolean) {
     if (settings.node.open) return;
@@ -2771,7 +2843,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }, listener);
 
   const savedToken = saved("token");
+  document.title = `atman · ${location.host}`;
   if (savedToken === undefined) {
+    disconnectButton.hidden = true;
+    refreshButton.hidden = true;
     renderDisconnected();
     auth.node.showModal();
   } else {

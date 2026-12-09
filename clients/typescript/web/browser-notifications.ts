@@ -154,9 +154,21 @@ export function bindBrowserNotifications(button: HTMLButtonElement, api: Browser
   disable.addEventListener("click", () => void change(false), options);
   close.addEventListener("click", () => dialog.close(), options);
   void check();
+  async function beforeSignOut(): Promise<void> {
+    if (status?.enabled) {
+      await api.update({
+        request_id: crypto.randomUUID(),
+        expected_revision: status.revision,
+        subscription: null,
+      }, options).catch(() => {});
+    }
+    await unsubscribe().catch(() => {});
+  }
+
   return {
     check,
     unsubscribe,
+    beforeSignOut,
     destroy() { lifetime.abort(); dialog.remove(); button.hidden = true; },
   };
 }

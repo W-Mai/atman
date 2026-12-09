@@ -33,7 +33,7 @@ test("the style sheets use the same breakpoints as the script", () => {
 
 test("connection text maps to a tone and a text mark", () => {
   expect(connectionTone("Connected")).toEqual({ tone: "ok", mark: "[x]" });
+  expect(connectionTone("Read only")).toEqual({ tone: "ok", mark: "⊘" });
   expect(connectionTone("Disconnected")).toEqual({ tone: "bad", mark: "[ ]" });
   expect(connectionTone("Connecting…")).toEqual({ tone: "warn", mark: "◐" });
-  expect(connectionTone("Read only")).toEqual({ tone: "warn", mark: "◐" });
 });

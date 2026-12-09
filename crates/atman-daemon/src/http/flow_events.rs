@@ -13,7 +13,7 @@ use atman_runtime::{
 use axum::{
     extract::{Extension, Query, State},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Json, Response, sse::Event},
+    response::{Json, Response, sse::Event},
 };
 use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -120,24 +120,24 @@ async fn receipt_stream(
     daemon: &DaemonState,
     address: FlowAddress,
     after: Option<FlowPosition>,
-) -> io::Result<EventStream> {
+) -> io::Result<(EventStream, bool)> {
     let flow = flow_service::core_address(address);
     let host = daemon.runtime_host();
     let limit = NonZeroUsize::new(32).unwrap();
-    let mut updates = if let Some(worker) = host
+    let (mut updates, catchup_only) = if let Some(worker) = host
         .session(flow.session_id.0)
         .ok()
         .and_then(|session| session.loaded_flow(&flow.instance_id))
     {
-        worker.subscribe_event_receipts(after, limit).await?
+        (worker.subscribe_event_receipts(after, limit).await?, false)
     } else {
         // A recorded Flow can return a bounded catch-up page without starting an owner.
         let page = SessionCatalog::new(Some(host), Some(daemon.data_dir().to_owned()))
             .event_receipts_page(&flow, after, limit)
             .await?;
-        futures::stream::iter([Ok(page)]).boxed()
+        (futures::stream::iter([Ok(page)]).boxed(), true)
     };
-    Ok(async_stream::try_stream! {
+    let stream = async_stream::try_stream! {
         while let Some(page) = updates.next().await {
             for batch in page?.batches {
                 let batch = receipt_batch(batch)?;
@@ -146,7 +146,8 @@ async fn receipt_stream(
             }
         }
     }
-    .boxed())
+    .boxed();
+    Ok((stream, catchup_only))
 }
 
 pub(crate) async fn receipt_response(
@@ -183,10 +184,17 @@ pub(crate) async fn receipt_response(
         session_id: query.session_id,
         instance_id,
     };
-    let stream = receipt_stream(daemon, address, after)
+    let (stream, catchup_only) = receipt_stream(daemon, address, after)
         .await
         .map_err(read_error)?;
-    Ok(super::event_stream(stream.take_until(shutdown.cancelled_owned()).boxed()).into_response())
+    let mut response = super::event_stream(stream.take_until(shutdown.cancelled_owned()).boxed());
+    if catchup_only {
+        response.headers_mut().insert(
+            axum::http::HeaderName::from_static("x-atman-stream-mode"),
+            axum::http::HeaderValue::from_static("catchup"),
+        );
+    }
+    Ok(response)
 }
 
 pub(super) async fn sse_receipts(

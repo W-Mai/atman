@@ -243,7 +243,11 @@
       unavailable = failure instanceof ClientError && failure.status === 404;
       error = unavailable
         ? "Device access is disabled on this host. Enable it in remote.toml on the standalone daemon."
-        : "Could not load paired devices.";
+        : failure instanceof ClientError && failure.status === 401
+          ? "The daemon token is invalid or expired. Reconnect to manage devices."
+          : failure instanceof Error && failure.message
+            ? failure.message
+            : "Could not load paired devices.";
     } finally {
       if (current(owner)) {
         busy = false;

@@ -39,6 +39,7 @@ export type ConnectionTone = "ok" | "warn" | "bad";
 export function connectionTone(text: string): { tone: ConnectionTone; mark: string } {
   const value = text.trim().toLowerCase();
   if (value === "connected") return { tone: "ok", mark: "[x]" };
+  if (value === "read only") return { tone: "ok", mark: "⊘" };
   if (value === "disconnected" || value === "") return { tone: "bad", mark: "[ ]" };
   // The terminal's lost-source header: ⚠ in the warning colour (status.rs:88).
   if (value === "offline") return { tone: "warn", mark: "⚠" };

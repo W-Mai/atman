@@ -111,6 +111,7 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
   let current: Binding | undefined;
   let closed = false;
   let paused = false;
+  let stopped = false;
   const valid = (binding: Binding) => current === binding && !closed && !binding.stop.signal.aborted;
 
   function close(): void {
@@ -207,24 +208,32 @@ export function createDraftObserver(options: Options, wait: Wait = delay) {
     }
   }
 
-  function bind(page: Boundary): void {
+  function bind(page: Boundary, force = false): void {
     if (closed) return;
     const head = bindHead(source, page);
     const key = `${head.branch}:${head.version}`;
-    if (current?.key === key) return;
+    if (!force && current?.key === key && !current.stop.signal.aborted && !stopped) return;
     const previous = current;
+    stopped = false;
     const binding: Binding = { head, key, stop: new AbortController(),
       progress: { known: undefined, lastCursor: undefined, detached: false } };
     current = binding;
     previous?.stop.abort();
-    if (previous !== undefined) onState({ state: "head_reset" });
+    if (previous !== undefined && previous.key !== key) onState({ state: "head_reset" });
     if (!paused) start(binding);
   }
 
   function start(binding: Binding): void {
-    void observe(binding).catch(() => {
-      if (valid(binding)) onState({ state: "stopped", reason: "source" });
-    });
+    void observe(binding)
+      .then(() => {
+        if (valid(binding) && !paused && !binding.stop.signal.aborted) stopped = true;
+      })
+      .catch(() => {
+        if (valid(binding)) {
+          stopped = true;
+          onState({ state: "stopped", reason: "source" });
+        }
+      });
   }
 
   function pause(): void {

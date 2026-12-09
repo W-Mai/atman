@@ -333,7 +333,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
     board.setAttribute("aria-label", "Projects, arrows select, Enter opens");
     board.style.setProperty("--ph-columns", String(columns));
     if (!entries.length) {
-      board.append(node("p", "ph-empty", env.loading() ? "" : "No projects registered yet. Start atman inside a project to add it."));
+      board.append(node("p", "ph-empty", env.loading() || env.error() ? "" : "No projects registered yet. Start atman inside a project to add it."));
       return;
     }
     const page = paging(selectedIndex, perPage, entries.length);

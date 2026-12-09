@@ -943,11 +943,16 @@ export function showConversation(
           schedule();
         },
         onState: (state) => {
+          const wasDown = durableDown || durableStopped;
           observationState = state;
-          durableDown = state.state === "reconnecting";
-          durableStopped = state.state === "stopped" && state.reason === "unavailable";
+          durableDown = state.state === "reconnecting" || state.state === "checking_source";
+          durableStopped = state.state === "stopped";
           options.linkDown?.(linkDown());
           syncStatus();
+          if (state.state === "connected" && wasDown) {
+            options.executionChanged?.();
+            schedule();
+          }
         },
       });
     } finally {
@@ -1094,7 +1099,7 @@ export function showConversation(
     page = next;
     if (live) {
       rememberCheckpoint(next.source.cursor);
-      live.bind(next);
+      live.bind(next, true);
     }
     draw(followingTail, sameSource, restored?.anchor);
     if (!verified) {
@@ -1106,7 +1111,9 @@ export function showConversation(
     if (options.draftFor) useDraft(options.draftFor(next));
     inbox?.install(next.head, next.source.cursor);
     options.history?.installed(history);
-    if (!observation && (!options.pauseWhenHidden || !observationAfter)) observationAfter = next.source.cursor;
+    if (!observation && (!options.pauseWhenHidden || !observationAfter || observationState?.state === "stopped")) {
+      observationAfter = next.source.cursor;
+    }
     observeVisible();
   }
 

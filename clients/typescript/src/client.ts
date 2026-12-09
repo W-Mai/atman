@@ -337,6 +337,7 @@ export interface FlowEventsContract<Batch extends DurableBatch> extends Capabili
 
 interface EventConnection {
   readonly events: AsyncGenerator<SseEvent>;
+  readonly catchupOnly?: boolean;
   close(): Promise<void>;
 }
 
@@ -540,6 +541,7 @@ export class HttpClient {
         throw new ClientError("http", message, "not_applicable", response.status);
       }
       this.#observeGeneration(response.headers.get("x-atman-host-generation"));
+      const catchupOnly = response.headers.get("x-atman-stream-mode")?.trim().toLowerCase() === "catchup";
       const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
       if (media !== "text/event-stream" || response.body === null) {
         await response.body?.cancel().catch(() => {});
@@ -567,6 +569,7 @@ export class HttpClient {
       let closing: Promise<void> | undefined;
       return {
         events,
+        catchupOnly,
         close() {
           closing ??= (async () => {
             lease.abort();
@@ -607,6 +610,7 @@ export class FlowEventSubscription<Batch extends DurableBatch> implements AsyncI
 
   get flow(): Readonly<FlowSource> { return this.#cursor.source; }
   get last(): Readonly<DurableCursor> | undefined { return this.#cursor.last; }
+  get catchupOnly(): boolean { return this.#connection.catchupOnly === true; }
   [Symbol.asyncIterator](): AsyncIterableIterator<Batch> { return this; }
   next(): Promise<IteratorResult<Batch>> { return this.#iterator.next(); }
   async return(): Promise<IteratorResult<Batch>> {
