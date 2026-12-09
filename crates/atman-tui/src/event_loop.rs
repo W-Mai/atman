@@ -3334,7 +3334,12 @@ fn apply_view_command(
                     .lock()
                     .unwrap()
                     .registration_saved(saved.registrations, control_tx);
-                if let Some(entry) = saved_entry {
+                if let Some(count) = saved.alias.strip_prefix("__imported__:") {
+                    app.app.push_note(
+                        format!("Imported {count} SSH host(s) from ~/.ssh/config"),
+                        crate::app::NoteLevel::Info,
+                    );
+                } else if let Some(entry) = saved_entry {
                     if !entry.token_env.is_empty() && std::env::var_os(&entry.token_env).is_none() {
                         app.app.push_note(
                             format!(

@@ -547,10 +547,27 @@ async fn resolve_remote(alias: String, path: PathBuf) -> Result<ResolvedRemote, 
 pub(crate) fn routes() -> Router<Arc<HttpState>> {
     Router::new()
         .route("/hosts", get(list_hosts).post(save_host))
+        .route("/hosts/ssh-config", get(scan_ssh_config))
         .route("/hosts/{alias}", delete(delete_host))
         .route("/hosts/{alias}/test", post(test_host))
         .route("/hosts/{alias}/rpc", post(proxy_rpc))
         .route("/hosts/{alias}/events", get(proxy_events))
+}
+
+async fn scan_ssh_config(
+    override_path: Option<Extension<HostsPathOverride>>,
+) -> Result<Json<Vec<atman_runtime::ssh_config::ScannedSshHostEntry>>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || {
+        let path = resolve_hosts_path(override_path)?;
+        let configured = atman_runtime::ssh_config::load_configured_hosts_from(&path);
+        let ssh_hosts = atman_runtime::ssh_config::scan_default_ssh_config();
+        let inventory = atman_runtime::ssh_config::build_inventory(configured, ssh_hosts, None);
+        Ok::<_, anyhow::Error>(inventory.ssh_config_hosts)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map(Json)
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
 }
 
 async fn list_hosts(

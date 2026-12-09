@@ -99,6 +99,7 @@ enum Action {
     CloseHostFilter,
     ShowAllHosts,
     AddHost,
+    ImportSshHosts,
     EditHost(String),
     RemoveHost(String),
     RetryHost(String),
@@ -2190,6 +2191,29 @@ pub(crate) fn handle_event(
                     "Host registration has changed",
                     crate::app::NoteLevel::Error,
                 );
+            }
+        }
+        Action::ImportSshHosts => {
+            sidebar.host_filter = None;
+            drop(sidebar);
+            let inventory = atman_runtime::ssh_config::load_remote_host_inventory(None);
+            let candidates: Vec<_> = inventory
+                .ssh_config_hosts
+                .into_iter()
+                .filter(|entry| entry.registered_as.is_none())
+                .collect();
+            if candidates.is_empty() {
+                let message = if atman_runtime::ssh_config::scan_default_ssh_config().is_empty() {
+                    "No concrete SSH hosts found in ~/.ssh/config"
+                } else {
+                    "All SSH hosts from ~/.ssh/config are already registered"
+                };
+                ui.app.push_note(message, crate::app::NoteLevel::Info);
+            } else {
+                if let Err(error) = ui.wm.modals.form_modal.open_ssh_host_import(candidates) {
+                    ui.app.push_note(error, crate::app::NoteLevel::Error);
+                }
+                ui.wm.sync_modals();
             }
         }
         Action::CloseHostFilter => {

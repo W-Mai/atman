@@ -184,6 +184,18 @@ enum HostAction {
         /// Alias of the remote Host to remove.
         alias: String,
     },
+    /// Scan ~/.ssh/config for concrete SSH hosts and optionally import them into hosts.toml.
+    ScanSsh {
+        /// Specific SSH host alias(es) from ~/.ssh/config to import into hosts.toml.
+        #[arg(long = "add", value_name = "ALIAS")]
+        add: Vec<String>,
+        /// Import all unregistered SSH hosts discovered in ~/.ssh/config.
+        #[arg(long)]
+        all: bool,
+        /// Overwrite existing Host entries with the same alias when importing.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -1253,6 +1265,104 @@ async fn cmd_host(action: HostAction) -> Result<()> {
                 atman_tui::host_registration::HostRegistrationChange::Remove(existing),
             )?;
             println!("Removed Host '{alias}' from {}", path.display());
+            Ok(())
+        }
+        HostAction::ScanSsh { add, all, force } => {
+            let inventory = atman_runtime::ssh_config::load_remote_host_inventory(None);
+            if inventory.ssh_config_hosts.is_empty() {
+                println!("No concrete SSH hosts found in ~/.ssh/config");
+                return Ok(());
+            }
+            if add.is_empty() && !all {
+                println!(
+                    "SSH hosts in ~/.ssh/config ({} found):",
+                    inventory.ssh_config_hosts.len()
+                );
+                for entry in &inventory.ssh_config_hosts {
+                    let target = atman_runtime::ssh_config::SshConfigHost {
+                        alias: entry.alias.clone(),
+                        hostname: entry.hostname.clone(),
+                        user: entry.user.clone(),
+                        port: entry.port,
+                        proxy_jump: entry.proxy_jump.clone(),
+                        source: entry.source.clone(),
+                    }
+                    .display_target();
+                    let status = match &entry.registered_as {
+                        Some(name) => format!("[registered as {name}]"),
+                        None if entry.suggested_alias != entry.alias => {
+                            format!("[available -> {}]", entry.suggested_alias)
+                        }
+                        None => "[available]".into(),
+                    };
+                    println!(
+                        "  {:<20} {:<32} {}  ({})",
+                        entry.alias, target, status, entry.source
+                    );
+                }
+                println!(
+                    "\nImport one:  atman host scan-ssh --add <alias>\nImport all:  atman host scan-ssh --all"
+                );
+                return Ok(());
+            }
+
+            let selected: Vec<&atman_runtime::ssh_config::ScannedSshHostEntry> = if all {
+                inventory
+                    .ssh_config_hosts
+                    .iter()
+                    .filter(|entry| force || entry.registered_as.is_none())
+                    .collect()
+            } else {
+                let mut picked = Vec::new();
+                for name in &add {
+                    let found = inventory.ssh_config_hosts.iter().find(|entry| {
+                        entry.alias == *name || entry.suggested_alias == *name
+                    });
+                    let Some(entry) = found else {
+                        anyhow::bail!("SSH host '{name}' was not found in ~/.ssh/config");
+                    };
+                    picked.push(entry);
+                }
+                picked
+            };
+
+            if selected.is_empty() {
+                println!("All discovered SSH hosts are already registered in {}", path.display());
+                return Ok(());
+            }
+
+            let mut imported = 0usize;
+            for entry in selected {
+                let catalog = host_catalog::HostCatalog::load()?;
+                let expected = catalog.registration(&entry.suggested_alias);
+                if expected.is_some() && !force {
+                    println!(
+                        "  [-] {:<16} already exists in hosts.toml (skipped; pass --force to overwrite)",
+                        entry.suggested_alias
+                    );
+                    continue;
+                }
+                let reg = atman_tui::host_registration::HostRegistration {
+                    alias: entry.suggested_alias.clone(),
+                    endpoint: entry.endpoint.clone(),
+                    token_env: String::new(),
+                };
+                host_catalog::HostCatalog::save(
+                    atman_tui::host_registration::HostRegistrationChange::Save {
+                        expected,
+                        entry: reg,
+                    },
+                )?;
+                imported += 1;
+                println!(
+                    "  [✓] {:<16} -> {} (SSH auto-tunnel · auto token)",
+                    entry.suggested_alias, entry.endpoint
+                );
+            }
+            println!(
+                "Imported {imported} SSH host(s) into {}. Test with `atman host test`.",
+                path.display()
+            );
             Ok(())
         }
     }

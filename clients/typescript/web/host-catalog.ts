@@ -21,6 +21,18 @@ export interface HostTestResult {
   readonly error?: string;
 }
 
+export interface ScannedSshHost {
+  readonly alias: string;
+  readonly suggested_alias: string;
+  readonly endpoint: string;
+  readonly hostname?: string;
+  readonly user?: string;
+  readonly port?: number;
+  readonly proxy_jump?: string;
+  readonly source: string;
+  readonly registered_as?: string;
+}
+
 export function hostCatalogApi(token: string, baseUrl: string, onUnauthorized?: () => void) {
   const root = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
   const transport = transportSettings({
@@ -63,6 +75,9 @@ export function hostCatalogApi(token: string, baseUrl: string, onUnauthorized?: 
     },
     async test(alias: string, signal?: AbortSignal): Promise<HostTestResult> {
       return await send(`/${encodeURIComponent(alias)}/test`, "POST", signal) as HostTestResult;
+    },
+    async scanSsh(signal?: AbortSignal): Promise<ReadonlyArray<ScannedSshHost>> {
+      return await send("/ssh-config", "GET", signal) as ReadonlyArray<ScannedSshHost>;
     },
   };
 }

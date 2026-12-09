@@ -10,6 +10,7 @@ pub enum HostRegistrationChange {
         expected: Option<HostRegistration>,
         entry: HostRegistration,
     },
+    ImportMany(Vec<HostRegistration>),
     Remove(HostRegistration),
 }
 

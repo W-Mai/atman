@@ -2870,6 +2870,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }, listener);
   const hostDialog = dialog("Hosts (hosts.toml)");
   const hostList = element("div", "host-catalog-list");
+  const hostSshSection = element("div", "host-catalog-list");
+  const hostScanSshButton = button("Scan ~/.ssh/config", "Scan ~/.ssh/config for SSH hosts", () => {
+    void renderSshScanList();
+  });
   const hostAddAlias = field("Alias", "build");
   const hostAddEndpoint = field("Endpoint (ssh://[user@]host, https://..., or loopback http://...)", "ssh://gpu-box or https://build.example.com/");
   const hostAddEnv = field("Operator token env var (optional for ssh://)", "ATMAN_BUILD_TOKEN");
@@ -2889,16 +2893,81 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     hostSaveButton.textContent = "Add Host";
     hostCancelEditButton.hidden = true;
   }
-  hostDialog.node.addEventListener("close", () => resetHostEditor());
+  hostDialog.node.addEventListener("close", () => {
+    resetHostEditor();
+    hostSshSection.replaceChildren();
+  });
   hostDialog.form.append(
     element("p", "dialog-copy", "Switch between this host and remote Hosts from hosts.toml. Remote tokens stay on the local daemon."),
     hostList,
+    hostScanSshButton,
+    hostSshSection,
     hostAddAlias.label,
     hostAddEndpoint.label,
     hostAddEnv.label,
     hostDialog.error,
     hostFormActions,
   );
+
+  async function renderSshScanList(): Promise<void> {
+    const token = originalCredential ?? saved("token");
+    if (!token) return;
+    const hostBase = new URL("./", location.href).href;
+    const catalogApi = hostCatalogApi(token, hostBase, () => {
+      if (api !== undefined) disconnect("The connection credential has expired or is invalid.");
+    });
+    hostScanSshButton.disabled = true;
+    hostDialog.error.textContent = "";
+    hostSshSection.replaceChildren(element("p", "dialog-copy", "Scanning ~/.ssh/config…"));
+    try {
+      const scanned = await catalogApi.scanSsh();
+      if (!scanned.length) {
+        hostSshSection.replaceChildren(element("p", "dialog-copy", "No concrete SSH hosts found in ~/.ssh/config."));
+        return;
+      }
+      const rows = scanned.map((entry) => {
+        const row = element("div", "setting-row");
+        const hostLabel = entry.hostname ?? entry.alias;
+        const target = `${entry.user ? `${entry.user}@` : ""}${hostLabel}${entry.port && entry.port !== 22 ? `:${entry.port}` : ""}${entry.proxy_jump ? ` via ${entry.proxy_jump}` : ""}`;
+        const meta = element("div", "");
+        meta.append(
+          element("strong", "", entry.alias),
+          element("p", "dialog-copy", `${target} · ${entry.source}`),
+        );
+        const actions = element("div", "dialog-actions");
+        const imported = entry.registered_as !== undefined;
+        const importBtn = button(
+          imported ? `Imported (${entry.registered_as})` : "Import",
+          `Import ${entry.alias}`,
+          () => {
+            importBtn.disabled = true;
+            void catalogApi.save({
+              alias: entry.suggested_alias,
+              endpoint: entry.endpoint,
+              token_env: "",
+            }).then(() => {
+              void renderHostDialog();
+              void renderSshScanList();
+            }).catch((err: unknown) => {
+              hostDialog.error.textContent = message(err);
+              importBtn.disabled = false;
+            });
+          },
+          imported ? "" : "primary",
+        );
+        importBtn.disabled = imported;
+        actions.append(importBtn);
+        row.append(meta, actions);
+        return row;
+      });
+      hostSshSection.replaceChildren(...rows);
+    } catch (error) {
+      hostSshSection.replaceChildren();
+      hostDialog.error.textContent = message(error);
+    } finally {
+      hostScanSshButton.disabled = false;
+    }
+  }
 
   function switchHost(nextHost: string): void {
     const token = originalCredential ?? saved("token");

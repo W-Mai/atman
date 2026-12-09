@@ -130,27 +130,55 @@ impl HostFilter {
         self.painted = hosts;
 
         let footer = row(area.height - 2);
-        let add_width = if show_all {
-            footer.width / 2
-        } else {
-            footer.width
-        };
-        self.button(
-            frame,
-            Rect {
-                width: add_width,
-                ..footer
-            },
-            " + Add host ",
-            Action::AddHost,
-            &theme,
-        );
         if show_all {
+            let add_width = 12.min(footer.width);
+            let ssh_width = 6.min(footer.width.saturating_sub(add_width));
+            let all_width = footer.width.saturating_sub(add_width + ssh_width);
+            self.button(
+                frame,
+                Rect {
+                    width: add_width,
+                    ..footer
+                },
+                " + Add host ",
+                Action::AddHost,
+                &theme,
+            );
+            if ssh_width > 0 {
+                self.button(
+                    frame,
+                    Rect::new(footer.x + add_width, footer.y, ssh_width, 1),
+                    " SSH ",
+                    Action::ImportSshHosts,
+                    &theme,
+                );
+            }
+            if all_width > 0 {
+                self.button(
+                    frame,
+                    Rect::new(footer.x + add_width + ssh_width, footer.y, all_width, 1),
+                    " Show all ",
+                    Action::ShowAllHosts,
+                    &theme,
+                );
+            }
+        } else {
+            let add_width = footer.width / 2;
+            self.button(
+                frame,
+                Rect {
+                    width: add_width,
+                    ..footer
+                },
+                " + Add host ",
+                Action::AddHost,
+                &theme,
+            );
             self.button(
                 frame,
                 Rect::new(footer.x + add_width, footer.y, footer.width - add_width, 1),
-                " Show all ",
-                Action::ShowAllHosts,
+                " Import SSH ",
+                Action::ImportSshHosts,
                 &theme,
             );
         }
@@ -158,7 +186,8 @@ impl HostFilter {
             let label = match self.pointer.and_then(|point| self.action_at(point)) {
                 Some(Action::EditHost(host)) => format!(" Edit {host}"),
                 Some(Action::RemoveHost(host)) => format!(" Remove {host}"),
-                _ => " Space toggle · ^N add · ^E edit".into(),
+                Some(Action::ImportSshHosts) => " Scan ~/.ssh/config · ^I".into(),
+                _ => " ^N add · ^I ssh · ^E edit".into(),
             };
             frame.render_widget(
                 Paragraph::new(crate::width::truncate(&label, usize::from(footer.width)))
@@ -248,6 +277,9 @@ impl HostFilter {
                 }
                 KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     Action::AddHost
+                }
+                KeyCode::Char('i') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    Action::ImportSshHosts
                 }
                 KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => self
                     .selected_remote()

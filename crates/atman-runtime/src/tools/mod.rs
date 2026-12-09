@@ -24,6 +24,7 @@ pub mod git_ops;
 pub mod git_workspace;
 pub mod git_worktree;
 pub mod help;
+pub mod hosts;
 pub mod hunk;
 pub mod image;
 pub mod llm_call;
@@ -127,6 +128,7 @@ pub fn register_tier_zero_with_rules(reg: &ToolRegistry, rule_fetch: memory_stub
     reg.register(Arc::new(session::SessionPush));
     reg.register(Arc::new(sleep::Sleep));
     reg.register(Arc::new(help::HelpShow));
+    reg.register(Arc::new(hosts::HostList));
     reg.register(Arc::new(flow_list::FlowList));
     reg.register(Arc::new(flow_list::FlowSessions));
     reg.register(Arc::new(flow_list::FlowInstances));

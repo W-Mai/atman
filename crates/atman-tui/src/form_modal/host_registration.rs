@@ -8,6 +8,7 @@ use super::{FormAnswer, FormKind, FormModal, FormQuestion, FormSubmission};
 
 pub(super) struct RegistrationForm {
     entry: Option<HostRegistration>,
+    import_candidates: Option<Vec<atman_runtime::ssh_config::ScannedSshHostEntry>>,
     remove: bool,
     pending: Option<ControlTicket>,
 }
@@ -20,6 +21,8 @@ impl RegistrationForm {
     pub(super) fn title(&self) -> &'static str {
         if self.remove {
             " Remove Host "
+        } else if self.import_candidates.is_some() {
+            " Import SSH Hosts "
         } else if self.entry.is_some() {
             " Edit Host "
         } else {
@@ -139,7 +142,56 @@ impl FormModal {
         }
         self.host_registration = Some(RegistrationForm {
             entry,
+            import_candidates: None,
             remove,
+            pending: None,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn open_ssh_host_import(
+        &mut self,
+        candidates: Vec<atman_runtime::ssh_config::ScannedSshHostEntry>,
+    ) -> Result<(), String> {
+        if self.open {
+            return Err("Finish or close the current form first".into());
+        }
+        let options: Vec<String> = candidates
+            .iter()
+            .map(|entry| {
+                let target = atman_runtime::ssh_config::SshConfigHost {
+                    alias: entry.alias.clone(),
+                    hostname: entry.hostname.clone(),
+                    user: entry.user.clone(),
+                    port: entry.port,
+                    proxy_jump: entry.proxy_jump.clone(),
+                    source: entry.source.clone(),
+                }
+                .display_target();
+                if entry.suggested_alias != entry.alias {
+                    format!("{} -> {} ({target})", entry.alias, entry.suggested_alias)
+                } else {
+                    format!("{} ({target})", entry.alias)
+                }
+            })
+            .collect();
+        self.attach_content(
+            uuid::Uuid::now_v7().to_string(),
+            vec![FormQuestion {
+                id: "ssh_hosts".into(),
+                kind: FormKind::MultiSelect {
+                    prompt: "Select SSH hosts from ~/.ssh/config to import (ssh:// auto-tunnel)"
+                        .into(),
+                    options,
+                    min: Some(1),
+                    max: None,
+                },
+            }],
+        );
+        self.host_registration = Some(RegistrationForm {
+            entry: None,
+            import_candidates: Some(candidates),
+            remove: false,
             pending: None,
         });
         Ok(())
@@ -164,6 +216,26 @@ impl FormModal {
                 }
                 _ => {
                     self.close();
+                    return;
+                }
+            }
+        } else if let Some(candidates) = &form.import_candidates {
+            match answers.as_slice() {
+                [FormAnswer::MultiSelected { indices, .. }] if !indices.is_empty() => {
+                    let entries = indices
+                        .iter()
+                        .filter_map(|&idx| candidates.get(idx))
+                        .map(|entry| HostRegistration {
+                            alias: entry.suggested_alias.clone(),
+                            endpoint: entry.endpoint.clone(),
+                            token_env: String::new(),
+                        })
+                        .collect();
+                    HostRegistrationChange::ImportMany(entries)
+                }
+                _ => {
+                    self.pending_submission = None;
+                    self.error = Some("Select at least one SSH host".into());
                     return;
                 }
             }

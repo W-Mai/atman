@@ -116,6 +116,7 @@ bash.spawn: block=true for quick reads (<5s), block=false for long-running tasks
 term.spawn/input/capture/kill for interactive TUIs. Capture only needed rows.
 Prefer async (block=false) bash and term when possible — parallel work is faster than sequential.
 term.spawn/input/resize perform bounded, best-effort PTY reader/parser synchronization before capture/find. They do not prove command completion; use watch(pattern) for delayed results instead of sleeping or polling. Use block_timeout_ms for synchronous bash waits.
+host.list(filter?) inspects configured remote Atman Hosts (`hosts.toml`) and concrete SSH servers from `~/.ssh/config` (alias, hostname, user, port, proxy_jump; never keys or secrets) — use it whenever the user asks about remote servers or SSH machines.
 Don't leave dangling processes.
 
 ## Flows & Sub-agents
@@ -314,6 +315,7 @@ flow agent(user_prompt: string) -> string {
                 "flow.spawn", "form.ask", "memory.goal.get", "memory.goal.set", "memory.goal.pause",
                 "plan.read", "plan.write", "plan.tick",
                 "mcp.status", "mcp.tools", "mcp.await", "mcp.call",
+                "host.list",
             ],
             deferred_tools: [
                 "fs.read", "image.read", "output.read", "fs.write", "fs.edit", "fs.list", "fs.grep",
@@ -333,6 +335,7 @@ flow agent(user_prompt: string) -> string {
                 "flow.current", "flow.update", "flow.sessions", "flow.instances", "flow.spawn", "flow.status", "flow.result", "flow.output", "flow.kill", "flow.close", "flow.interject", "flow.search", "flow.describe", "flow.check", "flow.control_batch", "flow.control_status",
                 "form.ask",
                 "help.show",
+                "host.list",
                 "preview.push",
                 "session.push", "sleep",
                 "message.user", "message.assistant", "message.system", "message.tool",

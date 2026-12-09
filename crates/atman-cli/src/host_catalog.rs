@@ -213,11 +213,67 @@ impl HostCatalog {
         lock.lock_exclusive()?;
         let text = Self::read(&path)?;
         let current = Self::parse(&path, &text)?;
+        if let HostRegistrationChange::ImportMany(entries) = change {
+            ensure!(!entries.is_empty(), "Select at least one SSH host to import");
+            let mut document = text
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|_| anyhow::anyhow!("Invalid host catalog {}", path.display()))?;
+            let mut implicit = toml_edit::Table::new();
+            implicit.set_implicit(true);
+            let hosts = document
+                .as_table_mut()
+                .entry("hosts")
+                .or_insert(toml_edit::Item::Table(implicit));
+            let mut imported = 0usize;
+            for entry in entries {
+                if current.registration(&entry.alias).is_some() {
+                    continue;
+                }
+                Self::validate_host(
+                    &entry.alias,
+                    &ConfiguredHost {
+                        endpoint: entry.endpoint.clone(),
+                        token_env: entry.token_env.clone(),
+                        ca_cert: None,
+                        no_proxy: None,
+                        remote_port: None,
+                        auto_start: None,
+                        remote_atman: None,
+                    },
+                )?;
+                let registration = match hosts.as_table_mut() {
+                    Some(hosts) => hosts
+                        .entry(&entry.alias)
+                        .or_insert(toml_edit::Item::Table(toml_edit::Table::new())),
+                    None => &mut hosts[&entry.alias],
+                };
+                registration["endpoint"] = toml_edit::Item::Value(toml_edit::Value::from(&entry.endpoint));
+                if !entry.token_env.trim().is_empty() {
+                    registration["token_env"] =
+                        toml_edit::Item::Value(toml_edit::Value::from(&entry.token_env));
+                }
+                imported += 1;
+            }
+            let next = document.to_string();
+            let registrations = Self::parse(&path, &next)?.registrations();
+            ensure!(
+                Self::read(&path)? == text,
+                "Host catalog changed during the import. Retry."
+            );
+            if imported > 0 {
+                atman_runtime::platform::atomic_replace(&path, next.as_bytes())?;
+            }
+            return Ok(HostRegistrationSaved {
+                alias: format!("__imported__:{imported}"),
+                registrations,
+            });
+        }
         let (alias, expected, entry) = match &change {
             HostRegistrationChange::Save { expected, entry } => {
                 (&entry.alias, expected.as_ref(), Some(entry))
             }
             HostRegistrationChange::Remove(entry) => (&entry.alias, Some(entry), None),
+            HostRegistrationChange::ImportMany(_) => unreachable!(),
         };
         let existing = current.registration(alias);
         if expected.is_none() && existing.is_some() {
