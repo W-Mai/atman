@@ -81,7 +81,7 @@ async fn advertised_methods_are_dispatched_without_advertising_planned_capabilit
     let platform_methods: BTreeSet<_> = names
         .into_iter()
         .filter(|name| {
-            cfg!(any(target_os = "linux", target_os = "macos"))
+            cfg!(any(windows, target_os = "linux", target_os = "macos"))
                 || !matches!(
                     *name,
                     methods::PROJECT_WORKSPACE_ROOTS
