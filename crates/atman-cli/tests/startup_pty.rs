@@ -21,6 +21,45 @@ fn create_fixture_process<T>(create: impl FnOnce() -> T) -> T {
     atman_runtime::platform::with_process_creation(create)
 }
 
+fn native_host_owns(data: &Path, session: uuid::Uuid) -> bool {
+    atman_daemon::host_directory::discover(data)
+        .unwrap()
+        .iter()
+        .any(|record| {
+            record.role == atman_proto::hosts::HostRole::Tui && record.sessions.contains(&session)
+        })
+}
+
+fn synchronized_frame_complete(output: &[u8]) -> bool {
+    let last = |sequence: &[u8]| {
+        output
+            .windows(sequence.len())
+            .rposition(|bytes| bytes == sequence)
+    };
+    matches!((last(b"\x1b[?2026h"), last(b"\x1b[?2026l")), (Some(begin), Some(end)) if end > begin)
+}
+
+fn composer_send_control(screen: &vt100::Screen) -> Option<(u16, u16, bool)> {
+    let (rows, columns) = screen.size();
+    let mut controls = (0..rows).filter_map(|row| {
+        let symbol = |column, text| {
+            screen
+                .cell(row, column)
+                .is_some_and(|cell| cell.contents() == text)
+        };
+        let left = (0..columns).find(|column| symbol(*column, "└"))?;
+        let right = (left + 1..columns)
+            .rev()
+            .find(|column| symbol(*column, "┘"))?;
+        let newline = (left + 1..right).find(|column| symbol(*column, "↵"))?;
+        let send = (newline + 1..right).find(|column| symbol(*column, "↑"))?;
+        // The original Send control stays DIM until its bound settings are installed.
+        Some((row, send, !screen.cell(row, send)?.dim()))
+    });
+    let control = controls.next()?;
+    controls.next().is_none().then_some(control)
+}
+
 fn open_terminal(root: &Path, arguments: &[String], title: &str) -> uuid::Uuid {
     let pair = create_fixture_process(|| {
         portable_pty::native_pty_system().openpty(PtySize {
@@ -138,8 +177,8 @@ fn open_terminal(root: &Path, arguments: &[String], title: &str) -> uuid::Uuid {
             // The boot animation uses a placeholder identity and cannot accept commands.
             if !submitted
                 && (onboarding_skipped || !arguments.is_empty())
-                && screen.contains("/ Flow ")
-                && screen.contains(&id.to_string()[..8])
+                && composer_send_control(parser.screen()).is_some()
+                && synchronized_frame_complete(&output)
             {
                 if !rpc_verified {
                     rpc_verified = runtime.block_on(check_native_rpc(root, id))?;
@@ -400,7 +439,8 @@ fn pinned_project_opens_a_workspace_from_the_native_directory_tree() {
                         })
             });
         if let Some(session) = session
-            && screen.contains(&session.to_string()[..8])
+            && native_host_owns(&data, session)
+            && terminal.send_control().is_some()
             && terminal.synchronized_frame_complete()
         {
             break session;
@@ -648,8 +688,8 @@ impl NativeTerminal {
                     .project
                     .as_ref()
                     .is_some_and(|project| project.root() == self.root.canonicalize().unwrap())
-                    && screen.contains("/ Flow ")
-                    && screen.contains(&id.to_string()[..8])
+                    && native_host_owns(&self.root.join("data"), id)
+                    && self.send_control().is_some()
                     && self.synchronized_frame_complete()
                 {
                     return id;
@@ -659,15 +699,7 @@ impl NativeTerminal {
     }
 
     fn synchronized_frame_complete(&self) -> bool {
-        let begin = self
-            .output
-            .windows(b"\x1b[?2026h".len())
-            .rposition(|bytes| bytes == b"\x1b[?2026h");
-        let end = self
-            .output
-            .windows(b"\x1b[?2026l".len())
-            .rposition(|bytes| bytes == b"\x1b[?2026l");
-        matches!((begin, end), (Some(begin), Some(end)) if end > begin)
+        synchronized_frame_complete(&self.output)
     }
 
     fn terminal_diagnostics(&self) -> String {
@@ -692,25 +724,7 @@ impl NativeTerminal {
     }
 
     fn send_control(&self) -> Option<(u16, u16, bool)> {
-        let screen = self.parser.screen();
-        let (rows, columns) = screen.size();
-        let mut controls = (0..rows).filter_map(|row| {
-            let symbol = |column, text| {
-                screen
-                    .cell(row, column)
-                    .is_some_and(|cell| cell.contents() == text)
-            };
-            let left = (0..columns).find(|column| symbol(*column, "└"))?;
-            let right = (left + 1..columns)
-                .rev()
-                .find(|column| symbol(*column, "┘"))?;
-            let newline = (left + 1..right).find(|column| symbol(*column, "↵"))?;
-            let send = (newline + 1..right).find(|column| symbol(*column, "↑"))?;
-            // The original Send control stays DIM until its bound settings are installed.
-            Some((row, send, !screen.cell(row, send)?.dim()))
-        });
-        let control = controls.next()?;
-        controls.next().is_none().then_some(control)
+        composer_send_control(self.parser.screen())
     }
 
     fn submit_visible_draft(&mut self, text: &str) {
