@@ -1054,24 +1054,52 @@ impl Workspace {
             self.composer_rect = None;
             crate::render::ComposerLayout::hide(&mut ui.app);
             frame.render_widget(ratatui::widgets::Clear, self.canvas);
-            frame.render_widget(
-                Paragraph::new(
-                    if let Some(ViewKey {
-                        flow: ViewAddress::Directory { host },
-                        ..
-                    }) = &self.active
-                    {
-                        format!("{host} · Projects")
-                    } else {
-                        "Projects · Ctrl+L".into()
-                    },
+            let (heading, subtext) = if let Some(ViewKey {
+                flow: ViewAddress::Directory { host },
+                ..
+            }) = &self.active
+            {
+                let host_state = self.sidebar.lock().unwrap().host_status_summary(host);
+                let detail = match host_state {
+                    Some(Err(error)) => format!(
+                        "Could not connect to {host}: {error}\n\nPress R in the sidebar to retry, or :hosts to edit this Host."
+                    ),
+                    Some(Ok(0)) => format!(
+                        "Connected to {host} — no Sessions yet.\n\nSelect '+ New session on {host}' in the sidebar to start one."
+                    ),
+                    Some(Ok(_)) => format!(
+                        "Select a Session on {host} from the sidebar, or press :sessions."
+                    ),
+                    None => format!(
+                        "Connecting to {host}…\n\nUse the sidebar to browse projects or press :hosts to configure Hosts."
+                    ),
+                };
+                (format!("{host} · Projects"), detail)
+            } else {
+                (
+                    "Projects · Ctrl+L".into(),
+                    "Select a project or Session from the sidebar, or press Ctrl+L.".into(),
                 )
-                .style(Style::default().fg(crate::theme::theme().project_meta_fg.into())),
+            };
+            frame.render_widget(
+                Paragraph::new(heading)
+                    .style(Style::default().fg(crate::theme::theme().heading.into())),
                 Rect::new(
                     self.canvas.x + 2,
                     self.canvas.y + 2,
                     self.canvas.width.saturating_sub(4),
                     1,
+                ),
+            );
+            frame.render_widget(
+                Paragraph::new(subtext)
+                    .wrap(ratatui::widgets::Wrap { trim: false })
+                    .style(Style::default().fg(crate::theme::theme().project_meta_fg.into())),
+                Rect::new(
+                    self.canvas.x + 2,
+                    self.canvas.y + 4,
+                    self.canvas.width.saturating_sub(4),
+                    self.canvas.height.saturating_sub(5),
                 ),
             );
             self.sidebar

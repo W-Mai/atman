@@ -93,6 +93,7 @@ enum Action {
     Refresh,
     NewProject,
     Expand(String),
+    CollapseHost(String),
     HostFilter(String),
     OpenHostFilter,
     CloseHostFilter,
@@ -147,8 +148,9 @@ impl Action {
             Self::Pin(_, true) => "Undo unpin",
             Self::Hide => "Hide projects",
             Self::Expand(_) => "Expand or collapse project",
-            Self::HostFilter(_) => "Show or hide this Host in Projects",
-            Self::OpenHostFilter => "Filter Hosts · :hosts",
+            Self::CollapseHost(_) => "Expand or collapse Host section · H to filter Hosts",
+            Self::HostFilter(_) => "Show or hide this Host across panels",
+            Self::OpenHostFilter => "Filter & manage Hosts · H / :hosts",
             Self::RetryHost(_) => "Retry loading this Host",
             Self::RemoteProject(..) => "Expand or collapse project",
             Self::EditRemoteProject(_) => "Update the project on this Host",
@@ -225,6 +227,7 @@ pub(crate) struct ProjectSidebar {
     registrations: HashMap<String, HostRegistration>,
     registrations_read: Option<crate::control::ControlTicket>,
     hidden_hosts: BTreeSet<String>,
+    collapsed_hosts: BTreeSet<String>,
     startup_host: Option<String>,
     host_filter: Option<host_filter::HostFilter>,
     expanded_remote: Vec<(crate::control::RemoteHost, Option<String>)>,
@@ -275,6 +278,7 @@ impl Default for ProjectSidebar {
             registrations: Default::default(),
             registrations_read: None,
             hidden_hosts: Default::default(),
+            collapsed_hosts: Default::default(),
             startup_host: None,
             host_filter: None,
             expanded_remote: Vec::new(),
@@ -290,6 +294,17 @@ impl Default for ProjectSidebar {
 impl ProjectSidebar {
     pub(crate) fn has_configured_hosts(&self) -> bool {
         !self.hosts.is_empty()
+    }
+
+    pub(crate) fn host_status_summary(&self, alias: &str) -> Option<Result<usize, String>> {
+        self.hosts.get(alias)?.as_ref().map(|result| match result {
+            Ok(projects) => Ok(projects
+                .groups
+                .iter()
+                .map(|group| group.session_count as usize)
+                .sum()),
+            Err(error) => Err(error.clone()),
+        })
     }
 
     pub(crate) fn hidden_hosts(&self) -> BTreeSet<String> {
@@ -635,7 +650,12 @@ impl ProjectSidebar {
     }
 
     pub fn has_pending(&self) -> bool {
-        !self.requests.is_empty() || self.creating.is_some()
+        !self.requests.is_empty()
+            || self.creating.is_some()
+            || self.hosts.values().any(Option::is_none)
+            || !self.remote_requests.is_empty()
+            || !self.remote_edits.is_empty()
+            || self.registrations_read.is_some()
     }
 
     pub(crate) fn has_active_animation(&self) -> bool {
@@ -735,9 +755,6 @@ impl ProjectSidebar {
 
     pub fn request(&mut self, tx: Option<&ControlSender>, mutation: Option<ProjectMutation>) {
         if let Some(tx) = tx
-            && tx
-                .binding()
-                .is_some_and(|binding| matches!(binding.flow, ViewAddress::Remote { .. }))
             && mutation.is_none()
         {
             let hidden = self.hidden_hosts();
@@ -1148,23 +1165,28 @@ impl ProjectSidebar {
             rows.push(row(Action::Pin(id.clone(), true), "Undo unpin"));
         }
         if !self.hosts.is_empty() {
-            let checked = |alias: &str| {
-                if self.host_hidden(alias) {
-                    "□"
+            let fold = |alias: &str| {
+                if self.collapsed_hosts.contains(alias) {
+                    "▸"
                 } else {
-                    "▣"
+                    "▾"
                 }
             };
-            rows.push(row(
-                Action::HostFilter("local".into()),
-                &format!("{} local", checked("local")),
-            ));
-            for (alias, state) in &self.hosts {
+            if !self.host_hidden("local") {
                 rows.push(row(
-                    Action::HostFilter(alias.clone()),
-                    &format!("{} {alias}", checked(alias)),
+                    Action::CollapseHost("local".into()),
+                    &format!("{} local", fold("local")),
                 ));
+            }
+            for (alias, state) in &self.hosts {
                 if self.host_hidden(alias) {
+                    continue;
+                }
+                rows.push(row(
+                    Action::CollapseHost(alias.clone()),
+                    &format!("{} {alias}", fold(alias)),
+                ));
+                if self.collapsed_hosts.contains(alias) {
                     continue;
                 }
                 let groups = match state {
@@ -1338,7 +1360,7 @@ impl ProjectSidebar {
                 }
             }
         }
-        if self.host_hidden("local") {
+        if self.host_hidden("local") || self.collapsed_hosts.contains("local") {
             return rows;
         }
         let mut projects: Vec<_> = self
@@ -1543,7 +1565,12 @@ impl ProjectSidebar {
             .map_or(0, |rect| rect.y.saturating_sub(PROJECTS_TOP))
             .min(max_scroll);
         frame.render_widget(
-            Paragraph::new("PINNED PROJECTS").style(Style::default().fg(t.project_meta_fg.into())),
+            Paragraph::new(if self.hosts.is_empty() {
+                "PINNED PROJECTS"
+            } else {
+                "HOSTS & PROJECTS"
+            })
+            .style(Style::default().fg(t.project_meta_fg.into())),
             Rect::new(
                 self.area.x + 2,
                 self.area.y + 7,
@@ -1782,6 +1809,7 @@ impl ProjectSidebar {
             self.control_hits.push((rect, action));
         }
         if self.opened.is_empty()
+            && self.hosts.is_empty()
             && !self.directory.projects.iter().any(|project| project.pinned)
             && self.undo.is_none()
         {
@@ -1797,22 +1825,40 @@ impl ProjectSidebar {
                 .intersection(self.area),
             );
         }
-        let hint = self.error.as_deref().unwrap_or_else(|| {
-            self.hover
-                .as_ref()
-                .or(self.selected.as_ref().filter(|_| self.focused))
-                .map_or("", |action| {
-                    if let Action::Session(_, target) = action
-                        && let Some(marker) = self.session_marker(target, current == Some(target))
-                    {
-                        return marker.hint();
-                    }
-                    action.hint()
-                })
-        });
+        let mut hint_is_error = self.error.is_some();
+        let active_action = self
+            .hover
+            .as_ref()
+            .or(self.selected.as_ref().filter(|_| self.focused));
+        let host_retry_error = match active_action {
+            Some(Action::RetryHost(alias)) => self
+                .hosts
+                .get(alias)
+                .and_then(|state| state.as_ref())
+                .and_then(|result| result.as_ref().err())
+                .map(|detail| format!("{detail} · Enter to retry")),
+            _ => None,
+        };
+        let hint_owned: String;
+        let hint = if let Some(error) = self.error.as_deref() {
+            error
+        } else if let Some(detail) = host_retry_error {
+            hint_is_error = true;
+            hint_owned = detail;
+            &hint_owned
+        } else {
+            active_action.map_or("", |action| {
+                if let Action::Session(_, target) = action
+                    && let Some(marker) = self.session_marker(target, current == Some(target))
+                {
+                    return marker.hint();
+                }
+                action.hint()
+            })
+        };
         frame.render_widget(
             Paragraph::new(hint)
-                .style(Style::default().fg(if self.error.is_some() {
+                .style(Style::default().fg(if hint_is_error {
                     t.error.into()
                 } else {
                     t.project_meta_fg.into()
@@ -1988,6 +2034,7 @@ impl ProjectSidebar {
                         }
                     }
                     KeyCode::Char('r' | 'R') => return Some(Action::Refresh),
+                    KeyCode::Char('h' | 'H') => return Some(Action::OpenHostFilter),
                     KeyCode::Char('+') => return Some(Action::NewProject),
                     KeyCode::Esc => {
                         self.focused = false;
@@ -2115,6 +2162,7 @@ pub(crate) fn handle_event(
                 _ => (None, false),
             };
             let found = entry.is_some() || add;
+            sidebar.host_filter = None;
             drop(sidebar);
             if found {
                 if let Err(error) = ui
@@ -2142,6 +2190,11 @@ pub(crate) fn handle_event(
             sidebar.startup_host = None;
             drop(sidebar);
             ui.app.save_ui_state();
+        }
+        Action::CollapseHost(alias) => {
+            if !sidebar.collapsed_hosts.remove(&alias) {
+                sidebar.collapsed_hosts.insert(alias);
+            }
         }
         Action::HostFilter(alias) => {
             let hidden = sidebar.host_hidden(&alias);

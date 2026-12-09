@@ -54,18 +54,14 @@ impl PreferenceRead {
         self.cancellation = CancellationToken::new();
         let runtime = tokio::runtime::Handle::try_current().map_err(|error| error.to_string())?;
         let mut source = self.source.clone();
-        let local_only = matches!(
-            self.preference,
-            Preference::GitCoAuthor | Preference::MathRendering
-        );
-        if !local_only && (refresh || source.failure().is_some()) {
+        if self.preference != Preference::GitCoAuthor && (refresh || source.failure().is_some()) {
             source.invalidate();
         }
         let project = self.project.clone();
         let preference = self.preference;
         let cancelled = self.cancellation.clone();
         self.worker = Some(runtime.spawn(async move {
-            if local_only {
+            if preference == Preference::GitCoAuthor {
                 return super::projection::blocking(&cancelled, move || {
                     let config = atman_runtime::config_hub::ConfigHub::global()
                         .map_err(|error| error.to_string())?;
@@ -75,11 +71,18 @@ impl PreferenceRead {
                 .unwrap_or_else(|| Err("Preference read cancelled".into()));
             }
             // Waiting for a shared source must not consume a filesystem slot needed to prepare it.
-            tokio::select! {
+            let settled = tokio::select! {
                 _ = cancelled.cancelled() => return Err("Preference read cancelled".into()),
-                result = source.settled() => result?,
-            }
-            let config = source.config()?;
+                result = source.settled() => result,
+            };
+            let config = match settled.and_then(|()| source.config()) {
+                Ok(config) => config,
+                Err(_) if preference == Preference::MathRendering => {
+                    atman_runtime::config_hub::ConfigHub::global()
+                        .map_err(|error| error.to_string())?
+                }
+                Err(error) => return Err(error),
+            };
             super::projection::blocking(&cancelled, move || {
                 preference.selection(&config, project.as_deref())
             })

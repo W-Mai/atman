@@ -18,10 +18,17 @@ pub(crate) async fn browse(request: HubRequest) -> Result<Box<FlowHubPage>> {
             let catalog = &catalog;
             let mut hosts = futures::stream::iter(aliases)
                 .map(|alias| async move {
-                    let result = connect(catalog, &alias, None)
-                        .await
-                        .map(|(_, host, _)| host)
-                        .map_err(|error| format!("{error:#}"));
+                    let result = match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        connect(catalog, &alias, None),
+                    )
+                    .await
+                    {
+                        Ok(connected) => connected
+                            .map(|(_, host, _)| host)
+                            .map_err(|error| format!("{error:#}")),
+                        Err(_) => Err("Timed out connecting to Host".into()),
+                    };
                     (alias, result)
                 })
                 .buffer_unordered(4)

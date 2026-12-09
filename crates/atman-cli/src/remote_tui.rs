@@ -148,14 +148,36 @@ pub(crate) fn discover_projects(updates: mpsc::UnboundedSender<TuiCommand>) {
                 return;
             }
         };
+        let hidden = tokio::task::spawn_blocking(|| {
+            atman_tui::states::PersistedUiState::load().hidden_project_hosts
+        })
+        .await
+        .unwrap_or_default();
         if updates
             .send(TuiCommand::ConfiguredHosts(catalog.registrations()))
             .is_err()
         {
             return;
         }
+        for (alias, error) in catalog.errors() {
+            if updates
+                .send(TuiCommand::HostDirectory {
+                    alias: alias.clone(),
+                    registration: None,
+                    result: Err(error.clone()),
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
         let catalog = &catalog;
-        let mut reads = futures::stream::iter(catalog.aliases().map(str::to_owned))
+        let visible_aliases: Vec<String> = catalog
+            .aliases()
+            .filter(|alias| !hidden.contains(*alias))
+            .map(str::to_owned)
+            .collect();
+        let mut reads = futures::stream::iter(visible_aliases)
             .map(|alias| async move { project_result(catalog, alias).await })
             .buffer_unordered(4);
         loop {
@@ -685,13 +707,24 @@ pub(crate) async fn session_choices(
                                             digest: catalog.digest,
                                         }
                                     });
+                                let updated_at = row
+                                    .first_ts
+                                    .map(|ts| ts.to_rfc3339())
+                                    .or_else(|| {
+                                        session.get_timestamp().and_then(|ts| {
+                                            let (secs, nanos) = ts.to_unix();
+                                            chrono::DateTime::from_timestamp(secs as i64, nanos)
+                                                .map(|dt| dt.to_rfc3339())
+                                        })
+                                    })
+                                    .unwrap_or_default();
                                 Some(atman_tui::SessionPickerRow {
                                     id: format!("{alias}:{}:{session}", host.profile),
                                     is_current: current.as_ref() == Some(&target),
                                     name: (!row.title.is_empty()).then_some(row.title),
                                     project: row.project_root,
-                                    message_count: 0,
-                                    updated_at: String::new(),
+                                    message_count: row.event_count.unwrap_or(0),
+                                    updated_at,
                                     goal: row.goal,
                                     selection: Some(
                                         atman_tui::session_switcher::SessionSelection {

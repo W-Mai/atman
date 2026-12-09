@@ -12,6 +12,60 @@ pub(super) struct RegistrationForm {
     pending: Option<ControlTicket>,
 }
 
+impl RegistrationForm {
+    pub(super) fn is_remove(&self) -> bool {
+        self.remove
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        if self.remove {
+            " Remove Host "
+        } else if self.entry.is_some() {
+            " Edit Host "
+        } else {
+            " Add Host "
+        }
+    }
+}
+
+fn validate_registration(entry: &HostRegistration) -> Result<(), String> {
+    if entry.alias.is_empty()
+        || entry.alias.eq_ignore_ascii_case("local")
+        || entry.alias.len() > 64
+        || !entry
+            .alias
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(
+            "Alias must be 1–64 letters, digits, '-' or '_' (and cannot be 'local')".into(),
+        );
+    }
+    let trimmed = entry.endpoint.trim();
+    if !(trimmed.starts_with("https://")
+        || trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost")
+        || trimmed.starts_with("http://[::1]"))
+    {
+        return Err("Endpoint requires https:// (or http:// on loopback)".into());
+    }
+    if !entry
+        .token_env
+        .bytes()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        || !entry
+            .token_env
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return Err(
+            "Token env var must be a valid variable name (e.g. ATMAN_BUILD_TOKEN)".into(),
+        );
+    }
+    Ok(())
+}
+
 impl FormModal {
     pub(crate) fn open_host_registration(
         &mut self,
@@ -40,16 +94,20 @@ impl FormModal {
             });
         } else {
             if entry.is_none() {
-                questions.push(text("alias", "Host alias".into(), "build"));
+                questions.push(text(
+                    "alias",
+                    "Host alias (letters, digits, - or _)".into(),
+                    "build",
+                ));
             }
             let prompt = entry.as_ref().map_or_else(
-                || "Endpoint".into(),
-                |host| format!("Endpoint for {}", host.alias),
+                || "Endpoint (https://... or loopback http://...)".into(),
+                |host| format!("Endpoint for {} (https://... or loopback http://...)", host.alias),
             );
             questions.push(text("endpoint", prompt, "https://build.example.com/"));
             questions.push(text(
                 "token_env",
-                "Operator token environment variable name".into(),
+                "Operator token env var (exported before starting atman)".into(),
                 "ATMAN_BUILD_TOKEN",
             ));
         }
@@ -126,6 +184,11 @@ impl FormModal {
                     return;
                 }
             };
+            if let Err(message) = validate_registration(&entry) {
+                self.pending_submission = None;
+                self.error = Some(message);
+                return;
+            }
             HostRegistrationChange::Save {
                 expected: form.entry.clone(),
                 entry,

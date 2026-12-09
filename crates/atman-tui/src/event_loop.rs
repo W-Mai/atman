@@ -3324,20 +3324,37 @@ fn apply_view_command(
                 .form_modal
                 .host_registration_result(ticket, result.as_ref().err().map(String::as_str));
             if let Ok(saved) = result {
-                let present = saved
+                let saved_entry = saved
                     .registrations
                     .iter()
-                    .any(|host| host.alias == saved.alias);
+                    .find(|host| host.alias == saved.alias)
+                    .cloned();
                 app.app
                     .project_sidebar
                     .lock()
                     .unwrap()
                     .registration_saved(saved.registrations, control_tx);
-                let action = if present { "saved" } else { "removed" };
-                app.app.push_note(
-                    format!("Host {} {action}", saved.alias),
-                    crate::app::NoteLevel::Info,
-                );
+                if let Some(entry) = saved_entry {
+                    if std::env::var_os(&entry.token_env).is_none() {
+                        app.app.push_note(
+                            format!(
+                                "Host {} saved, but {} is not set in this shell — export {} and restart atman",
+                                entry.alias, entry.token_env, entry.token_env
+                            ),
+                            crate::app::NoteLevel::Warn,
+                        );
+                    } else {
+                        app.app.push_note(
+                            format!("Host {} saved", entry.alias),
+                            crate::app::NoteLevel::Info,
+                        );
+                    }
+                } else {
+                    app.app.push_note(
+                        format!("Host {} removed", saved.alias),
+                        crate::app::NoteLevel::Info,
+                    );
+                }
             }
             app.wm.sync_modals();
             app.app.mark_visual_dirty();

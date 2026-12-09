@@ -105,7 +105,7 @@ pub struct SessionSwitcher {
     project: Option<String>,
     pending: Option<crate::control::ControlTicket>,
     remote_pending: Option<crate::control::ControlTicket>,
-    unavailable_hosts: std::collections::BTreeSet<String>,
+    unavailable_hosts: std::collections::BTreeMap<String, String>,
     hidden_hosts: std::collections::BTreeSet<String>,
     loaded_source: Option<uuid::Uuid>,
     indexed_pending: bool,
@@ -322,9 +322,9 @@ impl SessionSwitcher {
             }
             RemoteChoices::Host {
                 alias,
-                result: Err(_),
+                result: Err(error),
             } => {
-                self.unavailable_hosts.insert(alias);
+                self.unavailable_hosts.insert(alias, error);
             }
             RemoteChoices::Finished(result) => {
                 self.remote_pending = None;
@@ -1048,10 +1048,10 @@ impl crate::wm::modal::ModalOverlay for SessionSwitcher {
                 let hosts = self
                     .unavailable_hosts
                     .iter()
-                    .cloned()
+                    .map(|(alias, reason)| format!("{alias} ({reason})"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                status.push_str(&format!(" · Unavailable {hosts}"));
+                status.push_str(&format!(" · Unavailable: {hosts}"));
             }
             f.render_widget(
                 Paragraph::new(status)

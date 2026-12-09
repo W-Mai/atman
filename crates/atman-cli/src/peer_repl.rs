@@ -119,9 +119,39 @@ pub(crate) async fn run(root: &Path, requested_id: Option<Uuid>) -> Result<()> {
 }
 
 pub(crate) async fn run_remote(root: &Path, alias: &str, requested: Option<&str>) -> Result<()> {
-    let requested_id = requested
-        .map(|session| session.parse::<Uuid>().context("Invalid remote Session ID"))
-        .transpose()?;
+    let requested_id = match requested {
+        None => None,
+        Some(session) => match session.parse::<Uuid>() {
+            Ok(id) => Some(id),
+            Err(_) => {
+                let catalog = crate::host_catalog::HostCatalog::load()?;
+                let conn = catalog.connect(alias)?;
+                let (client, _) = conn.rpc.bind_host().await?;
+                let sessions = client
+                    .list_sessions(atman_proto::responses::ListSessionsRequest {
+                        project_root: None,
+                        search: None,
+                        limit: Some(256),
+                    })
+                    .await?;
+                let needle = session.to_ascii_lowercase();
+                let matches: Vec<Uuid> = sessions
+                    .0
+                    .into_iter()
+                    .map(|row| row.id.0)
+                    .filter(|id| id.to_string().to_ascii_lowercase().starts_with(&needle))
+                    .collect();
+                match matches.as_slice() {
+                    [only] => Some(*only),
+                    [] => anyhow::bail!("No remote Session on {alias} matches {session:?}"),
+                    many => anyhow::bail!(
+                        "Ambiguous remote Session prefix {session:?} on {alias} ({} matches); provide more characters",
+                        many.len()
+                    ),
+                }
+            }
+        },
+    };
     run_workspace(root, requested_id, Some(alias)).await
 }
 

@@ -38,7 +38,7 @@ impl HostFilter {
         let total = hosts.len();
         let show_search = total > 5 || !self.search.buf().is_empty();
         let show_all = hosts.iter().any(|host| hidden.contains(host));
-        let chrome = 4 + u16::from(total > 5);
+        let chrome = 4 + u16::from(show_search);
         let canvas = frame.area();
         let room = anchor
             .y
@@ -46,7 +46,7 @@ impl HostFilter {
             .max(canvas.bottom().saturating_sub(anchor.bottom()))
             .saturating_sub(1);
         let height = (total.min(8) as u16 + chrome).min(room.max(5));
-        let area = crate::input_reasoning::floating_rect(canvas, anchor, 26, height);
+        let area = crate::input_reasoning::floating_rect(canvas, anchor, 30, height);
         self.area = area;
         if area.width < 14 || area.height <= chrome {
             self.painted.clear();
@@ -153,13 +153,11 @@ impl HostFilter {
                 &theme,
             );
         }
-        if list_y + (capacity as u16) < area.height - 2
-            && let Some(action) = self.pointer.and_then(|point| self.action_at(point))
-        {
-            let label = match action {
-                Action::EditHost(host) => format!(" Edit {host}"),
-                Action::RemoveHost(host) => format!(" Remove {host}"),
-                _ => return,
+        if list_y + (capacity as u16) < area.height - 2 {
+            let label = match self.pointer.and_then(|point| self.action_at(point)) {
+                Some(Action::EditHost(host)) => format!(" Edit {host}"),
+                Some(Action::RemoveHost(host)) => format!(" Remove {host}"),
+                _ => " Space toggle · ^N add · ^E edit".into(),
             };
             frame.render_widget(
                 Paragraph::new(crate::width::truncate(&label, usize::from(footer.width)))
@@ -234,7 +232,16 @@ impl HostFilter {
     pub(super) fn event(&mut self, event: &Event) -> Action {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Esc | KeyCode::Enter => Action::CloseHostFilter,
+                KeyCode::Esc => Action::CloseHostFilter,
+                KeyCode::Enter => {
+                    if self.keyboard_selection
+                        && let Some(host) = self.painted.get(self.selected).cloned()
+                    {
+                        Action::HostFilter(host)
+                    } else {
+                        Action::CloseHostFilter
+                    }
+                }
                 KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     Action::ShowAllHosts
                 }
@@ -244,9 +251,12 @@ impl HostFilter {
                 KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => self
                     .selected_remote()
                     .map_or(Action::Consume, |host| Action::EditHost(host.to_owned())),
-                KeyCode::Delete if key.modifiers.contains(KeyModifiers::CONTROL) => self
-                    .selected_remote()
-                    .map_or(Action::Consume, |host| Action::RemoveHost(host.to_owned())),
+                KeyCode::Delete | KeyCode::Char('d')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    self.selected_remote()
+                        .map_or(Action::Consume, |host| Action::RemoveHost(host.to_owned()))
+                }
                 KeyCode::Up => {
                     self.keyboard_selection = true;
                     self.selected = self.selected.saturating_sub(1);

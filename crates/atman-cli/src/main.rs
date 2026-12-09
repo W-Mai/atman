@@ -151,6 +151,22 @@ enum Cmd {
         #[command(subcommand)]
         action: McpAction,
     },
+    /// Inspect and test configured remote Hosts (hosts.toml).
+    Host {
+        #[command(subcommand)]
+        action: HostAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum HostAction {
+    /// List remote Hosts configured in hosts.toml.
+    List,
+    /// Test connectivity and capabilities for one or all configured remote Hosts.
+    Test {
+        /// Optional Host alias to test (tests all configured Hosts if omitted).
+        alias: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -287,6 +303,10 @@ enum DaemonAction {
     Serve,
     Stop,
     Status,
+    /// Show daemon endpoints, config paths, and remote HTTPS listener status.
+    Info,
+    /// Print the operator bearer token from daemon.toml.
+    Token,
     RotateToken,
     Run {
         file: PathBuf,
@@ -648,8 +668,15 @@ async fn async_main() -> Result<()> {
             action: DaemonAction::Status,
         }) => cmd_daemon_status().await,
         Some(Cmd::Daemon {
+            action: DaemonAction::Info,
+        }) => cmd_daemon_info().await,
+        Some(Cmd::Daemon {
+            action: DaemonAction::Token,
+        }) => cmd_daemon_token().await,
+        Some(Cmd::Daemon {
             action: DaemonAction::RotateToken,
         }) => cmd_daemon_rotate_token().await,
+        Some(Cmd::Host { action }) => cmd_host(action).await,
         Some(Cmd::Flow { action }) => cmd_flow(action).await,
         Some(Cmd::Sync { action }) => cmd_sync(action).await,
         Some(Cmd::Migrate { action }) => cmd_migrate(action).await,
@@ -817,6 +844,17 @@ async fn stream_daemon_events(
     Ok(())
 }
 
+fn discover_daemon_endpoint(pid: u32) -> Option<std::net::SocketAddr> {
+    let data = data_dir().ok()?;
+    let records = atman_daemon::host_directory::discover(&data).ok()?;
+    records
+        .into_iter()
+        .find(|record| {
+            record.process_id == pid && record.role == atman_daemon::host_directory::HostRole::Daemon
+        })
+        .map(|record| record.endpoint)
+}
+
 async fn cmd_daemon_start() -> Result<()> {
     let pid_path = atman_daemon::pidfile::default_pid_path()?;
     if let Some(pid) = atman_daemon::pidfile::read_pid(&pid_path)?
@@ -826,17 +864,48 @@ async fn cmd_daemon_start() -> Result<()> {
         return Ok(());
     }
     let bin = std::env::current_exe().context("locating the atman executable")?;
-    let child = atman_runtime::platform::with_process_creation(|| {
+    let log_dir = data_dir()?.join("run");
+    std::fs::create_dir_all(&log_dir)?;
+    let log_path = log_dir.join("daemon-startup.log");
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .with_context(|| format!("opening daemon startup log {}", log_path.display()))?;
+    let stderr_file = log_file.try_clone()?;
+    let mut child = atman_runtime::platform::with_process_creation(|| {
         std::process::Command::new(&bin)
             .args(["daemon", "serve"])
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(log_file))
+            .stderr(std::process::Stdio::from(stderr_file))
             .spawn()
     })
     .with_context(|| format!("starting daemon with {}", bin.display()))?;
-    println!("atman-daemon spawned (pid={})", child.id());
+    let pid = child.id();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            let output = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let detail = output.trim();
+            if detail.is_empty() {
+                anyhow::bail!("atman-daemon exited immediately with status {status}");
+            }
+            anyhow::bail!("atman-daemon failed to start ({status}):\n{detail}");
+        }
+        if let Some(endpoint) = discover_daemon_endpoint(pid) {
+            println!("atman-daemon started (pid={pid})");
+            println!("http:     http://{endpoint}");
+            println!("pid file: {}", pid_path.display());
+            println!("log file: {}", log_path.display());
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    println!("atman-daemon spawned (pid={pid})");
     println!("pid file: {}", pid_path.display());
+    println!("log file: {}", log_path.display());
     Ok(())
 }
 
@@ -854,10 +923,12 @@ async fn cmd_daemon_stop() -> Result<()> {
         atman_daemon::pidfile::remove_pid(&pid_path);
         return Ok(());
     }
-    let port = std::env::var("ATMAN_DAEMON_PORT")
+    let endpoint = std::env::var("ATMAN_DAEMON_PORT")
         .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(65099u16);
+        .and_then(|value| value.parse::<u16>().ok())
+        .map(|port| format!("127.0.0.1:{port}"))
+        .or_else(|| discover_daemon_endpoint(pid).map(|addr| addr.to_string()))
+        .unwrap_or_else(|| "127.0.0.1:65099".to_owned());
     let cfg_path = atman_daemon::config::default_config_path()?;
     let cfg = atman_runtime::config_hub::ConfigHub::from_daemon_config_path(&cfg_path)
         .load_or_init_daemon_config()?;
@@ -870,7 +941,7 @@ async fn cmd_daemon_stop() -> Result<()> {
         serde_json::json!({}),
     );
     let shutdown = match client
-        .post(format!("http://127.0.0.1:{port}/rpc"))
+        .post(format!("http://{endpoint}/rpc"))
         .bearer_auth(&cfg.auth_token)
         .json(&request)
         .send()
@@ -928,7 +999,11 @@ async fn cmd_daemon_status() -> Result<()> {
     let pid_path = atman_daemon::pidfile::default_pid_path()?;
     match atman_daemon::pidfile::read_pid(&pid_path)? {
         Some(pid) if atman_daemon::pidfile::is_alive(pid) => {
-            println!("atman-daemon running (pid={pid})");
+            if let Some(endpoint) = discover_daemon_endpoint(pid) {
+                println!("atman-daemon running (pid={pid}, http://{})", endpoint);
+            } else {
+                println!("atman-daemon running (pid={pid})");
+            }
         }
         Some(pid) => {
             println!("atman-daemon pid file stale (pid={pid} not alive)");
@@ -938,6 +1013,137 @@ async fn cmd_daemon_status() -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn cmd_daemon_info() -> Result<()> {
+    let pid_path = atman_daemon::pidfile::default_pid_path()?;
+    let cfg_path = atman_daemon::config::default_config_path()?;
+    let remote_path = cfg_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("remote.toml");
+    let hosts_path = config_dir()?.join("hosts.toml");
+    match atman_daemon::pidfile::read_pid(&pid_path)? {
+        Some(pid) if atman_daemon::pidfile::is_alive(pid) => {
+            println!("status:      running (pid={pid})");
+            if let Some(endpoint) = discover_daemon_endpoint(pid) {
+                println!("http:        http://{endpoint}");
+            }
+        }
+        Some(pid) => println!("status:      stale pid file (pid={pid} not alive)"),
+        None => println!("status:      not running"),
+    }
+    println!("pid_file:    {}", pid_path.display());
+    println!("daemon.toml: {}", cfg_path.display());
+    println!(
+        "remote.toml: {} ({})",
+        remote_path.display(),
+        if remote_path.exists() {
+            "present"
+        } else {
+            "not configured"
+        }
+    );
+    println!(
+        "hosts.toml:  {} ({})",
+        hosts_path.display(),
+        if hosts_path.exists() {
+            "present"
+        } else {
+            "not configured"
+        }
+    );
+    Ok(())
+}
+
+async fn cmd_daemon_token() -> Result<()> {
+    let cfg_path = atman_daemon::config::default_config_path()?;
+    let cfg = atman_runtime::config_hub::ConfigHub::from_daemon_config_path(&cfg_path)
+        .load_or_init_daemon_config()?;
+    println!("{}", cfg.auth_token);
+    Ok(())
+}
+
+async fn cmd_host(action: HostAction) -> Result<()> {
+    let path = config_dir()?.join("hosts.toml");
+    let catalog = host_catalog::HostCatalog::load()?;
+    match action {
+        HostAction::List => {
+            println!("hosts.toml: {}", path.display());
+            let registrations = catalog.registrations();
+            if registrations.is_empty() && catalog.errors().is_empty() {
+                println!("  (no remote Hosts configured)");
+                return Ok(());
+            }
+            for reg in registrations {
+                let env_ok = std::env::var(&reg.token_env)
+                    .is_ok_and(|value| !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic()));
+                let mark = if env_ok { "✓" } else { "✗" };
+                println!(
+                    "  [{mark}] {:<16} {}  (token_env={}{})",
+                    reg.alias,
+                    reg.endpoint,
+                    reg.token_env,
+                    if env_ok { "" } else { " — NOT SET" }
+                );
+            }
+            for (alias, error) in catalog.errors() {
+                println!("  [!] {:<16} {error}", alias);
+            }
+            Ok(())
+        }
+        HostAction::Test { alias } => {
+            let targets: Vec<String> = match alias {
+                Some(name) => vec![name],
+                None => catalog.aliases().map(str::to_owned).collect(),
+            };
+            if targets.is_empty() {
+                println!("No remote Hosts configured in {}", path.display());
+                return Ok(());
+            }
+            let mut failed = 0usize;
+            for name in targets {
+                let started = std::time::Instant::now();
+                match catalog.connect(&name) {
+                    Err(error) => {
+                        failed += 1;
+                        println!("  [✗] {:<16} {error:#}", name);
+                    }
+                    Ok(conn) => {
+                        let probe = async {
+                            let (client, desc) = conn.rpc.bind_host().await?;
+                            let caps = client
+                                .capabilities(atman_proto::capabilities::CapabilitiesRequest::default())
+                                .await?;
+                            Ok::<_, anyhow::Error>((desc, caps))
+                        }
+                        .await;
+                        let ms = started.elapsed().as_millis();
+                        match probe {
+                            Ok((desc, caps)) => {
+                                println!(
+                                    "  [✓] {:<16} {} ({ms}ms, protocol={}, schema={}, {} sessions)",
+                                    name,
+                                    conn.endpoint,
+                                    caps.protocol_revision,
+                                    caps.schema_revision,
+                                    desc.sessions.len()
+                                );
+                            }
+                            Err(error) => {
+                                failed += 1;
+                                println!("  [✗] {:<16} {} ({ms}ms): {error:#}", name, conn.endpoint);
+                            }
+                        }
+                    }
+                }
+            }
+            if failed > 0 {
+                anyhow::bail!("{failed} Host check(s) failed");
+            }
+            Ok(())
+        }
+    }
 }
 
 async fn cmd_daemon_rotate_token() -> Result<()> {
@@ -4214,6 +4420,39 @@ async fn cmd_doctor(fix: bool) -> Result<()> {
             println!("  [{key_mark}] {name:<28} ${env}  → {base}  [{health_mark}]");
         } else {
             println!("  [{key_mark}] {name:<28} ${env}  → {base}  [skipped: no api key]");
+        }
+    }
+    println!();
+
+    println!("remote hosts:");
+    let hosts_file = cfg.join("hosts.toml");
+    if !hosts_file.exists() {
+        println!("  [i] no hosts.toml configured ({})", hosts_file.display());
+    } else {
+        match host_catalog::HostCatalog::load() {
+            Ok(catalog) => {
+                let registrations = catalog.registrations();
+                if registrations.is_empty() && catalog.errors().is_empty() {
+                    println!("  [i] {} has no hosts", hosts_file.display());
+                }
+                for reg in registrations {
+                    let set = std::env::var(&reg.token_env).is_ok_and(|value| {
+                        !value.is_empty() && value.bytes().all(|c| c.is_ascii_graphic())
+                    });
+                    let mark = if set { "✓" } else { "✗" };
+                    println!(
+                        "  [{mark}] {:<16} {}  ${}{}",
+                        reg.alias,
+                        reg.endpoint,
+                        reg.token_env,
+                        if set { "" } else { " (unset)" }
+                    );
+                }
+                for (alias, error) in catalog.errors() {
+                    println!("  [✗] {:<16} {error}", alias);
+                }
+            }
+            Err(error) => println!("  [✗] {error:#}"),
         }
     }
     println!();

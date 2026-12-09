@@ -216,7 +216,11 @@ impl SettingsPage {
                     String::new(),
                     Action::Load(HubRequest::SettingsHost(SettingsHost::Remote(host.clone()))),
                 ),
-                Err(message) => item(alias.clone(), message.clone(), Action::None),
+                Err(message) => item(
+                    alias.clone(),
+                    format!("{message} · Enter to retry"),
+                    Action::Load(HubRequest::SettingsHosts),
+                ),
             }))
             .collect(),
             Self::Sections { host } => [

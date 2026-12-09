@@ -13,18 +13,21 @@ use serde::Deserialize;
 
 pub(crate) const LOCAL: &str = "local";
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default)]
 pub(crate) struct HostCatalog {
-    #[serde(default)]
     hosts: BTreeMap<String, ConfiguredHost>,
+    errors: BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConfiguredHost {
     endpoint: String,
     token_env: String,
+    #[serde(default)]
+    ca_cert: Option<String>,
+    #[serde(default)]
+    no_proxy: Option<bool>,
 }
 
 pub(crate) struct HostConnection {
@@ -37,6 +40,10 @@ pub(crate) struct HostConnection {
 impl HostCatalog {
     pub(crate) fn aliases(&self) -> impl Iterator<Item = &str> {
         self.hosts.keys().map(String::as_str)
+    }
+
+    pub(crate) fn errors(&self) -> &BTreeMap<String, String> {
+        &self.errors
     }
 
     pub(crate) fn load() -> Result<Self> {
@@ -52,32 +59,100 @@ impl HostCatalog {
         }
     }
 
-    fn parse(path: &Path, text: &str) -> Result<Self> {
-        // TOML diagnostics include source lines. This file may contain accidentally pasted secrets.
-        let catalog: Self = toml::from_str(text)
-            .map_err(|_| anyhow::anyhow!("Invalid host catalog {}", path.display()))?;
-        for (name, host) in &catalog.hosts {
-            ensure!(
-                !name.eq_ignore_ascii_case(LOCAL)
-                    && !name.is_empty()
-                    && name.len() <= 64
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
-                "Invalid configured Host alias {name:?}"
-            );
-            host.endpoint().with_context(|| format!("Host {name}"))?;
-            ensure!(
-                host.token_env
+    fn validate_host(name: &str, host: &ConfiguredHost) -> Result<()> {
+        ensure!(
+            !name.eq_ignore_ascii_case(LOCAL)
+                && !name.is_empty()
+                && name.len() <= 64
+                && name
                     .bytes()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-                    && host
-                        .token_env
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-                "Host {name} has an invalid token_env variable name"
-            );
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+            "Invalid configured Host alias {name:?}"
+        );
+        host.endpoint().with_context(|| format!("Host {name}"))?;
+        ensure!(
+            host.token_env
+                .bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                && host
+                    .token_env
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            "Host {name} has an invalid token_env variable name"
+        );
+        Ok(())
+    }
+
+    fn parse(path: &Path, text: &str) -> Result<Self> {
+        if text.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        // TOML diagnostics can include source lines; never echo file text because it may contain pasted secrets.
+        let root: toml::Table = toml::from_str(text).map_err(|error| {
+            let location = error
+                .span()
+                .map(|span| {
+                    let prefix = &text[..span.start.min(text.len())];
+                    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+                    let col = prefix
+                        .rfind('\n')
+                        .map_or(prefix.len() + 1, |idx| prefix.len() - idx);
+                    format!(" (line {line}, col {col})")
+                })
+                .unwrap_or_default();
+            anyhow::anyhow!("Invalid host catalog {}{location}", path.display())
+        })?;
+        let mut catalog = Self::default();
+        for (key, value) in root {
+            if key != "hosts" {
+                catalog.errors.insert(
+                    key.clone(),
+                    format!("Unknown top-level key '{key}' in hosts.toml"),
+                );
+                continue;
+            }
+            let Some(hosts_table) = value.as_table() else {
+                anyhow::bail!("Invalid host catalog {}: [hosts] must be a table", path.display());
+            };
+            for (name, entry) in hosts_table {
+                let Some(entry_table) = entry.as_table() else {
+                    catalog.errors.insert(
+                        name.clone(),
+                        format!("Host {name}: entry must be a TOML table"),
+                    );
+                    continue;
+                };
+                if let Some(unknown) = entry_table.keys().find(|field| {
+                    !matches!(
+                        field.as_str(),
+                        "endpoint" | "token_env" | "ca_cert" | "no_proxy"
+                    )
+                }) {
+                    catalog.errors.insert(
+                        name.clone(),
+                        format!(
+                            "Host {name}: unknown field '{unknown}' (expected endpoint, token_env)"
+                        ),
+                    );
+                    continue;
+                }
+                let host: ConfiguredHost = match entry.clone().try_into() {
+                    Ok(host) => host,
+                    Err(_) => {
+                        catalog.errors.insert(
+                            name.clone(),
+                            format!("Host {name}: missing or invalid endpoint / token_env"),
+                        );
+                        continue;
+                    }
+                };
+                if let Err(error) = Self::validate_host(name, &host) {
+                    catalog.errors.insert(name.clone(), format!("{error:#}"));
+                    continue;
+                }
+                catalog.hosts.insert(name.clone(), host);
+            }
         }
         Ok(catalog)
     }
@@ -112,10 +187,25 @@ impl HostCatalog {
             }
             HostRegistrationChange::Remove(entry) => (&entry.alias, Some(entry), None),
         };
+        let existing = current.registration(alias);
+        if expected.is_none() && existing.is_some() {
+            anyhow::bail!("Host {alias} already exists");
+        }
         ensure!(
-            current.registration(alias).as_ref() == expected,
+            existing.as_ref() == expected,
             "Host {alias} changed. Reopen the editor to load the current registration."
         );
+        if let Some(entry) = entry {
+            Self::validate_host(
+                &entry.alias,
+                &ConfiguredHost {
+                    endpoint: entry.endpoint.clone(),
+                    token_env: entry.token_env.clone(),
+                    ca_cert: None,
+                    no_proxy: None,
+                },
+            )?;
+        }
         let mut document = text
             .parse::<toml_edit::DocumentMut>()
             .map_err(|_| anyhow::anyhow!("Invalid host catalog {}", path.display()))?;
@@ -163,6 +253,9 @@ impl HostCatalog {
     }
 
     pub(crate) fn connect(&self, name: &str) -> Result<HostConnection> {
+        if let Some(error) = self.errors.get(name) {
+            anyhow::bail!("{error}");
+        }
         let host = self
             .hosts
             .get(name)
@@ -174,14 +267,35 @@ impl HostCatalog {
             !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()),
             "Host {name} has an invalid operator credential"
         );
-        let transport = atman_runtime::tls::client_builder()
-            .no_proxy()
-            .http1_only()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(3))
-            .build()?;
-        let rpc =
-            HttpClient::with_http_client(transport.clone(), endpoint.as_str(), token.as_str())?;
+        let build_client = |http1_only: bool| -> Result<reqwest::Client> {
+            let mut builder = atman_runtime::tls::client_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10));
+            if host.no_proxy == Some(true) {
+                builder = builder.no_proxy();
+            }
+            if http1_only {
+                builder = builder.http1_only();
+            }
+            if let Some(ca_path) = &host.ca_cert {
+                let resolved = if Path::new(ca_path).is_absolute() {
+                    std::path::PathBuf::from(ca_path)
+                } else {
+                    atman_runtime::storage::config_dir()?.join(ca_path)
+                };
+                let pem = std::fs::read(&resolved).with_context(|| {
+                    format!("Read ca_cert {} for Host {name}", resolved.display())
+                })?;
+                let cert = reqwest::Certificate::from_pem(&pem).with_context(|| {
+                    format!("Parse ca_cert {} for Host {name}", resolved.display())
+                })?;
+                builder = builder.add_root_certificate(cert);
+            }
+            Ok(builder.build()?)
+        };
+        let rpc_client = build_client(false)?;
+        let transport = build_client(true)?;
+        let rpc = HttpClient::with_http_client(rpc_client, endpoint.as_str(), token.as_str())?;
         Ok(HostConnection {
             endpoint,
             transport,
@@ -225,5 +339,34 @@ impl ConfiguredHost {
             url.set_path(&format!("{}/", url.path()));
         }
         Ok(url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tolerant_parse_keeps_healthy_hosts_and_isolates_invalid_entries() {
+        let toml = r#"
+[hosts.good]
+endpoint = "https://build.example.com"
+token_env = "ATMAN_GOOD_TOKEN"
+
+[hosts.bad_scheme]
+endpoint = "http://build.example.com"
+token_env = "ATMAN_BAD_TOKEN"
+
+[hosts.bad_field]
+endpoint = "https://other.example.com"
+token_env = "ATMAN_OTHER_TOKEN"
+token = "should-never-echo-secret"
+"#;
+        let catalog = HostCatalog::parse(Path::new("/tmp/hosts.toml"), toml).unwrap();
+        assert_eq!(catalog.aliases().collect::<Vec<_>>(), vec!["good"]);
+        assert!(catalog.errors().contains_key("bad_scheme"));
+        let bad_field_err = catalog.errors().get("bad_field").unwrap();
+        assert!(bad_field_err.contains("unknown field 'token'"));
+        assert!(!bad_field_err.contains("should-never-echo-secret"));
     }
 }

@@ -1290,6 +1290,12 @@ impl crate::wm::modal::ModalOverlay for FormModal {
                 ("Saving", "Hide")
             } else if self.new_session.is_some() {
                 ("Create", "Cancel")
+            } else if let Some(form) = &self.host_registration {
+                if form.is_remove() {
+                    ("Remove", "Cancel")
+                } else {
+                    ("Save", "Cancel")
+                }
             } else {
                 ("Yes", "No")
             };
@@ -1704,6 +1710,8 @@ impl crate::wm::modal::ModalOverlay for FormModal {
             " New Session "
         } else if self.history_menu.is_some() {
             " History "
+        } else if let Some(form) = &self.host_registration {
+            form.title()
         } else {
             " form "
         })

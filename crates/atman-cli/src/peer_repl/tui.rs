@@ -603,10 +603,22 @@ pub(super) async fn interact_remote(
                     .and_then(|tx| tx.binding())
                     .expect("Projects binding")
                     .clone();
-                let _ = updates.send(TuiCommand::Toast {
-                    message: format!("{alias}: {error:#}"),
-                    level: atman_tui::app::NoteLevel::Error,
-                });
+                let rendered = format!("{error:#}");
+                let (message, level) = if rendered.contains("No Sessions are available on ") {
+                    (
+                        format!(
+                            "Connected to {alias} — no Sessions yet; use '+ New session on {alias}' in the sidebar"
+                        ),
+                        atman_tui::app::NoteLevel::Info,
+                    )
+                } else {
+                    (
+                        format!("{alias}: {rendered}"),
+                        atman_tui::app::NoteLevel::Error,
+                    )
+                };
+                let _ = updates.send(TuiCommand::Toast { message, level });
+                crate::remote_tui::discover_projects(updates.clone());
                 (
                     handle,
                     Some(ViewServices {
