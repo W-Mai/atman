@@ -235,25 +235,6 @@ impl ProjectCatalogStore {
         self.set_flag(fingerprint, |project| project.pinned = pinned)
     }
 
-    /// Apply an absolute Pin state to the observed Project, without changing activity or Session state.
-    #[cfg(test)]
-    pub(crate) fn set_pinned_observed(
-        &self,
-        fingerprint: &str,
-        expected_revision: &str,
-        pinned: bool,
-    ) -> io::Result<(ProjectRecord, String)> {
-        let receipt = self.edit_observed(
-            fingerprint,
-            expected_revision,
-            ObservedProjectEdit::Pin(pinned),
-        )?;
-        Ok((
-            receipt.project.expect("Pin keeps the project"),
-            receipt.revision,
-        ))
-    }
-
     pub(crate) fn edit_observed(
         &self,
         fingerprint: &str,

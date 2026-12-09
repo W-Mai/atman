@@ -17,7 +17,10 @@ use atman_runtime::flow_store::{
 pub(crate) struct CapturedTurn {
     boundary: TurnBoundary,
     label: String,
-    workflow: Option<(u64, atman_proto::conversation::ConversationUsageLocator)>,
+    workflow: Option<(
+        u64,
+        Box<atman_proto::conversation::ConversationUsageLocator>,
+    )>,
 }
 
 #[derive(Clone)]
@@ -194,7 +197,10 @@ pub(crate) fn capture_turn(app: &AppState, index: usize) -> Option<CapturedTurn>
     Some(CapturedTurn {
         boundary,
         label,
-        workflow: app.items.remote_workflow_at(index),
+        workflow: app
+            .items
+            .remote_workflow_at(index)
+            .map(|(row, locator)| (row, Box::new(locator))),
     })
 }
 
@@ -363,10 +369,7 @@ impl State {
         if let Some((row, locator)) = turn.workflow {
             choices.push((
                 "View Workflow".into(),
-                Action::Send(Command::RemoteWorkflow {
-                    row,
-                    locator: Box::new(locator),
-                }),
+                Action::Send(Command::RemoteWorkflow { row, locator }),
             ));
         }
         choices.push(("⑂ Branches".into(), Action::Overview));

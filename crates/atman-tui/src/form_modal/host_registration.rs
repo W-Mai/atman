@@ -47,7 +47,8 @@ fn validate_registration(entry: &HostRegistration) -> Result<(), String> {
     let trimmed = entry.endpoint.trim();
     let is_ssh = trimmed.starts_with("ssh://");
     if is_ssh {
-        atman_runtime::ssh_tunnel::SshEndpoint::parse(trimmed).map_err(|error| error.to_string())?;
+        atman_runtime::ssh_tunnel::SshEndpoint::parse(trimmed)
+            .map_err(|error| error.to_string())?;
     } else if !(trimmed.starts_with("https://")
         || trimmed.starts_with("http://127.0.0.1")
         || trimmed.starts_with("http://localhost")

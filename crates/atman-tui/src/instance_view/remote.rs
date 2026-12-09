@@ -270,10 +270,11 @@ impl RemoteSource {
         FlowViewContent::Remote {
             address: self.address.clone(),
             conversation: self.latest.borrow_and_update().clone(),
-            live: self
-                .live_open
-                .then(|| self.live.borrow_and_update().clone())
-                .unwrap_or_default(),
+            live: if self.live_open {
+                self.live.borrow_and_update().clone()
+            } else {
+                Default::default()
+            },
         }
     }
 

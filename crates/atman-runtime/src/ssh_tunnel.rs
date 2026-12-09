@@ -58,7 +58,9 @@ impl SshEndpoint {
             "SSH endpoint cannot contain a query or fragment"
         );
         ensure!(
-            !rest.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()),
+            !rest
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace()),
             "SSH endpoint cannot contain whitespace or control characters"
         );
 
@@ -76,7 +78,10 @@ impl SshEndpoint {
                     let port: u16 = path
                         .parse()
                         .context("SSH endpoint remote daemon port is invalid")?;
-                    ensure!(port != 0, "SSH endpoint remote daemon port must be non-zero");
+                    ensure!(
+                        port != 0,
+                        "SSH endpoint remote daemon port must be non-zero"
+                    );
                     (auth, Some(port))
                 }
             }
@@ -276,10 +281,8 @@ impl SshTunnelManager {
 
         if let Some(active) = guard.as_mut() {
             if active.is_alive() && (!need_token || active.token.is_some()) {
-                let local_url = reqwest::Url::parse(&format!(
-                    "http://127.0.0.1:{}/",
-                    active.local_port
-                ))?;
+                let local_url =
+                    reqwest::Url::parse(&format!("http://127.0.0.1:{}/", active.local_port))?;
                 return Ok(ResolvedSshTunnel {
                     local_port: active.local_port,
                     local_url,
@@ -351,7 +354,8 @@ impl SshTunnelManager {
         spec: &SshTunnelSpec,
         need_token: bool,
     ) -> Result<Option<String>> {
-        let script = remote_bootstrap_script(spec.remote_atman.as_deref(), spec.auto_start, need_token);
+        let script =
+            remote_bootstrap_script(spec.remote_atman.as_deref(), spec.auto_start, need_token);
         let dest = spec.endpoint.destination();
         let mut command = Command::new(&self.ssh_binary);
         command
@@ -371,8 +375,10 @@ impl SshTunnelManager {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let child = crate::platform::with_process_creation(|| command.spawn())
-            .with_context(|| format!("Failed to spawn '{}' for SSH Host {dest}", self.ssh_binary))?;
+        let child =
+            crate::platform::with_process_creation(|| command.spawn()).with_context(|| {
+                format!("Failed to spawn '{}' for SSH Host {dest}", self.ssh_binary)
+            })?;
 
         let output = tokio::time::timeout(BOOTSTRAP_TIMEOUT, child.wait_with_output())
             .await
@@ -454,8 +460,13 @@ impl SshTunnelManager {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let mut child = crate::platform::with_process_creation(|| command.spawn())
-            .with_context(|| format!("Failed to spawn '{}' for SSH tunnel to {dest}", self.ssh_binary))?;
+        let mut child =
+            crate::platform::with_process_creation(|| command.spawn()).with_context(|| {
+                format!(
+                    "Failed to spawn '{}' for SSH tunnel to {dest}",
+                    self.ssh_binary
+                )
+            })?;
 
         let stderr_buf = Arc::new(StdMutex::new(Vec::<u8>::new()));
         if let Some(mut stderr) = child.stderr.take() {
@@ -520,8 +531,8 @@ impl SshTunnelManager {
 }
 
 fn reserve_ephemeral_port() -> Result<u16> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .context("Bind ephemeral local port for SSH tunnel")?;
+    let listener =
+        TcpListener::bind(("127.0.0.1", 0)).context("Bind ephemeral local port for SSH tunnel")?;
     let port = listener.local_addr()?.port();
     drop(listener);
     Ok(port)
@@ -672,7 +683,10 @@ else:
         let (a, b) = tokio::join!(manager.ensure(&spec, true), manager.ensure(&spec, true));
         let a = a.unwrap();
         let b = b.unwrap();
-        assert_eq!(a.local_port, b.local_port, "concurrent ensure must share one tunnel");
+        assert_eq!(
+            a.local_port, b.local_port,
+            "concurrent ensure must share one tunnel"
+        );
         assert_eq!(a.token.as_deref(), Some("fake-remote-token-123456"));
         assert!(a.local_url.as_str().starts_with("http://127.0.0.1:"));
 

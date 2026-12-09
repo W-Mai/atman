@@ -222,7 +222,7 @@ fn title(path: &Path) -> String {
 
 async fn projects(state: &DaemonState) -> Result<ProjectCatalog> {
     let catalog = ProjectCatalogStore::new(state.data_dir());
-    Ok(tokio::task::spawn_blocking(move || catalog.load()).await??)
+    tokio::task::spawn_blocking(move || catalog.load()).await?
 }
 
 async fn resolve(state: &DaemonState, source: WorktreeSource) -> Result<Registry> {

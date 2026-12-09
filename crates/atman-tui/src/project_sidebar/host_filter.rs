@@ -50,12 +50,8 @@ impl HostFilter {
             .max(canvas.bottom().saturating_sub(anchor.bottom()))
             .saturating_sub(1);
         let height = (total.min(8) as u16 + chrome).min(room.max(5));
-        let area = crate::input_reasoning::floating_rect(
-            canvas,
-            anchor,
-            preferred_width.max(28),
-            height,
-        );
+        let area =
+            crate::input_reasoning::floating_rect(canvas, anchor, preferred_width.max(28), height);
         self.area = area;
         if area.width < 16 || area.height <= chrome {
             self.painted.clear();

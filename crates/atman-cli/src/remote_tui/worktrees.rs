@@ -43,7 +43,7 @@ pub(crate) async fn read_selected(
 ) -> Result<()> {
     enum Batch {
         Local(Result<WorkspaceDirectory>),
-        Remote(String, Result<RemoteWorktreesPage>),
+        Remote(String, Result<Box<RemoteWorktreesPage>>),
     }
     let catalog = HostCatalog::load()?;
     let remotes = match &request.after {
@@ -97,7 +97,7 @@ pub(crate) async fn read_selected(
                     ))
                 }
                 .await;
-                Batch::Remote(alias, result)
+                Batch::Remote(alias, result.map(Box::new))
             }
         })
         .buffer_unordered(4);
@@ -110,7 +110,7 @@ pub(crate) async fn read_selected(
         };
         match entry {
             Some(Batch::Local(Ok(local))) => page.local = Some(local),
-            Some(Batch::Remote(_, Ok(batch))) => page.remotes.push(batch),
+            Some(Batch::Remote(_, Ok(batch))) => page.remotes.push(*batch),
             Some(Batch::Local(Err(error))) => {
                 page.failures.push(("local".into(), format!("{error:#}")))
             }

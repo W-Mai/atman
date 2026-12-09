@@ -495,7 +495,7 @@ fn resolve_tools(
                         }
                 })
                 .collect();
-            matches.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+            matches.sort_unstable_by_key(|(name, _)| *name);
             for (tool_name, tool) in matches {
                 if seen.insert(tool_name.as_str()) {
                     out.push(tool.clone());

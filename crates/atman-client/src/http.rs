@@ -123,8 +123,8 @@ const ERROR_BODY_BYTES: usize = 512;
 #[derive(Clone)]
 pub struct HttpClient {
     client: reqwest::Client,
-    rpc: reqwest::Url,
-    events: reqwest::Url,
+    rpc: Arc<reqwest::Url>,
+    events: Arc<reqwest::Url>,
     token: Arc<str>,
     next_id: Arc<AtomicU64>,
     capabilities: Arc<OnceCell<CapabilitiesResponse>>,
@@ -173,8 +173,8 @@ impl HttpClient {
             .map_err(|_| ClientError::InvalidEndpoint("invalid event URL"))?;
         Ok(Self {
             client,
-            rpc,
-            events,
+            rpc: Arc::new(rpc),
+            events: Arc::new(events),
             token: token.into(),
             next_id: Arc::new(AtomicU64::new(1)),
             capabilities: Arc::new(OnceCell::new()),
@@ -1885,7 +1885,7 @@ impl HttpClient {
         flow_identity(&request.flow)?;
         limit(request.limit, 128)?;
         self.require(Method::FlowEvents).await?;
-        let mut url = self.events.clone();
+        let mut url = self.events.as_ref().clone();
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("session_id", &request.flow.session_id.to_string());
@@ -2067,7 +2067,7 @@ impl HttpClient {
         let id = serde_json::Value::from(id);
         let request = JsonRpcRequest::new(id.clone(), method.name(), serde_json::to_value(params)?);
         let response = self
-            .authenticate(self.client.post(self.rpc.clone()))
+            .authenticate(self.client.post(self.rpc.as_ref().clone()))
             .timeout(Duration::from_secs(30))
             .json(&request)
             .send()

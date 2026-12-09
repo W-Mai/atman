@@ -306,9 +306,7 @@ async fn run_workspace(
         }
     }
     .await;
-    let mut summary = if tui
-        && let Ok(Some(tui::ExitSession::Local(session))) = &outcome
-    {
+    let mut summary = if tui && let Ok(Some(tui::ExitSession::Local(session))) = &outcome {
         match crate::exit_summary::Capture::from_host(&host, *session).await {
             Ok(summary) => summary,
             Err(error) => {

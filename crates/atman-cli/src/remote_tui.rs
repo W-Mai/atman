@@ -529,7 +529,7 @@ fn attach_with_keep<'a>(
                 _ = observe(host, &connections, &observed_flow, cursor, &projection, &mut refresh_requested, &mut inbox_requested) => {},
             }
         });
-        tokio::spawn(control(
+        tokio::spawn(control(RemoteControl {
             clients,
             flow,
             binding,
@@ -540,7 +540,7 @@ fn attach_with_keep<'a>(
             inbox_page,
             native,
             keep,
-        ));
+        }));
         Ok(handle)
     })
 }
@@ -1073,17 +1073,32 @@ async fn open_events(
         .await
 }
 
-async fn control(
+struct RemoteControl {
     clients: watch::Receiver<HttpClient>,
     flow: FlowAddress,
     binding: ViewBinding,
     pending: interactions::Interactions,
-    mut incoming: mpsc::UnboundedReceiver<BoundControl>,
+    incoming: mpsc::UnboundedReceiver<BoundControl>,
     refresh: mpsc::Sender<()>,
     approval_view: watch::Receiver<RemoteLive>,
     inbox_page: watch::Sender<usize>,
     native: NativeControls,
-    mut keep: Option<question::KeepInstall>,
+    keep: Option<question::KeepInstall>,
+}
+
+async fn control(
+    RemoteControl {
+        clients,
+        flow,
+        binding,
+        pending,
+        mut incoming,
+        refresh,
+        approval_view,
+        inbox_page,
+        native,
+        mut keep,
+    }: RemoteControl,
 ) {
     let mut resize_channels: HashMap<String, watch::Sender<(u16, u16)>> = HashMap::new();
     while let Some(request) = incoming.recv().await {

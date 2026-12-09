@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn known_previews_fill_native_available_rows_and_report_the_rest() {
         let directory = SessionDirectory::new(std::env::temp_dir());
-        let mut rows = vec![
+        let mut rows = [
             entry(1, ProjectSessionKind::Native, true, 100),
             entry(2, ProjectSessionKind::Native, true, 100),
             entry(3, ProjectSessionKind::Legacy, true, 100),

@@ -167,7 +167,8 @@ fn validate_host(name: &str, host: &ConfiguredHost) -> Result<()> {
             );
         }
     } else {
-        host.endpoint_url().with_context(|| format!("Host {name}"))?;
+        host.endpoint_url()
+            .with_context(|| format!("Host {name}"))?;
         ensure!(
             host.token_env
                 .bytes()
@@ -424,7 +425,10 @@ struct ResolvedRemote {
     ssh_spec: Option<SshTunnelSpec>,
 }
 
-async fn resolve_remote(alias: String, path: PathBuf) -> Result<ResolvedRemote, (StatusCode, String)> {
+async fn resolve_remote(
+    alias: String,
+    path: PathBuf,
+) -> Result<ResolvedRemote, (StatusCode, String)> {
     let alias_for_load = alias.clone();
     let host = tokio::task::spawn_blocking(move || {
         let catalog = load_catalog_from(&path)
@@ -432,11 +436,12 @@ async fn resolve_remote(alias: String, path: PathBuf) -> Result<ResolvedRemote, 
         if let Some(error) = catalog.errors.get(&alias_for_load) {
             return Err((StatusCode::BAD_REQUEST, error.clone()));
         }
-        catalog
-            .hosts
-            .get(&alias_for_load)
-            .cloned()
-            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Unknown Host {alias_for_load:?}")))
+        catalog.hosts.get(&alias_for_load).cloned().ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                format!("Unknown Host {alias_for_load:?}"),
+            )
+        })
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
@@ -798,7 +803,8 @@ async fn proxy_rpc(
                 format!("Remote Host RPC failed: {e}"),
             )
         })?;
-    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let generation = upstream
         .headers()
         .get(atman_proto::hosts::GENERATION_HEADER)
@@ -891,10 +897,7 @@ async fn proxy_events(
         .get(url)
         .bearer_auth(&resolved.token)
         .header(header::ACCEPT, "text/event-stream");
-    if let Some(last_id) = headers
-        .get("last-event-id")
-        .and_then(|v| v.to_str().ok())
-    {
+    if let Some(last_id) = headers.get("last-event-id").and_then(|v| v.to_str().ok()) {
         req = req.header("last-event-id", last_id);
     }
     let upstream = tokio::time::timeout(Duration::from_secs(15), req.send())
@@ -917,7 +920,8 @@ async fn proxy_events(
                 format!("Remote Host event stream failed: {e}"),
             )
         })?;
-    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     if !status.is_success() {
         if status == StatusCode::UNAUTHORIZED
             && let Some(spec) = &resolved.ssh_spec
@@ -1026,7 +1030,9 @@ mod tests {
                     let generation = gen_rpc.clone();
                     let expected = auth_rpc.clone();
                     async move {
-                        if headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+                        if headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
                             != Some(expected.as_str())
                         {
                             return (StatusCode::UNAUTHORIZED, "bad remote token").into_response();
@@ -1043,17 +1049,17 @@ mod tests {
                                 "host_generation": generation,
                                 "methods": {}
                             }),
-                            "host.describe" => serde_json::to_value(
-                                atman_proto::hosts::HostDescription {
+                            "host.describe" => {
+                                serde_json::to_value(atman_proto::hosts::HostDescription {
                                     generation: generation.clone(),
                                     runtime_generation: uuid::Uuid::now_v7(),
                                     role: atman_proto::hosts::HostRole::Daemon,
                                     sessions: vec![atman_proto::SessionId(uuid::Uuid::now_v7())],
                                     profile_owner: true,
                                     presentation: atman_proto::hosts::HostPresentation::Headless,
-                                },
-                            )
-                            .unwrap(),
+                                })
+                                .unwrap()
+                            }
                             _ => serde_json::json!({ "echo": req.method }),
                         };
                         let reply = atman_proto::JsonRpcResponse::ok(req.id, result);
@@ -1072,7 +1078,9 @@ mod tests {
                     let generation = gen_sse.clone();
                     let expected = auth_sse.clone();
                     async move {
-                        if headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+                        if headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
                             != Some(expected.as_str())
                         {
                             return (StatusCode::UNAUTHORIZED, "bad remote token").into_response();
@@ -1115,7 +1123,12 @@ mod tests {
         // 1. Unauthenticated /hosts and /hosts/ssh-config are rejected.
         let unauth = app
             .clone()
-            .oneshot(Request::builder().uri("/hosts").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/hosts")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
@@ -1144,10 +1157,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(scanned_ssh.status(), StatusCode::OK);
-        let scanned_json: serde_json::Value = serde_json::from_slice(
-            &to_bytes(scanned_ssh.into_body(), usize::MAX).await.unwrap(),
-        )
-        .unwrap();
+        let scanned_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(scanned_ssh.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
         assert!(scanned_json.is_array());
 
         // 2. Save remote host via POST /hosts (never leaks remote token).
@@ -1198,10 +1210,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tested.status(), StatusCode::OK);
-        let tested_json: serde_json::Value = serde_json::from_slice(
-            &to_bytes(tested.into_body(), usize::MAX).await.unwrap(),
-        )
-        .unwrap();
+        let tested_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(tested.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
         assert_eq!(tested_json["ok"], true);
         assert_eq!(tested_json["protocol_revision"], 1);
         assert_eq!(tested_json["sessions"], 1);
@@ -1298,10 +1309,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(deleted.status(), StatusCode::OK);
-        let deleted_json: serde_json::Value = serde_json::from_slice(
-            &to_bytes(deleted.into_body(), usize::MAX).await.unwrap(),
-        )
-        .unwrap();
+        let deleted_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(deleted.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
         assert_eq!(deleted_json["hosts"].as_array().unwrap().len(), 0);
 
         remote_task.abort();

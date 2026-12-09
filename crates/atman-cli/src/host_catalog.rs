@@ -139,7 +139,10 @@ impl HostCatalog {
                 continue;
             }
             let Some(hosts_table) = value.as_table() else {
-                anyhow::bail!("Invalid host catalog {}: [hosts] must be a table", path.display());
+                anyhow::bail!(
+                    "Invalid host catalog {}: [hosts] must be a table",
+                    path.display()
+                );
             };
             for (name, entry) in hosts_table {
                 let Some(entry_table) = entry.as_table() else {
@@ -223,7 +226,10 @@ impl HostCatalog {
         let text = Self::read(&path)?;
         let current = Self::parse(&path, &text)?;
         if let HostRegistrationChange::ImportMany(entries) = change {
-            ensure!(!entries.is_empty(), "Select at least one SSH host to import");
+            ensure!(
+                !entries.is_empty(),
+                "Select at least one SSH host to import"
+            );
             let mut document = text
                 .parse::<toml_edit::DocumentMut>()
                 .map_err(|_| anyhow::anyhow!("Invalid host catalog {}", path.display()))?;
@@ -259,7 +265,8 @@ impl HostCatalog {
                         .or_insert(toml_edit::Item::Table(toml_edit::Table::new())),
                     None => &mut hosts[&entry.alias],
                 };
-                registration["endpoint"] = toml_edit::Item::Value(toml_edit::Value::from(&entry.endpoint));
+                registration["endpoint"] =
+                    toml_edit::Item::Value(toml_edit::Value::from(&entry.endpoint));
                 if !entry.token_env.trim().is_empty() {
                     registration["token_env"] =
                         toml_edit::Item::Value(toml_edit::Value::from(&entry.token_env));
@@ -349,10 +356,12 @@ impl HostCatalog {
                 set_field(registration, "token_env", &entry.token_env);
             }
             if let Some(port) = remote_port {
-                registration["remote_port"] = toml_edit::Item::Value(toml_edit::Value::from(i64::from(port)));
+                registration["remote_port"] =
+                    toml_edit::Item::Value(toml_edit::Value::from(i64::from(port)));
             }
             if let Some(enabled) = auto_start {
-                registration["auto_start"] = toml_edit::Item::Value(toml_edit::Value::from(enabled));
+                registration["auto_start"] =
+                    toml_edit::Item::Value(toml_edit::Value::from(enabled));
             }
             if let Some(bin) = &remote_atman {
                 set_field(registration, "remote_atman", bin);

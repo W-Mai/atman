@@ -222,9 +222,9 @@ impl<'a> SessionStatusObserver<'a> {
             }));
             tokio::select! {
                 update = self.directory.changed() => {
-                    if update.is_err() {
+                    let Ok(()) = update else {
                         return false;
-                    }
+                    };
                     true
                 }
                 (retired, _, _) = futures::future::select_all(flows), if has_flows => retired,

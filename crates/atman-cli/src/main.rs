@@ -890,7 +890,8 @@ fn discover_daemon_endpoint(pid: u32) -> Option<std::net::SocketAddr> {
     records
         .into_iter()
         .find(|record| {
-            record.process_id == pid && record.role == atman_daemon::host_directory::HostRole::Daemon
+            record.process_id == pid
+                && record.role == atman_daemon::host_directory::HostRole::Daemon
         })
         .map(|record| record.endpoint)
 }
@@ -1180,7 +1181,9 @@ async fn cmd_host(action: HostAction) -> Result<()> {
                         let probe = async {
                             let (client, desc) = conn.rpc.bind_host().await?;
                             let caps = client
-                                .capabilities(atman_proto::capabilities::CapabilitiesRequest::default())
+                                .capabilities(
+                                    atman_proto::capabilities::CapabilitiesRequest::default(),
+                                )
                                 .await?;
                             Ok::<_, anyhow::Error>((desc, caps))
                         }
@@ -1206,7 +1209,10 @@ async fn cmd_host(action: HostAction) -> Result<()> {
                             }
                             Err(error) => {
                                 failed += 1;
-                                println!("  [✗] {:<16} {} ({ms}ms): {error:#}", name, display_endpoint);
+                                println!(
+                                    "  [✗] {:<16} {} ({ms}ms): {error:#}",
+                                    name, display_endpoint
+                                );
                             }
                         }
                     }
@@ -1331,9 +1337,10 @@ async fn cmd_host(action: HostAction) -> Result<()> {
             } else {
                 let mut picked = Vec::new();
                 for name in &add {
-                    let found = inventory.ssh_config_hosts.iter().find(|entry| {
-                        entry.alias == *name || entry.suggested_alias == *name
-                    });
+                    let found = inventory
+                        .ssh_config_hosts
+                        .iter()
+                        .find(|entry| entry.alias == *name || entry.suggested_alias == *name);
                     let Some(entry) = found else {
                         anyhow::bail!("SSH host '{name}' was not found in ~/.ssh/config");
                     };
@@ -1343,7 +1350,10 @@ async fn cmd_host(action: HostAction) -> Result<()> {
             };
 
             if selected.is_empty() {
-                println!("All discovered SSH hosts are already registered in {}", path.display());
+                println!(
+                    "All discovered SSH hosts are already registered in {}",
+                    path.display()
+                );
                 return Ok(());
             }
 

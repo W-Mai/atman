@@ -78,11 +78,11 @@ impl FlowWorker {
             .entry_file()
             .flows
             .iter()
-            .filter_map(|flow| {
-                (flow.params.iter().all(|param| param.default.is_some())
-                    && program.entry_flow(&flow.name.name).is_some())
-                .then(|| flow.name.name.clone())
+            .filter(|flow| {
+                flow.params.iter().all(|param| param.default.is_some())
+                    && program.entry_flow(&flow.name.name).is_some()
             })
+            .map(|flow| flow.name.name.clone())
             .collect();
         let mut live = self.resources.redirects.live.lock().unwrap();
         if live.is_some() || lease.flow != self.address {

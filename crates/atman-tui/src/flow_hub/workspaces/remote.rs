@@ -282,7 +282,7 @@ impl RemoteWorktreesPage {
                         )),
                     });
                 }
-                rows.extend(entry.references.iter().cloned().map(|flow| {
+                rows.extend(entry.references.iter().map(|flow| {
                     let address = ViewAddress::Remote {
                         host: scope.host.clone(),
                         flow: atman_runtime::flow_store::FlowRef {

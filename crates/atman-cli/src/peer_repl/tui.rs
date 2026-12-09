@@ -589,51 +589,58 @@ pub(super) async fn interact_remote(
 ) -> Result<Option<ExitSession>> {
     let (controls, input) = mpsc::unbounded_channel();
     let (updates, receiver) = mpsc::unbounded_channel();
-    let (mut handle, service) =
-        match crate::remote_tui::attach(alias, requested, None, None, controls.clone()).await {
-            Ok(handle) => {
-                crate::remote_tui::discover_projects(updates.clone());
-                (handle, None)
-            }
-            Err(error) => {
-                let handle = TuiHandle::from_projects(alias, controls.clone());
-                let binding = handle
-                    .control_tx
-                    .as_ref()
-                    .and_then(|tx| tx.binding())
-                    .expect("Projects binding")
-                    .clone();
-                let rendered = format!("{error:#}");
-                let (message, level) = if rendered.contains("No Sessions are available on ") {
-                    (
-                        format!(
-                            "Connected to {alias} — no Sessions yet; use '+ New session on {alias}' in the sidebar"
-                        ),
-                        atman_tui::app::NoteLevel::Info,
-                    )
-                } else {
-                    (
-                        format!("{alias}: {rendered}"),
-                        atman_tui::app::NoteLevel::Error,
-                    )
-                };
-                let _ = updates.send(TuiCommand::Toast { message, level });
-                crate::remote_tui::discover_projects(updates.clone());
+    let (mut handle, service) = match crate::remote_tui::attach(
+        alias,
+        requested,
+        None,
+        None,
+        controls.clone(),
+    )
+    .await
+    {
+        Ok(handle) => {
+            crate::remote_tui::discover_projects(updates.clone());
+            (handle, None)
+        }
+        Err(error) => {
+            let handle = TuiHandle::from_projects(alias, controls.clone());
+            let binding = handle
+                .control_tx
+                .as_ref()
+                .and_then(|tx| tx.binding())
+                .expect("Projects binding")
+                .clone();
+            let rendered = format!("{error:#}");
+            let (message, level) = if rendered.contains("No Sessions are available on ") {
                 (
-                    handle,
-                    Some(ViewServices {
-                        question: None,
-                        new_session: None,
-                        planning: None,
-                        historical_directory: None,
-                        binding,
-                        project: None,
-                        commands: updates,
-                        execution: None,
-                    }),
+                    format!(
+                        "Connected to {alias} — no Sessions yet; use '+ New session on {alias}' in the sidebar"
+                    ),
+                    atman_tui::app::NoteLevel::Info,
                 )
-            }
-        };
+            } else {
+                (
+                    format!("{alias}: {rendered}"),
+                    atman_tui::app::NoteLevel::Error,
+                )
+            };
+            let _ = updates.send(TuiCommand::Toast { message, level });
+            crate::remote_tui::discover_projects(updates.clone());
+            (
+                handle,
+                Some(ViewServices {
+                    question: None,
+                    new_session: None,
+                    planning: None,
+                    historical_directory: None,
+                    binding,
+                    project: None,
+                    commands: updates,
+                    execution: None,
+                }),
+            )
+        }
+    };
     handle.cmd_rx = Some(receiver);
     Workspace {
         scopes,

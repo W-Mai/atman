@@ -1067,9 +1067,9 @@ impl Workspace {
                     Some(Ok(0)) => format!(
                         "Connected to {host} — no Sessions yet.\n\nSelect '+ New session on {host}' in the sidebar to start one."
                     ),
-                    Some(Ok(_)) => format!(
-                        "Select a Session on {host} from the sidebar, or press :sessions."
-                    ),
+                    Some(Ok(_)) => {
+                        format!("Select a Session on {host} from the sidebar, or press :sessions.")
+                    }
                     None => format!(
                         "Connecting to {host}…\n\nUse the sidebar to browse projects or press :hosts to configure Hosts."
                     ),

@@ -789,8 +789,8 @@ impl FlowViewModel {
                         bytes: Some(artifact.bytes),
                         failed: *failed,
                     })
-                } else if let Some(bytes) = recorded_bytes {
-                    Some(ToolOutputTarget {
+                } else {
+                    recorded_bytes.map(|bytes| ToolOutputTarget {
                         source: ToolOutputSource::Recorded {
                             locator: ConversationMessageLocator {
                                 source: source.clone(),
@@ -799,11 +799,9 @@ impl FlowViewModel {
                             },
                             part,
                         },
-                        bytes: Some(*bytes),
+                        bytes: Some(bytes),
                         failed: *failed,
                     })
-                } else {
-                    None
                 }
             });
             let detail = (preview.is_some() || target.is_some()).then(|| {

@@ -115,8 +115,7 @@ pub async fn serve_standalone_with_routes(
         app = app.merge(remote.operator_routes(config.auth_token.clone()));
     }
     let operator_tls_app = operator_tls.as_ref().map(|_| {
-        let mut tls_app =
-            crate::http::remote_operator_router(http_state.clone(), local_routes);
+        let mut tls_app = crate::http::remote_operator_router(http_state.clone(), local_routes);
         if let Some(remote) = &remote {
             tls_app = tls_app.merge(remote.operator_routes(config.auth_token.clone()));
         }

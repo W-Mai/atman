@@ -620,7 +620,12 @@ async fn live(
     let models_init_target = target.clone();
     let models_init_tx = models.clone();
     tokio::spawn(async move {
-        publish_models(&models_init_origin, Some(&models_init_target), &models_init_tx).await;
+        publish_models(
+            &models_init_origin,
+            Some(&models_init_target),
+            &models_init_tx,
+        )
+        .await;
     });
     let mut keeping: Option<PendingKeep> = None;
     let mut keep_in_flight = false;
