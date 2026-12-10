@@ -7024,7 +7024,7 @@ mod tests {
         assert_eq!(editor.buf(), "floating draft");
         assert_eq!(
             views.views[&a_main].ui.app.last_full_rect,
-            Some(ratatui::layout::Rect::new(30, 0, 130, 50))
+            Some(ratatui::layout::Rect::new(34, 0, 126, 50))
         );
         assert!(std::sync::Arc::ptr_eq(
             &ui.app.project_sidebar,
@@ -7101,7 +7101,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ui.app.last_full_rect,
-            Some(ratatui::layout::Rect::new(30, 0, 130, 50))
+            Some(ratatui::layout::Rect::new(34, 0, 126, 50))
         );
         assert_eq!(
             handle.control_tx.as_ref().unwrap().binding(),
@@ -7123,7 +7123,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ui.app.last_full_rect,
-            Some(ratatui::layout::Rect::new(30, 0, 130, 50))
+            Some(ratatui::layout::Rect::new(34, 0, 126, 50))
         );
         // Closing and promoting views must not send runtime controls.
         assert!(incoming.try_recv().is_err());
