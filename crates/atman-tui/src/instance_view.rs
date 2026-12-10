@@ -753,11 +753,15 @@ impl AppState {
     }
 
     fn install_remote_approvals(&mut self, queue: Option<&RemoteApprovals>) {
-        self.approval_scope_index = 0;
+        let previous_front = self.pending_permissions.keys().next().cloned();
         let requests = queue.into_iter().flat_map(|queue| &queue.requests);
         self.pending_permissions = requests
             .map(|request| (request.request_id.clone(), request.clone()))
             .collect();
+        let next_front = self.pending_permissions.keys().next().cloned();
+        if next_front != previous_front {
+            self.approval_scope_index = 0;
+        }
         let groups = queue.into_iter().flat_map(|queue| &queue.groups);
         self.pending_permission_groups = groups
             .map(|group| {

@@ -1016,7 +1016,10 @@ impl FlowHub {
                 .edit_management
                 .as_ref()
                 .is_some_and(|draft| draft.picking())
-                && !matches!(self.page, Some(FlowHubPage::Management(_))))
+                && !matches!(
+                    self.page,
+                    Some(FlowHubPage::Management(_) | FlowHubPage::RemoteManagement(_))
+                ))
         {
             self.query.clear();
             self.selected = 0;
@@ -1731,7 +1734,14 @@ impl FlowHub {
                 self.key(KeyAction::CoursePrefill)
             }
             MouseEventKind::Down(MouseButton::Left) if self.controls_button.contains(point) => self
-                .key(if matches!(self.page, Some(FlowHubPage::Sessions(_))) {
+                .key(if matches!(
+                    self.page,
+                    Some(
+                        FlowHubPage::Sessions(_)
+                            | FlowHubPage::RemoteSessions { .. }
+                            | FlowHubPage::SelectedSessions(_)
+                    )
+                ) {
                     KeyAction::Delete
                 } else {
                     KeyAction::CycleReasoning
@@ -2499,7 +2509,12 @@ impl FlowHub {
                 std::borrow::Cow::Borrowed(row.title.as_str())
             };
             let label = if picking
-                && matches!(row.key, page::RowKey::Process(_) | page::RowKey::Flow(_))
+                && matches!(
+                    row.key,
+                    page::RowKey::Process(_)
+                        | page::RowKey::RemoteWatchProcess { .. }
+                        | page::RowKey::Flow(_)
+                )
                 || self.edit_management.is_some() && matches!(row.key, page::RowKey::Session(_))
             {
                 Some(if checked {
@@ -2522,25 +2537,46 @@ impl FlowHub {
                     Action::RetryControls(_) => Some("\nRetry Enter"),
                     Action::Load(HubRequest::ControlBatch { .. }) => Some("\nDetails Enter"),
                     Action::Load(HubRequest::ControlHistory { .. }) => Some("\nHistory Enter"),
-                    Action::Load(HubRequest::Sessions { .. }) => Some("\nSessions Enter"),
+                    Action::Load(
+                        HubRequest::Sessions { .. }
+                        | HubRequest::RemoteSessions { .. }
+                        | HubRequest::SelectedSessions(_),
+                    ) => Some("\nSessions Enter"),
                     Action::Load(
                         HubRequest::SettingsHost(_) | HubRequest::SettingsCatalog { .. },
-                    ) => Some("\nOpen Enter"),
+                    )
+                    | Action::OpenRemoteProject(_) => Some("\nOpen Enter"),
                     Action::Load(HubRequest::SessionRemoval { .. }) => Some("\nReview Enter"),
                     Action::Focus(_) => Some("\nWindow Ctrl+O"),
                     Action::Load(
                         HubRequest::Workspace { .. }
                         | HubRequest::WorkspaceRecord { .. }
-                        | HubRequest::Management { .. },
+                        | HubRequest::Management { .. }
+                        | HubRequest::RemoteManagement { .. }
+                        | HubRequest::SelectedManagement { .. }
+                        | HubRequest::FlowDetails { .. }
+                        | HubRequest::RemoteFlowDetails { .. }
+                        | HubRequest::FlowWorkspace { .. }
+                        | HubRequest::RemoteFlowWorkspace { .. }
+                        | HubRequest::RemoteWorkflowOutline(_),
                     ) => Some("\nInspect Enter"),
-                    Action::UpdateManagement(_) => Some("\nRevoke Enter"),
+                    Action::UpdateManagement(_) | Action::UpdateRemoteManagement(_) => {
+                        Some("\nRevoke Enter")
+                    }
                     Action::EditManagement | Action::EditManagementBinding => Some("\nEdit Enter"),
                     Action::EditHostDefinition(_) => Some("\nEdit Enter"),
                     Action::OpenManagement | Action::OpenRemoteManagement(_) => {
                         Some("\nOpen Enter")
                     }
-                    Action::Load(HubRequest::Workspaces { .. }) => Some("\nBrowse Enter"),
-                    Action::SetWorkspaceRetention(_) => Some("\nApply Enter"),
+                    Action::Load(
+                        HubRequest::Workspaces { .. }
+                        | HubRequest::RemoteWorktrees(_)
+                        | HubRequest::SelectedWorktrees(_)
+                        | HubRequest::RemoteProject(_),
+                    ) => Some("\nBrowse Enter"),
+                    Action::SetWorkspaceRetention(_) | Action::ChangeRemoteWorktree(_) => {
+                        Some("\nApply Enter")
+                    }
                     Action::ReviewWorkspaceRelease(_) | Action::ReviewRemoteWorktreeRemoval(_) => {
                         Some("\nReview Enter")
                     }
@@ -2735,12 +2771,18 @@ impl FlowHub {
             width.saturating_sub(width / 2 + 1),
             3,
         );
+        let is_session_listing = matches!(
+            self.page,
+            Some(
+                FlowHubPage::Sessions(_)
+                    | FlowHubPage::RemoteSessions { .. }
+                    | FlowHubPage::SelectedSessions(_)
+            )
+        );
         if (self.page.as_ref().is_some_and(FlowHubPage::nodes)
             || self.controls.is_some()
-            || matches!(
-                self.page,
-                Some(FlowHubPage::Sessions(_) | FlowHubPage::RemoteFlows { .. })
-            ))
+            || is_session_listing
+            || matches!(self.page, Some(FlowHubPage::RemoteFlows { .. })))
             && self.create_watch.is_none()
             && self.edit_management.is_none()
             && !(is_overview && width < 72)
@@ -2758,7 +2800,7 @@ impl FlowHub {
                 frame,
                 self.controls_button,
                 &crate::settings_form::Action {
-                    label: if matches!(self.page, Some(FlowHubPage::Sessions(_))) {
+                    label: if is_session_listing {
                         "Delete Del"
                     } else if cell < 17 {
                         "Actions ^T"
@@ -2888,6 +2930,8 @@ impl FlowHub {
                 "↑↓ select · Enter details · Ctrl+B new · Ctrl+G scope · Esc back"
             } else if matches!(self.page, Some(FlowHubPage::Sessions(_))) {
                 "Enter open · Del review deletion · Ctrl+B overview · Esc back"
+            } else if is_session_listing {
+                "Enter open · Del review deletion · Esc back"
             } else if matches!(self.page, Some(FlowHubPage::SessionRemoval(_))) {
                 "↑↓ select · Enter confirm / details · Ctrl+R refresh · Esc back"
             } else if self.controls_button.width > 0 {

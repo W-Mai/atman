@@ -209,6 +209,40 @@ impl FlowViewModel {
         }
         self.iter().rev().find_map(|item| match item {
             OutputItem::Bash { output, .. } if !output.trim().is_empty() => Some(output.clone()),
+            OutputItem::ToolDispatch { calls } => calls.iter().rev().find_map(|call| {
+                let detail = call.detail.as_deref()?;
+                match detail {
+                    OutputItem::Bash { output, .. } if !output.trim().is_empty() => {
+                        Some(output.clone())
+                    }
+                    OutputItem::FsDetail { view, .. } => match view {
+                        crate::app::FsDetail::Read { content, .. }
+                        | crate::app::FsDetail::Raw { content, .. }
+                            if !content.trim().is_empty() =>
+                        {
+                            Some(content.clone())
+                        }
+                        crate::app::FsDetail::List { entries, .. } if !entries.is_empty() => {
+                            Some(entries.join("\n"))
+                        }
+                        crate::app::FsDetail::Grep { hits, .. } if !hits.is_empty() => Some(
+                            hits.iter()
+                                .map(|h| format!("{}:{}:{}", h.file, h.line, h.matched))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        ),
+                        _ => None,
+                    },
+                    OutputItem::SystemNote { text, .. } if !text.trim().is_empty() => {
+                        Some(text.clone())
+                    }
+                    OutputItem::DiffPreview {
+                        unified_diff: Some(diff),
+                        ..
+                    } if !diff.trim().is_empty() => Some(diff.clone()),
+                    _ => None,
+                }
+            }),
             _ => None,
         })
     }

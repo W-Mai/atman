@@ -627,7 +627,13 @@ fn render_controls(
                     .history_head
                     .as_ref()
                     .is_some_and(|head| head.version.get() > 0)
-            }));
+            })
+            || app
+                .items
+                .remote
+                .head
+                .as_ref()
+                .is_some_and(|head| head.version.get() > 0));
     let mut paint = |action, rect: Rect, label: &str, hint: String, enabled: bool| {
         if rect.is_empty() {
             return;
@@ -679,7 +685,7 @@ fn render_controls(
                 ask,
                 &ask_label,
                 "Quick Ask · ask beside this conversation".into(),
-                !history && (app.items.flow().is_some() || app.question.is_some()),
+                !history && (app.items.observed_flow().is_some() || app.question.is_some()),
             );
             heading_right = ask.x.saturating_sub(1);
         }

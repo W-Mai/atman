@@ -40,6 +40,7 @@ impl WindowComponent for TerminalPanelContent {
             title,
             command,
             screen,
+            done,
             ..
         }) = item
         {
@@ -69,6 +70,7 @@ impl WindowComponent for TerminalPanelContent {
                     title.as_deref().unwrap_or(&self.handle),
                     command.as_deref(),
                     screen,
+                    *done,
                     &mut self.scroll,
                 ) {
                     self.selection_projection =
@@ -175,11 +177,27 @@ fn render_terminal_screen(
     title: &str,
     command: Option<&str>,
     screen: &atman_runtime::tools::term::TerminalScreen,
+    done: bool,
     scroll: &mut u32,
 ) -> Option<(Rect, Vec<ratatui::text::Line<'static>>)> {
     let t = crate::theme::theme();
+    let (icon, color): (&str, Color) = if !done {
+        ("◐", t.accent.into())
+    } else {
+        let lower = title.to_ascii_lowercase();
+        if lower.starts_with("killed") || lower.starts_with("cancelled") {
+            ("⊘", t.warn.into())
+        } else if lower.starts_with("failed")
+            || lower.starts_with("error")
+            || (lower.starts_with("exited (") && !lower.starts_with("exited (0)"))
+        {
+            ("✗", t.error.into())
+        } else {
+            ("✓", t.success.into())
+        }
+    };
     let header = Line::from(vec![
-        Span::styled(" ✓ ", Style::default().fg(t.success.into())),
+        Span::styled(format!(" {icon} "), Style::default().fg(color)),
         Span::styled(title, Style::default().fg(t.tinted_fg.into())),
     ]);
     let header_area = Rect { height: 1, ..area };

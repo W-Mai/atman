@@ -2570,6 +2570,9 @@ impl AppState {
                 atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(_))
             );
         }
+        if self.items.remote.turn_active {
+            return true;
+        }
         self.items
             .iter()
             .any(|it| matches!(it, OutputItem::WorkflowPanel { ended_at: None, .. }))
@@ -3410,7 +3413,7 @@ impl AppState {
     }
 
     pub fn push_note(&mut self, text: impl Into<String>, level: NoteLevel) {
-        if self.items.flow().is_some() {
+        if self.items.observed_flow().is_some() {
             self.push_toast(
                 text,
                 level,
@@ -5886,7 +5889,7 @@ impl AppState {
     }
 
     pub fn cancel_running_activities(&mut self) {
-        if self.items.flow().is_some() {
+        if self.items.observed_flow().is_some() {
             return;
         }
         self.seal_completed_final_answer_draft();

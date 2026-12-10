@@ -258,7 +258,13 @@ impl ModelPicker {
             },
             &t,
         );
-        let waiting = !self.has_remote_source() && self.settings.initial_loading();
+        let remote_waiting = self.remote.as_ref().is_some_and(|(_, c)| c.is_none())
+            || self.question.as_ref().is_some_and(|(_, m)| m.is_none());
+        let waiting = if self.has_remote_source() {
+            remote_waiting
+        } else {
+            self.settings.initial_loading()
+        };
         let title = if waiting || self.pending.is_some() {
             format!(
                 "{} {}",
@@ -786,8 +792,29 @@ impl crate::wm::modal::ModalOverlay for ModelPicker {
             action_height,
         );
 
+        let remote_model = self
+            .question
+            .as_ref()
+            .and_then(|(_, models)| Some(&models.as_ref()?.model))
+            .or_else(|| {
+                self.remote
+                    .as_ref()
+                    .and_then(|(_, composer)| Some(&composer.as_ref()?.model))
+            });
         let (status, model, color) = if let Some(pending) = &self.pending {
             ("switching: ", pending.model.clone(), t.warn)
+        } else if self.has_remote_source() {
+            match remote_model {
+                Some(atman_proto::composer::ComposerModelState::Ready { key, .. }) => {
+                    ("current: ", key.clone(), t.accent)
+                }
+                Some(atman_proto::composer::ComposerModelState::Unavailable { .. }) => {
+                    ("unavailable: ", "no model available".to_owned(), t.warn)
+                }
+                Some(atman_proto::composer::ComposerModelState::Pending) | None => {
+                    ("loading: ", "host catalog…".to_owned(), t.subtle_fg)
+                }
+            }
         } else if let Some(pinned) = app.pinned_input_model() {
             if app.input_model().is_some() {
                 ("current: ", pinned.to_owned(), t.accent)

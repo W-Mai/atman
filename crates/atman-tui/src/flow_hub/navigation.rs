@@ -21,10 +21,19 @@ impl Catalog {
             }
         };
         match page {
-            FlowHubPage::Sessions(directory) => {
+            FlowHubPage::Sessions(directory) | FlowHubPage::RemoteSessions { directory, .. } => {
                 for row in &directory.sessions {
                     if !row.cleanup_pending {
                         add(row.target.clone(), row.title.clone());
+                    }
+                }
+            }
+            FlowHubPage::SelectedSessions(selected) => {
+                for (_, directory) in &selected.batches {
+                    for row in &directory.sessions {
+                        if !row.cleanup_pending {
+                            add(row.target.clone(), row.title.clone());
+                        }
                     }
                 }
             }
