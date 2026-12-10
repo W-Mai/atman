@@ -127,13 +127,44 @@ impl Action {
             Self::Hub(_) => Some("≡"),
             Self::OpenFlowHub => Some("Flows"),
             Self::Refresh => Some("↻"),
-            Self::New(_) | Self::NewProject => Some("+"),
+            Self::New(_) | Self::NewProject | Self::NewRemote(_, Some(_)) => Some("+"),
+            Self::NewRemote(_, None) => Some("+ Session"),
+            Self::BrowseRemoteProjects(_) => Some("Folders"),
             Self::Pin(_, false) => Some("×"),
             Self::Pin(_, true) => Some("↶"),
+            Self::EditRemoteProject(change) => match change.edit {
+                RemoteProjectEdit::Pin(false) => Some("×"),
+                RemoteProjectEdit::Pin(true) => Some("☆"),
+                RemoteProjectEdit::Archive(false) => Some("↶"),
+                RemoteProjectEdit::Archive(true) | RemoteProjectEdit::Delete => None,
+            },
+            Self::ReviewRemoteProject(change) => match change.edit {
+                RemoteProjectEdit::Delete => Some("⌫"),
+                _ => Some("⊘"),
+            },
             Self::Panel(..) => Some("↗"),
             Self::Close(..) => Some("×"),
             _ => None,
         }
+    }
+
+    fn is_compact_bar(&self) -> bool {
+        matches!(
+            self,
+            Self::Hub(Some(_))
+                | Self::New(_)
+                | Self::Pin(_, false)
+                | Self::BrowseRemoteProjects(_)
+                | Self::NewRemote(..)
+                | Self::ReviewRemoteProject(_)
+        ) || matches!(
+            self,
+            Self::EditRemoteProject(change)
+                if matches!(
+                    change.edit,
+                    RemoteProjectEdit::Pin(_) | RemoteProjectEdit::Archive(false)
+                )
+        )
     }
 
     fn hint(&self) -> &'static str {
@@ -144,7 +175,8 @@ impl Action {
             Self::Refresh => "Refresh projects · R",
             Self::NewProject => "New project · +",
             Self::New(_) | Self::NewRemote(_, Some(_)) => "New session in this project",
-            Self::NewRemote(_, None) => "New projectless session on this Host",
+            Self::NewRemote(_, None) => "New session on this Host",
+            Self::BrowseRemoteProjects(_) => "Browse project folders on this Host",
             Self::Pin(_, false) => "Unpin project · Undo available",
             Self::Pin(_, true) => "Undo unpin",
             Self::Hide => "Hide projects",
@@ -154,8 +186,17 @@ impl Action {
             Self::OpenHostFilter => "Filter & manage Hosts · H / :hosts",
             Self::RetryHost(_) => "Retry loading this Host",
             Self::RemoteProject(..) => "Expand or collapse project",
-            Self::EditRemoteProject(_) => "Update the project on this Host",
-            Self::ReviewRemoteProject(_) => "Review the project change on this Host",
+            Self::EditRemoteProject(change) => match change.edit {
+                RemoteProjectEdit::Pin(false) => "Unpin project on this Host",
+                RemoteProjectEdit::Pin(true) => "Pin project on this Host",
+                RemoteProjectEdit::Archive(false) => "Restore archived project on this Host",
+                RemoteProjectEdit::Archive(true) => "Confirm archiving project on this Host",
+                RemoteProjectEdit::Delete => "Confirm deleting project data on this Host",
+            },
+            Self::ReviewRemoteProject(change) => match change.edit {
+                RemoteProjectEdit::Delete => "Review deleting project data on this Host",
+                _ => "Archive project on this Host",
+            },
             Self::RemotePage(..) => "Read the next page from this Host",
             Self::Session(..) => "Open conversation · Enter",
             Self::Panel(..) => "Open as panel · O",
@@ -753,8 +794,14 @@ impl ProjectSidebar {
         if canvas.width >= 110 {
             self.reveal = Rect::default();
             self.drawer = false;
-            self.area = Rect::new(canvas.x, canvas.y, 28, canvas.height);
-            Rect::new(canvas.x + 30, canvas.y, canvas.width - 30, canvas.height)
+            let width = if canvas.width >= 132 { 32 } else { 30 };
+            self.area = Rect::new(canvas.x, canvas.y, width, canvas.height);
+            Rect::new(
+                canvas.x + width + 2,
+                canvas.y,
+                canvas.width - (width + 2),
+                canvas.height,
+            )
         } else if self.drawer {
             self.reveal = Rect::default();
             self.area = Rect::new(canvas.x, canvas.y, canvas.width.min(30), canvas.height);
@@ -1176,275 +1223,187 @@ impl ProjectSidebar {
         if let Some(id) = &self.undo {
             rows.push(row(Action::Pin(id.clone(), true), "Undo unpin"));
         }
-        if !self.hosts.is_empty() {
-            let fold = |alias: &str| {
-                if self.collapsed_hosts.contains(alias) {
-                    "▸"
-                } else {
-                    "▾"
-                }
-            };
-            if !self.host_hidden("local") {
-                rows.push(row(
-                    Action::CollapseHost("local".into()),
-                    &format!("{} local", fold("local")),
-                ));
-            }
-            for (alias, state) in &self.hosts {
-                if self.host_hidden(alias) {
-                    continue;
-                }
-                rows.push(row(
-                    Action::CollapseHost(alias.clone()),
-                    &format!("{} {alias}", fold(alias)),
-                ));
-                if self.collapsed_hosts.contains(alias) {
-                    continue;
-                }
-                let groups = match state {
-                    None => {
-                        rows.push(Row {
-                            disabled: true,
-                            ..row(Action::Consume, "Loading…")
-                        });
-                        continue;
-                    }
-                    Some(Err(error)) => {
-                        rows.push(Row {
-                            detail: Some(error.clone()),
-                            ..row(Action::RetryHost(alias.clone()), "Retry")
-                        });
-                        continue;
-                    }
-                    Some(Ok(groups)) => groups,
-                };
-                rows.push(Row {
-                    disabled: self.creating.is_some(),
-                    ..row(
-                        Action::NewRemote(groups.host.clone(), None),
-                        &format!("+ New session on {alias}"),
-                    )
-                });
-                rows.push(row(
-                    Action::BrowseRemoteProjects(groups.host.clone()),
-                    "Browse project folders",
-                ));
-                for group in &groups.groups {
-                    let selected = (groups.host.clone(), group.project_root.clone());
-                    let expanded = self.expanded_remote.contains(&selected);
-                    let title = if expanded {
-                        format!("▾ {}", group.label)
-                    } else {
-                        format!("▸ {}", group.label)
-                    };
-                    rows.push(Row {
-                        action: Action::RemoteProject(
-                            groups.host.clone(),
-                            group.project_root.clone(),
-                        ),
-                        label: title,
-                        detail: group.project_root.as_ref().map(|root| match &group.record {
-                            Some(record) if record.archived => format!("Archived · {root}"),
-                            Some(record) if record.pinned => format!("Pinned · {root}"),
-                            _ => root.clone(),
-                        }),
-                        disabled: false,
-                    });
-                    if expanded {
-                        if let Some(record) = &group.record {
-                            let pending = self.remote_edits.contains_key(&groups.host);
-                            let change = |edit| RemoteProjectChange {
-                                host: groups.host.clone(),
-                                fingerprint: record.fingerprint.clone(),
-                                expected_revision: groups.catalog_revision.clone(),
-                                edit,
-                            };
-                            rows.push(Row {
-                                disabled: pending,
-                                ..row(
-                                    Action::EditRemoteProject(Box::new(change(
-                                        RemoteProjectEdit::Pin(!record.pinned),
-                                    ))),
-                                    if pending {
-                                        "Saving project…"
-                                    } else if record.pinned {
-                                        "Unpin project"
-                                    } else {
-                                        "Pin project"
-                                    },
-                                )
-                            });
-                            if record.archived {
-                                rows.push(Row {
-                                    disabled: pending,
-                                    ..row(
-                                        Action::EditRemoteProject(Box::new(change(
-                                            RemoteProjectEdit::Archive(false),
-                                        ))),
-                                        "Restore project",
-                                    )
-                                });
-                            }
-                            let (edit, label, confirm) = if record.archived {
-                                (
-                                    RemoteProjectEdit::Delete,
-                                    "Review deletion",
-                                    "Delete project data",
-                                )
-                            } else {
-                                (
-                                    RemoteProjectEdit::Archive(true),
-                                    "Archive project",
-                                    "Confirm archive",
-                                )
-                            };
-                            let review = change(edit);
-                            if self.remote_project_review.as_ref() == Some(&review) {
-                                rows.push(Row {
-                                    disabled: pending,
-                                    detail: Some(if record.archived {
-                                        format!(
-                                            "{} · {} Sessions · Removes Atman data",
-                                            groups.host.alias, group.session_count
-                                        )
-                                    } else {
-                                        format!("{} · Archive {}", groups.host.alias, group.label)
-                                    }),
-                                    ..row(Action::EditRemoteProject(Box::new(review)), confirm)
-                                });
-                                rows.push(row(Action::CancelRemoteProjectReview, "Cancel review"));
-                            } else {
-                                rows.push(Row {
-                                    disabled: pending,
-                                    ..row(Action::ReviewRemoteProject(Box::new(review)), label)
-                                });
-                            }
-                        }
-                        if let Some(root) = &group.project_root
-                            && group.record.as_ref().is_none_or(|record| !record.archived)
-                        {
-                            rows.push(Row {
-                                disabled: self.creating.is_some(),
-                                ..row(
-                                    Action::NewRemote(groups.host.clone(), Some(root.clone())),
-                                    "+ New project session",
-                                )
-                            });
-                        }
-                        let listed = self.remote_sessions.get(&selected);
-                        let entries =
-                            listed.map_or(group.preview.as_slice(), |page| page.entries.as_slice());
-                        for session in entries {
-                            let target = SessionTarget::Remote {
-                                host: groups.host.clone(),
-                                session: session.id.0,
-                            };
-                            rows.push(Row {
-                                action: Action::Session(String::new(), target),
-                                label: session.title.clone(),
-                                detail: None,
-                                disabled: !session.available
-                                    || session.kind != ProjectSessionKind::Native,
-                            });
-                        }
-                        let next = listed.and_then(|page| page.next.clone());
-                        if next.is_some()
-                            || (listed.is_none() && group.session_count as usize > entries.len())
-                        {
-                            rows.push(self.remote_page_row(
-                                &groups.host,
-                                ProjectDirectoryTarget::Sessions {
-                                    project_root: group.project_root.clone(),
-                                },
-                                next,
-                                "More sessions",
-                            ));
-                        }
-                    }
-                }
-                if let Some(next) = &groups.next {
-                    rows.push(self.remote_page_row(
-                        &groups.host,
-                        ProjectDirectoryTarget::Projects,
-                        Some(next.clone()),
-                        "More projects",
-                    ));
-                }
-            }
-        }
-        if self.host_hidden("local") || self.collapsed_hosts.contains("local") {
-            return rows;
-        }
-        let mut projects: Vec<_> = self
-            .directory
-            .projects
-            .iter()
-            .filter(|p| {
-                p.pinned
-                    || self
+        let push_local_projects = |rows: &mut Vec<Row>| {
+            let mut projects: Vec<_> = self
+                .directory
+                .projects
+                .iter()
+                .filter(|p| {
+                    p.pinned
+                        || self
+                            .directory
+                            .sessions
+                            .get(&p.fingerprint)
+                            .is_some_and(|rows| {
+                                rows.iter().any(|row| self.open_flow(&row.target).is_some())
+                            })
+                })
+                .collect();
+            projects.sort_by_key(|p| {
+                (
+                    !self
                         .directory
                         .sessions
                         .get(&p.fingerprint)
                         .is_some_and(|rows| {
                             rows.iter().any(|row| self.open_flow(&row.target).is_some())
-                        })
-            })
-            .collect();
-        projects.sort_by_key(|p| {
-            (
-                !self
-                    .directory
-                    .sessions
-                    .get(&p.fingerprint)
-                    .is_some_and(|rows| {
-                        rows.iter().any(|row| self.open_flow(&row.target).is_some())
-                    }),
-                p.display_name.to_lowercase(),
-                &p.fingerprint,
-            )
-        });
-        for project in projects {
-            let id = &project.fingerprint;
-            let expanded = self.expanded.contains(id);
-            let unavailable = self
-                .directory
-                .details
-                .get(id)
-                .is_some_and(|d| !d.path_available);
-            rows.push(Row {
-                action: Action::Expand(id.clone()),
-                label: project.display_name.clone(),
-                detail: Some(if id == UNASSIGNED_PROJECT {
-                    "—".into()
-                } else if project.archived {
-                    format!("Archived · {}", project.root.display())
-                } else if unavailable {
-                    format!("Unavailable · {}", project.root.display())
-                } else {
-                    project.root.display().to_string()
-                }),
-                disabled: false,
+                        }),
+                    p.display_name.to_lowercase(),
+                    &p.fingerprint,
+                )
             });
-            if !expanded {
+            for project in projects {
+                let id = &project.fingerprint;
+                let expanded = self.expanded.contains(id);
+                let unavailable = self
+                    .directory
+                    .details
+                    .get(id)
+                    .is_some_and(|d| !d.path_available);
+                rows.push(Row {
+                    action: Action::Expand(id.clone()),
+                    label: project.display_name.clone(),
+                    detail: Some(if id == UNASSIGNED_PROJECT {
+                        "—".into()
+                    } else if project.archived {
+                        format!("Archived · {}", project.root.display())
+                    } else if unavailable {
+                        format!("Unavailable · {}", project.root.display())
+                    } else {
+                        project.root.display().to_string()
+                    }),
+                    disabled: false,
+                });
+                if !expanded {
+                    continue;
+                }
+                if let Some(sessions) = self.directory.sessions.get(id) {
+                    let ordered = sessions
+                        .iter()
+                        .filter(|row| self.open_flow(&row.target).is_some())
+                        .chain(
+                            sessions
+                                .iter()
+                                .filter(|row| self.open_flow(&row.target).is_none())
+                                .take(5),
+                        );
+                    for session in ordered {
+                        let opened = self.opened.iter().find(|open| {
+                            open.flow.session_target().as_ref() == Some(&session.target)
+                        });
+                        rows.push(Row {
+                            action: Action::Session(id.clone(), session.target.clone()),
+                            label: opened
+                                .and_then(|open| open.title.clone())
+                                .unwrap_or_else(|| session.title.clone()),
+                            detail: opened
+                                .and_then(|open| open.preview.clone())
+                                .or_else(|| session.preview.clone())
+                                .filter(|preview| !preview.is_empty()),
+                            disabled: false,
+                        });
+                    }
+                }
+                let mut all = row(Action::Hub(Some(id.clone())), "All");
+                all.disabled = id == UNASSIGNED_PROJECT;
+                rows.push(all);
+                let mut new = row(Action::New(id.clone()), "+ New");
+                new.disabled = id == UNASSIGNED_PROJECT
+                    || unavailable
+                    || project.archived
+                    || self.creating.is_some();
+                rows.push(new);
+                let mut unpin = row(Action::Pin(id.clone(), false), "Unpin");
+                unpin.disabled = id == UNASSIGNED_PROJECT || self.pending.is_some();
+                rows.push(unpin);
+            }
+        };
+
+        if self.hosts.is_empty() {
+            push_local_projects(&mut rows);
+            return rows;
+        }
+
+        if !self.host_hidden("local") {
+            rows.push(row(Action::CollapseHost("local".into()), "local"));
+            if !self.collapsed_hosts.contains("local") {
+                push_local_projects(&mut rows);
+            }
+        }
+
+        for (alias, state) in &self.hosts {
+            if self.host_hidden(alias) {
                 continue;
             }
-            if let Some(sessions) = self.directory.sessions.get(id) {
-                let ordered = sessions
-                    .iter()
-                    .filter(|row| self.open_flow(&row.target).is_some())
-                    .chain(
-                        sessions
-                            .iter()
-                            .filter(|row| self.open_flow(&row.target).is_none())
-                            .take(5),
-                    );
-                for session in ordered {
-                    let opened = self
-                        .opened
-                        .iter()
-                        .find(|open| open.flow.session_target().as_ref() == Some(&session.target));
+            rows.push(row(
+                Action::CollapseHost(alias.clone()),
+                &format!("@{alias}"),
+            ));
+            if self.collapsed_hosts.contains(alias) {
+                continue;
+            }
+            let groups = match state {
+                None => {
                     rows.push(Row {
-                        action: Action::Session(id.clone(), session.target.clone()),
+                        disabled: true,
+                        ..row(Action::Consume, "Loading…")
+                    });
+                    continue;
+                }
+                Some(Err(error)) => {
+                    rows.push(Row {
+                        detail: Some(error.clone()),
+                        ..row(Action::RetryHost(alias.clone()), "Retry")
+                    });
+                    continue;
+                }
+                Some(Ok(groups)) => groups,
+            };
+            rows.push(row(
+                Action::BrowseRemoteProjects(groups.host.clone()),
+                "Folders",
+            ));
+            rows.push(Row {
+                disabled: self.creating.is_some(),
+                ..row(Action::NewRemote(groups.host.clone(), None), "+ Session")
+            });
+            for group in &groups.groups {
+                let selected = (groups.host.clone(), group.project_root.clone());
+                let expanded = self.expanded_remote.contains(&selected);
+                rows.push(Row {
+                    action: Action::RemoteProject(
+                        groups.host.clone(),
+                        group.project_root.clone(),
+                    ),
+                    label: group.label.clone(),
+                    detail: Some(match &group.project_root {
+                        Some(root) => match &group.record {
+                            Some(record) if record.archived => format!("Archived · {root}"),
+                            Some(record) if record.path_available == Some(false) => {
+                                format!("Unavailable · {root}")
+                            }
+                            _ => root.clone(),
+                        },
+                        None => "—".into(),
+                    }),
+                    disabled: false,
+                });
+                if !expanded {
+                    continue;
+                }
+                let listed = self.remote_sessions.get(&selected);
+                let entries =
+                    listed.map_or(group.preview.as_slice(), |page| page.entries.as_slice());
+                for session in entries {
+                    let target = SessionTarget::Remote {
+                        host: groups.host.clone(),
+                        session: session.id.0,
+                    };
+                    let opened = self.opened.iter().find(|open| {
+                        open.flow.session_target().as_ref() == Some(&target)
+                    });
+                    rows.push(Row {
+                        action: Action::Session(String::new(), target),
                         label: opened
                             .and_then(|open| open.title.clone())
                             .unwrap_or_else(|| session.title.clone()),
@@ -1452,22 +1411,113 @@ impl ProjectSidebar {
                             .and_then(|open| open.preview.clone())
                             .or_else(|| session.preview.clone())
                             .filter(|preview| !preview.is_empty()),
-                        disabled: false,
+                        disabled: !session.available
+                            || session.kind != ProjectSessionKind::Native,
                     });
                 }
+                let next = listed.and_then(|page| page.next.clone());
+                if next.is_some()
+                    || (listed.is_none() && group.session_count as usize > entries.len())
+                {
+                    rows.push(self.remote_page_row(
+                        &groups.host,
+                        ProjectDirectoryTarget::Sessions {
+                            project_root: group.project_root.clone(),
+                        },
+                        next,
+                        "More sessions",
+                    ));
+                }
+
+                // Compact bottom action bar matching local's `≡  +  ×` bar.
+                let mut review_confirmation: Option<(RemoteProjectChange, &str, String)> = None;
+                let pending_edit = self.remote_edits.contains_key(&groups.host);
+                if let Some(root) = &group.project_root
+                    && group.record.as_ref().is_none_or(|record| !record.archived)
+                {
+                    rows.push(Row {
+                        disabled: self.creating.is_some(),
+                        ..row(
+                            Action::NewRemote(groups.host.clone(), Some(root.clone())),
+                            "+ New",
+                        )
+                    });
+                }
+                if let Some(record) = &group.record {
+                    let change = |edit| RemoteProjectChange {
+                        host: groups.host.clone(),
+                        fingerprint: record.fingerprint.clone(),
+                        expected_revision: groups.catalog_revision.clone(),
+                        edit,
+                    };
+                    rows.push(Row {
+                        disabled: pending_edit,
+                        ..row(
+                            Action::EditRemoteProject(Box::new(change(RemoteProjectEdit::Pin(
+                                !record.pinned,
+                            )))),
+                            if record.pinned { "Unpin" } else { "Pin" },
+                        )
+                    });
+                    if record.archived {
+                        rows.push(Row {
+                            disabled: pending_edit,
+                            ..row(
+                                Action::EditRemoteProject(Box::new(change(
+                                    RemoteProjectEdit::Archive(false),
+                                ))),
+                                "Restore",
+                            )
+                        });
+                    }
+                    let (edit, label, confirm) = if record.archived {
+                        (
+                            RemoteProjectEdit::Delete,
+                            "Delete",
+                            "Delete project data",
+                        )
+                    } else {
+                        (
+                            RemoteProjectEdit::Archive(true),
+                            "Archive",
+                            "Confirm archive",
+                        )
+                    };
+                    let review = change(edit);
+                    if self.remote_project_review.as_ref() == Some(&review) {
+                        let detail = if record.archived {
+                            format!(
+                                "{} · {} Sessions · Removes Atman data",
+                                groups.host.alias, group.session_count
+                            )
+                        } else {
+                            format!("{} · Archive {}", groups.host.alias, group.label)
+                        };
+                        review_confirmation = Some((review, confirm, detail));
+                    } else {
+                        rows.push(Row {
+                            disabled: pending_edit,
+                            ..row(Action::ReviewRemoteProject(Box::new(review)), label)
+                        });
+                    }
+                }
+                if let Some((review, confirm, detail)) = review_confirmation {
+                    rows.push(Row {
+                        disabled: pending_edit,
+                        detail: Some(detail),
+                        ..row(Action::EditRemoteProject(Box::new(review)), confirm)
+                    });
+                    rows.push(row(Action::CancelRemoteProjectReview, "Cancel review"));
+                }
             }
-            let mut all = row(Action::Hub(Some(id.clone())), "All");
-            all.disabled = id == UNASSIGNED_PROJECT;
-            rows.push(all);
-            let mut new = row(Action::New(id.clone()), "+ New");
-            new.disabled = id == UNASSIGNED_PROJECT
-                || unavailable
-                || project.archived
-                || self.creating.is_some();
-            rows.push(new);
-            let mut unpin = row(Action::Pin(id.clone(), false), "Unpin");
-            unpin.disabled = id == UNASSIGNED_PROJECT || self.pending.is_some();
-            rows.push(unpin);
+            if let Some(next) = &groups.next {
+                rows.push(self.remote_page_row(
+                    &groups.host,
+                    ProjectDirectoryTarget::Projects,
+                    Some(next.clone()),
+                    "More projects",
+                ));
+            }
         }
         rows
     }
@@ -1603,11 +1653,14 @@ impl ProjectSidebar {
                 continue;
             }
             let rect = Rect::new(self.area.x + position.x, y, position.width, position.height);
-            let bg = crate::settings_form::record_background(
-                &t,
-                focused && self.selected.as_ref() == Some(&row.action),
-                self.hover.as_ref() == Some(&row.action),
-            );
+            let is_selected = focused && self.selected.as_ref() == Some(&row.action);
+            let is_hovered = self.hover.as_ref() == Some(&row.action);
+            let bg = if matches!(&row.action, Action::CollapseHost(_)) && !is_selected && !is_hovered {
+                crate::theme::ThemeColor::new(crate::surface::Role::ProjectRail.background())
+                    .lerp(t.work_hover_bg, 0.32)
+            } else {
+                crate::settings_form::record_background(&t, is_selected, is_hovered)
+            };
             frame.render_widget(
                 crate::surface::block(crate::surface::Role::ProjectRail)
                     .style(Style::default().bg(bg)),
@@ -1616,16 +1669,24 @@ impl ProjectSidebar {
             let current_session =
                 matches!(&row.action, Action::Session(_, target) if Some(target) == current);
             let session = matches!(row.action, Action::Session(..));
+            let is_remote_host_action = matches!(
+                row.action,
+                Action::BrowseRemoteProjects(_) | Action::NewRemote(_, None)
+            );
             let symbol = row.action.symbol();
-            let style = Style::default()
-                .bg(bg)
-                .fg(if row.disabled || symbol.is_some() {
-                    t.project_meta_fg.into()
-                } else if session {
-                    t.project_session_fg.into()
-                } else {
+            let style = Style::default().bg(bg).fg(if row.disabled || symbol.is_some() {
+                t.project_meta_fg.into()
+            } else if is_remote_host_action {
+                if is_selected || is_hovered {
                     t.project_title_fg.into()
-                });
+                } else {
+                    t.project_meta_fg.into()
+                }
+            } else if session {
+                t.project_session_fg.into()
+            } else {
+                t.project_title_fg.into()
+            });
             let style = if row.disabled {
                 style.add_modifier(Modifier::DIM)
             } else {
@@ -1663,6 +1724,22 @@ impl ProjectSidebar {
                     );
                 }
             }
+            let is_host_header = matches!(&row.action, Action::CollapseHost(_));
+            let is_remote_host_header =
+                matches!(&row.action, Action::CollapseHost(alias) if alias != "local");
+            if is_host_header {
+                let marker_color = if is_remote_host_header {
+                    *t.accent
+                } else {
+                    *t.project_meta_fg
+                };
+                for marker_y in rect.y..rect.bottom() {
+                    frame.render_widget(
+                        Paragraph::new("▎").style(Style::default().fg(marker_color).bg(bg)),
+                        Rect::new(rect.x, marker_y, 1, 1),
+                    );
+                }
+            }
             let padding = if matches!(row.action, Action::Hub(None)) {
                 2
             } else if rect.width < self.area.width {
@@ -1671,6 +1748,10 @@ impl ProjectSidebar {
                 2
             };
             let width = rect.width.saturating_sub(padding * 2);
+            let has_fold_toggle = matches!(
+                row.action,
+                Action::Expand(_) | Action::RemoteProject(..) | Action::CollapseHost(_)
+            );
             let label = if let Some(symbol) = symbol {
                 if row.action == Action::Refresh && (self.has_pending() || self.indexed_pending) {
                     crate::loading::glyph(animation_frame).into()
@@ -1682,11 +1763,7 @@ impl ProjectSidebar {
             } else {
                 crate::width::truncate(
                     &row.label,
-                    width.saturating_sub(if session || matches!(row.action, Action::Expand(_)) {
-                        2
-                    } else {
-                        0
-                    }) as usize,
+                    width.saturating_sub(if session || has_fold_toggle { 2 } else { 0 }) as usize,
                 )
             };
             let line = if session {
@@ -1705,10 +1782,40 @@ impl ProjectSidebar {
                         style.fg(t.project_meta_fg.into()),
                     ),
                 ])
+            } else if let Action::RemoteProject(host, root) = &row.action {
+                let expanded = self
+                    .expanded_remote
+                    .iter()
+                    .any(|(h, r)| h == host && r == root);
+                let gap = width.saturating_sub(crate::width::width(&label) as u16 + 1);
+                Line::from(vec![
+                    Span::styled(label, style.add_modifier(Modifier::BOLD)),
+                    Span::raw(" ".repeat(gap as usize)),
+                    Span::styled(
+                        if expanded { "−" } else { "+" },
+                        style.fg(t.project_meta_fg.into()),
+                    ),
+                ])
+            } else if let Action::CollapseHost(alias) = &row.action {
+                let collapsed = self.collapsed_hosts.contains(alias);
+                let title_style = if alias == "local" {
+                    style.add_modifier(Modifier::BOLD)
+                } else {
+                    style.fg(t.accent.into()).add_modifier(Modifier::BOLD)
+                };
+                let gap = width.saturating_sub(crate::width::width(&label) as u16 + 1);
+                Line::from(vec![
+                    Span::styled(label, title_style),
+                    Span::raw(" ".repeat(gap as usize)),
+                    Span::styled(
+                        if collapsed { "+" } else { "−" },
+                        style.fg(t.project_meta_fg.into()),
+                    ),
+                ])
             } else {
                 Line::from(Span::styled(
                     label,
-                    if symbol.is_none() {
+                    if symbol.is_none() && !is_remote_host_action {
                         style.add_modifier(Modifier::BOLD)
                     } else {
                         style
@@ -1718,7 +1825,7 @@ impl ProjectSidebar {
             frame.render_widget(
                 Paragraph::new(line)
                     .style(style)
-                    .alignment(if symbol.is_some() {
+                    .alignment(if symbol.is_some() || is_remote_host_action {
                         Alignment::Center
                     } else {
                         Alignment::Left
@@ -1790,15 +1897,10 @@ impl ProjectSidebar {
                     .keys()
                     .filter(|host| !self.host_hidden(host))
                     .count();
-            let chevron = if self.host_filter.is_some() {
-                "▴"
-            } else {
-                "▾"
-            };
             let label = if visible == total {
-                format!(" Hosts {chevron} ")
+                " Hosts ".to_owned()
             } else {
-                format!(" Hosts {visible}/{total} {chevron} ")
+                format!(" Hosts {visible}/{total} ")
             };
             let width = (crate::width::width(&label) as u16).min(self.area.width - 13);
             let rect = Rect::new(self.area.right() - width - 4, self.area.y + 1, width, 1);
@@ -1809,7 +1911,7 @@ impl ProjectSidebar {
                 Paragraph::new(crate::width::truncate(&label, usize::from(width))).style(
                     Style::default()
                         .fg(if active {
-                            t.heading
+                            t.accent
                         } else {
                             t.project_title_fg
                         }
@@ -2104,18 +2206,23 @@ fn record_positions(rows: &[Row], width: u16) -> Vec<Rect> {
             }
             index = HEADER_ROWS;
             y = PROJECTS_TOP;
-        } else if matches!(rows[index].action, Action::Hub(Some(_))) && index + 2 < rows.len() {
-            let cell = width / 3;
-            for column in 0..3 {
+        } else if rows[index].action.is_compact_bar() {
+            let mut end = index + 1;
+            while end < rows.len() && rows[end].action.is_compact_bar() {
+                end += 1;
+            }
+            let count = (end - index) as u16;
+            let cell = width / count.max(1);
+            for column in 0..count {
                 let x = column * cell;
                 positions.push(Rect::new(
                     x,
                     y,
-                    if column == 2 { width - x } else { cell },
+                    if column + 1 == count { width - x } else { cell },
                     1,
                 ));
             }
-            index += 3;
+            index = end;
             y += 1;
         } else {
             let height = if rows[index].detail.is_some()
@@ -2834,7 +2941,12 @@ mod tests {
         terminal
             .draw(|frame| sidebar.render(frame, Some(&target), 0, false))
             .unwrap();
-        let controls = sidebar.control_hits.clone();
+        let controls: Vec<_> = sidebar
+            .control_hits
+            .iter()
+            .filter(|(_, action)| matches!(action, Action::Panel(..) | Action::Close(..)))
+            .cloned()
+            .collect();
         assert_eq!(controls.len(), 2);
         assert!(controls[0].0.intersection(controls[1].0).is_empty());
         for (rect, action) in controls {
@@ -2975,7 +3087,7 @@ mod tests {
         sidebar.directory.projects = vec![project("b", "Beta"), project("a", "Alpha")];
         let canvas = Rect::new(7, 3, 120, 40);
         let content = sidebar.layout(canvas);
-        assert_eq!(content, Rect::new(37, 3, 90, 40));
+        assert_eq!(content, Rect::new(39, 3, 88, 40));
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 50)).unwrap();
         terminal
@@ -3155,5 +3267,120 @@ mod tests {
             .draw(|frame| sidebar.render(frame, Some(&target), 0, false))
             .unwrap();
         assert_eq!(sidebar.hits.len(), count);
+    }
+
+    #[test]
+    fn remote_and_local_projects_share_unified_layout_order_and_no_triangles() {
+        let mut sidebar = ProjectSidebar::default();
+        sidebar.directory.projects = vec![project("local-p", "atman")];
+        let remote_host = RemoteHost {
+            alias: std::sync::Arc::from("comp"),
+            profile: Uuid::now_v7(),
+        };
+        let remote_session_id = Uuid::now_v7();
+        sidebar.hosts.insert(
+            "comp".into(),
+            Some(Ok(crate::project_hub::RemoteProjects {
+                host: remote_host.clone(),
+                catalog_revision: "rev-1".into(),
+                groups: vec![atman_proto::projects::ProjectDirectoryGroup {
+                    project_root: Some("/home/user/mirui".into()),
+                    label: "mirui".into(),
+                    record: Some(atman_proto::projects::ProjectListEntry {
+                        fingerprint: "fp-mirui".into(),
+                        project_root: "/home/user/mirui".into(),
+                        display_name: "mirui".into(),
+                        pinned: true,
+                        archived: false,
+                        last_opened: chrono::Utc::now(),
+                        path_available: Some(true),
+                        storage_scope: None,
+                    }),
+                    session_count: 1,
+                    preview: vec![atman_proto::projects::ProjectSessionEntry {
+                        id: atman_proto::SessionId(remote_session_id),
+                        title: "Remote work".into(),
+                        updated_at: Some(chrono::Utc::now()),
+                        available: true,
+                        cleanup_pending: false,
+                        kind: ProjectSessionKind::Native,
+                        preview: Some("remote preview line".into()),
+                        goal: None,
+                    }],
+                }],
+                next: None,
+            })),
+        );
+        sidebar
+            .expanded_remote
+            .push((remote_host.clone(), Some("/home/user/mirui".into())));
+
+        let rows = sidebar.rows();
+        let local_header = rows
+            .iter()
+            .position(|r| r.action == Action::CollapseHost("local".into()))
+            .unwrap();
+        let local_proj = rows
+            .iter()
+            .position(|r| r.action == Action::Expand("local-p".into()))
+            .unwrap();
+        let remote_header = rows
+            .iter()
+            .position(|r| r.action == Action::CollapseHost("comp".into()))
+            .unwrap();
+        let remote_proj = rows
+            .iter()
+            .position(|r| {
+                r.action == Action::RemoteProject(remote_host.clone(), Some("/home/user/mirui".into()))
+            })
+            .unwrap();
+        let remote_session = rows
+            .iter()
+            .position(|r| {
+                r.action
+                    == Action::Session(
+                        String::new(),
+                        SessionTarget::Remote {
+                            host: remote_host.clone(),
+                            session: remote_session_id,
+                        },
+                    )
+            })
+            .unwrap();
+        let remote_action = rows
+            .iter()
+            .position(|r| {
+                r.action == Action::NewRemote(remote_host.clone(), Some("/home/user/mirui".into()))
+            })
+            .unwrap();
+
+        // Local projects appear directly under `local` and BEFORE remote host `@comp`.
+        assert!(local_header < local_proj && local_proj < remote_header);
+        // Remote project shows sessions BEFORE its compact bottom action bar, matching local.
+        assert!(remote_header < remote_proj && remote_proj < remote_session && remote_session < remote_action);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 44)).unwrap();
+        terminal
+            .draw(|frame| {
+                sidebar.layout(frame.area());
+                sidebar.render(frame, None, 0, false);
+            })
+            .unwrap();
+        assert_eq!(sidebar.area.width, 32);
+
+        let painted: String = (0..44)
+            .map(|y| {
+                (0..32)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!painted.contains('▸') && !painted.contains('▾') && !painted.contains('▴'));
+        assert!(!painted.contains("Pinned ·"));
+        assert!(painted.contains("@comp"));
+        assert!(painted.contains("mirui"));
+        assert!(painted.contains("atman"));
     }
 }

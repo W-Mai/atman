@@ -1065,7 +1065,7 @@ impl Workspace {
                         "Could not connect to {host}: {error}\n\nPress R in the sidebar to retry, or :hosts to edit this Host."
                     ),
                     Some(Ok(0)) => format!(
-                        "Connected to {host} — no Sessions yet.\n\nSelect '+ New session on {host}' in the sidebar to start one."
+                        "Connected to {host} — no Sessions yet.\n\nSelect '+ Session' under @{host} in the sidebar to start one."
                     ),
                     Some(Ok(_)) => {
                         format!("Select a Session on {host} from the sidebar, or press :sessions.")
