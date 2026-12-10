@@ -1998,6 +1998,16 @@ impl HttpClient {
             .contains_key(method.name()))
     }
 
+    /// Whether the daemon advertises `feature` on `method`.
+    pub async fn has_feature(&self, method: Method, feature: &str) -> Result<bool> {
+        Ok(self
+            .negotiated_capabilities()
+            .await?
+            .methods
+            .get(method.name())
+            .is_some_and(|capability| capability.features.iter().any(|item| item == feature)))
+    }
+
     async fn negotiated_capabilities(&self) -> Result<&CapabilitiesResponse> {
         self.capabilities
             .get_or_try_init(|| async {

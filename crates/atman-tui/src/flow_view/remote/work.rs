@@ -134,7 +134,7 @@ impl FlowViewModel {
             .insert(key.clone(), row.target)
             .is_none()
         {
-            let mut call = tool(key, name.into(), Some(label));
+            let mut call = tool(key, name.into(), Some(label), None);
             call.status = ToolCallStatus::Ok;
             call.detail = Some(Arc::new(detail));
             self.push(OutputItem::ToolDispatch { calls: vec![call] });

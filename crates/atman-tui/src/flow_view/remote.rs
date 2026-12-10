@@ -7,7 +7,7 @@ use atman_proto::{
     conversation::{
         ConversationArtifactLocator, ConversationBefore, ConversationBody, ConversationItem,
         ConversationItemId, ConversationMessageLocator, ConversationPage, ConversationPart,
-        ConversationRole, ConversationUsageLocator,
+        ConversationRole, ConversationUsageLocator, ConversationWorkRole,
     },
     flows::FlowCursor,
     live::{FlowDraftId, FlowDraftPartBody, FlowDraftSnapshot},
@@ -37,6 +37,17 @@ use crate::{
 mod inherited;
 mod terminal;
 mod work;
+
+type RemoteTurnKey = (Uuid, Uuid, Uuid, u64);
+
+fn remote_turn_key(lease: &InputTurn) -> RemoteTurnKey {
+    (
+        lease.flow.session_id.0,
+        lease.flow.instance_id,
+        lease.turn,
+        lease.epoch,
+    )
+}
 
 #[derive(Default)]
 pub(crate) struct RemoteDocument {
@@ -69,6 +80,7 @@ pub(crate) struct RemoteDocument {
     question_drafts: Option<Arc<atman_proto::questions::QuestionDraftSnapshot>>,
     previews: Vec<PreviewKey>,
     work_anchor: Option<(InputTurn, usize)>,
+    work_starts: HashMap<RemoteTurnKey, usize>,
     workflow: Option<(Arc<RemoteWorkflow>, usize)>,
     workflow_count: usize,
     calls: HashMap<String, usize>,
@@ -156,14 +168,52 @@ impl FlowViewModel {
         }
         self.remote.before = page.before.clone();
         let start = self.document.len();
+        let mut earlier_work_starts: HashMap<RemoteTurnKey, usize> = HashMap::new();
         let mut work = work::rows(&page).into_iter().peekable();
         for item in &page.items {
+            let before_work = self.document.len();
             self.install_work_before(&mut work, item.id);
             self.attach_tool_results(item, Some((&page.source, &page.head)));
             let anchor = self.document.len();
-            for (_, output) in items(item) {
+            let produced = items(item);
+            if let Some(work_member) = &item.work {
+                let key = remote_turn_key(&work_member.lease);
+                match work_member.role {
+                    ConversationWorkRole::Work => {
+                        earlier_work_starts.entry(key).or_insert(before_work);
+                    }
+                    ConversationWorkRole::FinalAnswer if !produced.is_empty() => {
+                        if let Some(ws) = earlier_work_starts
+                            .get(&key)
+                            .copied()
+                            .filter(|&ws| ws < self.document.len())
+                        {
+                            self.document.push(OutputItem::WorkFoldMarker {
+                                summary: work_member.summary.clone(),
+                                start_index: Some(ws - start),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let has_produced = !produced.is_empty();
+            for (_, output) in produced {
                 self.register_calls(&output);
                 self.document.push(output);
+            }
+            if let Some(work_member) = &item.work {
+                let key = remote_turn_key(&work_member.lease);
+                match work_member.role {
+                    ConversationWorkRole::Invocation => {
+                        earlier_work_starts.entry(key).or_insert(self.document.len());
+                    }
+                    ConversationWorkRole::FinalAnswer if has_produced => {
+                        self.document.push(OutputItem::Divider);
+                        earlier_work_starts.insert(key, self.document.len());
+                    }
+                    _ => {}
+                }
             }
             self.register_user_turn(&page, item, anchor);
         }
@@ -180,6 +230,20 @@ impl FlowViewModel {
                 *index - start
             };
         }
+        for ws in self.remote.work_starts.values_mut() {
+            *ws += added;
+        }
+        for (lease, ws) in earlier_work_starts {
+            let shifted = ws - start;
+            self.remote
+                .work_starts
+                .entry(lease)
+                .and_modify(|existing| *existing = (*existing).min(shifted))
+                .or_insert(shifted);
+        }
+        if let Some((boundary, _)) = &mut self.live.final_fold {
+            *boundary += added;
+        }
         if let Some((_, index)) = &mut self.remote.work_anchor {
             *index += added;
         }
@@ -189,6 +253,7 @@ impl FlowViewModel {
         self.updated_workflows
             .iter_mut()
             .for_each(|index| *index += added);
+        self.restore_work_markers_range(0..added, true);
         Ok(true)
     }
 
@@ -310,7 +375,10 @@ impl FlowViewModel {
         {
             return Ok(false);
         }
-        let previews = drafts.as_deref().map(previews).unwrap_or_default();
+        let (previews, final_offset) = drafts
+            .as_deref()
+            .map(previews)
+            .unwrap_or_else(|| (Vec::new(), None));
         let preview_start = self.document.len() - current.previews.len();
         if same_worker
             && fresh.is_empty()
@@ -320,11 +388,16 @@ impl FlowViewModel {
                 .iter()
                 .eq(previews.iter().map(|(key, _)| key))
         {
-            self.remote.drafts = drafts;
+            self.remote.drafts = drafts.clone();
             let mut changed = false;
             for (offset, (_, output)) in previews.into_iter().enumerate() {
                 changed |= update_preview(&mut self.document, preview_start + offset, output);
             }
+            changed |= self.sync_remote_live_final_fold(
+                drafts.as_deref(),
+                preview_start,
+                final_offset,
+            );
             return Ok(changed);
         }
 
@@ -336,6 +409,7 @@ impl FlowViewModel {
             self.remote.earlier = None;
             self.remote.previews.clear();
             self.remote.work_anchor = None;
+            self.remote.work_starts.clear();
             self.remote.workflow = None;
             self.remote.workflow_count = 0;
             self.remote.calls.clear();
@@ -344,6 +418,7 @@ impl FlowViewModel {
             self.remote.user_turns.clear();
             self.remote.turn_workflows.clear();
             self.remote.terminal_rows.clear();
+            self.clear_live_final_work_fold();
             self.install_first_inherited_logs(&remote.page);
         } else {
             let tail = self.document.take_tail(preview_start);
@@ -353,11 +428,38 @@ impl FlowViewModel {
                 .map(Some)
                 .collect();
         }
+        let document_start = self.document.len();
         for item in fresh {
+            let before_work = self.document.len();
             self.install_work_before(&mut work, item.id);
             self.attach_tool_results(item, Some((&remote.page.source, &remote.page.head)));
             let anchor = self.document.len();
-            for (ordinals, output) in items(item) {
+            let produced = items(item);
+            if let Some(work_member) = &item.work {
+                let key = remote_turn_key(&work_member.lease);
+                match work_member.role {
+                    ConversationWorkRole::Work => {
+                        self.remote.work_starts.entry(key).or_insert(before_work);
+                    }
+                    ConversationWorkRole::FinalAnswer if !produced.is_empty() => {
+                        if let Some(ws) = self
+                            .remote
+                            .work_starts
+                            .get(&key)
+                            .copied()
+                            .filter(|&ws| ws < self.document.len())
+                        {
+                            self.document.push(OutputItem::WorkFoldMarker {
+                                summary: work_member.summary.clone(),
+                                start_index: Some(ws),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let has_produced = !produced.is_empty();
+            for (ordinals, output) in produced {
                 let prior = drafts
                     .as_deref()
                     .filter(|_| same_worker)
@@ -386,6 +488,22 @@ impl FlowViewModel {
                 self.register_calls(&output);
                 append(&mut self.document, output, prior);
             }
+            if let Some(work_member) = &item.work {
+                let key = remote_turn_key(&work_member.lease);
+                match work_member.role {
+                    ConversationWorkRole::Invocation => {
+                        self.remote
+                            .work_starts
+                            .entry(key)
+                            .or_insert(self.document.len());
+                    }
+                    ConversationWorkRole::FinalAnswer if has_produced => {
+                        self.document.push(OutputItem::Divider);
+                        self.remote.work_starts.insert(key, self.document.len());
+                    }
+                    _ => {}
+                }
+            }
             self.register_user_turn(&remote.page, item, anchor);
             if let Some(work) = &item.work
                 && self
@@ -409,7 +527,10 @@ impl FlowViewModel {
             }
         }
         work.for_each(|row| self.install_work(row));
+        let committed_end = self.document.len();
+        self.restore_work_markers_range(document_start..committed_end, start.is_none());
         self.remote.head = Some(head);
+        let preview_base = self.document.len();
         for (key, output) in previews {
             let prior = if same_worker {
                 take_preview(&mut previous, |old, _| *old == key)
@@ -419,6 +540,7 @@ impl FlowViewModel {
             append(&mut self.document, output, prior);
             self.remote.previews.push(key);
         }
+        self.sync_remote_live_final_fold(drafts.as_deref(), preview_base, final_offset);
         crate::render_work::discard(previous);
         self.remote.drafts = drafts;
         self.remote.tail = remote.page.items.last().map(|item| item.id);
@@ -601,6 +723,7 @@ impl FlowViewModel {
     ) {
         let started_at = Instant::now();
         self.remote.workflow_count += 1;
+        let old_start_id = self.document.revisions().get(index).map(|r| r.id);
         self.document.insert(
             index,
             OutputItem::WorkflowPanel {
@@ -614,6 +737,33 @@ impl FlowViewModel {
                 cancelled,
             },
         );
+        let new_start_id = self.document.revisions()[index].id;
+        if let Some(old_id) = old_start_id
+            && let Some(fold) = self
+                .work_folds
+                .iter_mut()
+                .find(|fold| fold.start_id == old_id)
+        {
+            let expanded = fold.is_expanded();
+            fold.start_id = new_start_id;
+            fold.member_count += 1;
+            if expanded {
+                fold.target_visible = fold.member_count as f32;
+                fold.from_visible = (fold.from_visible + 1.0).min(fold.target_visible);
+            }
+        }
+        if let Some((boundary, fold_id)) = &mut self.live.final_fold {
+            if *boundary == index && Some(*fold_id) == old_start_id {
+                *fold_id = new_start_id;
+            } else if *boundary > index {
+                *boundary += 1;
+            }
+        }
+        for ws in self.remote.work_starts.values_mut() {
+            if *ws > index {
+                *ws += 1;
+            }
+        }
         for call in self
             .remote
             .calls
@@ -859,7 +1009,7 @@ impl FlowViewModel {
                         "tool-output:{}:{}:{}:{}:{index}",
                         item.id.commit, item.id.fact, item.id.item, item.id.message,
                     );
-                    let mut call = tool(key.clone(), "Tool output".into(), Some(""));
+                    let mut call = tool(key.clone(), "Tool output".into(), Some(""), None);
                     call.status = if *failed {
                         ToolCallStatus::Error
                     } else {
@@ -874,6 +1024,49 @@ impl FlowViewModel {
                 self.push(Arc::unwrap_or_clone(detail));
             }
         }
+    }
+    fn sync_remote_live_final_fold(
+        &mut self,
+        drafts: Option<&FlowDraftSnapshot>,
+        preview_base: usize,
+        final_offset: Option<usize>,
+    ) -> bool {
+        let Some(offset) = final_offset else {
+            let had = self.live.final_fold.is_some();
+            self.clear_live_final_work_fold();
+            return had;
+        };
+        let end = preview_base + offset;
+        let lease = drafts.and_then(|snapshot| {
+            snapshot
+                .work
+                .as_ref()
+                .map(|work| &work.lease)
+                .or(snapshot.active.as_ref())
+        });
+        let work_start = lease
+            .and_then(|lease| self.remote.work_starts.get(&remote_turn_key(lease)).copied())
+            .unwrap_or(preview_base);
+        if work_start >= end {
+            let had = self.live.final_fold.is_some();
+            self.clear_live_final_work_fold();
+            return had;
+        }
+        let start_id = self
+            .document
+            .revisions()
+            .get(work_start)
+            .map(|revision| revision.id);
+        self.rebind_live_final_work_fold(work_start);
+        let first_preview = self.live.final_fold.map(|(_, id)| id) != start_id;
+        let fold = self.upsert_work_fold(work_start..end, None, false);
+        if first_preview {
+            self.collapse_work_fold(fold);
+        }
+        let next = fold.map(|id| (work_start, id));
+        let changed = first_preview || self.live.final_fold != next;
+        self.live.final_fold = next;
+        changed
     }
 }
 
@@ -893,15 +1086,19 @@ fn same_snapshot(
     }
 }
 
-fn previews(snapshot: &FlowDraftSnapshot) -> Vec<(PreviewKey, OutputItem)> {
+fn previews(snapshot: &FlowDraftSnapshot) -> (Vec<(PreviewKey, OutputItem)>, Option<usize>) {
     let Some(active) = &snapshot.active else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    call_previews(
-        active,
-        &snapshot.flow,
-        snapshot.calls.iter().chain(snapshot.final_answer.iter()),
-    )
+    let mut rows = call_previews(active, &snapshot.flow, snapshot.calls.iter());
+    let final_base = rows.len();
+    let final_rows = call_previews(active, &snapshot.flow, snapshot.final_answer.iter());
+    let final_offset = final_rows
+        .iter()
+        .position(|(_, item)| matches!(item, OutputItem::AssistantMd { md, .. } if !md.is_empty()))
+        .map(|offset| final_base + offset);
+    rows.extend(final_rows);
+    (rows, final_offset)
 }
 
 fn call_previews<'a>(
@@ -979,18 +1176,23 @@ fn live_tool(part: &atman_proto::live::FlowDraftPart) -> Option<ToolCallView> {
     let id = approval_key
         .clone()
         .unwrap_or_else(|| format!("draft:{}:{index}", part.id.call));
-    let mut view = tool(id, name.text.clone(), action_label.as_deref());
+    let mut view = tool(id, name.text.clone(), action_label.as_deref(), None);
     view.status = ToolCallStatus::Running;
     view.draft_index = Some(*index);
     Some(view)
 }
 
-fn tool(id: String, name: String, intent: Option<&str>) -> ToolCallView {
+fn tool(
+    id: String,
+    name: String,
+    intent: Option<&str>,
+    input: Option<&serde_json::Value>,
+) -> ToolCallView {
     ToolCallView {
         id,
         intent: intent.unwrap_or(&name).into(),
         tool: name,
-        input: serde_json::Value::Null,
+        input: input.cloned().unwrap_or(serde_json::Value::Null),
         status: ToolCallStatus::Recorded,
         disclosure: Disclosure::Summary,
         detail: None,
@@ -1181,8 +1383,8 @@ fn items(item: &ConversationItem) -> Vec<(Vec<usize>, OutputItem)> {
                             name,
                             action_label,
                             intent,
+                            input,
                             approval_key,
-                            ..
                         },
                     ) = current
                     else {
@@ -1198,6 +1400,7 @@ fn items(item: &ConversationItem) -> Vec<(Vec<usize>, OutputItem)> {
                         id,
                         name.clone(),
                         intent.as_deref().or(action_label.as_deref()),
+                        input.as_ref(),
                     ));
                     let Some((index, next @ ConversationPart::ToolCall { name, .. })) =
                         parts.peek().copied()
@@ -1548,5 +1751,206 @@ mod tests {
         conversation.disconnected = None;
         view.sync_remote(&conversation, None).unwrap();
         assert_eq!(view.remote.header_state, Some(HeaderState::Paused(2)));
+    }
+
+    #[test]
+    fn remote_work_fold_tool_inputs_and_live_final_answer_handoff() {
+        let flow = FlowAddress {
+            session_id: SessionId(Uuid::now_v7()),
+            instance_id: Uuid::now_v7(),
+        };
+        let head = HistoryHead {
+            branch: Uuid::now_v7(),
+            version: 1,
+        };
+        let cursor = |sequence: u64| FlowCursor {
+            journal_id: flow.instance_id,
+            sequence,
+            digest: sequence.to_string(),
+        };
+        let lease = InputTurn {
+            flow: flow.clone(),
+            run: Uuid::now_v7(),
+            turn: Uuid::now_v7(),
+            epoch: 1,
+        };
+        let mut conversation = RemoteConversation {
+            generation: "fixture-generation".into(),
+            page: ConversationPage {
+                flow: flow.clone(),
+                source: HistorySource {
+                    flow: flow.clone(),
+                    branch: head.branch,
+                    cursor: cursor(2),
+                },
+                head: head.clone(),
+                trailing_bytes: 0,
+                items: vec![
+                    ConversationItem {
+                        id: ConversationItemId {
+                            commit: 1,
+                            fact: 0,
+                            item: 0,
+                            message: 0,
+                        },
+                        body: ConversationBody::Message {
+                            role: ConversationRole::User,
+                            turn: lease.turn,
+                            parts: vec![ConversationPart::Text {
+                                text: "check Cargo.toml".into(),
+                            }],
+                        },
+                        source_parts: None,
+                        image_offsets: Vec::new(),
+                        user_turn: None,
+                        completed_turn: None,
+                        imported_from: None,
+                        work: Some(ConversationWorkMember {
+                            summary: None,
+                            lease: lease.clone(),
+                            role: ConversationWorkRole::Invocation,
+                            publication: None,
+                        }),
+                    },
+                    ConversationItem {
+                        id: ConversationItemId {
+                            commit: 2,
+                            fact: 0,
+                            item: 0,
+                            message: 0,
+                        },
+                        body: ConversationBody::Message {
+                            role: ConversationRole::Assistant,
+                            turn: lease.turn,
+                            parts: vec![ConversationPart::ToolCall {
+                                name: "fs.read".into(),
+                                action_label: Some("read file".into()),
+                                intent: Some("Read Cargo.toml".into()),
+                                input: Some(serde_json::json!({ "path": "Cargo.toml" })),
+                                approval_key: Some("call-1".into()),
+                            }],
+                        },
+                        source_parts: Some(vec![Some(0)]),
+                        image_offsets: Vec::new(),
+                        user_turn: None,
+                        completed_turn: None,
+                        imported_from: None,
+                        work: Some(ConversationWorkMember {
+                            summary: None,
+                            lease: lease.clone(),
+                            role: ConversationWorkRole::Work,
+                            publication: None,
+                        }),
+                    },
+                ],
+                before: None,
+                work_diffs: None,
+                work_logs: None,
+                inherited_logs: None,
+            },
+            state: atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Idle),
+            pauses: 0,
+            turn_active: true,
+            waiting_for_reply: false,
+            completion: None,
+            context: None,
+            goal: Arc::new(RemoteGoal {
+                flow: flow.clone(),
+                head: head.clone(),
+                record: None,
+                editable: false,
+            }),
+            overview: None,
+            inbox: None,
+            inbox_offset: 0,
+            disconnected: None,
+        };
+
+        let mut view = FlowViewModel::default();
+        assert!(view.sync_remote(&conversation, None).unwrap());
+        // Tool input must be preserved on the rendered ToolCallView.
+        let OutputItem::ToolDispatch { calls } = &view.document[1] else {
+            panic!("expected tool dispatch at index 1");
+        };
+        assert_eq!(calls[0].input["path"], "Cargo.toml");
+        assert!(view.work_folds.is_empty());
+
+        // Streaming a final_answer draft must auto-fold the preceding work.
+        let final_call = Uuid::now_v7();
+        let draft = Arc::new(FlowDraftSnapshot {
+            flow: flow.clone(),
+            head: head.clone(),
+            host_generation: Uuid::now_v7(),
+            worker_incarnation: Uuid::now_v7(),
+            revision: 1,
+            after: cursor(2),
+            active: Some(lease.clone()),
+            work: Some(atman_proto::live::FlowDraftWork {
+                lease: lease.clone(),
+                admission: None,
+                latest_final: None,
+            }),
+            calls: Vec::new(),
+            final_answer: Some(FlowDraftCall {
+                id: final_call,
+                lease: lease.clone(),
+                run: lease.run,
+                attempt: 0,
+                revision: 1,
+                publication_pending: false,
+                parts: vec![FlowDraftPart {
+                    id: FlowDraftId {
+                        call: final_call,
+                        attempt: 0,
+                        part: 0,
+                    },
+                    body: FlowDraftPartBody::FinalAnswer {
+                        value: DraftText {
+                            text: "Cargo.toml looks good.".into(),
+                            truncated: false,
+                        },
+                    },
+                }],
+            }),
+            handoffs: Vec::new(),
+            truncated: false,
+        });
+        assert!(view.sync_remote(&conversation, Some(draft)).unwrap());
+        assert_eq!(view.work_folds.len(), 1);
+        assert!(!view.work_folds[0].is_expanded());
+
+        // Committing the FinalAnswer replaces the live fold with a durable marker + Divider.
+        conversation.page.source.cursor = cursor(3);
+        conversation.page.items.push(ConversationItem {
+            id: ConversationItemId {
+                commit: 3,
+                fact: 0,
+                item: 0,
+                message: 0,
+            },
+            body: ConversationBody::Message {
+                role: ConversationRole::Assistant,
+                turn: lease.turn,
+                parts: vec![ConversationPart::Text {
+                    text: "Cargo.toml looks good.".into(),
+                }],
+            },
+            source_parts: Some(vec![Some(0)]),
+            image_offsets: Vec::new(),
+            user_turn: None,
+            completed_turn: None,
+            imported_from: None,
+            work: Some(ConversationWorkMember {
+                summary: Some("Checked Cargo.toml".into()),
+                lease: lease.clone(),
+                role: ConversationWorkRole::FinalAnswer,
+                publication: Some(Uuid::now_v7()),
+            }),
+        });
+        conversation.turn_active = false;
+        assert!(view.sync_remote(&conversation, None).unwrap());
+        assert_eq!(view.work_folds.len(), 1);
+        assert_eq!(view.work_folds[0].title, "Checked Cargo.toml");
+        assert!(matches!(view.document.iter().last(), Some(OutputItem::Divider)));
     }
 }

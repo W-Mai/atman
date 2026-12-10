@@ -728,15 +728,24 @@ impl FlowViewModel {
         revision != self.document.revision_clock()
     }
 
-    fn restore_work_markers(&mut self, document_start: usize, restored: bool) {
-        let mut fallback_start = document_start;
+    pub(super) fn restore_work_markers(&mut self, document_start: usize, restored: bool) {
+        self.restore_work_markers_range(document_start..self.document.len(), restored);
+    }
+
+    pub(super) fn restore_work_markers_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        restored: bool,
+    ) {
+        let mut fallback_start = range.start;
         let markers = self
             .document
             .iter()
-            .skip(document_start)
+            .skip(range.start)
+            .take(range.len())
             .enumerate()
             .filter_map(|(offset, item)| {
-                let index = document_start + offset;
+                let index = range.start + offset;
                 match item {
                     OutputItem::UserTurn { .. } | OutputItem::Divider => {
                         fallback_start = index + 1;

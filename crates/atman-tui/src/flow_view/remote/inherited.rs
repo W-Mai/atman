@@ -63,7 +63,7 @@ impl Batch {
                 "{}/{}",
                 entry.original.session_id.0, entry.original.instance_id
             );
-            let mut call = tool(key.clone(), "Process log".into(), Some(&label));
+            let mut call = tool(key.clone(), "Process log".into(), Some(&label), None);
             call.status = ToolCallStatus::Ok;
             call.detail = Some(Arc::new(OutputItem::FsDetail {
                 view: crate::app::FsDetail::Raw {

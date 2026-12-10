@@ -89,7 +89,7 @@ pub(super) struct LiveDocument {
     detached: HashMap<Key, (std::sync::Arc<OutputItem>, OutputRevision)>,
     previews: HashMap<Key, (usize, String, ToolDraftPreview)>,
     waiting_for_publication: Option<CallIdentity>,
-    final_fold: Option<(usize, u64)>,
+    pub(super) final_fold: Option<(usize, u64)>,
     retired: Vec<CallIdentity>,
 }
 

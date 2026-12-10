@@ -867,6 +867,13 @@ async fn conversation_page(
     before: Option<ConversationBefore>,
     inherited: Option<atman_proto::conversation::ConversationInheritedLogCursor>,
 ) -> Result<ConversationPage> {
+    let include_tool_input = client
+        .has_feature(
+            atman_proto::methods::Method::FlowConversation,
+            atman_proto::capabilities::TOOL_INPUT,
+        )
+        .await
+        .unwrap_or(false);
     let mut limit = if inherited.is_some() { 1 } else { 32 };
     loop {
         let request = ReadConversationRequest {
@@ -877,7 +884,7 @@ async fn conversation_page(
             include_work_diffs: inherited.is_none(),
             include_work_logs: true,
             inherited_logs_after: inherited.clone(),
-            include_tool_input: false,
+            include_tool_input,
         };
         match client.conversation(request).await? {
             ReadConversationResponse::Ready { page } => return Ok(*page),
