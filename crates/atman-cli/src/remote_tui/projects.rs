@@ -1,20 +1,154 @@
 //! Browse the selected Profile's published workspace roots and open with its original receipt.
 
+use std::path::{Component, Path, PathBuf};
+
 use anyhow::{Result, bail};
 use atman_client::HttpClient;
 use atman_proto::projects::{
     ListWorkspaceFoldersRequest, OpenWorkspaceRequest, WorkspaceBrowseFailure,
-    WorkspaceFolderResponse, WorkspaceOpenFailure, WorkspaceOpenProgress, WorkspaceRootsResponse,
+    WorkspaceFolderResponse, WorkspaceOpenFailure, WorkspaceOpenProgress, WorkspaceRoot,
+    WorkspaceRootsResponse,
 };
 use atman_proto::{composer::ImagePathQuery, flows::FlowAddress};
 use atman_tui::completion::CompletionItem;
 use atman_tui::{
     TuiCommand,
+    control::RemoteHost,
     flow_hub::{FlowHubPage, RemoteProjectOpen, RemoteProjectPage, RemoteProjectRequest},
+    project_picker::DirectoryListing,
 };
 use uuid::Uuid;
 
 use super::{HostCatalog, NativeControls, connect};
+
+fn root_display_path(root: &WorkspaceRoot) -> PathBuf {
+    if root.label.starts_with('/') {
+        PathBuf::from(&root.label)
+    } else {
+        PathBuf::from(format!("/{}", root.label.trim_start_matches('/')))
+    }
+}
+
+fn resolve_root_path(
+    roots: &[WorkspaceRoot],
+    target: &Path,
+) -> Option<(String, PathBuf, Vec<String>)> {
+    let mut best: Option<(usize, String, PathBuf, Vec<String>)> = None;
+    for root in roots {
+        let base = root_display_path(root);
+        if let Ok(rel) = target.strip_prefix(&base) {
+            let mut components = Vec::new();
+            for component in rel.components() {
+                if let Component::Normal(part) = component {
+                    components.push(part.to_string_lossy().into_owned());
+                }
+            }
+            let score = base.as_os_str().len();
+            if best.as_ref().is_none_or(|(prev, ..)| score > *prev) {
+                let mut dir = base;
+                for part in &components {
+                    dir.push(part);
+                }
+                best = Some((score, root.id.clone(), dir, components));
+            }
+        }
+    }
+    best.map(|(_, id, dir, components)| (id, dir, components))
+}
+
+pub(crate) async fn browse_picker(
+    host: RemoteHost,
+    path: Option<PathBuf>,
+) -> Result<DirectoryListing> {
+    let (client, host, _) =
+        connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let roots = match client.workspace_roots().await? {
+        WorkspaceRootsResponse::Ready { directory } => directory.roots,
+        WorkspaceRootsResponse::Unavailable { reason } => bail!("{}", browse_error(reason)),
+    };
+    if roots.is_empty() {
+        bail!("No workspace roots are configured on @{}", host.alias);
+    }
+    let root_paths: Vec<PathBuf> = roots.iter().map(root_display_path).collect();
+    let (root_id, directory, components) = match path {
+        None => (roots[0].id.clone(), root_paths[0].clone(), Vec::new()),
+        Some(requested) => match resolve_root_path(&roots, &requested) {
+            Some(resolved) => resolved,
+            None => {
+                // Navigating above a root shows all published roots so the user can switch roots.
+                return Ok(DirectoryListing {
+                    directory: PathBuf::from("/"),
+                    folders: root_paths.clone(),
+                    roots: root_paths,
+                });
+            }
+        },
+    };
+    let mut folders = Vec::new();
+    let mut after = None;
+    for _ in 0..4 {
+        let request = ListWorkspaceFoldersRequest {
+            root_id: root_id.clone(),
+            components: components.clone(),
+            limit: Some(50),
+            after,
+        };
+        let page = match client.workspace_folders(&request).await? {
+            WorkspaceFolderResponse::Ready { page } => page,
+            WorkspaceFolderResponse::Unavailable { reason } => bail!("{}", browse_error(reason)),
+        };
+        folders.extend(page.folders.into_iter().map(|name| directory.join(name)));
+        match page.after {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    Ok(DirectoryListing {
+        directory,
+        folders,
+        roots: root_paths,
+    })
+}
+
+pub(crate) async fn open_picker_directory(
+    host: RemoteHost,
+    path: PathBuf,
+    creation: Uuid,
+    native: NativeControls,
+) -> Result<TuiCommand> {
+    let (client, connected_host, _) =
+        connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    if let Ok(WorkspaceRootsResponse::Ready { directory }) = client.workspace_roots().await
+        && let Some((root_id, _, components)) = resolve_root_path(&directory.roots, &path)
+    {
+        let page = match client
+            .workspace_folders(&ListWorkspaceFoldersRequest {
+                root_id,
+                components,
+                limit: Some(1),
+                after: None,
+            })
+            .await?
+        {
+            WorkspaceFolderResponse::Ready { page } => page,
+            WorkspaceFolderResponse::Unavailable { reason } => bail!("{}", browse_error(reason)),
+        };
+        return open(
+            RemoteProjectOpen {
+                host: connected_host,
+                operation: creation,
+                selection: page.selection,
+            },
+            native,
+        )
+        .await;
+    }
+    let project_root = path
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Project path must be valid UTF-8"))?;
+    super::create_session(connected_host, Some(project_root), creation, native).await
+}
 
 pub(crate) async fn read(request: RemoteProjectRequest) -> Result<Box<FlowHubPage>> {
     let source = match &request {

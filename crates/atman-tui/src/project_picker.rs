@@ -54,6 +54,7 @@ struct PendingRead {
 pub struct Picker {
     pub(crate) open: bool,
     id: Uuid,
+    remote: Option<crate::control::RemoteHost>,
     current: Option<PathBuf>,
     entries: HashMap<PathBuf, DirectoryListing>,
     expanded: HashSet<PathBuf>,
@@ -78,13 +79,35 @@ pub struct Picker {
 impl Picker {
     pub(crate) fn open(&mut self, tx: Option<&ControlSender>) {
         // Keep an accepted create in its original picker, including its retry identity.
-        if self.create.is_some() || self.intent.is_some() && self.error.is_some() {
+        if self.remote.is_none()
+            && (self.create.is_some() || self.intent.is_some() && self.error.is_some())
+        {
             self.open = true;
             return;
         }
         *self = Self {
             open: true,
             id: Uuid::now_v7(),
+            ..Self::default()
+        };
+        self.read(None, ReadKind::Navigate, tx);
+    }
+
+    pub(crate) fn open_remote(
+        &mut self,
+        host: crate::control::RemoteHost,
+        tx: Option<&ControlSender>,
+    ) {
+        if self.remote.as_ref() == Some(&host)
+            && (self.create.is_some() || self.intent.is_some() && self.error.is_some())
+        {
+            self.open = true;
+            return;
+        }
+        *self = Self {
+            open: true,
+            id: Uuid::now_v7(),
+            remote: Some(host),
             ..Self::default()
         };
         self.read(None, ReadKind::Navigate, tx);
@@ -111,9 +134,16 @@ impl Picker {
     }
 
     fn read(&mut self, path: Option<PathBuf>, kind: ReadKind, tx: Option<&ControlSender>) {
-        let request = TuiControl::BrowseProjectFolders {
-            picker: self.id,
-            path: path.clone(),
+        let request = match &self.remote {
+            Some(host) => TuiControl::BrowseRemoteProjectFolders {
+                picker: self.id,
+                host: host.clone(),
+                path: path.clone(),
+            },
+            None => TuiControl::BrowseProjectFolders {
+                picker: self.id,
+                path: path.clone(),
+            },
         };
         self.read = tracked(tx, request).map(|ticket| PendingRead { ticket, path, kind });
         self.hits.clear();
@@ -277,7 +307,15 @@ impl Picker {
             .map_or_else(Uuid::now_v7, |(_, id)| *id);
         let path = path.clone();
         self.intent = Some((path.clone(), creation));
-        self.create = tracked(tx, TuiControl::OpenProjectDirectory { creation, path });
+        let control = match &self.remote {
+            Some(host) => TuiControl::OpenRemoteProjectDirectory {
+                host: host.clone(),
+                creation,
+                path,
+            },
+            None => TuiControl::OpenProjectDirectory { creation, path },
+        };
+        self.create = tracked(tx, control);
         self.error = self
             .create
             .is_none()
@@ -482,7 +520,11 @@ impl Picker {
         }
         let path_rect = Rect::new(x + 4, top, width - 8, 1);
         let search_rect = Rect::new(x, top + 1, width, 1);
-        self.text_field(frame, theme, path_rect, Focus::Path, "Path ", active);
+        let path_label = match &self.remote {
+            Some(host) => format!("@{} ", host.alias),
+            None => "Path ".into(),
+        };
+        self.text_field(frame, theme, path_rect, Focus::Path, &path_label, active);
         self.text_field(frame, theme, search_rect, Focus::Search, "⌕ ", active);
         let footer = area.bottom() - 1;
         self.rows_on_screen = usize::from(footer.saturating_sub(top + 2));
@@ -519,9 +561,9 @@ impl Picker {
             let name = Rect::new(toggle.right(), y, width - indent - 3, 1);
             let focused = self.selected.as_ref() == Some(&path);
             let glyph = if self.expanded.contains(&path) {
-                " ▾ "
+                " − "
             } else {
-                " ▸ "
+                " + "
             };
             if active {
                 self.control(

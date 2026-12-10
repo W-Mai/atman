@@ -27,10 +27,12 @@ fn durable(command: &TuiControl) -> bool {
         TuiControl::Question(crate::quick_ask::Command::Retry(
             crate::quick_ask::Retry::Handoff { .. },
         )) => false,
-        TuiControl::OpenProjectDirectory { .. } => true,
+        TuiControl::OpenProjectDirectory { .. }
+        | TuiControl::OpenRemoteProjectDirectory { .. } => true,
         TuiControl::SearchHistory { .. }
         | TuiControl::SearchSelectedHistory { .. }
         | TuiControl::BrowseProjectFolders { .. }
+        | TuiControl::BrowseRemoteProjectFolders { .. }
         | TuiControl::CancelProjectFolderRead { .. }
         | TuiControl::RefreshInputPreferences
         | TuiControl::ReadRemoteDirectory(_)

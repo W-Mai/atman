@@ -210,7 +210,9 @@ impl SessionSwitcher {
             let discover_remote = remote_view || sidebar.has_configured_hosts();
             drop(sidebar);
             if discover_remote {
-                self.scope = SessionScope::All;
+                if remote_view || self.project.is_none() {
+                    self.scope = SessionScope::All;
+                }
                 self.all_rows.retain(|row| {
                     !row.selection.as_ref().is_some_and(|selection| {
                         matches!(&selection.target, SessionTarget::Remote { host, .. }

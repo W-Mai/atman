@@ -1092,6 +1092,19 @@ impl Workspace {
                                     });
                                     continue;
                                 }
+                                TuiControl::OpenRemoteProjectDirectory { host, creation, path } => {
+                                    let native = controls.clone();
+                                    spawn_navigation(&mut navigation, async move {
+                                        let command = crate::remote_tui::projects::open_picker_directory(host, path, creation, native)
+                                            .await
+                                            .unwrap_or_else(|error| TuiCommand::NewSessionFailed {
+                                                request: ticket.request_id,
+                                                error: format!("{error:#}"),
+                                            });
+                                        (replies, Ok(Navigation::Reply(Box::new(command))))
+                                    });
+                                    continue;
+                                }
                                 TuiControl::ListSessionChoices => {
                                     let scopes = scopes.clone();
                                     let current = ticket.binding.flow.clone();
@@ -1255,6 +1268,31 @@ impl Workspace {
                                     let result = tokio::select! { biased;
                                         _ = cancellation.cancelled() => Navigation::Applied,
                                         result = project_picker::browse(location, startup, path, cancellation.clone()) => Navigation::ProjectFolders {
+                                            key,
+                                            request,
+                                            command: Box::new(TuiCommand::ProjectFoldersLoaded {
+                                                picker,
+                                                request,
+                                                result: result.map_err(|error| format!("{error:#}")),
+                                            }),
+                                        },
+                                    };
+                                    (replies, Ok(result))
+                                });
+                                continue;
+                            }
+                            TuiControl::BrowseRemoteProjectFolders { picker, host, path } => {
+                                if detached { continue; }
+                                let key = (ticket.binding.view_id, picker);
+                                let request = ticket.request_id;
+                                let cancellation = tokio_util::sync::CancellationToken::new();
+                                if let Some((_, previous)) = folder_reads.insert(key, (request, cancellation.clone())) {
+                                    previous.cancel();
+                                }
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = tokio::select! { biased;
+                                        _ = cancellation.cancelled() => Navigation::Applied,
+                                        result = crate::remote_tui::projects::browse_picker(host, path) => Navigation::ProjectFolders {
                                             key,
                                             request,
                                             command: Box::new(TuiCommand::ProjectFoldersLoaded {

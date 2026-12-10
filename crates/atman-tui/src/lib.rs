@@ -308,10 +308,20 @@ pub enum TuiControl {
         picker: uuid::Uuid,
         path: Option<std::path::PathBuf>,
     },
+    BrowseRemoteProjectFolders {
+        picker: uuid::Uuid,
+        host: control::RemoteHost,
+        path: Option<std::path::PathBuf>,
+    },
     CancelProjectFolderRead {
         picker: uuid::Uuid,
     },
     OpenProjectDirectory {
+        creation: uuid::Uuid,
+        path: std::path::PathBuf,
+    },
+    OpenRemoteProjectDirectory {
+        host: control::RemoteHost,
         creation: uuid::Uuid,
         path: std::path::PathBuf,
     },

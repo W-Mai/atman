@@ -111,7 +111,11 @@ pub(crate) fn local_navigation(command: &TuiControl) -> bool {
                     | atman_tui::flow_hub::HubRequest::ControlHistory { .. }
             )
             | TuiControl::NewProjectSession { .. }
+            | TuiControl::BrowseProjectFolders { .. }
+            | TuiControl::BrowseRemoteProjectFolders { .. }
+            | TuiControl::CancelProjectFolderRead { .. }
             | TuiControl::OpenProjectDirectory { .. }
+            | TuiControl::OpenRemoteProjectDirectory { .. }
             | TuiControl::ListSessionChoices
             | TuiControl::SaveHostRegistration(_)
             | TuiControl::ReadHostRegistrations

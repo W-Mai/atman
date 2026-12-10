@@ -264,6 +264,12 @@ impl RemoteWorktreesPage {
                             WorktreeChange::Retain { retained },
                         ))),
                     });
+                } else {
+                    rows.push(field(
+                        "retention-unavailable",
+                        "Retention control unavailable",
+                        "Host does not allow changing retention for this checkout state".into(),
+                    ));
                 }
                 if entry.releasable {
                     rows.push(Row {
@@ -281,6 +287,19 @@ impl RemoteWorktreesPage {
                             },
                         )),
                     });
+                } else {
+                    rows.push(field(
+                        "release-unavailable",
+                        "Checkout removal unavailable",
+                        if !entry.references.is_empty() {
+                            format!(
+                                "Still referenced by {} Flow(s); close or release them first",
+                                entry.references.len()
+                            )
+                        } else {
+                            "Checkout is currently active or retained by the Host".into()
+                        },
+                    ));
                 }
                 rows.extend(entry.references.iter().map(|flow| {
                     let address = ViewAddress::Remote {

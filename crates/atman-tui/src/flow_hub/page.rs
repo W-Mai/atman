@@ -1363,9 +1363,22 @@ impl FlowHubPage {
                 .collect(),
             Self::SelectedSessions(directory) => directory.rows(),
             Self::SelectedActivity(directory) => directory.rows(focused),
-            Self::RemoteSessions { directory, .. } => {
-                directory.sessions.iter().map(session_row).collect()
-            }
+            Self::RemoteSessions {
+                host, directory, ..
+            } => directory
+                .sessions
+                .iter()
+                .map(session_row)
+                .chain(std::iter::once(Row {
+                    key: RowKey::ManagementField("Management"),
+                    title: "Management".into(),
+                    detail: format!("Grants and bindings on @{}", host.alias),
+                    action: Action::Load(HubRequest::RemoteManagement {
+                        host: host.clone(),
+                        grant: None,
+                    }),
+                }))
+                .collect(),
             Self::Flows {
                 default_flow, page, ..
             } => page

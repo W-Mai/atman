@@ -202,6 +202,12 @@ impl RemoteManagementPage {
             ]);
             if available {
                 rows.push(Row {
+                    key: RowKey::ManagementField("Edit"),
+                    title: "Edit grant".into(),
+                    detail: "Change source, target or permissions".into(),
+                    action: Action::EditManagement,
+                });
+                rows.push(Row {
                     key: RowKey::ManagementField("Revoke"),
                     title: "Revoke grant".into(),
                     detail: "Commit removal against the reviewed Profile revision".into(),
@@ -209,12 +215,10 @@ impl RemoteManagementPage {
                         self.revoke.as_ref().unwrap().clone(),
                     )),
                 });
-                rows.push(Row {
-                    key: RowKey::ManagementField("Edit"),
-                    title: "Edit grant".into(),
-                    detail: "Change source, target or permissions".into(),
-                    action: Action::EditManagement,
-                });
+                rows.push(field(
+                    "Revocation effect",
+                    "Takes effect for subsequent authorization checks; active calls finish".into(),
+                ));
             }
             return rows;
         }
@@ -260,19 +264,24 @@ impl RemoteManagementPage {
                     action: Action::EditManagement,
                 });
             }
+            rows.push(field(
+                "Explicit grants",
+                "Only listed grants authorize cross-Flow access on this Host".into(),
+            ));
             rows.extend(binding.grants.iter().map(|grant| Row {
                 key: RowKey::ManagementGrant(grant.id),
                 title: format!("Flow {}", grant.grantee.instance_id),
                 detail: format!(
-                        "{} · {}",
-                        target(&grant.target),
-                        grant
-                            .actions
-                            .iter()
-                            .map(action_label)
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    ),
+                    "{} · {} · {}",
+                    grant.id,
+                    target(&grant.target),
+                    grant
+                        .actions
+                        .iter()
+                        .map(action_label)
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                ),
                 action: Action::Load(HubRequest::RemoteManagement {
                     host: self.host.clone(),
                     grant: Some(grant.id),
@@ -308,13 +317,13 @@ fn action_label(action: &atman_proto::flows::ManagementAction) -> &'static str {
         Discover => "Discover",
         ReadOutput => "Read output",
         ReadContext => "Read context",
-        Send => "Send",
+        Send => "Send messages",
         Watch => "Watch",
-        Control => "Control",
+        Control => "Control execution",
         Rename => "Rename",
         ManageGoal => "Manage goal",
         Delegate => "Delegate",
-        ApprovePermission => "Approve permission",
+        ApprovePermission => "Review approvals",
     }
 }
 

@@ -2442,11 +2442,7 @@ pub(crate) fn handle_event(
             if sidebar.drawer {
                 sidebar.hide();
             }
-            ui.app.open_flow_hub = Some(crate::flow_hub::Action::Load(
-                crate::flow_hub::HubRequest::RemoteProject(
-                    crate::flow_hub::RemoteProjectRequest::Roots(host),
-                ),
-            ));
+            ui.wm.modals.project_picker.open_remote(host, tx);
         }
         Action::Refresh => sidebar.request(tx, None),
         Action::Expand(id) => {
