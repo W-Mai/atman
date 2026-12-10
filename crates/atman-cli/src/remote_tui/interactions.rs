@@ -50,6 +50,7 @@ impl Interactions {
         clients: watch::Receiver<HttpClient>,
         mut conversation: watch::Receiver<Arc<RemoteConversation>>,
         live: watch::Sender<RemoteLive>,
+        wake: Arc<tokio::sync::Notify>,
     ) -> Self {
         let (forms, form_rx) = watch::channel(Vec::new());
         let (compact, compact_rx) = watch::channel(None);
@@ -57,13 +58,14 @@ impl Interactions {
         handle.form_rx = Some(form_rx);
         handle.compact_review_rx = Some(compact_rx);
         tokio::spawn(async move {
-            let mut pulse = tokio::time::interval(Duration::from_millis(600));
+            let mut pulse = tokio::time::interval(Duration::from_millis(200));
             pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut running = true;
             loop {
                 tokio::select! {
                     _ = forms.closed() => return,
                     changed = conversation.changed() => if changed.is_err() { return; },
+                    _ = wake.notified(), if running => {},
                     _ = pulse.tick(), if running => {},
                 }
                 let view = conversation.borrow_and_update().clone();

@@ -13,6 +13,7 @@ pub(super) async fn observe(
     flow: FlowAddress,
     mut conversation: watch::Receiver<Arc<RemoteConversation>>,
     live: watch::Sender<RemoteLive>,
+    wake: Arc<tokio::sync::Notify>,
 ) {
     loop {
         let client = clients.borrow_and_update().clone();
@@ -25,7 +26,7 @@ pub(super) async fn observe(
                     return;
                 }
             },
-            _ = read(&client, &flow, &mut conversation, &live) => return,
+            _ = read(&client, &flow, &mut conversation, &live, &wake) => return,
         }
     }
 }
@@ -35,6 +36,7 @@ async fn read(
     flow: &FlowAddress,
     conversation: &mut watch::Receiver<Arc<RemoteConversation>>,
     live: &watch::Sender<RemoteLive>,
+    wake: &tokio::sync::Notify,
 ) {
     loop {
         let page = conversation.borrow_and_update().clone();
@@ -82,7 +84,18 @@ async fn read(
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
+                let has_tools = snapshot.calls.iter().any(|call| {
+                    call.parts.iter().any(|part| {
+                        matches!(
+                            part.body,
+                            atman_proto::live::FlowDraftPartBody::Tool { .. }
+                        )
+                    })
+                });
                 live.send_modify(|updates| updates.drafts = Some(Arc::from(snapshot)));
+                if has_tools {
+                    wake.notify_waiters();
+                }
             }
             Ok(ReadFlowDraftsResponse::Unchanged { .. }) => {}
             _ => {

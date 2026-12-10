@@ -1017,9 +1017,10 @@ pub(crate) async fn run_frames(
                             continue;
                         }
                         if app.wm.focused_id().is_none() && !app.wm.modals.any_open() && app.selection_menu.is_none() && app.app.modal_notification.is_none()
-                            && let Some(flow) = handle.control_tx.as_ref().and_then(|tx| tx.binding()).and_then(|binding| binding.flow.instance())
+                            && let Some(flow) = handle.control_tx.as_ref().and_then(|tx| tx.binding()).map(|binding| &binding.flow)
+                            && let Some(owner) = flow.flow_ref()
                             && !app.app.composer_rect.is_some_and(|r| r.contains((mouse.column, mouse.row).into()))
-                            && let Some(action) = app.app.flow_links.mouse(*mouse, flow) {
+                            && let Some(action) = app.app.flow_links.mouse(*mouse, &owner) {
                             app.app.open_flow_hub = Some(action);
                             continue;
                         }
@@ -2713,8 +2714,8 @@ fn apply_view_command(
                     group
                         .payload
                         .request_ids
-                        .iter()
-                        .all(|id| app.app.pending_permissions.contains_key(id))
+                        .retain(|id| app.app.pending_permissions.contains_key(id));
+                    !group.payload.request_ids.is_empty()
                 });
                 app.app.grouped_permission_request_ids = app
                     .app

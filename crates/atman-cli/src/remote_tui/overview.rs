@@ -80,13 +80,25 @@ pub(super) fn server_status(server: OverviewMcpServer) -> McpServerStatus {
             tools: Vec::new(),
         },
         OverviewMcpState::Error => McpServerState::Error {
-            message: "Host connection error".into(),
+            message: server
+                .message
+                .map(|m| m.text)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "Host connection error".into()),
         },
         OverviewMcpState::Disconnected => McpServerState::Disconnected {
-            message: "Host server disconnected".into(),
+            message: server
+                .message
+                .map(|m| m.text)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "Host server disconnected".into()),
         },
         OverviewMcpState::Timeout => McpServerState::Timeout {
-            message: "Host connection timed out".into(),
+            message: server
+                .message
+                .map(|m| m.text)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "Host connection timed out".into()),
         },
     };
     McpServerStatus {

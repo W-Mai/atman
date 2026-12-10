@@ -92,6 +92,7 @@ pub(super) async fn observe(
     mut clients: watch::Receiver<HttpClient>,
     mut conversation: watch::Receiver<Arc<RemoteConversation>>,
     live: watch::Sender<RemoteLive>,
+    wake: Arc<tokio::sync::Notify>,
 ) {
     loop {
         let client = clients.borrow_and_update().clone();
@@ -108,7 +109,7 @@ pub(super) async fn observe(
                     return;
                 }
             },
-            _ = read(&client, &mut conversation, &live) => return,
+            _ = read(&client, &mut conversation, &live, &wake) => return,
         }
     }
 }
@@ -117,6 +118,7 @@ async fn read(
     client: &HttpClient,
     conversation: &mut watch::Receiver<Arc<RemoteConversation>>,
     live: &watch::Sender<RemoteLive>,
+    wake: &tokio::sync::Notify,
 ) {
     let mut cached_head: Option<atman_proto::history::HistoryHead> = None;
     let mut completed: std::collections::HashMap<(uuid::Uuid, u64), Arc<RemoteWorkflow>> =
@@ -173,8 +175,9 @@ async fn read(
                 });
             }
         }
-        if conversation.changed().await.is_err() {
-            return;
+        tokio::select! {
+            changed = conversation.changed() => if changed.is_err() { return; },
+            _ = wake.notified(), if current.turn_active && current.disconnected.is_none() => {},
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }

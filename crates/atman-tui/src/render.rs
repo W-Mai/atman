@@ -809,13 +809,11 @@ fn render_auxiliary(
                     }),
                 neighbor_height: app
                     .items
-                    .snapshot()
+                    .observed_flow()
                     .filter(|_| crate::panel_registry::EXTENDED && area.width >= 24)
-                    .map_or(0, |snapshot| {
-                        app.flow_links.height(
-                            snapshot.status.execution.address(),
-                            area.height.saturating_sub(28).min(19),
-                        )
+                    .map_or(0, |owner| {
+                        app.flow_links
+                            .height(&owner, area.height.saturating_sub(28).min(19))
                     }),
                 goal: goal
                     .as_ref()
@@ -855,10 +853,21 @@ fn render_auxiliary(
             },
         );
         if let Some(neighbors) = sr.neighbor_rect
-            && let Some(snapshot) = app.items.snapshot()
+            && let Some(owner) = app.items.observed_flow()
         {
-            let owner = snapshot.status.execution.address().clone();
-            app.flow_links.render(f, neighbors, &owner);
+            let remote = match &app.items.remote.address {
+                Some(crate::control::ViewAddress::Remote { host, flow }) => {
+                    Some(crate::flow_hub::RemoteLinksSource {
+                        host: host.clone(),
+                        flow: atman_proto::flows::FlowAddress {
+                            session_id: atman_proto::SessionId(flow.session_id.0),
+                            instance_id: flow.instance_id.0.0,
+                        },
+                    })
+                }
+                _ => None,
+            };
+            app.flow_links.render_for(f, neighbors, &owner, remote);
         }
         sidebar_result = sr;
     }

@@ -25,8 +25,13 @@ impl AppState {
             .question
             .as_ref()
             .is_some_and(|question| matches!(question.phase(), crate::quick_ask::Phase::Draft));
-        let session = if draft { None } else { self.session.clone() };
-        if session.is_none() && !draft {
+        let remote = self.items.remote.address.is_some();
+        let session = if draft || remote {
+            None
+        } else {
+            self.session.clone()
+        };
+        if session.is_none() && !draft && !remote {
             self.push_note("Image paste requires an active session", NoteLevel::Warn);
             return;
         }

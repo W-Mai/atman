@@ -663,6 +663,13 @@ impl AppState {
                 self.items.remote.approvals = observed.cloned();
                 self.install_remote_approvals(observed.map(std::sync::Arc::as_ref));
             }
+            if let Some(terminals) = live
+                .terminals
+                .as_ref()
+                .filter(|terminals| remote.disconnected.is_none() && terminals.generation == remote.generation)
+            {
+                self.sync_remote_task_snapshots(remote.page.flow.session_id.0, terminals);
+            }
         }
         if let FlowViewContent::Initial { history, .. } = &mut view {
             self.prepared_input_history = Some(std::mem::take(history));
@@ -741,6 +748,13 @@ impl AppState {
             self.startup_intro = None;
         }
         self.streaming = self.items.has_live_output();
+        if self.items.remote.address.is_some() {
+            for (index, item) in self.items.iter().enumerate() {
+                if let crate::app::OutputItem::Terminal { handle, .. } = item {
+                    self.handle_index.insert(handle.clone(), index);
+                }
+            }
+        }
         self.sync_workflow_activity();
         if replaced || self.items.revision_clock() != before {
             self.items_version = self.items_version.wrapping_add(1);
@@ -784,6 +798,64 @@ impl AppState {
             .values()
             .flat_map(|group| group.payload.request_ids.iter().cloned())
             .collect();
+    }
+
+    fn sync_remote_task_snapshots(
+        &mut self,
+        session_id: uuid::Uuid,
+        terminals: &crate::remote_terminal::RemoteTerminals,
+    ) {
+        use atman_runtime::{TaskId, TaskKind, TaskSnapshot, TaskStatus};
+        let now = std::time::Instant::now();
+        let previous: std::collections::HashMap<TaskId, (std::time::Instant, Option<std::time::Instant>)> = self
+            .task_snapshots
+            .iter()
+            .map(|snap| (snap.id.clone(), (snap.started_at, snap.ended_at)))
+            .collect();
+        let session = session_id.to_string();
+        let next = terminals
+            .tasks
+            .iter()
+            .map(|terminal| {
+                let id = TaskId(terminal.task.id);
+                let status = if !terminal.task.finished {
+                    TaskStatus::Running
+                } else {
+                    let lower = terminal.task.status.to_ascii_lowercase();
+                    if lower.contains("kill") || lower.contains("cancel") {
+                        TaskStatus::Killed
+                    } else if lower.contains("fail")
+                        || lower.contains("error")
+                        || terminal.exit_code.is_some_and(|code| code != 0)
+                    {
+                        TaskStatus::Err
+                    } else {
+                        TaskStatus::Ok
+                    }
+                };
+                let (started_at, prev_ended) = previous.get(&id).copied().unwrap_or((now, None));
+                let ended_at = if terminal.task.finished {
+                    Some(prev_ended.unwrap_or(now))
+                } else {
+                    None
+                };
+                TaskSnapshot {
+                    id,
+                    kind: TaskKind::Terminal,
+                    label: terminal.task.label.clone(),
+                    command: terminal.task.command.clone(),
+                    status,
+                    started_at,
+                    ended_at,
+                    source_handle: format!("{}:{}", terminals.generation, terminal.task.id),
+                    session_id: session.clone(),
+                    workspace_id: None,
+                    flow_run_id: None,
+                    termination: None,
+                }
+            })
+            .collect::<Vec<_>>();
+        self.task_snapshots = next;
     }
 
     pub(crate) fn goal_record(&self) -> Option<atman_runtime::memory::goal::GoalRecord> {

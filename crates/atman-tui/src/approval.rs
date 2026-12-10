@@ -99,6 +99,10 @@ impl Decisions {
         decisions: &[atman_proto::approvals::FlowApprovalDecision],
     ) -> bool {
         use atman_proto::approvals::ApprovalDecisionAction as Action;
+        use atman_runtime::permission::{
+            BatchRequestOutcome, BatchResolution, DecisionActor, ExecutionBoundary, GrantScope,
+            PermissionAction, PermissionDecision, PermissionDecisionId, PermissionRequestId,
+        };
         let Some(operation) = self
             .operations
             .iter_mut()
@@ -107,14 +111,41 @@ impl Decisions {
             return false;
         };
         let mut counts = [0usize; 4];
+        let mut rows = Vec::with_capacity(decisions.len());
+        let now = chrono::Utc::now();
         for decision in decisions {
-            counts[match decision.decision.action {
-                Action::Approved => 0,
-                Action::Denied => 1,
-                Action::Cancelled => 2,
-            }] += 1;
+            let (idx, action, grant_scope) = match decision.decision.action {
+                Action::Approved => (0, PermissionAction::Approve, Some(GrantScope::CurrentCall)),
+                Action::Denied => (1, PermissionAction::Deny, None),
+                Action::Cancelled => (2, PermissionAction::Defer, None),
+            };
+            counts[idx] += 1;
+            let record = PermissionDecision {
+                decision_id: PermissionDecisionId(decision.decision.decision_id),
+                request_id: PermissionRequestId(decision.request_id),
+                actor: DecisionActor::User {
+                    session_id: String::new(),
+                    principal_id: None,
+                },
+                action,
+                execution_boundary: ExecutionBoundary::default(),
+                grant_scope,
+                reason: operation.request.reason.clone(),
+                decided_at: now,
+            };
+            let outcome = match decision.decision.action {
+                Action::Approved => BatchRequestOutcome::Approved(record),
+                Action::Denied => BatchRequestOutcome::Denied(record),
+                Action::Cancelled => BatchRequestOutcome::Deferred(record),
+            };
+            rows.push(BatchResolution {
+                request_id: PermissionRequestId(decision.request_id),
+                outcome,
+            });
         }
         operation.feedback = decision_message(counts);
+        operation.failed = false;
+        operation.result = Some(Ok(rows));
         operation.settled = true;
         self.prune();
         true

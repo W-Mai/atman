@@ -499,29 +499,39 @@ fn attach_with_keep<'a>(
         let (connections, clients) = watch::channel(client);
         let (refresh, mut refresh_requested) = mpsc::channel(1);
         let (inbox_page, mut inbox_requested) = watch::channel(0);
+        let wake = Arc::new(tokio::sync::Notify::new());
         tokio::spawn(drafts::observe(
             clients.clone(),
             flow.clone(),
             view.clone(),
             live_updates.clone(),
+            wake.clone(),
         ));
         tokio::spawn(workflow::observe(
             clients.clone(),
             view.clone(),
             live_updates.clone(),
+            wake.clone(),
         ));
         tokio::spawn(approvals::observe(
             clients.clone(),
             view.clone(),
             live_updates.clone(),
+            wake.clone(),
         ));
         tokio::spawn(terminals::observe(
             clients.clone(),
             view.clone(),
             live_updates.clone(),
+            wake.clone(),
         ));
-        let pending =
-            interactions::Interactions::start(&mut handle, clients.clone(), view, live_updates);
+        let pending = interactions::Interactions::start(
+            &mut handle,
+            clients.clone(),
+            view,
+            live_updates,
+            wake,
+        );
         let observed_flow = flow.clone();
         tokio::spawn(async move {
             tokio::select! {

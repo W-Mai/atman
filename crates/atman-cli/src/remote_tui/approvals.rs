@@ -32,8 +32,9 @@ pub(super) async fn observe(
     mut clients: watch::Receiver<HttpClient>,
     mut conversation: watch::Receiver<Arc<RemoteConversation>>,
     updates: watch::Sender<RemoteLive>,
+    wake: Arc<tokio::sync::Notify>,
 ) {
-    let mut interval = tokio::time::interval(Duration::from_millis(600));
+    let mut interval = tokio::time::interval(Duration::from_millis(200));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let view = conversation.borrow_and_update().clone();
@@ -79,6 +80,7 @@ pub(super) async fn observe(
             _ = updates.closed() => return,
             updated = clients.changed() => if updated.is_err() { return; },
             updated = conversation.changed() => if updated.is_err() { return; },
+            _ = wake.notified(), if view.turn_active => {},
             _ = interval.tick(), if view.turn_active => {},
         }
     }

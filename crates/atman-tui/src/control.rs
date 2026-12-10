@@ -117,6 +117,13 @@ impl From<FlowRef> for ViewAddress {
 }
 
 impl ViewAddress {
+    pub fn flow_ref(&self) -> Option<FlowRef> {
+        match self {
+            Self::Instance(flow) | Self::Remote { flow, .. } => Some(flow.clone()),
+            _ => None,
+        }
+    }
+
     pub fn session_target(&self) -> Option<crate::project_hub::SessionTarget> {
         use crate::project_hub::SessionTarget;
         Some(match self {

@@ -675,7 +675,7 @@ fn render_controls(
             } else {
                 "Paste image · Ctrl+V · use :attach <path> for a file".into()
             },
-            console_open || app.session.is_some(),
+            console_open || app.session.is_some() || app.items.remote.address.is_some(),
         );
         heading_right = attach.x.saturating_sub(1);
         if heading_right >= top.x + 12 {

@@ -24,7 +24,6 @@ pub(crate) struct NeighborSnapshot {
 impl NeighborSnapshot {
     pub(super) fn from_page(page: &FlowHubPage, owner: &FlowRef) -> Option<Self> {
         let FlowHubPage::Relations {
-            remote: None,
             focus: Some(focus),
             range,
             progress,
@@ -108,8 +107,18 @@ impl FocusLinks {
         None
     }
 
-    /// Return the remaining sidebar area for ordinary task activity.
+    #[cfg(test)]
     pub fn render(&mut self, frame: &mut Frame, area: Rect, owner: &FlowRef) -> Rect {
+        self.render_for(frame, area, owner, None)
+    }
+
+    pub(crate) fn render_for(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        owner: &FlowRef,
+        remote: Option<super::page::RemoteLinksSource>,
+    ) -> Rect {
         self.clear_hits();
         if area.width < 24 || area.height < 3 {
             return area;
@@ -180,10 +189,17 @@ impl FocusLinks {
         );
         self.hits.push((
             button,
-            Action::Load(super::HubRequest::Relations {
-                session: owner.session_id.0,
-                focus: Some(owner.clone()),
-                range: RelationRange::Session,
+            Action::Load(match remote {
+                Some(source) => super::HubRequest::RemoteLinks {
+                    source,
+                    focus: Some(owner.clone()),
+                    range: RelationRange::Session,
+                },
+                None => super::HubRequest::Relations {
+                    session: owner.session_id.0,
+                    focus: Some(owner.clone()),
+                    range: RelationRange::Session,
+                },
             }),
         ));
         Rect::new(area.x, area.y + height, area.width, area.height - height)

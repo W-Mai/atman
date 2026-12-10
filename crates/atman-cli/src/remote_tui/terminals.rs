@@ -17,6 +17,7 @@ pub(super) async fn observe(
     mut clients: watch::Receiver<HttpClient>,
     mut conversation: watch::Receiver<Arc<RemoteConversation>>,
     live: watch::Sender<RemoteLive>,
+    wake: Arc<tokio::sync::Notify>,
 ) {
     loop {
         let client = clients.borrow_and_update().clone();
@@ -25,7 +26,7 @@ pub(super) async fn observe(
             biased;
             _ = live.closed() => return,
             changed = clients.changed() => if changed.is_err() { return; },
-            _ = read(&client, &mut conversation, &live) => return,
+            _ = read(&client, &mut conversation, &live, &wake) => return,
         }
     }
 }
@@ -34,6 +35,7 @@ async fn read(
     client: &HttpClient,
     conversation: &mut watch::Receiver<Arc<RemoteConversation>>,
     live: &watch::Sender<RemoteLive>,
+    wake: &tokio::sync::Notify,
 ) {
     let Some(generation) = client.host_generation() else {
         return;
@@ -110,7 +112,8 @@ async fn read(
         }
         tokio::select! {
             changed = conversation.changed() => if changed.is_err() { return; },
-            _ = tokio::time::sleep(Duration::from_millis(350)), if active && current.disconnected.is_none() => {},
+            _ = wake.notified(), if active && current.disconnected.is_none() => {},
+            _ = tokio::time::sleep(Duration::from_millis(200)), if active && current.disconnected.is_none() => {},
         }
     }
 }
