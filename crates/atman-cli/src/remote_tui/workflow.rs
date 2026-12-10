@@ -95,7 +95,11 @@ pub(super) async fn observe(
 ) {
     loop {
         let client = clients.borrow_and_update().clone();
-        live.send_if_modified(|previous| previous.workflow.take().is_some());
+        live.send_if_modified(|previous| {
+            let had = previous.workflow.take().is_some() || !previous.workflows.is_empty();
+            previous.workflows.clear();
+            had
+        });
         tokio::select! {
             biased;
             _ = live.closed() => return,
@@ -114,18 +118,64 @@ async fn read(
     conversation: &mut watch::Receiver<Arc<RemoteConversation>>,
     live: &watch::Sender<RemoteLive>,
 ) {
+    let mut cached_head: Option<atman_proto::history::HistoryHead> = None;
+    let mut completed: std::collections::HashMap<(uuid::Uuid, u64), Arc<RemoteWorkflow>> =
+        std::collections::HashMap::new();
+    let mut unavailable: std::collections::HashSet<(uuid::Uuid, u64)> =
+        std::collections::HashSet::new();
     loop {
         let current = conversation.borrow_and_update().clone();
-        if let Some(locator) = current
-            .workflow_locator()
-            .filter(|_| current.disconnected.is_none())
-            && let Ok(Load::Full(workflow)) = load(client, locator).await
-        {
-            live.send_modify(|updates| updates.workflow = Some(workflow));
+        if current.disconnected.is_none() {
+            if cached_head.as_ref() != Some(&current.page.head) {
+                cached_head = Some(current.page.head.clone());
+                completed.clear();
+                unavailable.clear();
+            }
+            let locators = current.workflow_locators();
+            let last_index = locators.len().saturating_sub(1);
+            let mut workflows = Vec::with_capacity(locators.len());
+            for (index, locator) in locators.into_iter().enumerate() {
+                let key = (locator.lease.turn, locator.lease.epoch);
+                if let Some(existing) = completed.get(&key) {
+                    workflows.push(existing.clone());
+                    continue;
+                }
+                if index < last_index && unavailable.contains(&key) {
+                    continue;
+                }
+                match load(client, locator).await {
+                    Ok(Load::Full(workflow)) => {
+                        let finished = workflow.graph.root.iter().all(|node| {
+                            matches!(
+                                node.status,
+                                atman_runtime::workflow::NodeStatus::Ok
+                                    | atman_runtime::workflow::NodeStatus::Err
+                                    | atman_runtime::workflow::NodeStatus::Cancelled
+                            )
+                        });
+                        if finished {
+                            completed.insert(key, workflow.clone());
+                        }
+                        workflows.push(workflow);
+                    }
+                    Ok(Load::Outline(_)) | Err(_) => {
+                        if index < last_index {
+                            unavailable.insert(key);
+                        }
+                    }
+                }
+            }
+            if !workflows.is_empty() {
+                let latest = workflows.last().cloned();
+                live.send_modify(|updates| {
+                    updates.workflow = latest;
+                    updates.workflows = workflows;
+                });
+            }
         }
         if conversation.changed().await.is_err() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
     }
 }

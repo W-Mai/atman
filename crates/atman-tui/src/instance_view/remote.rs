@@ -94,6 +94,7 @@ pub struct RemoteResources {
 pub struct RemoteLive {
     pub drafts: Option<Arc<FlowDraftSnapshot>>,
     pub workflow: Option<Arc<RemoteWorkflow>>,
+    pub workflows: Vec<Arc<RemoteWorkflow>>,
     pub approvals: Option<Arc<RemoteApprovals>>,
     pub waiting_interaction: Option<(String, WireHistoryHead)>,
     pub terminals: Option<Arc<crate::remote_terminal::RemoteTerminals>>,
@@ -183,19 +184,34 @@ impl RemoteConversation {
     }
 
     pub fn workflow_locator(&self) -> Option<ConversationUsageLocator> {
-        let item = self.page.items.iter().rev().find(|item| {
-            item.id.item == 0
-                && item.work.is_some()
-                && item.imported_from.is_none()
-                && matches!(&item.body, ConversationBody::Message { role, .. }
-                    if *role != ConversationRole::System)
-        })?;
-        Some(ConversationUsageLocator {
-            source: self.page.source.clone(),
-            head: self.page.head.clone(),
-            item: item.id,
-            lease: item.work.as_ref()?.lease.clone(),
-        })
+        self.workflow_locators().pop()
+    }
+
+    pub fn workflow_locators(&self) -> Vec<ConversationUsageLocator> {
+        let mut seen = std::collections::HashSet::new();
+        let mut locators = Vec::new();
+        for item in &self.page.items {
+            if item.id.item != 0 || item.imported_from.is_some() {
+                continue;
+            }
+            let Some(work) = &item.work else {
+                continue;
+            };
+            if !matches!(&item.body, ConversationBody::Message { role, .. } if *role != ConversationRole::System)
+            {
+                continue;
+            }
+            let key = (work.lease.turn, work.lease.epoch);
+            if seen.insert(key) {
+                locators.push(ConversationUsageLocator {
+                    source: self.page.source.clone(),
+                    head: self.page.head.clone(),
+                    item: item.id,
+                    lease: work.lease.clone(),
+                });
+            }
+        }
+        locators
     }
 }
 

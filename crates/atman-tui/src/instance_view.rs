@@ -97,7 +97,13 @@ impl crate::flow_view::FlowViewModel {
             } => {
                 self.remote.address = Some(address);
                 let changed = self.sync_remote(&conversation, live.drafts)?;
-                let workflow = self.sync_remote_workflow(&conversation, live.workflow);
+                let mut workflows = live.workflows;
+                if workflows.is_empty()
+                    && let Some(single) = live.workflow
+                {
+                    workflows.push(single);
+                }
+                let workflow = self.sync_remote_workflows(&conversation, &workflows);
                 let terminals = self.sync_remote_terminals(&conversation, live.terminals, changed);
                 Ok(workflow || terminals || changed)
             }

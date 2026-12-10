@@ -87,10 +87,12 @@ impl WindowComponent for OutputPanelContent {
             return Vec::new();
         }
         if let Some(remote) = &mut self.remote {
-            if let Some(page) = remote.consume() {
+            if let Some((page, reset_scroll)) = remote.consume() {
                 preparation::discard(self.snapshot.replace(page));
                 self.preparation.clear();
-                self.scroll = 0;
+                if reset_scroll {
+                    self.scroll = 0;
+                }
             }
             remote.footer(
                 frame,

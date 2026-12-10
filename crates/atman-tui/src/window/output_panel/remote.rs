@@ -16,10 +16,7 @@ use ratatui::{
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    ControlSender, TuiControl,
-    app::{NoteLevel, OutputItem},
-};
+use crate::{ControlSender, TuiControl, app::OutputItem};
 
 #[derive(Clone)]
 pub enum Source {
@@ -51,6 +48,7 @@ pub struct Target {
     pub source: Source,
     pub bytes: Option<usize>,
     pub failed: bool,
+    pub(crate) tool_meta: Option<crate::history::ToolDisplayMeta>,
 }
 
 pub struct Read {
@@ -77,6 +75,8 @@ pub(super) struct Output {
     next: Option<usize>,
     total: usize,
     seen: Vec<usize>,
+    accumulated: String,
+    accumulated_end: usize,
     pub(super) error: Option<String>,
     pub(super) revision: u64,
     actions: Vec<(Rect, Action)>,
@@ -102,6 +102,8 @@ impl Output {
             next: None,
             total: 0,
             seen: vec![0],
+            accumulated: String::new(),
+            accumulated_end: 0,
             error: None,
             revision: 0,
             actions: Vec::new(),
@@ -139,37 +141,70 @@ impl Output {
         self.reply.is_some()
     }
 
-    pub(super) fn consume(&mut self) -> Option<Arc<OutputItem>> {
+    pub(super) fn consume(&mut self) -> Option<(Arc<OutputItem>, bool)> {
         let mut reply = self.reply.take()?;
         use tokio::sync::oneshot::error::TryRecvError;
         match reply.try_recv() {
             Ok(Ok(page)) => {
+                let appended = page.offset > 0 && page.offset == self.accumulated_end;
                 self.offset = page.offset;
                 self.next = page.next;
                 self.total = page.total;
                 if !self.seen.contains(&page.offset) {
                     self.seen.push(page.offset);
                 }
+                if appended {
+                    if matches!(self.target.source, Source::Diff { .. })
+                        && !self.accumulated.is_empty()
+                        && !self.accumulated.ends_with('\n')
+                    {
+                        self.accumulated.push('\n');
+                    }
+                    self.accumulated.push_str(&page.content);
+                } else {
+                    self.accumulated = page.content;
+                }
+                self.accumulated_end = page.next.unwrap_or(page.total);
                 self.revision = self.revision.wrapping_add(1);
-                let output = if let Source::Diff { title, .. } = &self.target.source {
+                let mut output = if let Source::Diff { title, .. } = &self.target.source {
                     OutputItem::DiffPreview {
                         title: title.clone(),
                         old_content: None,
                         new_content: None,
-                        unified_diff: Some(page.content),
+                        unified_diff: Some(self.accumulated.clone()),
                         expanded: true,
                     }
+                } else if let Some(rich) = crate::history::restore_tool_item_with_output_store(
+                    self.target.tool_meta.as_ref(),
+                    &self.accumulated,
+                    self.target.failed,
+                    None,
+                ) {
+                    rich
                 } else {
-                    OutputItem::SystemNote {
-                        text: page.content,
-                        level: if self.target.failed {
-                            NoteLevel::Error
-                        } else {
-                            NoteLevel::Info
+                    OutputItem::FsDetail {
+                        view: crate::app::FsDetail::Raw {
+                            tool: self
+                                .target
+                                .tool_meta
+                                .as_ref()
+                                .map(|meta| meta.name.clone())
+                                .unwrap_or_else(|| "Tool output".into()),
+                            path: self.target.tool_meta.as_ref().and_then(|meta| {
+                                meta.input
+                                    .as_ref()
+                                    .and_then(|v| v.get("path").or_else(|| v.get("file")))
+                                    .and_then(|s| s.as_str())
+                                    .map(ToOwned::to_owned)
+                            }),
+                            content: self.accumulated.clone(),
+                            is_error: self.target.failed,
                         },
+                        expanded: true,
                     }
                 };
-                Some(Arc::new(output))
+                crate::output::set_detail_expanded(&mut output, true);
+                Some((Arc::new(output), !appended))
             }
             Ok(Err(error)) => {
                 self.error = Some(error);

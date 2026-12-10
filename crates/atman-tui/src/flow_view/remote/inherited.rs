@@ -86,6 +86,7 @@ impl Batch {
                     }),
                     bytes: Some(entry.bytes),
                     failed: false,
+                    tool_meta: None,
                 },
             ));
         }

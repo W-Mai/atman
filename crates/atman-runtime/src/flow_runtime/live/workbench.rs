@@ -28,6 +28,7 @@ const MAX_CALLS: usize = 8;
 const MAX_PARTS: usize = 48;
 const MAX_PART_BYTES: usize = 16 * 1024;
 const MAX_TOOL_LABEL_BYTES: usize = 256;
+const MAX_TOOL_ARGUMENTS_BYTES: usize = 2048;
 const MAX_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_HANDOFFS: usize = 8;
 const MAX_DEFERRED_CALLS: usize = 4;
@@ -117,6 +118,7 @@ pub enum ObservedDraftPartBody {
         index: usize,
         call_id: BoundedDraftText,
         name: BoundedDraftText,
+        arguments: BoundedDraftText,
     },
 }
 
@@ -558,11 +560,16 @@ fn observe_calls(
                         index,
                         call_id,
                         name,
-                        ..
+                        arguments,
                     } => ObservedDraftPartBody::Tool {
                         index: *index,
                         call_id: bounded(call_id, MAX_TOOL_LABEL_BYTES, &mut remaining_bytes),
                         name: bounded(name, MAX_TOOL_LABEL_BYTES, &mut remaining_bytes),
+                        arguments: bounded(
+                            arguments,
+                            MAX_TOOL_ARGUMENTS_BYTES,
+                            &mut remaining_bytes,
+                        ),
                     },
                 };
                 ObservedDraftPart {
@@ -576,9 +583,12 @@ fn observe_calls(
             ObservedDraftPartBody::Thinking(text)
             | ObservedDraftPartBody::Text(text)
             | ObservedDraftPartBody::FinalAnswer(text) => text.truncated,
-            ObservedDraftPartBody::Tool { call_id, name, .. } => {
-                call_id.truncated || name.truncated
-            }
+            ObservedDraftPartBody::Tool {
+                call_id,
+                name,
+                arguments,
+                ..
+            } => call_id.truncated || name.truncated || arguments.truncated,
         });
         calls.push(ObservedDraftCall {
             id: call.id,

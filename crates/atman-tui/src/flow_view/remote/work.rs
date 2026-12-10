@@ -47,6 +47,7 @@ pub(super) fn rows(page: &ConversationPage) -> Vec<Row> {
                 },
                 bytes: None,
                 failed: false,
+                tool_meta: None,
             },
         });
     }
@@ -71,6 +72,7 @@ pub(super) fn rows(page: &ConversationPage) -> Vec<Row> {
                 }),
                 bytes: source.bytes.and_then(|value| usize::try_from(value).ok()),
                 failed: false,
+                tool_meta: None,
             },
         };
         if logs

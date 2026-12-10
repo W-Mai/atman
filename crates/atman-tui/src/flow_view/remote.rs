@@ -79,9 +79,9 @@ pub(crate) struct RemoteDocument {
     drafts: Option<Arc<FlowDraftSnapshot>>,
     question_drafts: Option<Arc<atman_proto::questions::QuestionDraftSnapshot>>,
     previews: Vec<PreviewKey>,
-    work_anchor: Option<(InputTurn, usize)>,
+    work_anchors: HashMap<RemoteTurnKey, usize>,
     work_starts: HashMap<RemoteTurnKey, usize>,
-    workflow: Option<(Arc<RemoteWorkflow>, usize)>,
+    workflows: HashMap<RemoteTurnKey, (Arc<RemoteWorkflow>, usize)>,
     workflow_count: usize,
     calls: HashMap<String, usize>,
     tool_outputs: HashMap<String, ToolOutputTarget>,
@@ -169,6 +169,7 @@ impl FlowViewModel {
         self.remote.before = page.before.clone();
         let start = self.document.len();
         let mut earlier_work_starts: HashMap<RemoteTurnKey, usize> = HashMap::new();
+        let mut earlier_work_anchors: HashMap<RemoteTurnKey, usize> = HashMap::new();
         let mut work = work::rows(&page).into_iter().peekable();
         for item in &page.items {
             let before_work = self.document.len();
@@ -204,6 +205,18 @@ impl FlowViewModel {
             }
             if let Some(work_member) = &item.work {
                 let key = remote_turn_key(&work_member.lease);
+                let wf_anchor = if matches!(
+                    &item.body,
+                    ConversationBody::Message {
+                        role: ConversationRole::User,
+                        ..
+                    }
+                ) {
+                    self.document.len()
+                } else {
+                    anchor
+                };
+                earlier_work_anchors.entry(key).or_insert(wf_anchor);
                 match work_member.role {
                     ConversationWorkRole::Invocation => {
                         earlier_work_starts.entry(key).or_insert(self.document.len());
@@ -241,13 +254,21 @@ impl FlowViewModel {
                 .and_modify(|existing| *existing = (*existing).min(shifted))
                 .or_insert(shifted);
         }
+        for wa in self.remote.work_anchors.values_mut() {
+            *wa += added;
+        }
+        for (lease, wa) in earlier_work_anchors {
+            let shifted = wa - start;
+            self.remote
+                .work_anchors
+                .entry(lease)
+                .and_modify(|existing| *existing = (*existing).min(shifted))
+                .or_insert(shifted);
+        }
         if let Some((boundary, _)) = &mut self.live.final_fold {
             *boundary += added;
         }
-        if let Some((_, index)) = &mut self.remote.work_anchor {
-            *index += added;
-        }
-        if let Some((_, index)) = &mut self.remote.workflow {
+        for (_, index) in self.remote.workflows.values_mut() {
             *index += added;
         }
         self.updated_workflows
@@ -408,9 +429,9 @@ impl FlowViewModel {
             self.remote.before = remote.page.before.clone();
             self.remote.earlier = None;
             self.remote.previews.clear();
-            self.remote.work_anchor = None;
+            self.remote.work_anchors.clear();
             self.remote.work_starts.clear();
-            self.remote.workflow = None;
+            self.remote.workflows.clear();
             self.remote.workflow_count = 0;
             self.remote.calls.clear();
             self.remote.tool_outputs.clear();
@@ -505,14 +526,9 @@ impl FlowViewModel {
                 }
             }
             self.register_user_turn(&remote.page, item, anchor);
-            if let Some(work) = &item.work
-                && self
-                    .remote
-                    .work_anchor
-                    .as_ref()
-                    .is_none_or(|(lease, _)| lease != &work.lease)
-            {
-                let anchor = if matches!(
+            if let Some(work) = &item.work {
+                let key = remote_turn_key(&work.lease);
+                let wf_anchor = if matches!(
                     &item.body,
                     ConversationBody::Message {
                         role: ConversationRole::User,
@@ -523,7 +539,7 @@ impl FlowViewModel {
                 } else {
                     anchor
                 };
-                self.remote.work_anchor = Some((work.lease.clone(), anchor));
+                self.remote.work_anchors.entry(key).or_insert(wf_anchor);
             }
         }
         work.for_each(|row| self.install_work(row));
@@ -643,6 +659,18 @@ impl FlowViewModel {
         Ok(true)
     }
 
+    pub(crate) fn sync_remote_workflows(
+        &mut self,
+        remote: &RemoteConversation,
+        workflows: &[Arc<RemoteWorkflow>],
+    ) -> bool {
+        let mut any_changed = false;
+        for workflow in workflows {
+            any_changed |= self.sync_remote_workflow(remote, Some(workflow.clone()));
+        }
+        any_changed
+    }
+
     pub(crate) fn sync_remote_workflow(
         &mut self,
         remote: &RemoteConversation,
@@ -661,12 +689,10 @@ impl FlowViewModel {
         }) else {
             return false;
         };
-        let Some((lease, anchor)) = &self.remote.work_anchor else {
-            return false;
-        };
-        if lease != &workflow.locator.lease || workflow.graph.root.is_empty() {
+        if workflow.graph.root.is_empty() {
             return false;
         }
+        let key = remote_turn_key(&workflow.locator.lease);
         let finished = workflow.graph.root.iter().all(|node| {
             matches!(
                 node.status,
@@ -678,15 +704,14 @@ impl FlowViewModel {
             .root
             .iter()
             .any(|node| node.status == NodeStatus::Cancelled);
-        if let Some((previous, index)) = &mut self.remote.workflow
-            && previous.locator.lease == workflow.locator.lease
-        {
+        if let Some((previous, index)) = self.remote.workflows.get_mut(&key) {
             if Arc::ptr_eq(previous, &workflow) || previous.graph == workflow.graph {
                 return false;
             }
+            let index = *index;
             let changed = self
                 .document
-                .mutate(*index, OutputMutation::Semantic, |item| {
+                .mutate(index, OutputMutation::Semantic, |item| {
                     let OutputItem::WorkflowPanel {
                         graph,
                         started_at,
@@ -704,13 +729,15 @@ impl FlowViewModel {
                 });
             *previous = workflow;
             if changed {
-                self.updated_workflows.push(*index);
+                self.updated_workflows.push(index);
             }
             return changed;
         }
-        let index = *anchor;
+        let Some(&index) = self.remote.work_anchors.get(&key) else {
+            return false;
+        };
         self.insert_remote_workflow(index, &workflow, finished, cancelled);
-        self.remote.workflow = Some((workflow, index));
+        self.remote.workflows.insert(key, (workflow, index));
         true
     }
 
@@ -762,6 +789,16 @@ impl FlowViewModel {
         for ws in self.remote.work_starts.values_mut() {
             if *ws > index {
                 *ws += 1;
+            }
+        }
+        for wa in self.remote.work_anchors.values_mut() {
+            if *wa > index {
+                *wa += 1;
+            }
+        }
+        for (_, wf_index) in self.remote.workflows.values_mut() {
+            if *wf_index >= index {
+                *wf_index += 1;
             }
         }
         for call in self
@@ -816,30 +853,21 @@ impl FlowViewModel {
             return Ok((existing, false));
         }
         let index = index + 1;
-        let active = self
-            .remote
-            .work_anchor
-            .as_ref()
-            .is_some_and(|(lease, _)| *lease == source.lease)
-            && self.remote.turn_active;
+        let key = remote_turn_key(&source.lease);
+        let active = self.remote.turn_active
+            && self
+                .remote
+                .work_anchors
+                .values()
+                .max()
+                .is_some_and(|&max| self.remote.work_anchors.get(&key) == Some(&max));
         let cancelled = workflow
             .graph
             .root
             .iter()
             .any(|node| node.status == NodeStatus::Cancelled);
         self.insert_remote_workflow(index, &workflow, !active, cancelled);
-        if let Some((_, current)) = &mut self.remote.workflow
-            && *current >= index
-        {
-            *current += 1;
-        }
-        if let Some((lease, anchor)) = &mut self.remote.work_anchor {
-            if *lease == source.lease {
-                self.remote.workflow = Some((workflow, index));
-            } else if *anchor >= index {
-                *anchor += 1;
-            }
-        }
+        self.remote.workflows.insert(key, (workflow, index));
         Ok((index, true))
     }
 
@@ -911,18 +939,42 @@ impl FlowViewModel {
             let ConversationPart::ToolResult {
                 failed,
                 soft_failed,
+                tool: result_tool_name,
                 call_key,
                 preview,
                 preview_truncated,
                 artifact,
                 recorded_bytes,
-                ..
             } = part
             else {
                 continue;
             };
             // A result that reports its own failure turns the row red like a tool error does.
             let failed = &(*failed || *soft_failed);
+            let tool_meta = call_key
+                .as_ref()
+                .and_then(|key| {
+                    let index = *self.remote.calls.get(key)?;
+                    let OutputItem::ToolDispatch { calls } = self.document.get(index)? else {
+                        return None;
+                    };
+                    let call = calls.iter().find(|call| call.id == *key)?;
+                    let intent = atman_runtime::message::ToolCallIntent::new(&call.intent);
+                    Some(crate::history::ToolDisplayMeta::from_tool_use(
+                        &call.tool,
+                        &call.input,
+                        intent.as_ref(),
+                    ))
+                })
+                .or_else(|| {
+                    result_tool_name.as_ref().map(|name| {
+                        crate::history::ToolDisplayMeta::from_tool_use(
+                            name,
+                            &serde_json::Value::Null,
+                            None,
+                        )
+                    })
+                });
             let target = scope.and_then(|(source, head)| {
                 let part = item.source_parts.as_ref()?.get(index)?.as_ref().copied()?;
                 if let Some(artifact) = artifact
@@ -938,6 +990,7 @@ impl FlowViewModel {
                         }),
                         bytes: Some(artifact.bytes),
                         failed: *failed,
+                        tool_meta: tool_meta.clone(),
                     })
                 } else {
                     recorded_bytes.map(|bytes| ToolOutputTarget {
@@ -951,34 +1004,62 @@ impl FlowViewModel {
                         },
                         bytes: Some(bytes),
                         failed: *failed,
+                        tool_meta: tool_meta.clone(),
                     })
                 }
             });
             let detail = (preview.is_some() || target.is_some()).then(|| {
-                let preview = preview.as_deref().unwrap_or_default();
-                let text = if *preview_truncated {
-                    format!("{preview}\n…")
-                } else {
-                    preview.to_owned()
-                };
-                let item = if target.is_some() {
-                    OutputItem::FsDetail {
-                        view: crate::app::FsDetail::Raw {
-                            tool: "Tool output".into(),
-                            path: None,
-                            content: text,
-                            is_error: *failed,
-                        },
-                        expanded: false,
+                let raw_preview = preview.as_deref().unwrap_or_default();
+                let item = if let Some(mut rich) =
+                    crate::history::restore_tool_item_with_output_store(
+                        tool_meta.as_ref(),
+                        raw_preview,
+                        *failed,
+                        None,
+                    ) {
+                    if *preview_truncated
+                        && let OutputItem::FsDetail {
+                            view: crate::app::FsDetail::Read { truncated, .. },
+                            ..
+                        } = &mut rich
+                    {
+                        *truncated = true;
                     }
+                    rich
                 } else {
-                    OutputItem::SystemNote {
-                        text,
-                        level: if *failed {
-                            NoteLevel::Error
-                        } else {
-                            NoteLevel::Info
-                        },
+                    let text = if *preview_truncated {
+                        format!("{raw_preview}\n…")
+                    } else {
+                        raw_preview.to_owned()
+                    };
+                    if target.is_some() || tool_meta.is_some() {
+                        OutputItem::FsDetail {
+                            view: crate::app::FsDetail::Raw {
+                                tool: tool_meta
+                                    .as_ref()
+                                    .map(|meta| meta.name.clone())
+                                    .unwrap_or_else(|| "Tool output".into()),
+                                path: tool_meta.as_ref().and_then(|meta| {
+                                    meta.input
+                                        .as_ref()
+                                        .and_then(|v| v.get("path").or_else(|| v.get("file")))
+                                        .and_then(|s| s.as_str())
+                                        .map(ToOwned::to_owned)
+                                }),
+                                content: text,
+                                is_error: *failed,
+                            },
+                            expanded: false,
+                        }
+                    } else {
+                        OutputItem::SystemNote {
+                            text,
+                            level: if *failed {
+                                NoteLevel::Error
+                            } else {
+                                NoteLevel::Info
+                            },
+                        }
                     }
                 };
                 Arc::new(item)
@@ -1165,6 +1246,7 @@ fn live_tool(part: &atman_proto::live::FlowDraftPart) -> Option<ToolCallView> {
         name,
         approval_key,
         action_label,
+        arguments,
         ..
     } = &part.body
     else {
@@ -1177,6 +1259,17 @@ fn live_tool(part: &atman_proto::live::FlowDraftPart) -> Option<ToolCallView> {
         .clone()
         .unwrap_or_else(|| format!("draft:{}:{index}", part.id.call));
     let mut view = tool(id, name.text.clone(), action_label.as_deref(), None);
+    if let Some(args) = arguments
+        && !args.text.is_empty()
+    {
+        view.draft_preview.push(&name.text, &args.text);
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&args.text) {
+            let redactor = atman_runtime::redact::Redactor::builtin();
+            if let Some(safe) = atman_runtime::presentation::tool_input_view(&parsed, &redactor) {
+                view.input = safe;
+            }
+        }
+    }
     view.status = ToolCallStatus::Running;
     view.draft_index = Some(*index);
     Some(view)
@@ -1293,7 +1386,12 @@ fn update_preview(document: &mut FlowDocument, index: usize, mut output: OutputI
         && !matches!((old, &output), (
             OutputItem::ToolDispatch { calls: old },
             OutputItem::ToolDispatch { calls: next },
-        ) if !old.iter().map(|call| &call.intent).eq(next.iter().map(|call| &call.intent)))
+        ) if !old
+            .iter()
+            .map(|call| (&call.intent, &call.input, &call.draft_preview))
+            .eq(next
+                .iter()
+                .map(|call| (&call.intent, &call.input, &call.draft_preview))))
     {
         return false;
     }
@@ -1513,6 +1611,7 @@ mod tests {
                     text: "fs.read".into(),
                     truncated: false,
                 },
+                arguments: None,
             },
         };
         let draft = Arc::new(FlowDraftSnapshot {
@@ -1684,9 +1783,18 @@ mod tests {
         };
         assert!(matches!(calls[0].status, ToolCallStatus::Recorded));
         assert!(matches!(calls[1].status, ToolCallStatus::Error));
-        assert!(
-            matches!(calls[1].detail.as_deref(), Some(OutputItem::SystemNote { text, level: NoteLevel::Error }) if text == "from the original owner")
-        );
+        assert!(matches!(
+            calls[1].detail.as_deref(),
+            Some(OutputItem::FsDetail {
+                view: crate::app::FsDetail::Raw {
+                    tool,
+                    content,
+                    is_error: true,
+                    ..
+                },
+                ..
+            }) if tool == "fs.read" && content == "from the original owner"
+        ));
     }
 
     #[test]

@@ -61,7 +61,7 @@ fn tool_result_reports_running(tool: &str, content: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolDraftPreview {
     target: Option<&'static str>,
     max_tail: Option<usize>,

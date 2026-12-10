@@ -275,15 +275,26 @@ fn part(
             index,
             call_id,
             name,
-        } => FlowDraftPartBody::Tool {
-            index,
-            action_label: (!name.truncated).then(|| tool_action_label(&name.text)),
-            approval_key: (!call_id.truncated && !name.truncated)
-                .then(|| super::approvals::tool_call_key(flow, run, &call_id.text))
-                .flatten(),
-            call_id: text(call_id),
-            name: text(name),
-        },
+            arguments,
+        } => {
+            let redacted_arguments = (!arguments.text.is_empty()).then(|| {
+                let (text, _) = super::conversation::builtin_redactor().redact(&arguments.text);
+                DraftText {
+                    text,
+                    truncated: arguments.truncated,
+                }
+            });
+            FlowDraftPartBody::Tool {
+                index,
+                action_label: (!name.truncated).then(|| tool_action_label(&name.text)),
+                approval_key: (!call_id.truncated && !name.truncated)
+                    .then(|| super::approvals::tool_call_key(flow, run, &call_id.text))
+                    .flatten(),
+                call_id: text(call_id),
+                name: text(name),
+                arguments: redacted_arguments,
+            }
+        }
     };
     FlowDraftPart {
         id: display_id(value.id),

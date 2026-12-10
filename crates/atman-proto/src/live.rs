@@ -122,6 +122,8 @@ pub enum FlowDraftPartBody {
         action_label: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approval_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arguments: Option<DraftText>,
     },
 }
 
