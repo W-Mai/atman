@@ -4,7 +4,6 @@ use std::{collections::BTreeMap, io};
 
 use agent_client_protocol::Error;
 use atman_runtime::{
-    config_hub::ConfigHub,
     flow_store::FlowRef,
     provider::{ProviderRegistry, ReasoningSelection},
     provider_lifecycle::ProviderLifecycle,
@@ -23,7 +22,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::{invalid, runtime_error};
-use crate::peer_repl::acp_host::Session;
+use crate::peer_repl::acp_host::{Host, Session};
 
 pub(super) mod v1;
 pub(super) mod v2;
@@ -344,12 +343,12 @@ async fn command_choices(session: &Session) -> Result<Vec<(String, &'static str)
     .map_err(runtime_error)
 }
 
-pub(super) async fn browser_login(method: &str) -> Result<(), Error> {
+pub(super) async fn browser_login(host: Host, method: &str) -> Result<(), Error> {
     if method != LOGIN_METHOD {
         return Err(invalid("unknown authentication method"));
     }
-    let lifecycle = tokio::task::spawn_blocking(|| {
-        let config = ConfigHub::global()?;
+    let lifecycle = tokio::task::spawn_blocking(move || {
+        let config = host.provider_config()?;
         let providers = ProviderRegistry::with_models(config.models().clone());
         Ok::<_, anyhow::Error>(ProviderLifecycle::new(config, providers)?)
     })

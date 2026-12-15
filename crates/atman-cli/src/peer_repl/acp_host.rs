@@ -27,12 +27,14 @@ use std::{
     collections::{BTreeMap, HashMap},
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[cfg(unix)]
+mod config;
 mod fork;
 pub(crate) mod provider_routes;
 pub(crate) mod takeover;
@@ -45,6 +47,7 @@ const MARKER: &str = ".acp-session-v1";
 #[derive(Clone)]
 pub(crate) struct Host {
     root: PathBuf,
+    config: Arc<OnceLock<ConfigHub>>,
     attached: Arc<Mutex<HashMap<Uuid, Session>>>,
     native: Option<Session>,
     stopping: CancellationToken,
@@ -79,6 +82,7 @@ impl Host {
     pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
+            config: Default::default(),
             attached: Default::default(),
             native: None,
             stopping: CancellationToken::new(),
@@ -98,10 +102,20 @@ impl Host {
     }
 
     pub(crate) fn provider_config(&self) -> Result<ConfigHub> {
-        match &self.native {
-            Some(session) => Ok(session.config().clone()),
-            None => Ok(ConfigHub::global()?),
+        if let Some(session) = &self.native {
+            return Ok(session.config().clone());
         }
+        // Capability negotiation never needs credentials. Pin the source on
+        // first use so provider operations and new Sessions cannot diverge.
+        let directory = atman_runtime::storage::config_dir()?;
+        Ok(self
+            .config
+            .get_or_init(|| {
+                #[cfg(unix)]
+                let directory = config::directory(directory);
+                ConfigHub::from_config_dir(directory)
+            })
+            .clone())
     }
 
     pub(crate) async fn create(
@@ -135,7 +149,7 @@ impl Host {
             prompts.clone(),
         ));
         let result = async {
-            let config = ConfigHub::global()?;
+            let config = self.provider_config()?;
             let project = ProjectContext::resolve(&config, &cwd, &self.root)?;
             scopes
                 .create_session(

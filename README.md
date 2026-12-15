@@ -478,6 +478,8 @@ Add `atman acp` as a local external agent. Atman negotiates ACP v1 or v2 with th
 }
 ```
 
+On Unix, a standalone `atman acp` launched with a fresh `HOME` can use the configuration and credentials of the account that installed it. This applies when the executable is in the account’s `.cargo/bin/atman` or `.local/bin/atman` location, the account has `config.toml` or `auth.json` under `.config/atman`, and the current `HOME` has no `.config/atman` directory. An existing directory, even an empty one, or an explicit `ATMAN_CONFIG_DIR` or `XDG_CONFIG_HOME` keeps the configuration separate. Session storage and the `HOME` inherited by tools stay unchanged.
+
 ACP clients can send WAV or MP3 audio, up to 2 MiB of decoded audio per prompt. Select a Chat Completions model whose Atman configuration includes `input_modalities = ["text", "audio"]`. Audio is retained in the original Session and replayed on ACP reconnect.
 
 To run the agent on another machine, set the editor’s Atman arguments to `["acp", "--ssh", "my-host"]`, using an SSH destination from your client configuration. The editor provides project paths on the remote host. Both ACP versions negotiate over the SSH session, and the agent uses the remote Atman configuration and Session store. Set `--remote-atman /absolute/path/to/atman` when a POSIX host’s non-interactive SSH shell cannot find `atman` on `PATH`. Set up SSH authentication and the host key before opening an ACP session.

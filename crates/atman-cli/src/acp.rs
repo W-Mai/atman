@@ -248,7 +248,7 @@ impl State {
     }
 
     async fn login(&self, method: &str) -> Result<(), Error> {
-        settings::browser_login(method).await?;
+        settings::browser_login(self.host.clone(), method).await?;
         self.auth_locked
             .store(false, std::sync::atomic::Ordering::Release);
         Ok(())
