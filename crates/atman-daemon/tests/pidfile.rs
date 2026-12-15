@@ -42,6 +42,30 @@ fn is_alive_true_for_self() {
     assert!(pidfile::is_alive(std::process::id()));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn exited_process_is_not_alive_before_its_parent_reaps_it() {
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "exit 7"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+    // SAFETY: waitid writes to the supplied buffer. WNOWAIT leaves the exit for Child.
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            info.as_mut_ptr(),
+            libc::WEXITED | libc::WNOWAIT,
+        )
+    };
+    let alive = pidfile::is_alive(pid);
+    assert_eq!(child.wait().unwrap().code(), Some(7));
+    assert_eq!(result, 0);
+    assert!(!alive);
+}
+
 #[test]
 fn is_alive_false_for_pid_one_million() {
     // pid 1_000_000 is above the typical Linux pid_max (4_194_304 max, default 32768).

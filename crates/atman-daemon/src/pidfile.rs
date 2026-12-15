@@ -89,7 +89,16 @@ pub fn is_alive(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn platform_is_alive(pid: u32) -> bool {
-    // kill(pid, 0) — signal 0 probes existence without side effects.
+    // Signal 0 still finds a Linux zombie. Read the state after the last ')'
+    // because the command name can contain spaces and parentheses.
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat"))
+        && let Some(state) = stat.rsplit(|&byte| byte == b')').next()
+        && state.starts_with(b" Z ")
+    {
+        return false;
+    }
+    // Keep the ordinary existence probe when procfs is unavailable.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
