@@ -63,6 +63,16 @@ pub enum WmCommand {
     },
     MutateProject(crate::ProjectMutation),
     RefreshProjects,
+    EditRemoteProject(Box<crate::project_hub::RemoteProjectChange>),
+    RefreshRemoteProjects(String),
+    LoadRemoteSessions {
+        host: crate::control::RemoteHost,
+        project_root: Option<String>,
+    },
+    CreateRemoteSession {
+        host: crate::control::RemoteHost,
+        project_root: Option<String>,
+    },
     SortProjects(crate::project_hub::ProjectSortRequest),
     OpenSession {
         session: uuid::Uuid,
@@ -278,6 +288,10 @@ pub trait WindowComponent: Send {
     }
 
     fn show_project_sessions(&mut self, _fingerprint: &str) {}
+
+    fn show_remote_projects(&mut self, _host: &str, _project_fingerprint: Option<&str>) {}
+
+    fn sync_remote_projects(&mut self, _snapshot: &crate::project_hub::RemoteHubSnapshot) {}
 
     fn begin_project_request(&mut self) -> Option<uuid::Uuid> {
         None

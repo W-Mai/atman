@@ -40,11 +40,22 @@ pub struct ProjectSession {
     pub is_current: bool,
 }
 
+#[derive(Clone)]
 pub struct RemoteProjects {
     pub host: crate::control::RemoteHost,
     pub catalog_revision: String,
     pub groups: Vec<atman_proto::projects::ProjectDirectoryGroup>,
     pub next: Option<atman_proto::projects::ProjectListCursor>,
+}
+
+#[derive(Clone, Default)]
+pub struct RemoteHubSnapshot {
+    pub hosts: std::collections::BTreeMap<String, Option<Result<RemoteProjects, String>>>,
+    pub sessions: HashMap<
+        (crate::control::RemoteHost, Option<String>),
+        Vec<atman_proto::projects::ProjectSessionEntry>,
+    >,
+    pub current: Option<SessionTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

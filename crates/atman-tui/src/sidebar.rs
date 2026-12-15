@@ -845,7 +845,7 @@ fn render_upper_content(
     lines.push(Line::from(""));
 
     if !inputs.goal_collapsed {
-        let goal_text = inputs.goal.unwrap_or("No goal yet. Click to create one.");
+        let goal_text = inputs.goal.unwrap_or("No goal yet — click to set.");
         let goal_w = content_w.saturating_sub(4); // "  " indent
         let wrapped = crate::width::word_wrap(goal_text, goal_w);
         for l in wrapped.iter().take(goal_preview_rows) {
@@ -1150,7 +1150,7 @@ fn render_upper_content(
 
     // Build source-aware body projections from the same visible row geometry.
     if !inputs.goal_collapsed {
-        let goal = inputs.goal.unwrap_or("No goal yet. Click to create one.");
+        let goal = inputs.goal.unwrap_or("No goal yet — click to set.");
         let wrapped = crate::width::word_wrap(goal, content_w.saturating_sub(4));
         let mut atoms = Vec::new();
         let mut source_start = 0;

@@ -923,12 +923,19 @@ pub(crate) fn handle_key(
             .or(app.last_transcript_rect)
             .unwrap_or_default();
         let project_root = app.project_root.clone();
+        let active_remote = match app.items.remote.address.as_ref() {
+            Some(crate::control::ViewAddress::Remote { host, .. }) => Some(host.alias.to_string()),
+            _ => None,
+        };
         app.wm.open_project_hub(
             canvas,
             app.project_sidebar.clone(),
             project_root.as_deref(),
             control_tx,
         );
+        if let Some(alias) = active_remote {
+            app.wm.show_remote_projects(&alias, None);
+        }
         return;
     }
     let startup_recent_len = app

@@ -365,12 +365,15 @@ impl WindowManager {
         {
             let sidebar = sidebar.lock().unwrap();
             let mut directory = sidebar.directory.clone();
+            let mut current_target = None;
             if let Some(binding) = control_tx.and_then(|tx| tx.binding()) {
                 let current = binding.flow.session_target();
                 for row in directory.sessions.values_mut().flatten() {
                     row.is_current = current.as_ref() == Some(&row.target);
                 }
+                current_target = current;
             }
+            let remote_snapshot = sidebar.remote_hub_snapshot(current_target);
             panel.content = Some(Box::new(
                 crate::window::project_panel::ProjectPanelContent::cached(
                     &directory,
@@ -381,8 +384,16 @@ impl WindowManager {
                         ))
                     }),
                 )
-                .with_remote_hosts(sidebar.remote_host_summaries()),
+                .with_remote_snapshot(remote_snapshot),
             ));
+        } else if let Some(panel) = self.panels.iter_mut().find(|panel| panel.id == id)
+            && let Some(content) = panel.content.as_mut()
+        {
+            let current = control_tx
+                .and_then(|tx| tx.binding())
+                .and_then(|binding| binding.flow.session_target());
+            let snapshot = sidebar.lock().unwrap().remote_hub_snapshot(current);
+            content.sync_remote_projects(&snapshot);
         }
         if self
             .panels
@@ -404,6 +415,34 @@ impl WindowManager {
         {
             component.show_project_sessions(fingerprint);
         }
+    }
+
+    pub(crate) fn show_remote_projects(&mut self, host: &str, project_fingerprint: Option<&str>) {
+        if let Some(component) = self
+            .panels
+            .iter_mut()
+            .find(|p| p.content_kind == WindowContent::Projects)
+            .and_then(|p| p.content.as_mut())
+        {
+            component.show_remote_projects(host, project_fingerprint);
+        }
+    }
+
+    pub(crate) fn sync_remote_projects(
+        &mut self,
+        sidebar: &std::sync::Arc<std::sync::Mutex<crate::project_sidebar::ProjectSidebar>>,
+        current: Option<crate::project_hub::SessionTarget>,
+    ) {
+        let Some(component) = self
+            .panels
+            .iter_mut()
+            .find(|p| p.content_kind == WindowContent::Projects)
+            .and_then(|p| p.content.as_mut())
+        else {
+            return;
+        };
+        let snapshot = sidebar.lock().unwrap().remote_hub_snapshot(current);
+        component.sync_remote_projects(&snapshot);
     }
 
     fn request_projects(
@@ -1888,6 +1927,55 @@ impl WindowManager {
                 }
                 WmCommand::RefreshProjects => {
                     self.request_projects(control_tx, None, &app.project_sidebar)
+                }
+                WmCommand::EditRemoteProject(change) => {
+                    let mut sidebar = app.project_sidebar.lock().unwrap();
+                    if !sidebar.remote_edit_pending(&change.host)
+                        && let Some(tx) = control_tx
+                        && let Ok(Some(ticket)) =
+                            tx.send_tracked(crate::TuiControl::EditRemoteProject(change.clone()))
+                    {
+                        sidebar.track_remote_edit(change.host.clone(), ticket);
+                    }
+                    drop(sidebar);
+                    self.sync_remote_projects(&app.project_sidebar, None);
+                }
+                WmCommand::RefreshRemoteProjects(alias) => {
+                    if let Some(tx) = control_tx
+                        && tx
+                            .send(crate::TuiControl::RetryHostDirectory(alias.clone()))
+                            .is_ok()
+                    {
+                        app.project_sidebar
+                            .lock()
+                            .unwrap()
+                            .mark_host_loading(&alias);
+                        self.sync_remote_projects(&app.project_sidebar, None);
+                    }
+                }
+                WmCommand::LoadRemoteSessions { host, project_root } => {
+                    app.project_sidebar.lock().unwrap().request_remote_sessions(
+                        control_tx,
+                        host,
+                        project_root,
+                    );
+                }
+                WmCommand::CreateRemoteSession { host, project_root } => {
+                    let mut sidebar = app.project_sidebar.lock().unwrap();
+                    if sidebar.creating.is_none()
+                        && let Some(tx) = control_tx
+                    {
+                        let session = uuid::Uuid::now_v7();
+                        let control = crate::TuiControl::CreateRemoteSession {
+                            host: host.clone(),
+                            project_root: project_root.clone(),
+                            session,
+                        };
+                        if let Ok(Some(ticket)) = tx.send_tracked(control) {
+                            sidebar.creating = Some(ticket.request_id);
+                            sidebar.set_remote_creation(host, project_root, session);
+                        }
+                    }
                 }
                 WmCommand::SortProjects(request) => {
                     if let Some(panel) = self

@@ -22,8 +22,18 @@ const WORKSPACE_MAX_WIDTH: u16 = 150;
 const INSPECTOR_WIDTH: u16 = 38;
 
 use crate::project_hub::{
-    ProjectDirectory, ProjectSession, ProjectSort, ProjectSortRequest, SessionTarget,
+    ProjectDirectory, ProjectSession, ProjectSort, ProjectSortRequest, RemoteProjectChange,
+    RemoteProjectEdit, SessionTarget,
 };
+
+#[derive(Clone, Debug)]
+struct RemoteProjectMeta {
+    host: crate::control::RemoteHost,
+    catalog_revision: String,
+    project_root: Option<String>,
+    has_record: bool,
+    session_count: usize,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProjectView {
@@ -81,7 +91,13 @@ pub struct ProjectPanelContent {
     sessions_per_page: usize,
     back_rect: Option<Rect>,
     back_hovered: bool,
-    remote_hosts: Vec<String>,
+    local_directory: ProjectDirectory,
+    remote_snapshot: crate::project_hub::RemoteHubSnapshot,
+    active_host: Option<String>,
+    remote_meta: HashMap<String, RemoteProjectMeta>,
+    remote_loading: bool,
+    host_tab_rects: Vec<(Option<String>, Rect)>,
+    hovered_host_tab: Option<Option<String>>,
 }
 
 impl ProjectPanelContent {
@@ -93,6 +109,7 @@ impl ProjectPanelContent {
         let mut panel = Self::new(directory.projects.clone(), current_project_fingerprint);
         panel.directory_loaded = source.is_some();
         panel.directory_source = source;
+        panel.local_directory = directory.clone();
         panel.sessions = directory.sessions.clone();
         panel.details = directory.details.clone();
         panel.sort_directory();
@@ -129,6 +146,11 @@ impl ProjectPanelContent {
             project_sort: ProjectSort::default(),
             session_sort: ProjectSort::default(),
             sort_request: None,
+            local_directory: ProjectDirectory {
+                projects: projects.clone(),
+                sessions: HashMap::new(),
+                details: HashMap::new(),
+            },
             projects,
             current_project_fingerprint,
             selected,
@@ -151,13 +173,194 @@ impl ProjectPanelContent {
             sessions_per_page: 1,
             back_rect: None,
             back_hovered: false,
-            remote_hosts: Vec::new(),
+            remote_snapshot: crate::project_hub::RemoteHubSnapshot::default(),
+            active_host: None,
+            remote_meta: HashMap::new(),
+            remote_loading: false,
+            host_tab_rects: Vec::new(),
+            hovered_host_tab: None,
         }
     }
 
-    pub(crate) fn with_remote_hosts(mut self, remote_hosts: Vec<String>) -> Self {
-        self.remote_hosts = remote_hosts;
+    pub(crate) fn with_remote_snapshot(
+        mut self,
+        snapshot: crate::project_hub::RemoteHubSnapshot,
+    ) -> Self {
+        self.remote_snapshot = snapshot;
         self
+    }
+
+    fn host_tabs(&self) -> Vec<Option<String>> {
+        let mut tabs = vec![None];
+        for alias in self.remote_snapshot.hosts.keys() {
+            tabs.push(Some(alias.clone()));
+        }
+        tabs
+    }
+
+    fn cycle_host(&mut self, delta: isize) {
+        let tabs = self.host_tabs();
+        if tabs.len() <= 1 {
+            return;
+        }
+        let current = tabs
+            .iter()
+            .position(|tab| tab == &self.active_host)
+            .unwrap_or(0);
+        let len = tabs.len() as isize;
+        let next = (current as isize + delta).rem_euclid(len) as usize;
+        self.select_host(tabs[next].clone());
+    }
+
+    fn select_host(&mut self, host: Option<String>) {
+        if self.active_host == host {
+            return;
+        }
+        self.active_host = host;
+        self.view = ProjectView::Grid;
+        self.selected = 0;
+        self.page = 0;
+        self.session_selected = 0;
+        self.confirmation = None;
+        self.apply_active_host(None, None);
+    }
+
+    fn apply_active_host(
+        &mut self,
+        keep_project: Option<String>,
+        keep_session: Option<SessionTarget>,
+    ) {
+        self.remote_meta.clear();
+        let Some(alias) = self.active_host.clone() else {
+            self.remote_loading = false;
+            self.error = None;
+            self.projects = self.local_directory.projects.clone();
+            self.sessions = self.local_directory.sessions.clone();
+            self.details = self.local_directory.details.clone();
+            self.sort_directory();
+            self.restore_selection(keep_project, keep_session);
+            return;
+        };
+        match self.remote_snapshot.hosts.get(&alias) {
+            None | Some(None) => {
+                self.projects.clear();
+                self.sessions.clear();
+                self.details.clear();
+                self.remote_loading = true;
+                self.error = None;
+            }
+            Some(Some(Err(err))) => {
+                self.projects.clear();
+                self.sessions.clear();
+                self.details.clear();
+                self.remote_loading = false;
+                self.error = Some(err.clone());
+            }
+            Some(Some(Ok(remote))) => {
+                self.remote_loading = false;
+                self.error = None;
+                let mut projects = Vec::with_capacity(remote.groups.len());
+                let mut sessions_map: HashMap<String, Vec<ProjectSession>> = HashMap::new();
+                let mut details_map: HashMap<String, crate::project_hub::ProjectDetails> =
+                    HashMap::new();
+                for group in &remote.groups {
+                    let fingerprint = group
+                        .record
+                        .as_ref()
+                        .map(|r| r.fingerprint.clone())
+                        .or_else(|| group.project_root.clone())
+                        .unwrap_or_else(|| "__unassigned__".to_string());
+                    let root = std::path::PathBuf::from(
+                        group.project_root.as_deref().unwrap_or_default(),
+                    );
+                    let last_opened = group
+                        .record
+                        .as_ref()
+                        .map(|r| r.last_opened)
+                        .or_else(|| group.preview.iter().filter_map(|s| s.updated_at).max())
+                        .unwrap_or_else(chrono::Utc::now);
+                    projects.push(ProjectRecord {
+                        fingerprint: fingerprint.clone(),
+                        root,
+                        display_name: group.label.clone(),
+                        pinned: group.record.as_ref().is_some_and(|r| r.pinned),
+                        archived: group.record.as_ref().is_some_and(|r| r.archived),
+                        first_seen: last_opened,
+                        last_opened,
+                    });
+                    details_map.insert(
+                        fingerprint.clone(),
+                        crate::project_hub::ProjectDetails {
+                            path_available: group
+                                .record
+                                .as_ref()
+                                .and_then(|r| r.path_available)
+                                .unwrap_or(true),
+                            scope: None,
+                        },
+                    );
+                    let key = (remote.host.clone(), group.project_root.clone());
+                    let entries = self
+                        .remote_snapshot
+                        .sessions
+                        .get(&key)
+                        .map(Vec::as_slice)
+                        .unwrap_or(group.preview.as_slice());
+                    let rows = entries
+                        .iter()
+                        .map(|entry| {
+                            let target = SessionTarget::Remote {
+                                host: remote.host.clone(),
+                                session: entry.id.0,
+                            };
+                            let updated_time = entry.updated_at.map(std::time::SystemTime::from);
+                            let updated_at = entry
+                                .updated_at
+                                .map(|ts| {
+                                    ts.with_timezone(&chrono::Local)
+                                        .format("%Y-%m-%d %H:%M")
+                                        .to_string()
+                                })
+                                .unwrap_or_else(|| "—".into());
+                            let activity = if !entry.available {
+                                "Unavailable".into()
+                            } else if let Some(preview) = entry.preview.as_deref() {
+                                preview.to_string()
+                            } else {
+                                format!("@{}", remote.host.alias)
+                            };
+                            let is_current = self.remote_snapshot.current.as_ref() == Some(&target);
+                            ProjectSession {
+                                target,
+                                title: entry.title.clone(),
+                                activity,
+                                preview: entry.preview.clone(),
+                                updated_at,
+                                updated_time,
+                                goal: entry.goal.clone(),
+                                is_current,
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    sessions_map.insert(fingerprint.clone(), rows);
+                    self.remote_meta.insert(
+                        fingerprint,
+                        RemoteProjectMeta {
+                            host: remote.host.clone(),
+                            catalog_revision: remote.catalog_revision.clone(),
+                            project_root: group.project_root.clone(),
+                            has_record: group.record.is_some(),
+                            session_count: group.session_count as usize,
+                        },
+                    );
+                }
+                self.projects = projects;
+                self.sessions = sessions_map;
+                self.details = details_map;
+                self.sort_directory();
+                self.restore_selection(keep_project, keep_session);
+            }
+        }
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -192,12 +395,27 @@ impl ProjectPanelContent {
         self.confirmation = None;
     }
 
-    fn open_detail(&mut self) {
-        if self.projects.get(self.selected).is_some() {
-            self.view = ProjectView::Detail;
-            self.session_selected = 0;
-            self.session_hovered = None;
+    fn open_detail(&mut self) -> Vec<WmCommand> {
+        let Some(project) = self.projects.get(self.selected) else {
+            return Vec::new();
+        };
+        let fingerprint = project.fingerprint.clone();
+        self.view = ProjectView::Detail;
+        self.session_selected = 0;
+        self.session_hovered = None;
+        if let Some(meta) = self.remote_meta.get(&fingerprint) {
+            let loaded = self
+                .sessions
+                .get(&fingerprint)
+                .map_or(0, Vec::len);
+            if meta.session_count > loaded {
+                return vec![WmCommand::LoadRemoteSessions {
+                    host: meta.host.clone(),
+                    project_root: meta.project_root.clone(),
+                }];
+            }
         }
+        Vec::new()
     }
 
     fn selected_sessions(&self) -> &[ProjectSession] {
@@ -274,6 +492,69 @@ impl ProjectPanelContent {
         let Some(project) = self.projects.get(self.selected).cloned() else {
             return Vec::new();
         };
+        if self.active_host.is_some() {
+            let Some(meta) = self.remote_meta.get(&project.fingerprint).cloned() else {
+                return Vec::new();
+            };
+            if !meta.has_record {
+                self.confirmation = None;
+                return vec![WmCommand::PushToast(
+                    "This remote entry has no editable project record".into(),
+                )];
+            }
+            let make_edit = |edit| {
+                vec![WmCommand::EditRemoteProject(Box::new(
+                    RemoteProjectChange {
+                        host: meta.host.clone(),
+                        fingerprint: project.fingerprint.clone(),
+                        expected_revision: meta.catalog_revision.clone(),
+                        edit,
+                    },
+                ))]
+            };
+            return match action {
+                ProjectAction::Pin => {
+                    self.confirmation = None;
+                    make_edit(RemoteProjectEdit::Pin(!project.pinned))
+                }
+                ProjectAction::Archive if project.archived => {
+                    self.confirmation = None;
+                    make_edit(RemoteProjectEdit::Archive(false))
+                }
+                ProjectAction::Archive => {
+                    let confirmation = ProjectConfirmation {
+                        fingerprint: project.fingerprint.clone(),
+                        action,
+                    };
+                    if self.confirmation.as_ref() == Some(&confirmation) {
+                        self.confirmation = None;
+                        make_edit(RemoteProjectEdit::Archive(true))
+                    } else {
+                        self.confirmation = Some(confirmation);
+                        Vec::new()
+                    }
+                }
+                ProjectAction::Delete if !project.archived => {
+                    self.confirmation = None;
+                    vec![WmCommand::PushToast(
+                        "Archive this project before deleting it".into(),
+                    )]
+                }
+                ProjectAction::Delete => {
+                    let confirmation = ProjectConfirmation {
+                        fingerprint: project.fingerprint.clone(),
+                        action,
+                    };
+                    if self.confirmation.as_ref() == Some(&confirmation) {
+                        self.confirmation = None;
+                        make_edit(RemoteProjectEdit::Delete)
+                    } else {
+                        self.confirmation = Some(confirmation);
+                        Vec::new()
+                    }
+                }
+            };
+        }
         match action {
             ProjectAction::Pin => {
                 self.confirmation = None;
@@ -358,13 +639,12 @@ impl ProjectPanelContent {
         self.page = self.selected / self.cards_per_page;
 
         if self.projects.is_empty() {
-            let empty_text = if self.remote_hosts.is_empty() {
-                "No projects registered yet. Start atman inside a project to add it.".to_string()
-            } else {
-                format!(
-                    "No local projects registered yet.\n\nConfigured remote Hosts: {}\nUse the Sidebar (H) or :sessions to browse remote projects.",
-                    self.remote_hosts.join("  ·  ")
-                )
+            let empty_text = match &self.active_host {
+                Some(alias) => format!(
+                    "No projects found on @{alias} yet. Use + in the sidebar to open a remote folder."
+                ),
+                None => "No local projects registered yet. Start atman inside a project to add it."
+                    .to_string(),
             };
             frame.render_widget(
                 Paragraph::new(empty_text)
@@ -606,34 +886,31 @@ impl ProjectPanelContent {
     fn render_header(&mut self, area: Rect, frame: &mut Frame, animation_frame: u32) {
         let t = crate::theme::theme();
         let (eyebrow, title, subtitle) = match self.view {
-            ProjectView::Grid => {
-                if self.remote_hosts.is_empty() {
-                    (
-                        format!("ALL WORKSPACES  /  {} KNOWN", self.projects.len()),
-                        "Projects".to_string(),
-                        "Resume work from a project, then choose its session.".to_string(),
-                    )
-                } else {
-                    (
-                        format!(
-                            "LOCAL WORKSPACES  /  {} KNOWN  ·  REMOTE: {}",
-                            self.projects.len(),
-                            self.remote_hosts.join(", ")
-                        ),
-                        "Projects".to_string(),
-                        "Resume local projects here, or use Sidebar (H) / :sessions for remote Hosts."
-                            .to_string(),
-                    )
-                }
-            }
+            ProjectView::Grid => match &self.active_host {
+                Some(alias) => (
+                    format!("@{alias} WORKSPACES  /  {} KNOWN", self.projects.len()),
+                    format!("@{alias} Projects"),
+                    "Pin projects for the sidebar, or open a project to browse its sessions."
+                        .to_string(),
+                ),
+                None => (
+                    format!("ALL WORKSPACES  /  {} KNOWN", self.projects.len()),
+                    "Projects".to_string(),
+                    "Resume work from a project, then choose its session.".to_string(),
+                ),
+            },
             ProjectView::Detail => {
                 let name = self
                     .projects
                     .get(self.selected)
                     .map(|project| project.display_name.as_str())
                     .unwrap_or("PROJECT");
+                let scope = match &self.active_host {
+                    Some(alias) => format!("@{alias}  /  {}", name.to_uppercase()),
+                    None => format!("PROJECT  /  {}", name.to_uppercase()),
+                };
                 (
-                    format!("PROJECT  /  {}", name.to_uppercase()),
+                    scope,
                     "Sessions".to_string(),
                     self.projects
                         .get(self.selected)
@@ -663,9 +940,10 @@ impl ProjectPanelContent {
             sort.x.saturating_sub(area.x + 1),
             area.height,
         );
-        let subtitle = if (self.pending.is_some() || self.indexed_pending) && self.error.is_none() {
+        let is_loading = self.pending.is_some() || self.indexed_pending || self.remote_loading;
+        let subtitle = if is_loading && self.error.is_none() {
             crate::loading::line(
-                if self.directory_loaded {
+                if self.directory_loaded || self.active_host.is_some() {
                     "Updating"
                 } else {
                     "Loading projects"
@@ -1055,19 +1333,26 @@ impl WindowComponent for ProjectPanelContent {
         if let Some(result) = result {
             match result {
                 Ok(indexed) => {
-                    let project = self
-                        .projects
-                        .get(self.selected)
-                        .map(|project| project.fingerprint.clone());
-                    let session = self
-                        .selected_sessions()
-                        .get(self.session_selected)
-                        .map(|session| session.target.clone());
-                    crate::project_hub::apply_indexed(&mut self.sessions, indexed);
-                    self.sort_directory();
-                    self.restore_selection(project, session);
+                    crate::project_hub::apply_indexed(&mut self.local_directory.sessions, indexed);
+                    if self.active_host.is_none() {
+                        let project = self
+                            .projects
+                            .get(self.selected)
+                            .map(|project| project.fingerprint.clone());
+                        let session = self
+                            .selected_sessions()
+                            .get(self.session_selected)
+                            .map(|session| session.target.clone());
+                        crate::project_hub::apply_indexed(&mut self.sessions, indexed);
+                        self.sort_directory();
+                        self.restore_selection(project, session);
+                    }
                 }
-                Err(error) => self.error = Some(error.clone()),
+                Err(error) => {
+                    if self.active_host.is_none() {
+                        self.error = Some(error.clone());
+                    }
+                }
             }
         }
     }
@@ -1078,11 +1363,14 @@ impl WindowComponent for ProjectPanelContent {
         details: &crate::project_hub::SessionBrowseDetails,
     ) {
         if self.directory_source == Some(source) && self.pending.is_none() {
-            crate::project_hub::apply_details(&mut self.sessions, session, details);
+            crate::project_hub::apply_details(&mut self.local_directory.sessions, session, details);
+            if self.active_host.is_none() {
+                crate::project_hub::apply_details(&mut self.sessions, session, details);
+            }
         }
     }
     fn has_active_animation(&self) -> bool {
-        self.pending.is_some() || self.indexed_pending
+        self.pending.is_some() || self.indexed_pending || self.remote_loading
     }
 
     fn apply_project_sort(&mut self, request: &ProjectSortRequest, sort: ProjectSort) {
@@ -1127,6 +1415,10 @@ impl WindowComponent for ProjectPanelContent {
     }
 
     fn show_project_sessions(&mut self, fingerprint: &str) {
+        if self.active_host.is_some() {
+            self.active_host = None;
+            self.apply_active_host(Some(fingerprint.to_owned()), None);
+        }
         if let Some(selected) = self
             .projects
             .iter()
@@ -1137,6 +1429,37 @@ impl WindowComponent for ProjectPanelContent {
             self.session_selected = 0;
             self.view = ProjectView::Detail;
             self.confirmation = None;
+        }
+    }
+
+    fn show_remote_projects(&mut self, host: &str, project_fingerprint: Option<&str>) {
+        self.active_host = Some(host.to_owned());
+        self.confirmation = None;
+        self.apply_active_host(project_fingerprint.map(str::to_owned), None);
+        if let Some(fp) = project_fingerprint
+            && let Some(selected) = self.projects.iter().position(|p| p.fingerprint == fp)
+        {
+            self.selected = selected;
+            self.page = selected / self.cards_per_page.max(1);
+            self.session_selected = 0;
+            self.view = ProjectView::Detail;
+        } else {
+            self.view = ProjectView::Grid;
+        }
+    }
+
+    fn sync_remote_projects(&mut self, snapshot: &crate::project_hub::RemoteHubSnapshot) {
+        self.remote_snapshot = snapshot.clone();
+        if self.active_host.is_some() {
+            let project = self
+                .projects
+                .get(self.selected)
+                .map(|p| p.fingerprint.clone());
+            let session = self
+                .selected_sessions()
+                .get(self.session_selected)
+                .map(|s| s.target.clone());
+            self.apply_active_host(project, session);
         }
     }
 
@@ -1154,23 +1477,25 @@ impl WindowComponent for ProjectPanelContent {
             Ok(directory) => {
                 self.directory_loaded = true;
                 self.directory_source = Some(request);
-                let project = self
-                    .projects
-                    .get(self.selected)
-                    .map(|p| p.fingerprint.clone());
-                let session = self
-                    .selected_sessions()
-                    .get(self.session_selected)
-                    .map(|s| s.target.clone());
-                self.projects = directory.projects.clone();
                 let mut sessions = directory.sessions.clone();
-                crate::project_hub::retain_details(&mut sessions, &self.sessions);
-                self.sessions = sessions;
-                self.details = directory.details.clone();
-                self.sort_directory();
-                self.restore_selection(project, session);
-                self.confirmation = None;
-                self.error = None;
+                crate::project_hub::retain_details(&mut sessions, &self.local_directory.sessions);
+                self.local_directory = ProjectDirectory {
+                    projects: directory.projects.clone(),
+                    sessions,
+                    details: directory.details.clone(),
+                };
+                if self.active_host.is_none() {
+                    let project = self
+                        .projects
+                        .get(self.selected)
+                        .map(|p| p.fingerprint.clone());
+                    let session = self
+                        .selected_sessions()
+                        .get(self.session_selected)
+                        .map(|s| s.target.clone());
+                    self.apply_active_host(project, session);
+                    self.confirmation = None;
+                }
             }
         }
         true
@@ -1185,6 +1510,7 @@ impl WindowComponent for ProjectPanelContent {
         self.back_rect = None;
         self.sort_rect = None;
         self.refresh_rect = None;
+        self.host_tab_rects.clear();
 
         let workspace = centered_workspace(area);
         frame.render_widget(
@@ -1197,9 +1523,15 @@ impl WindowComponent for ProjectPanelContent {
             return Vec::new();
         }
         let header_height = inner.height.min(4);
+        let has_host_tabs = !self.remote_snapshot.hosts.is_empty();
+        let host_bar_height = if has_host_tabs && inner.height > header_height + 4 {
+            1
+        } else {
+            0
+        };
         let footer_height = inner
             .height
-            .saturating_sub(header_height)
+            .saturating_sub(header_height + host_bar_height)
             .min(FOOTER_HEIGHT);
         let header = Rect::new(inner.x, inner.y, inner.width, header_height);
         let footer = Rect::new(
@@ -1210,13 +1542,55 @@ impl WindowComponent for ProjectPanelContent {
         );
         let main = Rect::new(
             inner.x,
-            header.bottom(),
+            header.bottom() + host_bar_height,
             inner.width,
-            footer.y.saturating_sub(header.bottom()),
+            footer.y.saturating_sub(header.bottom() + host_bar_height),
         );
         self.render_header(header, frame, ctx.animation_frame);
+        if host_bar_height > 0 {
+            let mut x = inner.x + 1;
+            let y = header.bottom();
+            for tab in self.host_tabs() {
+                let label = match &tab {
+                    None => " local ".to_string(),
+                    Some(alias) => format!(" @{alias} "),
+                };
+                let w = crate::width::width(&label) as u16;
+                if x + w > inner.right().saturating_sub(1) {
+                    break;
+                }
+                let rect = Rect::new(x, y, w, 1);
+                let active = self.active_host == tab;
+                let hovered = self.hovered_host_tab.as_ref() == Some(&tab);
+                let style = if active {
+                    Style::default()
+                        .fg(t.accent.into())
+                        .bg(t.modal_bg.lerp(t.accent, 0.22))
+                        .add_modifier(Modifier::BOLD)
+                } else if hovered {
+                    Style::default()
+                        .fg(t.tinted_fg.into())
+                        .bg(t.modal_bg.lerp(t.work_hover_bg, 0.24))
+                } else {
+                    Style::default().fg(t.subtle_fg.into())
+                };
+                frame.render_widget(Paragraph::new(label).style(style), rect);
+                self.host_tab_rects.push((tab, rect));
+                x = rect.right().saturating_add(1);
+            }
+            let hint = "Tab switch host";
+            let hint_w = crate::width::width(hint) as u16;
+            if x + hint_w + 2 <= inner.right() {
+                frame.render_widget(
+                    Paragraph::new(hint).style(Style::default().fg(t.subtle_fg.into())),
+                    Rect::new(inner.right().saturating_sub(hint_w + 1), y, hint_w, 1),
+                );
+            }
+        }
 
-        if self.pending.is_some() && !self.directory_loaded {
+        if (self.active_host.is_none() && self.pending.is_some() && !self.directory_loaded)
+            || (self.active_host.is_some() && self.remote_loading)
+        {
             return Vec::new();
         }
 
@@ -1278,6 +1652,29 @@ impl WindowComponent for ProjectPanelContent {
             self.sort_hovered = self
                 .sort_rect
                 .is_some_and(|r| contains(r, mouse.column, mouse.row));
+            self.hovered_host_tab = self
+                .host_tab_rects
+                .iter()
+                .find_map(|(tab, rect)| contains(*rect, mouse.column, mouse.row).then(|| tab.clone()));
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && let Some(tab) = self.hovered_host_tab.clone()
+            {
+                self.select_host(tab);
+                return WmEventResult::Consumed(vec![]);
+            }
+        }
+        if self.view == ProjectView::Grid && !self.remote_snapshot.hosts.is_empty() {
+            match event {
+                WmEvent::Key(KeyAction::Tab) => {
+                    self.cycle_host(1);
+                    return WmEventResult::Consumed(vec![]);
+                }
+                WmEvent::Key(KeyAction::BackTab) => {
+                    self.cycle_host(-1);
+                    return WmEventResult::Consumed(vec![]);
+                }
+                _ => {}
+            }
         }
         if matches!(event, WmEvent::Key(KeyAction::Char('s' | 'S')))
             || matches!(event, WmEvent::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.sort_hovered)
@@ -1287,6 +1684,13 @@ impl WindowComponent for ProjectPanelContent {
         let refresh = matches!(event, WmEvent::Key(KeyAction::Char('r' | 'R')))
             || matches!(event, WmEvent::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) && self.refresh_hovered);
         if refresh {
+            if let Some(alias) = self.active_host.clone() {
+                return WmEventResult::Consumed(if !self.remote_loading {
+                    vec![WmCommand::RefreshRemoteProjects(alias)]
+                } else {
+                    vec![]
+                });
+            }
             return WmEventResult::Consumed(if self.pending.is_none() {
                 vec![WmCommand::RefreshProjects]
             } else {
@@ -1331,7 +1735,21 @@ impl WindowComponent for ProjectPanelContent {
             }
             (ProjectView::Grid, WmEvent::Key(KeyAction::PageUp)) => self.move_page(-1),
             (ProjectView::Grid, WmEvent::Key(KeyAction::PageDown)) => self.move_page(1),
-            (ProjectView::Grid, WmEvent::Key(KeyAction::Submit)) => self.open_detail(),
+            (ProjectView::Grid, WmEvent::Key(KeyAction::Submit)) => {
+                commands = self.open_detail();
+            }
+            (ProjectView::Detail, WmEvent::Key(KeyAction::Char('n' | 'N')))
+                if self.active_host.is_some() =>
+            {
+                if let Some(project) = self.projects.get(self.selected)
+                    && let Some(meta) = self.remote_meta.get(&project.fingerprint)
+                {
+                    commands = vec![WmCommand::CreateRemoteSession {
+                        host: meta.host.clone(),
+                        project_root: meta.project_root.clone(),
+                    }];
+                }
+            }
             (ProjectView::Detail, WmEvent::Key(KeyAction::Escape)) => self.view = ProjectView::Grid,
             (ProjectView::Detail, WmEvent::Key(KeyAction::HistoryUp)) => {
                 self.session_selected = self.session_selected.saturating_sub(1)
@@ -1362,7 +1780,7 @@ impl WindowComponent for ProjectPanelContent {
                     if let Some(index) = hit_index(&self.card_rects, mouse.column, mouse.row) {
                         self.selected = index;
                         self.confirmation = None;
-                        self.open_detail();
+                        commands = self.open_detail();
                     }
                 }
                 _ => {}
@@ -1985,5 +2403,65 @@ mod tests {
                 assert_eq!(buffer[(x, y)].bg, selected_background);
             }
         }
+    }
+
+    #[test]
+    fn project_hub_switches_to_remote_host_and_edits_remote_pin() {
+        let remote_host = crate::control::RemoteHost {
+            alias: std::sync::Arc::from("comp"),
+            profile: uuid::Uuid::now_v7(),
+        };
+        let mut snapshot = crate::project_hub::RemoteHubSnapshot::default();
+        snapshot.hosts.insert(
+            "comp".into(),
+            Some(Ok(crate::project_hub::RemoteProjects {
+                host: remote_host.clone(),
+                catalog_revision: "rev-9".into(),
+                groups: vec![atman_proto::projects::ProjectDirectoryGroup {
+                    project_root: Some("/srv/app".into()),
+                    label: "app".into(),
+                    record: Some(atman_proto::projects::ProjectListEntry {
+                        fingerprint: "fp-app".into(),
+                        project_root: "/srv/app".into(),
+                        display_name: "app".into(),
+                        pinned: false,
+                        archived: false,
+                        last_opened: chrono::Utc::now(),
+                        path_available: Some(true),
+                        storage_scope: None,
+                    }),
+                    session_count: 1,
+                    preview: Vec::new(),
+                }],
+                next: None,
+            })),
+        );
+        let mut panel =
+            ProjectPanelContent::new(vec![project(0)], None).with_remote_snapshot(snapshot);
+        let mut scroll = 0;
+        let mut h_scroll = 0;
+        let mut ctx = EventCtx {
+            scroll: &mut scroll,
+            h_scroll: &mut h_scroll,
+        };
+        // Tab switches from local to @comp
+        let _ = panel.handle_event(&WmEvent::Key(KeyAction::Tab), &mut ctx);
+        assert_eq!(panel.active_host.as_deref(), Some("comp"));
+        assert_eq!(panel.projects.len(), 1);
+        assert_eq!(panel.projects[0].display_name, "app");
+        // Pressing P dispatches EditRemoteProject(Pin(true))
+        let WmEventResult::Consumed(cmds) =
+            panel.handle_event(&WmEvent::Key(KeyAction::Char('p')), &mut ctx)
+        else {
+            panic!("expected Consumed");
+        };
+        assert!(matches!(
+            cmds.as_slice(),
+            [WmCommand::EditRemoteProject(change)]
+                if change.host == remote_host
+                    && change.fingerprint == "fp-app"
+                    && change.expected_revision == "rev-9"
+                    && change.edit == RemoteProjectEdit::Pin(true)
+        ));
     }
 }

@@ -36,6 +36,7 @@ enum Action {
     Toggle(PathBuf),
     Open,
     Retry(Option<PathBuf>, ReadKind),
+    SwitchHost(Option<crate::control::RemoteHost>),
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +55,7 @@ struct PendingRead {
 pub struct Picker {
     pub(crate) open: bool,
     id: Uuid,
+    hosts: Vec<crate::control::RemoteHost>,
     remote: Option<crate::control::RemoteHost>,
     current: Option<PathBuf>,
     entries: HashMap<PathBuf, DirectoryListing>,
@@ -77,37 +79,45 @@ pub struct Picker {
 }
 
 impl Picker {
-    pub(crate) fn open(&mut self, tx: Option<&ControlSender>) {
+    pub(crate) fn open_with_hosts(
+        &mut self,
+        mut hosts: Vec<crate::control::RemoteHost>,
+        initial: Option<crate::control::RemoteHost>,
+        tx: Option<&ControlSender>,
+    ) {
+        if let Some(ref host) = initial
+            && !hosts.contains(host)
+        {
+            hosts.push(host.clone());
+        }
         // Keep an accepted create in its original picker, including its retry identity.
-        if self.remote.is_none()
+        if self.remote == initial
             && (self.create.is_some() || self.intent.is_some() && self.error.is_some())
         {
+            self.hosts = hosts;
             self.open = true;
             return;
         }
         *self = Self {
             open: true,
             id: Uuid::now_v7(),
+            hosts,
+            remote: initial,
             ..Self::default()
         };
         self.read(None, ReadKind::Navigate, tx);
     }
 
-    pub(crate) fn open_remote(
-        &mut self,
-        host: crate::control::RemoteHost,
-        tx: Option<&ControlSender>,
-    ) {
-        if self.remote.as_ref() == Some(&host)
-            && (self.create.is_some() || self.intent.is_some() && self.error.is_some())
-        {
-            self.open = true;
+    fn switch_host(&mut self, host: Option<crate::control::RemoteHost>, tx: Option<&ControlSender>) {
+        if self.remote == host || self.create.is_some() {
             return;
         }
+        let hosts = self.hosts.clone();
         *self = Self {
             open: true,
             id: Uuid::now_v7(),
-            remote: Some(host),
+            hosts,
+            remote: host,
             ..Self::default()
         };
         self.read(None, ReadKind::Navigate, tx);
@@ -345,6 +355,7 @@ impl Picker {
                 }
                 Action::Open => self.submit(tx),
                 Action::Retry(path, kind) => self.read(path, kind, tx),
+                Action::SwitchHost(host) => self.switch_host(host, tx),
             }
         }
         self.hits.clear();
@@ -444,6 +455,17 @@ impl Picker {
                     self.read(path, kind, tx);
                 }
             }
+            (Focus::Tree, Char('[' | ']')) if !self.hosts.is_empty() => {
+                let mut tabs: Vec<Option<crate::control::RemoteHost>> = vec![None];
+                tabs.extend(self.hosts.iter().cloned().map(Some));
+                let cur = tabs.iter().position(|h| h == &self.remote).unwrap_or(0);
+                let next = if matches!(key, Char(']')) {
+                    (cur + 1) % tabs.len()
+                } else {
+                    (cur + tabs.len() - 1) % tabs.len()
+                };
+                self.switch_host(tabs[next].clone(), tx);
+            }
             (Focus::Tree, _) => {}
             (_, RemoveAttachment) => self.edit_text(|editor| editor.replace_with("")),
             (
@@ -500,9 +522,46 @@ impl Picker {
         let active = self.create.is_none();
         let x = area.x + 1;
         let width = area.width - 2;
-        let top = area.y;
+        let has_hosts = !self.hosts.is_empty() && area.height >= 6;
+        let mut top = area.y;
         let close = Rect::new(x + width - 3, top, 3, 1);
         self.control(frame, theme, close, " × ", Action::Close, false);
+        if has_hosts {
+            let mut hx = x;
+            let host_limit = close.x.saturating_sub(1);
+            let mut tabs: Vec<Option<crate::control::RemoteHost>> = vec![None];
+            tabs.extend(self.hosts.iter().cloned().map(Some));
+            for tab in tabs {
+                let label = match &tab {
+                    None => " local ".to_string(),
+                    Some(host) => format!(" @{} ", host.alias),
+                };
+                let w = crate::width::width(&label) as u16;
+                if hx + w > host_limit {
+                    break;
+                }
+                let rect = Rect::new(hx, top, w, 1);
+                let selected = self.remote == tab;
+                let hovered = self.hover.is_some_and(|p| contains(rect, p));
+                let style = if selected {
+                    Style::default()
+                        .fg(theme.accent.into())
+                        .bg(theme.modal_bg.lerp(theme.accent, 0.22))
+                } else if hovered {
+                    Style::default()
+                        .fg(theme.tinted_fg.into())
+                        .bg(theme.work_hover_bg.into())
+                } else {
+                    Style::default().fg(theme.subtle_fg.into())
+                };
+                frame.render_widget(Paragraph::new(label).style(style), rect);
+                if active {
+                    self.hits.push((rect, Action::SwitchHost(tab)));
+                }
+                hx = rect.right().saturating_add(1);
+            }
+            top += 1;
+        }
         if active
             && self
                 .current
@@ -518,7 +577,12 @@ impl Picker {
                 false,
             );
         }
-        let path_rect = Rect::new(x + 4, top, width - 8, 1);
+        let path_w = if has_hosts {
+            width.saturating_sub(4)
+        } else {
+            width.saturating_sub(8)
+        };
+        let path_rect = Rect::new(x + 4, top, path_w, 1);
         let search_rect = Rect::new(x, top + 1, width, 1);
         let path_label = match &self.remote {
             Some(host) => format!("@{} ", host.alias),

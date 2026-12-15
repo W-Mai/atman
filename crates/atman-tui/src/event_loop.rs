@@ -3306,6 +3306,11 @@ fn apply_view_command(
                 registration.as_ref(),
                 result,
             );
+            let current = control_tx
+                .and_then(|tx| tx.binding())
+                .and_then(|b| b.flow.session_target());
+            app.wm
+                .sync_remote_projects(&app.app.project_sidebar, current);
             app.app.mark_visual_dirty();
         }
         TuiCommand::HostRegistrationsRead(result) => {
@@ -3378,6 +3383,11 @@ fn apply_view_command(
                 .lock()
                 .unwrap()
                 .remote_directory_result(request, result);
+            let current = control_tx
+                .and_then(|tx| tx.binding())
+                .and_then(|b| b.flow.session_target());
+            app.wm
+                .sync_remote_projects(&app.app.project_sidebar, current);
             app.app.mark_visual_dirty();
         }
         TuiCommand::RemoteProjectEdited { change, result } => {
@@ -3386,6 +3396,11 @@ fn apply_view_command(
                 .lock()
                 .unwrap()
                 .remote_project_result(ticket, *change, result, control_tx);
+            let current = control_tx
+                .and_then(|tx| tx.binding())
+                .and_then(|b| b.flow.session_target());
+            app.wm
+                .sync_remote_projects(&app.app.project_sidebar, current);
             app.app.mark_visual_dirty();
         }
         TuiCommand::ProjectCatalogUpdated {
