@@ -214,7 +214,7 @@ pub fn discover(data: &Path) -> io::Result<Vec<HostRecord>> {
         else {
             continue;
         };
-        let file = match fs::File::open(&path) {
+        let file = match atman_runtime::platform::open_replaceable_file(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),

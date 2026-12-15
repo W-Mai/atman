@@ -128,18 +128,45 @@ fn install_replacement(temporary: &Path, destination: &Path) -> io::Result<()> {
     std::fs::rename(temporary, destination)
 }
 
+/// Open a snapshot published by `atomic_replace`. On Windows the new name can
+/// become visible while ReplaceFileW still holds the replacement exclusively.
+pub fn open_replaceable_file(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(windows)]
+    return retry_file_contention(|| std::fs::File::open(path));
+    #[cfg(not(windows))]
+    std::fs::File::open(path)
+}
+
+#[cfg(windows)]
+fn retry_file_contention<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+
+    for _ in 1..8 {
+        match operation() {
+            Err(error)
+                if matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+                ) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            result => return result,
+        }
+    }
+    operation()
+}
+
 #[cfg(windows)]
 fn install_replacement(temporary: &Path, destination: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_WRITE_THROUGH, ReplaceFileW};
 
-    const MAX_REPLACE_ATTEMPTS: usize = 8;
-    const RETRYABLE_ERRORS: [i32; 2] = [32, 33];
     let destination_path = destination.to_path_buf();
     let temporary_path = temporary.to_path_buf();
     let destination = wide_path(&destination_path);
     let temporary = wide_path(&temporary_path);
     if destination_path_exists(destination.as_ptr()) {
-        for attempt in 0..MAX_REPLACE_ATTEMPTS {
+        retry_file_contention(|| {
             let result = unsafe {
                 ReplaceFileW(
                     destination.as_ptr(),
@@ -153,16 +180,8 @@ fn install_replacement(temporary: &Path, destination: &Path) -> io::Result<()> {
             if result != 0 {
                 return Ok(());
             }
-            let error = io::Error::last_os_error();
-            let retryable = error
-                .raw_os_error()
-                .is_some_and(|code| RETRYABLE_ERRORS.contains(&code));
-            if !retryable || attempt + 1 == MAX_REPLACE_ATTEMPTS {
-                return Err(error);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        unreachable!("replace attempts always return or continue");
+            Err(io::Error::last_os_error())
+        })
     } else {
         std::fs::rename(temporary_path, destination_path)
     }
@@ -188,6 +207,32 @@ fn destination_path_exists(path: *const u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn snapshot_open_recovers_from_a_transient_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("host.json");
+        atomic_replace(&path, b"published").unwrap();
+        let mut exclusive = Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap(),
+        );
+        let file = retry_file_contention(|| {
+            let result = std::fs::File::open(&path);
+            if let Some(blocker) = exclusive.take() {
+                assert_eq!(result.as_ref().unwrap_err().raw_os_error(), Some(32));
+                drop(blocker);
+            }
+            result
+        })
+        .unwrap();
+        assert_eq!(std::io::read_to_string(file).unwrap(), "published");
+    }
 
     #[test]
     fn atomic_replace_writes_new_file() {
