@@ -198,6 +198,25 @@ impl Host {
         }
     }
 
+    /// Automatic attachment has the same scope as a standalone ACP resume.
+    pub(crate) async fn resume_entry(&self, id: Uuid, cwd: &Path) -> Result<Uuid> {
+        let cwd = directory(cwd).await?;
+        let info = self.resume_info(id, Some(&cwd)).await?;
+        Ok(info.entry.0.0)
+    }
+
+    async fn resume_info(&self, id: Uuid, cwd: Option<&Path>) -> Result<SessionInfo> {
+        let root = self.root.clone();
+        let info = tokio::task::spawn_blocking(move || recorded_session(&root, id)).await??;
+        check_directory(cwd, &info.cwd)?;
+        // Startup cannot make a disappeared or redirected historical directory authoritative.
+        ensure!(
+            directory(&info.cwd).await? == info.cwd,
+            "ACP session directory has changed"
+        );
+        Ok(info)
+    }
+
     pub(crate) async fn load(
         &self,
         id: Uuid,
@@ -247,14 +266,7 @@ impl Host {
             attached.insert(id, session.clone());
             return Ok(session);
         }
-        let root = self.root.clone();
-        let info = tokio::task::spawn_blocking(move || recorded_session(&root, id)).await??;
-        check_directory(cwd.as_deref(), &info.cwd)?;
-        // Startup cannot make a disappeared or redirected historical directory authoritative.
-        ensure!(
-            directory(&info.cwd).await? == info.cwd,
-            "ACP session directory has changed"
-        );
+        let info = self.resume_info(id, cwd.as_deref()).await?;
         let permissions = Arc::new(PermissionClients::disconnected());
         let runtime = runtime_host(Some(&permissions));
         let result = self

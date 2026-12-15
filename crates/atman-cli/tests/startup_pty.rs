@@ -1448,6 +1448,120 @@ fn configure_native_fixture(root: &Path) {
     assert!(!config.models().is_first_run(&config.load_auth().unwrap()));
 }
 
+#[tokio::test]
+async fn acp_resume_uses_the_native_writer_without_replaying_or_stealing_it() {
+    use serde_json::{Value, json};
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+    use tokio::process::{Child, ChildStdout, Command};
+
+    async fn request(
+        child: &mut Child,
+        output: &mut Lines<BufReader<ChildStdout>>,
+        id: u32,
+        method: &str,
+        params: Value,
+    ) -> (Value, String) {
+        let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        loop {
+            let line = output.next_line().await.unwrap().expect("ACP closed early");
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            if frame["id"] == id {
+                assert!(frame.get("result").is_some(), "{frame}");
+                return (frame["result"].clone(), answer);
+            }
+            let update = &frame["params"]["update"];
+            if update["sessionUpdate"] == "agent_message_chunk" {
+                answer.push_str(update["content"]["text"].as_str().unwrap());
+            }
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    configure_native_fixture(root);
+    std::fs::write(root.join("config/commands/echo.at"),
+        "flow echo(input: string) -> string { contract { invocation { user_message: input } } return final.answer(message: input) }").unwrap();
+    std::fs::write(
+        root.join("config/routes.at"),
+        "default_route { flow: echo }",
+    )
+    .unwrap();
+    let run = async |session: Option<uuid::Uuid>, text: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_atman"));
+        command
+            .arg("acp")
+            .current_dir(root)
+            .env("ATMAN_DATA_DIR", root.join("data"))
+            .env("ATMAN_CONFIG_DIR", root.join("config"))
+            .env("ATMAN_DISABLE_MIGRATION", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = create_fixture_process(|| command.spawn()).unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        request(
+            &mut child,
+            &mut output,
+            1,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{}}),
+        )
+        .await;
+        let mut params = json!({"cwd":root,"mcpServers":[]});
+        let method = if let Some(id) = session {
+            params["sessionId"] = json!(id);
+            "session/resume"
+        } else {
+            "session/new"
+        };
+        let (result, replay) = request(&mut child, &mut output, 2, method, params).await;
+        assert_eq!(replay, "");
+        let id =
+            session.unwrap_or_else(|| serde_json::from_value(result["sessionId"].clone()).unwrap());
+        let (result, answer) = request(
+            &mut child,
+            &mut output,
+            3,
+            "session/prompt",
+            json!({"sessionId":id,"prompt":[{"type":"text","text":text}]}),
+        )
+        .await;
+        assert_eq!(result["stopReason"], "end_turn");
+        assert_eq!(answer, text);
+        request(
+            &mut child,
+            &mut output,
+            4,
+            "session/close",
+            json!({"sessionId":id}),
+        )
+        .await;
+        drop(child.stdin.take());
+        assert!(child.wait().await.unwrap().success());
+        id
+    };
+    let limit = Duration::from_secs(30);
+    let id = tokio::time::timeout(limit, run(None, "first"))
+        .await
+        .unwrap();
+    let mut terminal = NativeTerminal::start_args(root, &["--continue".into(), id.to_string()]);
+    assert_eq!(terminal.ready(false), id);
+    tokio::time::timeout(limit, run(Some(id), "continued"))
+        .await
+        .unwrap();
+    assert!(native_host_owns(&root.join("data"), id));
+    terminal.retire(id);
+}
+
 fn held_native_turn_scenario(
     order: Option<bool>,
     pending_form: bool,

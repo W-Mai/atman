@@ -46,6 +46,7 @@ mod elicitation;
 mod foreground;
 mod interactions;
 mod observation;
+mod owner;
 mod prompt_queue;
 mod settings;
 mod subagents;

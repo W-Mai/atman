@@ -24,6 +24,7 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
     Agent
         .v1()
         .name("atman-acp-v1")
+        .with_handler(super::owner::Router::new(state.clone()))
         .on_receive_request(
             async move |request: schema::InitializeRequest, responder, _| {
                 initialization.forms_enabled.store(
@@ -528,7 +529,8 @@ async fn attach(
     history: bool,
     connection: &ConnectionTo<Client>,
 ) -> Result<Arc<Binding>, Error> {
-    let history = history || state.host.is_native();
+    // Only an explicit native session/new opens an existing view implicitly.
+    let history = history || (id.is_none() && state.host.is_native());
     let (binding, observation) = state.attach(id, cwd, mcp(servers)?, history).await?;
     attach_view(state, binding, observation, history, connection).await
 }
