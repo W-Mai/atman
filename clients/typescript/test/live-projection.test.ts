@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Dtos } from "../src/index.ts";
-import { leaseKey, project, type DraftCall, type DraftSnapshot, type Input, type Item, type Lease } from "../web/live-projection.ts";
+import { leaseKey, project, type DraftCall, type DraftSnapshot, type Input, type Item, type Lease, type Row } from "../web/live-projection.ts";
+const rowUnits = (row: Row) => {
+  if (row.kind === "delivery") throw new Error("unexpected delivery row");
+  return row.units;
+};
 
 const flow = { session_id: "session", instance_id: "main" };
 const head = { branch: "branch", version: 1 };
@@ -66,7 +70,7 @@ test("the first Thinking and four tools keep one Work through the durable swap",
   expect(works[0]!.key).toBe(firstWork.key);
   expect(works[0]!.units.map(unit => unit.key)).toEqual(streamedWork.units.map(unit => unit.key));
   expect(works[0]!.units.map(unit => unit.origin)).toEqual(["durable", "durable"]);
-  expect(project(input(2, undefined, [authored, storedTools]), persisted.state).rows[1]!.units.map(u => u.key))
+  expect(rowUnits(project(input(2, undefined, [authored, storedTools]), persisted.state).rows[1]!).map(u => u.key))
     .toEqual(works[0]!.units.map(unit => unit.key));
 });
 
@@ -83,7 +87,7 @@ test("wrong receipt, full lease, run, ID, ordinal, and publication cannot transf
   ]) {
     const after = project(input(2, snapshot(2, { handoffs: [invalid] }), [authored, storedTools]), before.state);
     expect(after.state.aliases.size).toBe(0);
-    expect(after.rows[1]!.units).toHaveLength(2);
+    expect(rowUnits(after.rows[1]!)).toHaveLength(2);
   }
 });
 
@@ -163,13 +167,13 @@ test("an exact final handoff preserves both keys and keeps Final Thinking in Wor
     ...input(3, snapshot(2, { final_answer: final }), [authored, stored]), verifiedCheckpoints: [cursor(2)],
   }, before.state);
   expect(early.rows.map(row => row.kind)).toEqual(["item", "work", "final"]);
-  expect(early.rows[2]!.units.map(unit => unit.origin)).toEqual(["durable"]);
+  expect(rowUnits(early.rows[2]!).map(unit => unit.origin)).toEqual(["durable"]);
   const after = project(input(3, snapshot(3, { handoffs }), [authored, stored]), before.state);
   expect(after.rows.map(row => row.kind)).toEqual(["item", "work", "final"]);
   expect(after.rows.map(row => row.key)).toEqual(before.rows.map(row => row.key));
-  expect(after.rows[1]!.units.map(unit => unit.key)).toEqual(before.rows[1]!.units.map(unit => unit.key));
-  expect(after.rows[2]!.units.map(unit => unit.key)).toEqual(before.rows[2]!.units.map(unit => unit.key));
-  expect(after.rows.slice(1).flatMap(row => row.units.map(unit => unit.origin))).toEqual(["durable", "durable"]);
+  expect(rowUnits(after.rows[1]!).map(unit => unit.key)).toEqual(rowUnits(before.rows[1]!).map(unit => unit.key));
+  expect(rowUnits(after.rows[2]!).map(unit => unit.key)).toEqual(rowUnits(before.rows[2]!).map(unit => unit.key));
+  expect(after.rows.slice(1).flatMap(row => rowUnits(row).map(unit => unit.origin))).toEqual(["durable", "durable"]);
   const restarted = project(input(3, snapshot(3, { worker_incarnation: "next", handoffs }), [authored, stored]), before.state);
   expect(restarted.state.aliases.size).toBe(0);
 });
@@ -182,8 +186,8 @@ test("coalesced publication retires a still-present bounded preview without tran
   const after = project(input(2, snapshot(2, { calls: [partial], handoffs: [witness], truncated: true }), [authored, storedTools]), before.state);
   const work = after.rows.find(row => row.kind === "work")!;
   expect(work.units.map(unit => unit.origin)).toEqual(["durable", "durable"]);
-  expect(work.units[0]!.key).toBe(before.rows[1]!.units[0]!.key);
-  expect(work.units[1]!.key).not.toBe(before.rows[1]!.units[1]!.key);
+  expect(work.units[0]!.key).toBe(rowUnits(before.rows[1]!)[0]!.key);
+  expect(work.units[1]!.key).not.toBe(rowUnits(before.rows[1]!)[1]!.key);
 });
 
 test("oversize Work and final messages retain separate source-bound readers", () => {
@@ -192,9 +196,9 @@ test("oversize Work and final messages retain separate source-bound readers", ()
   const final: Item = {id:itemId(3), body, work:{role:"final_answer", lease, publication:"pub"}};
   const {rows} = project(input(3, undefined, [authored, work, final]));
   expect(rows.map(row => row.kind)).toEqual(["item", "work", "final"]);
-  expect(rows[1]!.units[0]!.deferred).toBe(work);
-  expect(rows[2]!.units[0]!.deferred).toBe(final);
-  expect(rows[2]!.units[0]!.truncated).toBe(true);
+  expect(rowUnits(rows[1]!)[0]!.deferred).toBe(work);
+  expect(rowUnits(rows[2]!)[0]!.deferred).toBe(final);
+  expect(rowUnits(rows[2]!)[0]!.truncated).toBe(true);
 });
 
 test("tool output links require an unambiguous preceding call in the same Work", () => {
@@ -296,4 +300,56 @@ test("the runtime's own entry message is not drawn as something the person said;
   // The same words with a user turn marker are the person's own text and stay.
   const quoted: Item = { ...entry, user_turn: typed.user_turn! };
   expect(project(input(1, undefined, [quoted])).rows.some(row => row.kind === "item")).toBe(true);
+});
+
+test("forked runtime entry messages without work metadata stay hidden and runtime inbox deliveries become compact delivery cards", () => {
+  const forkedEntry: Item = {
+    id: itemId(1),
+    body: { kind: "message", role: "user", turn: "turn", parts: [{ kind: "text", text: "Runtime entry invocation.\n{\"command\":\"on_session_start\"}" }] },
+    work: null,
+  };
+  const midWorkEntry: Item = {
+    id: itemId(2),
+    body: { kind: "message", role: "user", turn: "turn", parts: [{ kind: "text", text: "Runtime entry invocation.\n{\"command\":\"on_tick\"}" }] },
+    work: { role: "work", lease, publication: null },
+  };
+  const childDelivery: Item = {
+    id: itemId(3),
+    body: {
+      kind: "message",
+      role: "user",
+      turn: "turn",
+      parts: [{
+        kind: "text",
+        text: "Runtime inbox delivery.\n" + JSON.stringify({
+          accepted_at: "2026-01-01T12:00:00Z",
+          request: {
+            payload: {
+              kind: "flow_event",
+              data: {
+                source: { flow: { session_id: "s", instance_id: "abcdef123456" } },
+                content: { kind: "final_answer", message: { parts: [{ kind: "text", text: "Done." }] } },
+              },
+            },
+          },
+        }),
+      }],
+    },
+    work: null,
+  };
+  const watcherLegacy: Item = {
+    id: itemId(4),
+    body: { kind: "message", role: "user", turn: "turn", parts: [{ kind: "text", text: "Watcher notifications\n\n[watcher 1] matched" }] },
+    work: null,
+  };
+  const hiddenEnvelope: Item = {
+    id: itemId(5),
+    body: { kind: "message", role: "user", turn: "turn", parts: [{ kind: "text", text: "Runtime inbox delivery.\n{\"request\":{\"payload\":{\"kind\":\"custom\"}}}" }] },
+    work: null,
+  };
+  const realUser: Item = { ...authored, id: itemId(6), user_turn: { commit: 6, fact: 0, item: 0, message: 0 } as never };
+  const rows = project(input(6, undefined, [forkedEntry, midWorkEntry, childDelivery, watcherLegacy, hiddenEnvelope, realUser])).rows;
+  expect(rows.map(row => row.kind)).toEqual(["delivery", "delivery", "item"]);
+  expect(rows[0]!).toMatchObject({ kind: "delivery", delivery: { kind: "child", label: "child result · abcdef12", body: "Done." } });
+  expect(rows[1]!).toMatchObject({ kind: "delivery", delivery: { kind: "watcher", label: "watch notification" } });
 });

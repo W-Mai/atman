@@ -18,7 +18,7 @@
   import type { ConsoleSnapshot } from "./conversation.ts";
 
   let { history, completeFlows, completePaths, openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
-    editPreference, checkPreference, retryPreference }: {
+    editPreference, checkPreference, retryPreference, discardPreference }: {
     openApprovals: (view: ApprovalView, trigger: HTMLButtonElement) => void;
     inbox: (identity: number, action: InboxAction) => void;
     history: () => string[];
@@ -38,6 +38,7 @@
     editPreference: (identity: number, revision: string, value: Dtos["ComposerPreferenceEdit"]) => string | undefined;
     checkPreference: (identity: number) => void;
     retryPreference: (identity: number) => void;
+    discardPreference: (identity: number) => void;
   } = $props();
 
   let view: ConsoleSnapshot = $state.raw({
@@ -194,7 +195,7 @@
 
   let binding = $state(0);
   let settingsOpen = $state(false);
-  type Section = Dtos["ComposerPreferenceEdit"]["field"] | "theme";
+  type Section = "model" | "reasoning" | "trust_mode" | "escalation" | "theme";
   let settingsSection = $state<Section>("model");
   let browseTrigger: HTMLButtonElement | undefined;
   let quoteDialog = $state<HTMLDialogElement>();
@@ -705,9 +706,11 @@
   </div>
 </form>
 {#if directEdit !== undefined && !settingsOpen && view.preference?.message && view.preference.applied !== directEdit}
+  {@const reviewField = view.preference.unsettledField}
+  {@const reviewSection: Section = reviewField === "model" || reviewField === "reasoning" || reviewField === "trust_mode" || reviewField === "escalation" ? reviewField : "reasoning"}
   <div class="delivery" role="status">{view.preference.message}
     {#if view.preference.unsettled && !view.preference.busy}
-      <button type="button" class="console-button" data-binding={binding} onclick={(event) => openSettings(event, "reasoning")}>Review</button>
+      <button type="button" class="console-button" data-binding={binding} onclick={(event) => openSettings(event, reviewSection)}>Review</button>
     {/if}
   </div>
 {/if}
@@ -716,7 +719,7 @@
   {#key settingsSection}
   <ComposerSettings {settings} openTheme={() => settingsSection = "theme"} setTheme={theme => { selectTrustTheme(theme); closeSettings(); }} browse={browseModels} close={closeSettings} section={settingsSection}
     preference={view.preference} edit={(revision, value) => editPreference(identity, revision, value)}
-    check={() => checkPreference(identity)} retry={() => retryPreference(identity)} />
+    check={() => checkPreference(identity)} retry={() => retryPreference(identity)} discard={() => discardPreference(identity)} />
   {/key}
 {/if}
 {#if view.hasPending || view.feedback || imageFeedback}

@@ -38,8 +38,8 @@
       steps++;
       if (part.intent && part.intent !== part.name && intents.size < 3) intents.add(redact(part.intent));
     }
-    return { steps: Math.max(1, steps), summary: row.summary || Array.from(intents).join(" · ") ||
-      (row.folded ? "Completed internal work." : "") };
+    return { toolSteps: steps, summary: row.summary || Array.from(intents).join(" · ") ||
+      (row.folded && !row.running && steps > 0 ? "Completed work." : "") };
   });
   function fold(node: HTMLElement, expanded: boolean) {
     return workFoldMotion(node, expanded, value => { retained = value; }, row.arriving === true);
@@ -48,7 +48,7 @@
 
 <article bind:this={block} data-conversation-item data-reading-key={row.key} class="entry work">
   <button class="work-toggle" type="button" aria-expanded={open} aria-keyshortcuts="Alt+O" onclick={() => toggle(block)}>
-    <span class="title"><span class="mark" aria-hidden="true">∴</span><span>work{row.folded && row.completeStart ? ` · ${meta.steps}/${meta.steps}` : ""}</span>
+    <span class="title"><span class="mark" aria-hidden="true">∴</span><span>work{row.folded && row.completeStart && meta.toolSteps > 0 ? ` · ${meta.toolSteps}/${meta.toolSteps}` : ""}</span>
       {#if failed > 0}<span class="failed" title="Failed tool calls">✗ {failed}</span>{/if}
       {#if edits?.applied}<span class="stats">{edits.files} {edits.files === 1 ? "file" : "files"} · +{edits.insertions} −{edits.deletions}</span>{/if}
     </span>

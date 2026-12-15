@@ -24,6 +24,7 @@
   import { maxWorkOverrides, type WorkOverrides } from "./conversation-reading.ts";
   import { callStatus, resultFailure } from "./tool-status.ts";
   import { redact } from "./tool-safe.ts";
+  import { classifyRuntimeUserMessage } from "./delivery.ts";
   import { inputRows } from "./tool-input.ts";
   import { collectProblems, isNextKey, nextKeyContext, problemKey, stepProblem, type Filter } from "./tool-problems.ts";
 
@@ -87,13 +88,16 @@
     const requests = new Map<string, PendingApproval>();
     if (approvals?.snapshot?.state !== "ready" || approvals.failed) return requests;
     const seen = new Set<string>();
-    for (const { units } of view.rows) for (const { parts } of units) for (const part of parts) {
-      if (part.kind !== "tool_call" || !part.approval_key) continue;
-      if (seen.has(part.approval_key)) requests.delete(part.approval_key);
-      else {
-        seen.add(part.approval_key);
-        const matches = approvals.snapshot.requests.filter(({ toolCallKey }) => toolCallKey === part.approval_key);
-        if (matches.length === 1) requests.set(part.approval_key, matches[0]!);
+    for (const row of view.rows) {
+      if (row.kind === "delivery") continue;
+      for (const { parts } of row.units) for (const part of parts) {
+        if (part.kind !== "tool_call" || !part.approval_key) continue;
+        if (seen.has(part.approval_key)) requests.delete(part.approval_key);
+        else {
+          seen.add(part.approval_key);
+          const matches = approvals.snapshot.requests.filter(({ toolCallKey }) => toolCallKey === part.approval_key);
+          if (matches.length === 1) requests.set(part.approval_key, matches[0]!);
+        }
       }
     }
     return requests;
@@ -193,12 +197,13 @@
     const values: string[] = [];
     const append = (item?: Dtos["ConversationItem"]) => {
       if (item?.body.kind !== "message" || item.body.role !== "user") return;
+      if (classifyRuntimeUserMessage(item).kind !== "normal") return;
       const value = item.body.parts.flatMap(part => part.kind === "text" ? [part.text] : []).join("\n");
       if (value.trim() && values.at(-1) !== value) values.push(value);
     };
     for (const row of view.rows) {
       if (row.kind === "item") append(row.item);
-      else for (const unit of row.units) append(unit.authoredItem);
+      else if (row.kind === "work" || row.kind === "final") for (const unit of row.units) append(unit.authoredItem);
     }
     return values;
   }
@@ -215,18 +220,27 @@
         if (!article) continue;
         const workflow = row.kind === "work" && view.workflow?.(row.lease);
         if (workflow) {
-          const reply = await workflow.read({locator: workflow.locator, structure:false, compact:true, expanded_groups:[], offset:0}, request.signal);
-          if (request.signal.aborted || !article.isConnected || !artifactActive) return;
-          if (reply.state === "ready") {
-            const node = reply.last_tool ?? [...reply.rows].reverse().find(node => node.kind === "ToolCall" && !node.completed_group);
-            if (node) {
-              if (row.kind === "work" && !isOpen(row)) { toggle(row, article); await tick(); }
-              if (!request.signal.aborted) article.querySelector("[data-workflow-slot]")?.dispatchEvent(new CustomEvent("atman-workflow-tool",
-                { detail:{node, digest: reply.locator.source.cursor.digest} }));
-              return;
+          try {
+            const reply = await workflow.read({locator: workflow.locator, structure:false, compact:true, expanded_groups:[], offset:0}, request.signal);
+            if (request.signal.aborted || !article.isConnected || !artifactActive) return;
+            if (reply.state === "ready") {
+              const node = reply.last_tool ?? [...reply.rows].reverse().find(node => node.kind === "ToolCall" && !node.completed_group);
+              if (node) {
+                if (row.kind === "work" && !isOpen(row)) { toggle(row, article); await tick(); }
+                if (!request.signal.aborted) article.querySelector("[data-workflow-slot]")?.dispatchEvent(new CustomEvent("atman-workflow-tool",
+                  { detail:{node, digest: reply.locator.source.cursor.digest} }));
+                return;
+              }
+            }
+          } catch (error) {
+            if (request.signal.aborted || !article.isConnected || !artifactActive) return;
+            // Fall through to local tool cards when workflow outline is unavailable on older hosts.
+            if (!(error instanceof Error && (error.message.includes("not found") || error.name === "ClientError" || error.name === "RemoteError"))) {
+              throw error;
             }
           }
         }
+        if (row.kind !== "work" && row.kind !== "final" && row.kind !== "item") continue;
         const unit = [...row.units].reverse().find(unit => unit.parts.some(part => part.kind === "tool_call" ||
           (part.kind === "tool_result" && (part.preview || view.artifacts?.targets.has(part)))));
         if (!unit) continue;
@@ -246,7 +260,7 @@
   let turnQuery = $state("");
   const historyTurns = $derived.by(() => {
     if (!pickTurn || !view.history) return [];
-    const items = view.rows.flatMap(row => row.kind === "item" ? [row.item] : row.units.flatMap(unit => unit.authoredItem ?? []));
+    const items = view.rows.flatMap(row => row.kind === "item" ? [row.item] : row.kind === "delivery" ? [] : row.units.flatMap(unit => unit.authoredItem ?? []));
     return items.flatMap(item => {
       if (item.body.kind !== "message" || item.body.role !== "user" || !view.history?.canRevert(item)) return [];
       const text = item.body.parts.flatMap(part => part.kind === "text" ? [part.text] : []).join(" ");
@@ -381,13 +395,14 @@
         {/key}
       {:else if first?.kind === "tool_call"}
         {@const summary = toolHeader(unit.parts, results)}
+        {@const groupLive = running && visible && artifactActive && (unit.origin === "live" || summary.completed < unit.parts.length)}
         {#if filter === "all" || summary.failures > 0}
         <details class="tool-group">
           <summary class="dispatch-heading" class:failed={summary.failures > 0} class:done={summary.completed === unit.parts.length}
             onclick={(event) => anchor(event.currentTarget)}>
-            {#if summary.waiting}<span aria-hidden="true">Ⅱ</span>{:else}{@render mark(live)}{/if}
-            <strong>{summary.waiting ? "waiting" : "working"}</strong>
-            <span class="intents" title={summary.intents.join(" → ")}>
+            {#if summary.waiting}<span aria-hidden="true">Ⅱ</span>{:else}{@render mark(groupLive)}{/if}
+            <strong>{summary.waiting ? "waiting" : running && summary.completed < unit.parts.length ? "working" : summary.failures > 0 ? "failed" : "worked"}</strong>
+            <span class="intents" class:multi={summary.intents.length > 1} title={summary.intents.join(" → ")}>
               <span class="trail">{#each summary.intents as label, i}<span class:latest={i === summary.intents.length - 1}>{i ? " → " : " · "}{label}</span>{/each}</span>
             </span>
             {#if summary.failures > 0}<span class="tool-count tool-failures" title="Failed tool calls">✗ {summary.failures} failed</span>{/if}
@@ -427,6 +442,7 @@
           {@const revert = authored && partIndex === 0 && view.history?.canRevert(authored)}
           {@const problem = problemKeys.has(problemKey(unit.key, partIndex)) ? problemKey(unit.key, partIndex) : undefined}
           {#if filter === "problems" && part.kind === "tool_result" && !problem}
+            <!-- filtered -->
           {:else if authored && partIndex === 0 && (revert || view.history?.canForkBefore(authored))}
             <div class="authored-first" data-read-part={partIndex}>
               <button type="button" class="history-turn" aria-label={revert ? "Review revert to before this turn" : "Fork this turn"}
@@ -517,6 +533,7 @@
           </aside>
         {/if}
         {#if row.kind === "work" && filter === "problems" && !problemRows.has(row.key)}
+          <!-- filtered -->
         {:else if row.kind === "work" && !row.folded && row.units.length > 0}
           <!-- Before the first final-answer preview the steps stream flat, in order; Work appears with the answer (flow_view/live.rs). -->
           <article data-conversation-item data-reading-key={row.key} class="entry work-flat">
@@ -539,6 +556,20 @@
                 onclick={() => view.bring?.(answer)}>↩</button>
             {/if}
             {@render units(row.units, true, undefined, true)}
+          </article>
+        {:else if row.kind === "delivery"}
+          <article data-conversation-item data-reading-key={row.key} class="entry">
+            <details class="delivery-card" data-delivery-kind={row.delivery.kind}>
+              <summary>
+                <span class="delivery-glyph" aria-hidden="true">{row.delivery.kind === "child" ? "↳" : row.delivery.kind === "process" ? "⚙" : "◎"}</span>
+                <span class="delivery-label">{row.delivery.label}</span>
+                {#if row.delivery.time}<span class="delivery-time">{row.delivery.time}</span>{/if}
+              </summary>
+              <div class="delivery-body">
+                {#if row.delivery.kind === "child"}<AnswerText text={row.delivery.body} />
+                {:else}<pre>{row.delivery.body}</pre>{/if}
+              </div>
+            </details>
           </article>
         {:else}
           {@const body = row.item.body}
@@ -780,8 +811,18 @@
   .tool-group .dispatch-heading:is(:hover,:focus-visible) { background: var(--work-hover); }
   .dispatch-heading > strong { flex: none; }
   .dispatch-heading .intents { flex: 1; min-width: 0; overflow: hidden; white-space: pre; display: flex; }
-  .intents { justify-content: flex-end; }
-  .intents .trail { flex: none; min-width: 100%; text-align: start; }
+  .intents:not(.multi) .trail { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .intents.multi { justify-content: flex-end; }
+  .intents.multi .trail { flex: none; min-width: 100%; text-align: start; }
+  .delivery-card { border-inline-start: 2px solid var(--accent); background: var(--work-bg); padding: 0.25rem 0.75rem; }
+  .delivery-card summary { display: flex; align-items: baseline; gap: 1ch; list-style: none; cursor: pointer; padding: 0.35rem 0.25rem; font: var(--fs-xs)/1.45 var(--atman-mono); color: var(--work-title); }
+  .delivery-card summary::-webkit-details-marker { display: none; }
+  .delivery-card summary:is(:hover, :focus-visible) { background: var(--work-hover); }
+  .delivery-glyph { color: var(--accent); flex: none; }
+  .delivery-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .delivery-time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .delivery-body { padding: 0.35rem 0.25rem 0.5rem 2ch; }
+  .delivery-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-xs)/1.45 var(--atman-mono); color: var(--muted); }
   .intents .latest { color: var(--fg); font-weight: bold; }
   .dispatch-heading.done :global(.braille) { color: var(--success); }
   .dispatch-heading.failed :global(.braille), .tool-failures { color: var(--danger); }

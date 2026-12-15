@@ -32,14 +32,17 @@
 
   function entries(): Entry[] {
     const result: Entry[] = [];
-    for (const row of rows) for (const unit of row.units) {
-      for (const [i, part] of unit.parts.entries()) {
-        const role = unit.assistantText || row.kind === "final" ? "assistant" : row.kind === "item" && row.item.body.kind === "message" ? row.item.body.role : "user";
-        const text = safePartText(part);
-        if (!text && !(part.kind === "tool_result" && part.artifact)) continue;
-        const label = part.kind === "tool_result" ? (part.preview_truncated ? "Tool result · preview" : "Tool result")
-          : part.kind === "text" ? role : part.kind.replace("_", " ");
-        result.push({part, key: JSON.stringify([unit.key, i]), unit: unit.key, label, text, kind: part.kind === "text" ? role : part.kind});
+    for (const row of rows) {
+      if (row.kind === "delivery") continue;
+      for (const unit of row.units) {
+        for (const [i, part] of unit.parts.entries()) {
+          const role = unit.assistantText || row.kind === "final" ? "assistant" : row.kind === "item" && row.item.body.kind === "message" ? row.item.body.role : "user";
+          const text = safePartText(part);
+          if (!text && !(part.kind === "tool_result" && part.artifact)) continue;
+          const label = part.kind === "tool_result" ? (part.preview_truncated ? "Tool result · preview" : "Tool result")
+            : part.kind === "text" ? role : part.kind.replace("_", " ");
+          result.push({part, key: JSON.stringify([unit.key, i]), unit: unit.key, label, text, kind: part.kind === "text" ? role : part.kind});
+        }
       }
     }
     return result;

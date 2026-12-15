@@ -1,4 +1,4 @@
-import { canonicalUuid, decodeDto, ClientError, type Dtos, type FlowClient } from "../src/index.ts";
+import { canonicalUuid, decodeDto, ClientError, RemoteError, type Dtos, type FlowClient } from "../src/index.ts";
 
 type Edit = Dtos["ComposerPreferenceEdit"];
 type Response = Dtos["FlowComposerResponse"];
@@ -63,6 +63,7 @@ export type PreferenceEditorView = Readonly<{
   applied?: string;
   busy: boolean;
   unsettled: boolean;
+  unsettledField?: Edit["field"];
   retryable: boolean;
   message: string;
 }>;
@@ -75,6 +76,21 @@ const rejection: Record<Dtos["ComposerPreferenceRejection"], string> = {
   different_intent: "This request matches a different change.",
   storage: "Could not save this setting.",
 };
+
+function wait(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(!signal.aborted);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 export class PreferenceEditor {
   #request: Request | undefined;
@@ -97,13 +113,21 @@ export class PreferenceEditor {
   }
 
   view(): PreferenceEditorView {
-    return { ...(this.#applied ? { applied: this.#applied } : {}), busy: this.#busy, unsettled: this.#request !== undefined, retryable: this.#retryable, message: this.#message };
+    return {
+      ...(this.#applied ? { applied: this.#applied } : {}),
+      busy: this.#busy,
+      unsettled: this.#request !== undefined,
+      ...(this.#request ? { unsettledField: this.#request.edit.field } : {}),
+      retryable: this.#retryable,
+      message: this.#message,
+    };
   }
 
   edit(expected: string, edit: Edit): string | undefined {
+    const revKey = edit.field === "eager_tier" || edit.field === "eager_risk" ? "eager_policy" : edit.field;
     if (this.signal.aborted || this.#busy || this.#request ||
-        this.current()?.edit_revisions?.[edit.field] !== expected) return;
-    const request = { expected_revision: expected, request_id: crypto.randomUUID(), edit };
+        this.current()?.edit_revisions?.[revKey] !== expected) return;
+    const request: Request = { expected_revision: expected, request_id: crypto.randomUUID(), session_only: true, edit };
     if (this.receipt && !this.receipt.archive.write(this.receipt.scope, this.flow.address, request)) {
       this.#message = "Check earlier settings changes before saving another.";
       this.changed();
@@ -116,20 +140,51 @@ export class PreferenceEditor {
 
   check(): void { if (!this.#busy && this.#request) void this.#dispatch(false); }
   retry(): void { if (!this.#busy && this.#retryable && this.#request) void this.#dispatch(true, true); }
+  discard(): void {
+    if (this.#busy || !this.#request) return;
+    this.#clear();
+    this.#retryable = false;
+    this.#message = "";
+    this.changed();
+  }
 
   async #dispatch(write: boolean, retry = false): Promise<void> {
-    const request = this.#request;
+    let request = this.#request;
     if (!request || this.signal.aborted) return;
     this.#busy = true;
     this.#retryable = false;
     this.#message = write ? "Saving…" : "Checking…";
     this.changed();
     try {
-      const { result } = await (write
-        ? this.flow.setComposerPreference(request, { signal: this.signal })
-        : this.flow.composerPreferenceStatus(request.request_id, { signal: this.signal }));
+      let result: Dtos["ComposerPreferenceResponse"];
+      if (write) {
+        try {
+          ({ result } = await this.flow.setComposerPreference(request, { signal: this.signal }));
+        } catch (error) {
+          if (!this.signal.aborted && request.session_only && error instanceof RemoteError &&
+              error.code === -32602 && error.message.includes("unknown field")) {
+            const { session_only: _dropped, ...legacy } = request;
+            request = legacy;
+            this.#request = legacy;
+            if (this.receipt) this.receipt.archive.write(this.receipt.scope, this.flow.address, legacy);
+            ({ result } = await this.flow.setComposerPreference(legacy, { signal: this.signal }));
+          } else {
+            throw error;
+          }
+        }
+      } else {
+        ({ result } = await this.flow.composerPreferenceStatus(request.request_id, { signal: this.signal }));
+      }
       if (this.signal.aborted) return;
-      const { outcome } = result;
+      let { outcome } = result;
+      if (outcome.status === "pending") {
+        for (const delay of [150, 300, 600, 1200, 2000, 3000]) {
+          if (!await wait(delay, this.signal) || this.#request !== request) return;
+          ({ result: { outcome } } = await this.flow.composerPreferenceStatus(request.request_id, { signal: this.signal }));
+          if (this.signal.aborted || this.#request !== request) return;
+          if (outcome.status !== "pending") break;
+        }
+      }
       switch (outcome.status) {
         case "applied":
           this.#applied = request.request_id;
@@ -155,10 +210,16 @@ export class PreferenceEditor {
       await this.refresh();
     } catch (error) {
       if (this.signal.aborted) return;
-      if (write && !retry && error instanceof ClientError && error.outcome === "not_sent") {
+      if (error instanceof RemoteError) {
+        this.#clear();
+        this.#retryable = false;
+        this.#message = error.message || "Could not save setting.";
+      } else if (write && !retry && error instanceof ClientError && error.outcome === "not_sent") {
         this.#clear();
         this.#message = "The change could not be sent.";
-      } else if (this.#request) this.#message = "Save is unconfirmed.";
+      } else if (this.#request) {
+        this.#message = "Save is unconfirmed.";
+      }
     } finally {
       this.#busy = false;
       if (!this.signal.aborted) this.changed();

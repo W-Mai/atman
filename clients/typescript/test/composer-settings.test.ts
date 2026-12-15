@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import type { Dtos } from "../src/index.ts";
-import { projectReasoning } from "../web/composer-settings.ts";
+import { RemoteError, type Dtos, type FlowClient } from "../src/index.ts";
+import { projectReasoning, type ConsoleSettings } from "../web/composer-settings.ts";
+import { PreferenceEditor } from "../web/preference-editor.ts";
 
 test("meter hits stay on the active model's scale, including the last of more than eight budgets", () => {
   const budgets = Array.from({ length: 10 }, (_, i) => ({ type: "budget_tokens" as const, tokens: (i + 1) * 512 }));
@@ -31,4 +32,96 @@ test("an inherited peak shows its effective effort and special selections keep t
   expect(projectReasoning({ ...source, requested: { type: "auto" } })?.marker).toBe("A");
   expect(projectReasoning({ ...source, requested: { type: "disabled" } })?.marker).toBe("⌀");
   expect(projectReasoning({ ...source, error: "Unavailable" })?.marker).toBe("!");
+});
+
+function preferenceHarness() {
+  const controller = new AbortController();
+  let changes = 0;
+  let refreshes = 0;
+  const settings: ConsoleSettings = {
+    model: {
+      status: "ready",
+      key: "m1",
+      model: "m1",
+      provider: "openai-compatible",
+      reasoning: { available: true, choices: [], configured: { type: "provider_default" }, effective: null, requested: null, error: null },
+      context_budget: null,
+    },
+    origins: null,
+    catalog: { truncated: false, rows: [] },
+    trust_choices: { modes: [], escalations: [] },
+    edit_revisions: { model: "rev-1", reasoning: "rev-1", trust_mode: "rev-1", escalation: "rev-1", eager_policy: "rev-1" },
+  };
+  return {
+    controller,
+    settings,
+    stats: () => ({ changes, refreshes }),
+    make(flow: {
+      setComposerPreference: (req: Omit<Dtos["SetComposerPreferenceRequest"], "flow">) => Promise<{ result: Dtos["ComposerPreferenceResponse"] }>;
+      composerPreferenceStatus?: (id: string) => Promise<{ result: Dtos["ComposerPreferenceResponse"] }>;
+    }) {
+      return new PreferenceEditor(
+        { address: { session_id: "s", instance_id: "i" }, ...flow } as unknown as FlowClient,
+        controller.signal,
+        () => settings as never,
+        () => { changes++; },
+        async () => { refreshes++; },
+      );
+    },
+  };
+}
+
+test("PreferenceEditor downgrades session_only on -32602 unknown field and unlocks on RemoteError", async () => {
+  const h = preferenceHarness();
+  const seen: boolean[] = [];
+  const ed = h.make({
+    async setComposerPreference(req) {
+      seen.push("session_only" in req);
+      if ("session_only" in req) throw new RemoteError(-32602, "unknown field `session_only`", null);
+      return { result: { outcome: { status: "applied" } } as Dtos["ComposerPreferenceResponse"] };
+    },
+  });
+  ed.edit("rev-1", { field: "model", key: "m2" });
+  await Bun.sleep(10);
+  expect(seen).toEqual([true, false]);
+  expect(ed.view()).toMatchObject({ busy: false, unsettled: false, message: "Saved" });
+
+  const edErr = h.make({
+    async setComposerPreference() {
+      throw new RemoteError(-32603, "Preference storage read-only", null);
+    },
+  });
+  edErr.edit("rev-1", { field: "model", key: "m2" });
+  await Bun.sleep(10);
+  expect(edErr.view()).toMatchObject({ busy: false, unsettled: false, retryable: false, message: "Preference storage read-only" });
+});
+
+test("PreferenceEditor auto-polls pending outcome and supports discard()", async () => {
+  const h = preferenceHarness();
+  let polls = 0;
+  const ed = h.make({
+    async setComposerPreference() {
+      return { result: { outcome: { status: "pending" } } as Dtos["ComposerPreferenceResponse"] };
+    },
+    async composerPreferenceStatus() {
+      polls++;
+      return { result: { outcome: { status: "applied" } } as Dtos["ComposerPreferenceResponse"] };
+    },
+  });
+  ed.edit("rev-1", { field: "model", key: "m2" });
+  await Bun.sleep(220);
+  expect(polls).toBe(1);
+  expect(ed.view()).toMatchObject({ busy: false, unsettled: false, message: "Saved" });
+  expect(h.stats().refreshes).toBe(1);
+
+  const edDiscard = h.make({
+    async setComposerPreference() {
+      return { result: { outcome: { status: "not_found" } } as Dtos["ComposerPreferenceResponse"] };
+    },
+  });
+  edDiscard.edit("rev-1", { field: "model", key: "m2" });
+  await Bun.sleep(10);
+  expect(edDiscard.view().unsettled).toBe(true);
+  edDiscard.discard();
+  expect(edDiscard.view()).toMatchObject({ unsettled: false, retryable: false, message: "" });
 });

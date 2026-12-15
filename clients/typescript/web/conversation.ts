@@ -14,7 +14,7 @@ import { observeDurable, waitForReadRetry } from "./durable-observer.ts";
 import type { DurableObservationState } from "./durable-observer.ts";
 import { observeInbox } from "./inbox.ts";
 import type { InboxAction, InboxControls, InboxView } from "./inbox.ts";
-import { leaseKey, project } from "./live-projection.ts";
+import { leaseKey, project, hostEntry } from "./live-projection.ts";
 import type { Lease, State as ProjectionState } from "./live-projection.ts";
 import { sameHistoryHead } from "./history-controller.ts";
 import type { HistoryBinding, HistoryController } from "./history-controller.ts";
@@ -86,6 +86,7 @@ export type ConversationConsole = Readonly<{
   editPreference: (expected: string, edit: Dtos["ComposerPreferenceEdit"]) => string | undefined;
   checkPreference: () => void;
   retryPreference: () => void;
+  discardPreference: () => void;
   showHistory?: (trigger: HTMLButtonElement) => void;
   askQuestion?: (trigger: HTMLButtonElement) => void;
   addImages: (images: readonly Dtos["InlineImage"][]) => string | undefined;
@@ -202,7 +203,12 @@ function pageIdentity(page: Page): string {
 }
 
 function workWitness(item: Item): boolean {
-  return item.work != null && item.body.kind === "message" && item.body.role !== "system" && item.body.parts.length > 0;
+  return item.work != null &&
+    (item.work.role === "work" || item.work.role === "final_answer") &&
+    item.body.kind === "message" &&
+    item.body.role !== "system" &&
+    item.body.parts.length > 0 &&
+    !hostEntry(item);
 }
 
 function visibleAnchor(content: HTMLElement): HTMLElement | undefined {
@@ -607,6 +613,7 @@ export function showConversation(
       },
       checkPreference: () => { if (isCurrent() && options.active()) preferences?.check(); },
       retryPreference: () => { if (isCurrent() && options.active()) preferences?.retry(); },
+      discardPreference: () => { if (isCurrent() && options.active()) preferences?.discard(); },
       showHistory: (trigger) => {
         if (isCurrent()) options.history?.branches(history, trigger);
       },

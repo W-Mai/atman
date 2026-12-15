@@ -2578,6 +2578,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
           "Web client update required",
           `${message(error)} Reload the page to load the updated bundle.`,
           button("Reload page", "Reload page", () => location.reload(), "primary"),
+          ...(activeHost !== "local"
+            ? [button("Switch to local", "Switch back to local host", () => switchHost("local"))]
+            : []),
         );
       } else if (auth.node.open || unauthorized) {
         renderDisconnected();

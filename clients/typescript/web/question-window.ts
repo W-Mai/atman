@@ -591,7 +591,7 @@ export class QuestionWindow {
       try {
         if ((owner && !boundary) || (this.#pending && !owner)) throw new Error("Wait for the first question to be confirmed.");
         const { model } = await readModels(choice, owner, signal);
-        if (model.status !== "ready" || !model.context_budget) throw new Error("This model has no available context budget.");
+        if (model.status !== "ready") throw new Error("This model is unavailable.");
         if (reason && (!model.reasoning.available || model.reasoning.error)) throw new Error(model.reasoning.error || "Reasoning is unavailable for this model.");
         if (owner && boundary) {
           const effort = questionEffort(reason);
@@ -633,7 +633,7 @@ export class QuestionWindow {
         void chooseModel(id, revision, selection);
         return id;
       },
-      checkPreference: () => {}, retryPreference: () => {},
+      checkPreference: () => {}, retryPreference: () => {}, discardPreference: () => {},
       edit: (text) => {
         if (this.#keep) return;
         this.#text = text;

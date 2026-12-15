@@ -20,6 +20,7 @@ export const problemKey = (unit: string, part: number) => `${unit}:${part}`;
 export function collectProblems(rows: readonly Row[]): Problem[] {
   const found: Problem[] = [];
   for (const row of rows) {
+    if (row.kind === "delivery") continue;
     const names = new Map<string, string>();
     for (const unit of row.units) for (const part of unit.parts)
       if (part.kind === "tool_call" && part.approval_key) names.set(part.approval_key, part.name);

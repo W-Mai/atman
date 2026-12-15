@@ -4,7 +4,7 @@ type Reasoning = Dtos["ComposerReasoning"];
 type FlowSettings = Dtos["FlowComposerResponse"];
 export type ConsoleSettings = Pick<FlowSettings, "model" | "origins" | "catalog" | "trust_choices"> & Readonly<{
   trust?: FlowSettings["trust"];
-  edit_revisions?: Partial<Pick<Dtos["ComposerPreferenceRevisions"], "model" | "reasoning" | "trust_mode" | "escalation">> | null;
+  edit_revisions?: Partial<Pick<Dtos["ComposerPreferenceRevisions"], "model" | "reasoning" | "trust_mode" | "escalation" | "eager_policy">> | null;
   question?: true;
 }>;
 const effortRanks = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];

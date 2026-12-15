@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import type { AtmanClient, Dtos } from "../src/index.ts";
 
-  type Mode = Dtos["SessionDirectoryChange"]["kind"];
+  type Mode = "rename" | "move" | "delete";
   type Target = { id: string; api: AtmanClient; signal: AbortSignal; autoName: boolean; instance: string | undefined; original?: boolean; continuation?: string };
   type View = Dtos["SessionView"];
   let { canDelete, installed, originalEdited }: {

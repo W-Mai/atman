@@ -1,4 +1,5 @@
 import type { Dtos, DurableCursor } from "../src/index.ts";
+import { classifyRuntimeUserMessage, type DeliveryCard } from "./delivery.ts";
 
 type Address = Dtos["FlowAddress"];
 type Head = Dtos["HistoryHead"];
@@ -44,6 +45,7 @@ export type Unit = {
 export type ToolResultLink = { unit: string; part: Extract<Part, {kind: "tool_result"}> };
 export type Row =
   | { kind: "item"; key: string; item: Item; units: Unit[] }
+  | { kind: "delivery"; key: string; delivery: DeliveryCard }
   | { kind: "work"; key: string; lease: Lease; units: Unit[]; results?: Map<string, ToolResultLink | undefined>; folded: boolean; summary?: string; running?: true; completeStart?: true; arriving?: true }
   | { kind: "final"; key: string; lease: Lease; publication: string; units: Unit[] };
 type DraftUnit = Unit & { live: DraftId; lease: string; run: string; publication: string | undefined };
@@ -158,12 +160,9 @@ function exactPreview(live: DraftUnit, durable: DurableUnit, ordinals: readonly 
     });
 }
 
-const hostEntryLead = "Runtime entry invocation.";
-/** The runtime's own entry message: a user-role invocation row that is not a user turn and starts with the fixed lead-in. */
+/** The runtime's own entry message: a user-role row that is not a user turn and carries the fixed JSON lead-in. */
 export function hostEntry(item: Item): boolean {
-  const part = item.body.kind === "message" ? item.body.parts[0] : undefined;
-  return item.body.kind === "message" && item.body.role === "user" && !item.user_turn && item.work?.role === "invocation" &&
-    part?.kind === "text" && part.text.startsWith(hostEntryLead);
+  return classifyRuntimeUserMessage(item).kind === "hidden";
 }
 
 export function project(input: Input | TemporaryInput, previous?: State): { rows: Row[]; state: State } {
@@ -247,10 +246,16 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
   for (const item of items) {
     const id = itemKey(item.id);
     const stableId = key(source, id);
-    const units = durableUnits(item, stableId);
     const owner = item.work;
-    if (owner?.role === "invocation") admissions.add(leaseKey(owner.lease));
     if (owner && item.body.kind === "deferred") incomplete.add(leaseKey(owner.lease));
+    const userClass = classifyRuntimeUserMessage(item);
+    if (userClass.kind === "hidden") continue;
+    if (owner?.role === "invocation") admissions.add(leaseKey(owner.lease));
+    if (userClass.kind === "delivery") {
+      rows.push({ kind: "delivery", key: stableId, delivery: userClass.card });
+      continue;
+    }
+    const units = durableUnits(item, stableId);
     const first = units[0];
     if (owner?.role === "work" && first && item.body.kind === "message" && item.body.role === "user")
       first.authoredItem = item;
@@ -340,7 +345,7 @@ export function project(input: Input | TemporaryInput, previous?: State): { rows
   }
   // A missing observation is not a replacement witness. Retain only the last displayed edition for the next trusted observation.
   if (received === undefined && old) state.displayed = old.displayed;
-  const visibleRows = rows.filter(row => row.kind === "item" || row.units.length > 0 ||
+  const visibleRows = rows.filter(row => row.kind === "item" || row.kind === "delivery" || row.units.length > 0 ||
     (row.kind === "work" && hasDetails?.has(leaseKey(row.lease))));
   for (const row of visibleRows) {
     if (row.kind === "final") row.key = key(row.key, row.units[0]!.key);

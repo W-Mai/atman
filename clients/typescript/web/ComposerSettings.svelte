@@ -9,8 +9,8 @@
   type Row = { name: string; value: string; origin?: Origin };
 
   type Edit = Dtos["ComposerPreferenceEdit"];
-  type Section = Edit["field"] | "theme";
-  let { settings, browse, close, section, openTheme, setTheme, preference, edit, check, retry }: {
+  type Section = "model" | "reasoning" | "trust_mode" | "escalation" | "theme";
+  let { settings, browse, close, section, openTheme, setTheme, preference, edit, check, retry, discard }: {
     settings: Snapshot;
     browse: (query: string, signal: AbortSignal) => Promise<Snapshot | undefined>;
     close: () => void;
@@ -21,6 +21,7 @@
     edit: (revision: string, value: Edit) => string | undefined;
     check: () => void;
     retry: () => void;
+    discard: () => void;
   } = $props();
 
   const titleId = $props.id();
@@ -168,8 +169,9 @@
   }
 
   function choose(value: Edit, snapshot = settings): void {
-    const revision = snapshot.edit_revisions?.[value.field];
-    if (!locked && revision && revision === settings.edit_revisions?.[value.field]) sent = edit(revision, value);
+    const revKey = value.field === "eager_tier" || value.field === "eager_risk" ? "eager_policy" : value.field;
+    const revision = snapshot.edit_revisions?.[revKey];
+    if (!locked && revision && revision === settings.edit_revisions?.[revKey]) sent = edit(revision, value);
   }
 
   function navigate(event: KeyboardEvent): void {
@@ -320,6 +322,7 @@
       <span role="status">{preference.message}</span>
       {#if preference.unsettled && !preference.busy}<button type="button" onclick={check}>Check status</button>{/if}
       {#if preference.retryable}<button type="button" onclick={retry}>Retry original change</button>{/if}
+      {#if preference.unsettled && !preference.busy}<button type="button" onclick={discard}>Discard</button>{/if}
     </div>
   {/if}
   <details class="setting-details">

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { flushSync, onDestroy, onMount, untrack, tick } from "svelte";
-  import type { Dtos } from "../src/index.ts";
+  import { ClientError, RemoteError, type Dtos } from "../src/index.ts";
   import { fitMetrics, metricNumber, workflowMetrics, workflowBlocks, workflowShows, type WorkflowObservation, type WorkflowReview } from "./workflow.ts";
   import WorkflowPanel from "./WorkflowPanel.svelte";
   import WorkMark from "./WorkMark.svelte";
@@ -48,6 +48,7 @@
   let sourceDetails = $state(seed?.sourceDetails ?? false);
   let report = $state.raw<Report | undefined>(seed?.report);
   let notice = $state("");
+  let noticeRetryable = $state(true);
   let busy = $state(false);
   let retry = $state(0);
   let offset = $state(0);
@@ -168,7 +169,8 @@
       const cell = parseFloat(style.rowGap);
       treeColumns = cell > 0 ? Math.floor(tree.clientWidth / cell) : 0;
       if (viewport) {
-        const available = viewport instanceof HTMLDialogElement ? parseFloat(getComputedStyle(viewport).maxHeight) : viewport.clientHeight;
+        const headerOffset = viewport.classList.contains("content") ? 40 : 0;
+        const available = (viewport instanceof HTMLDialogElement ? parseFloat(getComputedStyle(viewport).maxHeight) : viewport.clientHeight) - headerOffset;
         if (available > 0) element.style.setProperty("--workflow-viewport", available + "px");
       }
     });
@@ -214,6 +216,7 @@
     issued = request;
     busy = true;
     notice = "";
+    noticeRetryable = true;
     // Append only to rows from exactly the same snapshot and presentation.
     const start = report?.locator.source.cursor.digest === source && loadedMode === layout ? offset : 0;
     try {
@@ -237,9 +240,19 @@
         }
         notice = result.state === "capacity" ? result.kind === "readers_busy" ? "Host is busy." : "Workflow exceeds the host read limit."
           : result.state === "source_changed" ? "Conversation changed." : "Workflow unavailable.";
+        noticeRetryable = result.state !== "unavailable";
       }
     } catch (error) {
-      if (!request.signal.aborted) { notice = error instanceof Error ? error.message : "Workflow unavailable."; received = key; }
+      if (!request.signal.aborted) {
+        if ((error instanceof RemoteError && error.code === -32601) || (error instanceof ClientError && error.kind === "capability")) {
+          notice = "Workflow unavailable on this host.";
+          noticeRetryable = false;
+        } else {
+          notice = error instanceof Error ? error.message : "Workflow unavailable.";
+          noticeRetryable = true;
+        }
+        received = key;
+      }
     } finally {
       if (issued === request) {
         issued = undefined;
@@ -411,7 +424,7 @@
           {/each}
         </dl>
       {/if}
-      {#if notice}<p role="status">{notice} <button onclick={() => retry++}>Retry</button></p>
+      {#if notice}<p role="status">{notice}{#if noticeRetryable} <button onclick={() => retry++}>Retry</button>{/if}</p>
       {:else if !report}<p role="status"><span class="loading-mark" aria-hidden="true"></span>Reading workflow…</p>
       {:else if !stats?.nodes}<p>No recorded workflow nodes.</p>{/if}
       {#if report}
@@ -543,14 +556,14 @@
   dt { flex: none; } dd { overflow-wrap: anywhere; }
   .metrics { display: flex; flex-wrap: wrap; gap: 0 2ch; padding: .5lh 1ch; }
   .more { margin-top: .35lh; }
-  dialog { color: var(--fg); background: var(--bg); border: 1px solid var(--work-rail); padding: 1ch; width: min(110ch, 96vw); max-height: 90dvh; overflow: auto; font: var(--fs)/1.45 var(--atman-mono); }
+  dialog { color: var(--fg); background: var(--bg); border: 1px solid var(--work-rail); padding: 1ch; width: min(110ch, 96vw); max-height: 90dvh; overflow: auto; font: var(--fs)/1.45 var(--atman-mono); --workflow-sticky-top: 0px; }
   dialog::backdrop { background: var(--scrim); }
   @container (width < 56ch) { .heading strong { display: none; } }
   @container (width < 24ch) { .clock { display: none; } }
   @container (min-width: 100ch) {
     .body { --workflow-wide: 1; }
     .body.inspecting { grid-template-columns: minmax(0, 1fr) clamp(30ch, 33.333%, 42ch); column-gap: 3ch; }
-    aside { position: sticky; top: 0; display:flex; flex-direction:column; max-height:var(--workflow-viewport, 90dvh); }
+    aside { position: sticky; top: var(--workflow-sticky-top, var(--row-h)); display:flex; flex-direction:column; max-height:var(--workflow-viewport, 90dvh); }
     aside > :not(.detail-content) { flex:none; }
     .detail-content { min-height:0; overflow:auto; overscroll-behavior:contain; }
   }
