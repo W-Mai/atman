@@ -1,3 +1,5 @@
+pub(in crate::acp) mod legacy;
+
 use agent_client_protocol::{Error, v1::schema};
 
 use super::{

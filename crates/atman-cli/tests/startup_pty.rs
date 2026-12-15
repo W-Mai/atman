@@ -1525,12 +1525,49 @@ async fn acp_resume_uses_the_native_writer_without_replaying_or_stealing_it() {
         };
         let (result, replay) = request(&mut child, &mut output, 2, method, params).await;
         assert_eq!(replay, "");
+        let model = result["configOptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|option| option["id"] == "model")
+            .unwrap();
+        assert_eq!(result["models"]["currentModelId"], model["currentValue"]);
+        assert_eq!(
+            result["models"]["availableModels"],
+            Value::Array(
+                model["options"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|choice| json!({
+                        "modelId": choice["value"],
+                        "name": choice["name"],
+                        "description": choice["description"],
+                    }))
+                    .collect()
+            )
+        );
         let id =
             session.unwrap_or_else(|| serde_json::from_value(result["sessionId"].clone()).unwrap());
-        let (result, answer) = request(
+        let (current, selection) = if session.is_some() {
+            ("fixture", "smart")
+        } else {
+            ("smart", "fixture")
+        };
+        assert_eq!(model["currentValue"], current);
+        let (updated, _) = request(
             &mut child,
             &mut output,
             3,
+            "session/set_model",
+            json!({"sessionId":id,"modelId":selection}),
+        )
+        .await;
+        assert_eq!(updated, json!({}));
+        let (result, answer) = request(
+            &mut child,
+            &mut output,
+            4,
             "session/prompt",
             json!({"sessionId":id,"prompt":[{"type":"text","text":text}]}),
         )
@@ -1540,7 +1577,7 @@ async fn acp_resume_uses_the_native_writer_without_replaying_or_stealing_it() {
         request(
             &mut child,
             &mut output,
-            4,
+            5,
             "session/close",
             json!({"sessionId":id}),
         )

@@ -16,7 +16,7 @@ use super::{
     invalid,
     observation::{ImageRole, TextKind, ToolStatus, Update},
     replay, runtime_error, session_id,
-    settings::v1 as config,
+    settings::v1::{self as config, legacy},
 };
 
 pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
@@ -165,7 +165,9 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
         .on_receive_request(
             {
                 let state = state.clone();
-                async move |request: schema::NewSessionRequest, responder, connection| {
+                async move |legacy::NewSessionRequest(request): legacy::NewSessionRequest,
+                            responder,
+                            connection| {
                     let state = state.clone();
                     connection.clone().spawn(async move {
                         let binding = match attach(
@@ -185,11 +187,12 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                             Ok(snapshot) => snapshot,
                             Err(error) => return responder.respond_with_error(error),
                         };
-                        responder.respond(
+                        responder.respond(legacy::with_models(
                             schema::NewSessionResponse::new(binding.session.id.to_string())
                                 .modes(config::modes(&snapshot))
                                 .config_options(config::options(&snapshot)),
-                        )?;
+                            snapshot,
+                        ))?;
                         binding.ready();
                         send_commands(&connection, &binding).await
                     })
@@ -200,7 +203,9 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
         .on_receive_request(
             {
                 let state = state.clone();
-                async move |request: schema::LoadSessionRequest, responder, connection| {
+                async move |legacy::LoadSessionRequest(request): legacy::LoadSessionRequest,
+                            responder,
+                            connection| {
                     let state = state.clone();
                     connection.clone().spawn(async move {
                         let result = async {
@@ -218,9 +223,12 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                             send_commands(&connection, &binding).await?;
                             Ok((
                                 binding,
-                                schema::LoadSessionResponse::new()
-                                    .modes(config::modes(&snapshot))
-                                    .config_options(config::options(&snapshot)),
+                                legacy::with_models(
+                                    schema::LoadSessionResponse::new()
+                                        .modes(config::modes(&snapshot))
+                                        .config_options(config::options(&snapshot)),
+                                    snapshot,
+                                ),
                             ))
                         }
                         .await;
@@ -240,7 +248,9 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
         .on_receive_request(
             {
                 let state = state.clone();
-                async move |request: schema::ResumeSessionRequest, responder, connection| {
+                async move |legacy::ResumeSessionRequest(request): legacy::ResumeSessionRequest,
+                            responder,
+                            connection| {
                     let state = state.clone();
                     connection.clone().spawn(async move {
                         let result = async {
@@ -258,9 +268,12 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                             send_commands(&connection, &binding).await?;
                             Ok((
                                 binding,
-                                schema::ResumeSessionResponse::new()
-                                    .modes(config::modes(&snapshot))
-                                    .config_options(config::options(&snapshot)),
+                                legacy::with_models(
+                                    schema::ResumeSessionResponse::new()
+                                        .modes(config::modes(&snapshot))
+                                        .config_options(config::options(&snapshot)),
+                                    snapshot,
+                                ),
                             ))
                         }
                         .await;
@@ -280,7 +293,9 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
         .on_receive_request(
             {
                 let state = state.clone();
-                async move |request: schema::ForkSessionRequest, responder, connection| {
+                async move |legacy::ForkSessionRequest(request): legacy::ForkSessionRequest,
+                            responder,
+                            connection| {
                     let state = state.clone();
                     connection.clone().spawn(async move {
                         let result = async {
@@ -296,10 +311,12 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                                 attach_view(&state, binding, observation, false, &connection)
                                     .await?;
                             let snapshot = binding.settings.snapshot(&binding.session).await?;
-                            let response =
+                            let response = legacy::with_models(
                                 schema::ForkSessionResponse::new(binding.session.id.to_string())
                                     .modes(config::modes(&snapshot))
-                                    .config_options(config::options(&snapshot));
+                                    .config_options(config::options(&snapshot)),
+                                snapshot,
+                            );
                             Ok((binding, response))
                         }
                         .await;
@@ -427,21 +444,36 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
                 async move |request: schema::SetSessionModeRequest, responder, connection| {
                     let state = state.clone();
                     connection.clone().spawn(async move {
-                        let result = async {
-                            let binding = state.binding(session_id(&request.session_id.0)?).await?;
-                            let snapshot = binding
-                                .settings
-                                .set(&binding.session, "mode", &request.mode_id.0)
-                                .await?;
-                            connection.send_notification(schema::SessionNotification::new(
-                                request.session_id,
-                                schema::SessionUpdate::ConfigOptionUpdate(
-                                    schema::ConfigOptionUpdate::new(config::options(&snapshot)),
-                                ),
-                            ))?;
-                            Ok(schema::SetSessionModeResponse::new())
-                        }
-                        .await;
+                        let result = set_legacy_selection(
+                            &state,
+                            &connection,
+                            request.session_id,
+                            "mode",
+                            &request.mode_id.0,
+                        )
+                        .await
+                        .map(|()| schema::SetSessionModeResponse::new());
+                        responder.respond_with_result(result)
+                    })
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let state = state.clone();
+                async move |request: legacy::SetModelRequest, responder, connection| {
+                    let state = state.clone();
+                    connection.clone().spawn(async move {
+                        let result = set_legacy_selection(
+                            &state,
+                            &connection,
+                            request.session_id,
+                            "model",
+                            &request.model_id,
+                        )
+                        .await
+                        .map(|()| legacy::SetModelResponse {});
                         responder.respond_with_result(result)
                     })
                 }
@@ -509,6 +541,26 @@ pub(super) fn handlers(state: Arc<State>) -> impl ConnectTo<Client> {
             },
             agent_client_protocol::on_receive_notification!(),
         )
+}
+
+async fn set_legacy_selection(
+    state: &State,
+    connection: &ConnectionTo<Client>,
+    id: schema::SessionId,
+    option: &str,
+    value: &str,
+) -> Result<(), Error> {
+    let binding = state.binding(session_id(&id.0)?).await?;
+    let snapshot = binding
+        .settings
+        .set(&binding.session, option, value)
+        .await?;
+    connection.send_notification(schema::SessionNotification::new(
+        id,
+        schema::SessionUpdate::ConfigOptionUpdate(schema::ConfigOptionUpdate::new(
+            config::options(&snapshot),
+        )),
+    ))
 }
 
 async fn send_commands(connection: &ConnectionTo<Client>, binding: &Binding) -> Result<(), Error> {
