@@ -158,6 +158,12 @@ test("an exact final handoff preserves both keys and keeps Final Thinking in Wor
     parts: final.parts.map((part, ordinal) => ({ live: part.id, published_parts: [ordinal] })),
   }];
   const before = project(input(2, snapshot(2, { final_answer: final })));
+  // The durable page can arrive before the next draft snapshot and its handoff.
+  const early = project({
+    ...input(3, snapshot(2, { final_answer: final }), [authored, stored]), verifiedCheckpoints: [cursor(2)],
+  }, before.state);
+  expect(early.rows.map(row => row.kind)).toEqual(["item", "work", "final"]);
+  expect(early.rows[2]!.units.map(unit => unit.origin)).toEqual(["durable"]);
   const after = project(input(3, snapshot(3, { handoffs }), [authored, stored]), before.state);
   expect(after.rows.map(row => row.kind)).toEqual(["item", "work", "final"]);
   expect(after.rows.map(row => row.key)).toEqual(before.rows.map(row => row.key));

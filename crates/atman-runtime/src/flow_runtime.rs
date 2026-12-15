@@ -1691,6 +1691,40 @@ mod tests {
             assert_eq!(witnessed.parts[0].published_parts, vec![0, 1, 2, 3]);
             assert_eq!(context.messages().last(), Some(&message));
 
+            // A client may see the committed page before the matching draft update.
+            // The preview must already carry the publication ID and original message ordinal.
+            let draft = worker
+                .begin_live_call(lease.clone(), lease.run.clone(), "example".into())
+                .unwrap();
+            draft.restart();
+            draft.observe(&NodeEvent::LlmChunk {
+                text: "Done".into(),
+                cumulative_tokens: 1,
+            });
+            let stream = observation.snapshot().unwrap().calls[0].parts[0].id.clone();
+            let producer = draft.defer_provider_draft().unwrap();
+            drop(draft);
+            let mut final_message = publication.clone();
+            final_message.id = Uuid::now_v7();
+            final_message.message = Message::assistant_text(lease.turn.clone(), "Done");
+            final_message.message.origin = MessageOrigin::FinalAnswer;
+            final_message.message.parts.insert(
+                0,
+                MessagePart::FinalAnswerSummary {
+                    text: "Summary".into(),
+                },
+            );
+            let preview = worker
+                .live_output
+                .prepare_final(&final_message, Some(&producer))
+                .unwrap();
+            let visible = observation.snapshot().unwrap().final_answer.unwrap();
+            assert_eq!(visible.id, final_message.id);
+            assert_eq!(visible.parts[0].id.call, visible.id);
+            assert_eq!(visible.parts[0].id.part, 1);
+            assert_eq!(visible.parts[0].provider.as_ref(), Some(&stream));
+            drop(preview);
+
             // The awaited delivery run promotes the provider Message, even past the preview limit.
             let draft = worker
                 .begin_live_call(lease.clone(), lease.run.clone(), "example".into())
@@ -1712,10 +1746,9 @@ mod tests {
                 .live_output
                 .prepare_final(&changed, Some(&producer))
                 .unwrap();
-            assert_eq!(
-                observation.snapshot().unwrap().final_answer.unwrap().id,
-                changed.id
-            );
+            let rejected = observation.snapshot().unwrap().final_answer.unwrap();
+            assert_eq!(rejected.id, changed.id);
+            assert!(rejected.parts[0].provider.is_none());
             drop(preview);
             let delivery = crate::event::FlowRunId::now();
             let mut final_ctx = ctx
@@ -1743,7 +1776,9 @@ mod tests {
             let witness = observed.handoffs.last().unwrap();
             assert_eq!(witness.run, delivery);
             assert_ne!(witness.publication, identity.call);
-            assert_eq!(witness.parts[0].live, identity);
+            assert_eq!(witness.parts[0].live.call, witness.publication);
+            assert_eq!(witness.parts[0].live.attempt, 0);
+            assert_eq!(witness.parts[0].provider.as_ref(), Some(&identity));
             assert_eq!(context.messages().last().unwrap().text_concat(), text);
         }
         let mut cancelled = publication;

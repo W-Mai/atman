@@ -106,6 +106,8 @@ pub struct DraftDisplayId {
 #[derive(Clone, Debug)]
 pub struct ObservedDraftPart {
     pub id: DraftDisplayId,
+    /// Local stream provenance. The final preview itself always belongs to the publication.
+    pub provider: Option<DraftDisplayId>,
     pub body: ObservedDraftPartBody,
 }
 
@@ -142,6 +144,8 @@ pub struct DraftHandoff {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftHandoffPart {
     pub live: DraftDisplayId,
+    /// Original provider part for incremental consumers that already sent its prefix.
+    pub provider: Option<DraftDisplayId>,
     pub published_parts: Vec<usize>,
 }
 
@@ -303,7 +307,6 @@ impl FlowWorker {
 pub(in crate::flow_runtime) struct PreparedFinalDraft {
     source: Arc<LiveOutput>,
     id: Uuid,
-    publication: Uuid,
     plain: Option<Vec<PlainPart>>,
     head: Option<HistoryHead>,
 }
@@ -327,7 +330,7 @@ impl LiveOutput {
         }
         let head = state.history_head.clone();
         // An awaited delivery may have a different run. Only the original, unused
-        // Message token can transfer its display identity within this lease and head.
+        // Message token can identify the stream within this lease and head.
         let original = provider
             .filter(|draft| draft.belongs_to(self))
             .and_then(|draft| {
@@ -345,7 +348,6 @@ impl LiveOutput {
                         .all(|(left, (_, right))| left.matches(right)))
                 .then_some((call.id, call.attempt))
             });
-        let (id, attempt) = original.unwrap_or((publication.id, 0));
         let mut remaining = MAX_CONTENT_BYTES;
         let parts = final_parts(publication)
             .enumerate()
@@ -363,10 +365,15 @@ impl LiveOutput {
                 };
                 Some(ObservedDraftPart {
                     id: DraftDisplayId {
-                        call: id,
-                        attempt,
-                        part: if original.is_some() { index } else { part },
+                        call: publication.id,
+                        attempt: 0,
+                        part,
                     },
+                    provider: original.map(|(call, attempt)| DraftDisplayId {
+                        call,
+                        attempt,
+                        part: index,
+                    }),
                     body,
                 })
             })
@@ -383,12 +390,12 @@ impl LiveOutput {
                 | ObservedDraftPartBody::FinalAnswer(value) => value.truncated,
                 _ => false,
             });
-        let plain = original.and_then(|_| state.workbench.deferred.remove(&id)?.plain);
+        let plain = original.and_then(|(id, _)| state.workbench.deferred.remove(&id)?.plain);
         state.workbench.final_answer = Some(ObservedDraftCall {
-            id,
+            id: publication.id,
             lease: publication.lease.clone(),
             run: publication.run.clone(),
-            attempt,
+            attempt: 0,
             revision: 0,
             publication_pending: true,
             parts,
@@ -396,8 +403,7 @@ impl LiveOutput {
         self.notify_workbench(&mut state);
         Some(PreparedFinalDraft {
             source: self.clone(),
-            id,
-            publication: publication.id,
+            id: publication.id,
             plain,
             head,
         })
@@ -421,7 +427,7 @@ impl PreparedFinalDraft {
                 .after
                 .as_ref()
                 .is_some_and(|p| p.same_history(&saved.receipt))
-            || saved.publication.id != self.publication
+            || saved.publication.id != self.id
             || saved.publication.lease != draft.lease
             || saved.publication.run != draft.run
             || saved.publication.message.origin != MessageOrigin::FinalAnswer
@@ -431,19 +437,20 @@ impl PreparedFinalDraft {
         let parts = draft
             .parts
             .iter()
-            .zip(final_parts(&saved.publication))
-            .filter_map(|(part, (index, actual))| {
-                if let Some(plain) = &self.plain {
-                    return plain
-                        .get(part.id.part)?
+            .filter_map(|part| {
+                let actual = saved.publication.message.parts.get(part.id.part)?;
+                let handoff = || DraftHandoffPart {
+                    live: part.id.clone(),
+                    provider: part.provider.clone(),
+                    published_parts: vec![part.id.part],
+                };
+                if let Some(provider) = &part.provider {
+                    return self
+                        .plain
+                        .as_ref()?
+                        .get(provider.part)?
                         .matches(actual)
-                        .then(|| DraftHandoffPart {
-                            live: part.id.clone(),
-                            published_parts: vec![index],
-                        });
-                }
-                if part.id.part != index {
-                    return None;
+                        .then(handoff);
                 }
                 let (preview, actual) = match (&part.body, actual) {
                     (
@@ -456,10 +463,7 @@ impl PreparedFinalDraft {
                     ) => (value, thinking),
                     _ => return None,
                 };
-                (!preview.truncated && &preview.text == actual).then(|| DraftHandoffPart {
-                    live: part.id.clone(),
-                    published_parts: vec![part.id.part],
-                })
+                (!preview.truncated && &preview.text == actual).then(handoff)
             })
             .collect::<Vec<_>>();
         if !parts.is_empty() {
@@ -468,7 +472,7 @@ impl PreparedFinalDraft {
                 DraftHandoff {
                     lease: saved.publication.lease.clone(),
                     run: saved.publication.run.clone(),
-                    publication: self.publication,
+                    publication: self.id,
                     receipt: saved.receipt.clone(),
                     record: FlowRecordId {
                         commit: saved.receipt.sequence(),
@@ -644,6 +648,7 @@ fn observe_calls(
                 };
                 ObservedDraftPart {
                     id: display_id(call, part),
+                    provider: None,
                     body,
                 }
             })
@@ -861,6 +866,7 @@ fn match_publication(call: &CallDraft, saved: &PublishedMessage) -> Option<Draft
         } else {
             parts.push(DraftHandoffPart {
                 live: display_id(call, part),
+                provider: None,
                 published_parts: vec![published_part],
             });
         }

@@ -720,7 +720,8 @@ impl Observation {
                         continue;
                     }
                 };
-                let id = live_text_id(part.id.call, part.id.part, kind);
+                let stream = part.provider.unwrap_or(part.id);
+                let id = live_text_id(stream.call, stream.part, kind);
                 if self.retired_text.contains(&id) {
                     continue;
                 }
@@ -832,7 +833,8 @@ impl Observation {
         text: &str,
     ) {
         let id = handoff.map_or(id, |part| {
-            live_text_id(part.live.call, part.live.part, kind)
+            let stream = part.provider.as_ref().unwrap_or(&part.live);
+            live_text_id(stream.call, stream.part, kind)
         });
         self.retired_text.insert(id.clone());
         let prior = self.live_text.remove(&id).unwrap_or_default();
