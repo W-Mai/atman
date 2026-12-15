@@ -123,10 +123,16 @@ impl Drop for TerminalGuard {
             release_input_mode(&slot);
         }
         let _ = restore_terminal();
-        if let Some(slot) = self.prev_hook_slot.as_ref()
-            && let Ok(mut slot) = slot.lock()
-            && let Some(prev) = slot.take()
-        {
+        // set_hook panics during unwind. The installed hook still forwards to
+        // the previous hook, and must be able to lock its slot during teardown.
+        if std::thread::panicking() {
+            return;
+        }
+        let previous = self
+            .prev_hook_slot
+            .as_ref()
+            .and_then(|slot| slot.lock().ok()?.take());
+        if let Some(prev) = previous {
             std::panic::set_hook(prev);
         }
     }

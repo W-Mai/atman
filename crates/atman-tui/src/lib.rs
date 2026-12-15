@@ -1064,7 +1064,11 @@ pub async fn run_tui_ex(mut handle: TuiHandle, inherited: Option<InheritedTermin
     clipboard_copies.work.settled().await;
     controls.settled().await;
     let saved = preferences.flush().await.map_err(anyhow::Error::msg);
-    result.and(saved)
+    // Ratatui's cursor restoration can panic when the lost PTY also backs
+    // stderr. Keep that failure in the UI result so the owner can detach.
+    let closed = atman_runtime::capture_blocking_panic(|| drop(terminal))
+        .ok_or_else(|| anyhow::anyhow!("terminal cursor cleanup failed"));
+    result.and(saved).and(closed)
 }
 
 #[cfg(unix)]
