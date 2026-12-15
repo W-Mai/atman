@@ -28,6 +28,7 @@ use atman_runtime::{
     },
     flow_store::profile::ProfileStore,
     platform::ExclusiveFileLease,
+    storage::run,
 };
 use axum::{
     Json, Router,
@@ -2163,10 +2164,8 @@ fn same_registration(left: &HostRecord, right: &HostRecord) -> bool {
 
 fn load_credential(data: &Path) -> io::Result<(PathBuf, String)> {
     let data = data.canonicalize()?;
-    let run = data.join("run");
-    credential_directory(&run, false)?;
-    let root = run.join("peer");
-    credential_directory(&root, true)?;
+    let root = run::prepare(&data)?.join("peer");
+    run::require_private_dir(&root)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     #[cfg(unix)]
@@ -2199,51 +2198,6 @@ fn load_credential(data: &Path) -> io::Result<(PathBuf, String)> {
         return Err(invalid("peer credential is incomplete or invalid"));
     }
     Ok((data, token))
-}
-
-pub(crate) fn credential_directory(path: &Path, private: bool) -> io::Result<()> {
-    #[cfg(unix)]
-    let mut options = fs::DirBuilder::new();
-    #[cfg(not(unix))]
-    let options = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        options.mode(0o700);
-    }
-    match options.create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(invalid(
-            "peer credential directory must be a regular local directory",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & if private { 0o077 } else { 0o022 } != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "peer credential directory is not private",
-            ));
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(invalid(
-                "peer credential directory must not be a reparse point",
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    Ok(())
 }
 
 pub(crate) fn private_file(path: &Path, file: &fs::File) -> io::Result<()> {
@@ -2354,7 +2308,10 @@ mod tests {
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
             let original = fs::metadata(&path).unwrap();
             assert_eq!(original.permissions().mode() & 0o077, 0);
-            load_credential(root.path()).unwrap();
+            let run = root.path().join("run");
+            fs::set_permissions(&run, fs::Permissions::from_mode(0o775)).unwrap();
+            assert_eq!(load_credential(root.path()).unwrap().1, first);
+            assert_eq!(fs::metadata(&run).unwrap().mode() & 0o777, 0o700);
             assert_eq!(fs::metadata(&path).unwrap().ino(), original.ino());
         }
         fs::write(path, b"incomplete").unwrap();

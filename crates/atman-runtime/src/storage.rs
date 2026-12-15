@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::session_meta::fingerprint_from_root;
 
+pub mod run;
+
 // Config lives with the user's other tool configs (`~/.config/atman` on
 // unix, `%APPDATA%\atman\config` on Windows). Data — sessions, indexes,
 // project stores — lives in the platform's data location so it doesn't

@@ -17,7 +17,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::file_lock::FileLock;
+use crate::{file_lock::FileLock, storage::run};
 
 /// The profile precedes all Session participants; Session identities use UUID ordering.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -177,12 +177,11 @@ impl PeerAuthority {
         #[cfg(test)]
         self.0.attempted.fetch_add(1, Ordering::Release);
         let data_root = self.0.data_root.canonicalize()?;
-        let run = data_root.join("run");
-        ensure_directory(&run, false)?;
+        let run = run::prepare(&data_root)?;
         let root = run.join("authority");
-        ensure_directory(&root, true)?;
+        run::require_private_dir(&root)?;
         let sessions = root.join("sessions");
-        ensure_directory(&sessions, true)?;
+        run::require_private_dir(&sessions)?;
         let mut locks = Vec::with_capacity(plan.0.len());
         for (key, mode) in plan.participants() {
             check(cancel, deadline)?;
@@ -285,44 +284,6 @@ fn check(cancel: &CancellationToken, deadline: Instant) -> io::Result<()> {
     } else {
         Ok(())
     }
-}
-
-fn ensure_directory(path: &Path, private: bool) -> io::Result<()> {
-    #[cfg(unix)]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(not(unix))]
-    let builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || reparse(&metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "authority directory is not a regular directory",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let forbidden = if private { 0o077 } else { 0o022 };
-        if metadata.permissions().mode() & forbidden != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "authority directory is not private",
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = private;
-    Ok(())
 }
 
 fn validate_gate(path: &Path) -> io::Result<()> {

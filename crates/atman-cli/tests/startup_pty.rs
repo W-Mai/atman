@@ -321,12 +321,32 @@ fn fresh_profile_accepts_terminal_input_and_reopens_the_same_session() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let id = open_terminal(root, &[], "Startup first");
+    #[cfg(unix)]
+    let run = root.join("data/run");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&run).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        // Older native launchers created run as an intermediate directory under umask 0002.
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o775)).unwrap();
+    }
     let restored = open_terminal(
         root,
         &["--continue".into(), id.to_string()],
         "Startup restored",
     );
     assert_eq!(restored, id);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&run).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
     let observation = RuntimeStore::inspect_session(&root.join("data"), id).unwrap();
     assert_eq!(
         observation.projection.title.as_deref(),

@@ -25,6 +25,7 @@ pub async fn serve_standalone_with_routes(
 ) -> Result<()> {
     atman_runtime::notify::install(Arc::new(atman_runtime::notify::CliSink));
     let data_dir = default_data_dir()?;
+    atman_runtime::storage::run::prepare(&data_dir)?;
     let pid_path = pidfile::default_pid_path()?;
     let _pid_lease = pidfile::PidLease::acquire(&pid_path)?;
     let config_path = default_config_path()?;

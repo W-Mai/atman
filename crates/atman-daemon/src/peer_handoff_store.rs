@@ -7,11 +7,13 @@ use std::{
     sync::Arc,
 };
 
-use atman_runtime::{flow_runtime::host::SessionHandoffReceipt, platform::ExclusiveFileLease};
+use atman_runtime::{
+    flow_runtime::host::SessionHandoffReceipt, platform::ExclusiveFileLease, storage::run,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::peer_transport::{HandoffBinding, credential_directory, private_file};
+use crate::peer_transport::{HandoffBinding, private_file};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,12 +42,10 @@ fn invalid(message: &str) -> io::Error {
 }
 
 fn root(data: &Path) -> io::Result<PathBuf> {
-    let run = data.join("run");
-    credential_directory(&run, false)?;
-    let peer = run.join("peer");
-    credential_directory(&peer, true)?;
+    let peer = run::prepare(data)?.join("peer");
+    run::require_private_dir(&peer)?;
     let root = peer.join("handoffs");
-    credential_directory(&root, true)?;
+    run::require_private_dir(&root)?;
     Ok(root)
 }
 

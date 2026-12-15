@@ -905,8 +905,7 @@ async fn cmd_daemon_start() -> Result<()> {
         return Ok(());
     }
     let bin = std::env::current_exe().context("locating the atman executable")?;
-    let log_dir = data_dir()?.join("run");
-    std::fs::create_dir_all(&log_dir)?;
+    let log_dir = atman_runtime::storage::run::prepare(&data_dir()?)?;
     let log_path = log_dir.join("daemon-startup.log");
     let log_file = std::fs::OpenOptions::new()
         .create(true)

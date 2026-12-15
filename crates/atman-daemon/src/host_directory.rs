@@ -122,13 +122,8 @@ impl HostRegistration {
     /// Install a record while retaining its generation-specific private lease.
     pub fn register(data: &Path, record: HostRecord) -> io::Result<Self> {
         record.validate()?;
-        let root = directory(data);
-        fs::create_dir_all(&root)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        }
+        let root = atman_runtime::storage::run::prepare(data)?.join("hosts");
+        atman_runtime::storage::run::prepare_host_dir(&root)?;
         let lease_path = root.join(format!("{}.lock", record.generation));
         let lease = ExclusiveFileLease::try_acquire(
             lease_options()

@@ -30,13 +30,8 @@ fn options() -> OpenOptions {
 
 impl Diagnostics {
     pub fn prepare(data: &Path) -> io::Result<Self> {
-        let directory = data.join("run").join("host-logs");
-        fs::create_dir_all(&directory)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
-        }
+        let directory = atman_runtime::storage::run::prepare(data)?.join("host-logs");
+        atman_runtime::storage::run::prepare_host_dir(&directory)?;
         let id = Uuid::new_v4();
         let lock = options().open(directory.join(format!("{id}.lock")))?;
         let lease = ExclusiveFileLease::try_acquire(lock)?;
