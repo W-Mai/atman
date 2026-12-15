@@ -196,15 +196,20 @@ pub(crate) async fn commit_llm_response_to_context(
 pub(crate) async fn commit_final_to_context(
     ctx: &ToolCtx,
     msg: Message,
+    producer: Option<MessageProducer>,
 ) -> Result<(), RuntimeError> {
-    commit_observed_message(ctx, msg, PublicationPreview::Final).await
+    let provider = match producer {
+        Some(MessageProducer::Provider(draft)) => Some(draft),
+        _ => None,
+    };
+    commit_observed_message(ctx, msg, PublicationPreview::Final(provider)).await
 }
 
 enum PublicationPreview {
     None,
     Provider(crate::flow_runtime::live::LiveCall),
     Produced(MessageProducer),
-    Final,
+    Final(Option<crate::flow_runtime::live::DeferredProviderDraft>),
 }
 
 async fn commit_observed_message(
@@ -251,7 +256,12 @@ async fn commit_observed_message(
                 .publish_with_live(publication, ctx.clone(), Some(live))
                 .await
         }
-        PublicationPreview::Final => binding.worker.publish_final(publication, ctx.clone()).await,
+        PublicationPreview::Final(provider) => {
+            binding
+                .worker
+                .publish_final(publication, ctx.clone(), provider)
+                .await
+        }
         PublicationPreview::Produced(MessageProducer::Provider(producer)) => {
             binding
                 .worker

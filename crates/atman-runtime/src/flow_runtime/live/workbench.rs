@@ -190,7 +190,42 @@ fn observes(state: &State) -> bool {
 
 struct DeferredCall {
     registered: RegisteredDraft,
+    plain: Option<Vec<PlainPart>>,
     committed: Option<FlowPosition>,
+}
+
+// A final answer may outlive the bounded preview, including its last visible byte.
+#[derive(PartialEq, Eq)]
+enum PlainPart {
+    Thinking(blake3::Hash),
+    Text(blake3::Hash),
+}
+
+impl PlainPart {
+    fn matches(&self, part: &MessagePart) -> bool {
+        match (self, part) {
+            (Self::Thinking(hash), MessagePart::Thinking { thinking: text, .. })
+            | (Self::Text(hash), MessagePart::Text { text }) => {
+                *hash == blake3::hash(text.as_bytes())
+            }
+            _ => false,
+        }
+    }
+}
+
+fn final_parts(publication: &MessagePublication) -> impl Iterator<Item = (usize, &MessagePart)> {
+    publication
+        .message
+        .parts
+        .iter()
+        .take(MAX_PARTS)
+        .enumerate()
+        .filter(|(_, part)| {
+            matches!(
+                part,
+                MessagePart::Text { .. } | MessagePart::Thinking { .. }
+            )
+        })
 }
 
 /// Travels with the original process-local model Message through VM copies and awaits.
@@ -268,6 +303,8 @@ impl FlowWorker {
 pub(in crate::flow_runtime) struct PreparedFinalDraft {
     source: Arc<LiveOutput>,
     id: Uuid,
+    publication: Uuid,
+    plain: Option<Vec<PlainPart>>,
     head: Option<HistoryHead>,
 }
 
@@ -276,6 +313,7 @@ impl LiveOutput {
     pub(in crate::flow_runtime) fn prepare_final(
         self: &Arc<Self>,
         publication: &MessagePublication,
+        provider: Option<&DeferredProviderDraft>,
     ) -> Option<PreparedFinalDraft> {
         let mut state = self.state.lock().unwrap();
         if !observes(&state)
@@ -288,14 +326,30 @@ impl LiveOutput {
             return None;
         }
         let head = state.history_head.clone();
+        // An awaited delivery may have a different run. Only the original, unused
+        // Message token can transfer its display identity within this lease and head.
+        let original = provider
+            .filter(|draft| draft.belongs_to(self))
+            .and_then(|draft| {
+                let deferred = state.workbench.deferred.get(&draft.0.id)?;
+                let call = &deferred.registered.draft;
+                let plain = deferred.plain.as_ref()?;
+                (deferred.committed.is_none()
+                    && deferred.registered.history_head == head
+                    && call.lease == publication.lease
+                    && publication.message.parts.len() <= MAX_PARTS
+                    && plain.len() == final_parts(publication).count()
+                    && plain
+                        .iter()
+                        .zip(final_parts(publication))
+                        .all(|(left, (_, right))| left.matches(right)))
+                .then_some((call.id, call.attempt))
+            });
+        let (id, attempt) = original.unwrap_or((publication.id, 0));
         let mut remaining = MAX_CONTENT_BYTES;
-        let parts = publication
-            .message
-            .parts
-            .iter()
-            .take(MAX_PARTS)
+        let parts = final_parts(publication)
             .enumerate()
-            .filter_map(|(part, source)| {
+            .filter_map(|(index, (part, source))| {
                 let body = match source {
                     MessagePart::Thinking { thinking, .. } => ObservedDraftPartBody::Thinking(
                         bounded(thinking, MAX_PART_BYTES, &mut remaining),
@@ -309,9 +363,9 @@ impl LiveOutput {
                 };
                 Some(ObservedDraftPart {
                     id: DraftDisplayId {
-                        call: publication.id,
-                        attempt: 0,
-                        part,
+                        call: id,
+                        attempt,
+                        part: if original.is_some() { index } else { part },
                     },
                     body,
                 })
@@ -329,11 +383,12 @@ impl LiveOutput {
                 | ObservedDraftPartBody::FinalAnswer(value) => value.truncated,
                 _ => false,
             });
+        let plain = original.and_then(|_| state.workbench.deferred.remove(&id)?.plain);
         state.workbench.final_answer = Some(ObservedDraftCall {
-            id: publication.id,
+            id,
             lease: publication.lease.clone(),
             run: publication.run.clone(),
-            attempt: 0,
+            attempt,
             revision: 0,
             publication_pending: true,
             parts,
@@ -341,7 +396,9 @@ impl LiveOutput {
         self.notify_workbench(&mut state);
         Some(PreparedFinalDraft {
             source: self.clone(),
-            id: publication.id,
+            id,
+            publication: publication.id,
+            plain,
             head,
         })
     }
@@ -364,7 +421,7 @@ impl PreparedFinalDraft {
                 .after
                 .as_ref()
                 .is_some_and(|p| p.same_history(&saved.receipt))
-            || saved.publication.id != draft.id
+            || saved.publication.id != self.publication
             || saved.publication.lease != draft.lease
             || saved.publication.run != draft.run
             || saved.publication.message.origin != MessageOrigin::FinalAnswer
@@ -374,8 +431,20 @@ impl PreparedFinalDraft {
         let parts = draft
             .parts
             .iter()
-            .filter_map(|part| {
-                let actual = saved.publication.message.parts.get(part.id.part)?;
+            .zip(final_parts(&saved.publication))
+            .filter_map(|(part, (index, actual))| {
+                if let Some(plain) = &self.plain {
+                    return plain
+                        .get(part.id.part)?
+                        .matches(actual)
+                        .then(|| DraftHandoffPart {
+                            live: part.id.clone(),
+                            published_parts: vec![index],
+                        });
+                }
+                if part.id.part != index {
+                    return None;
+                }
                 let (preview, actual) = match (&part.body, actual) {
                     (
                         ObservedDraftPartBody::Thinking(value),
@@ -399,7 +468,7 @@ impl PreparedFinalDraft {
                 DraftHandoff {
                     lease: saved.publication.lease.clone(),
                     run: saved.publication.run.clone(),
-                    publication: self.id,
+                    publication: self.publication,
                     receipt: saved.receipt.clone(),
                     record: FlowRecordId {
                         commit: saved.receipt.sequence(),
@@ -528,7 +597,8 @@ fn observe_calls(
         .take(MAX_CALLS)
         .chain(state.workbench.deferred.values().filter_map(|entry| {
             let registered = &entry.registered;
-            (!state.calls.contains_key(&registered.draft.id)).then_some(registered)
+            (!registered.draft.parts.is_empty() && !state.calls.contains_key(&registered.draft.id))
+                .then_some(registered)
         }))
         .collect::<Vec<_>>();
     candidates.sort_unstable_by_key(|registered| registered.draft.id);
@@ -635,7 +705,7 @@ impl LiveCall {
         {
             return None;
         }
-        let draft = deferred_draft(&registered.draft)?;
+        let (draft, plain) = deferred_draft(&registered.draft)?;
         let history_head = registered.history_head.clone();
         if state.workbench.deferred.len() == MAX_DEFERRED_CALLS {
             state.workbench.deferred.pop_first();
@@ -643,6 +713,7 @@ impl LiveCall {
         state.workbench.deferred.insert(
             self.inner.id,
             DeferredCall {
+                plain,
                 registered: RegisteredDraft {
                     history_head,
                     draft,
@@ -679,10 +750,19 @@ impl LiveCall {
     }
 }
 
-fn deferred_draft(call: &CallDraft) -> Option<CallDraft> {
+fn deferred_draft(call: &CallDraft) -> Option<(CallDraft, Option<Vec<PlainPart>>)> {
     if call.parts.is_empty() || call.parts.len() > MAX_PARTS {
         return None;
     }
+    let plain = call
+        .parts
+        .iter()
+        .map(|part| match part {
+            DraftPart::Thinking(text) => Some(PlainPart::Thinking(blake3::hash(text.as_bytes()))),
+            DraftPart::Text(text) => Some(PlainPart::Text(blake3::hash(text.as_bytes()))),
+            DraftPart::Tool { .. } => None,
+        })
+        .collect::<Option<Vec<_>>>();
     let mut remaining = MAX_CONTENT_BYTES;
     let mut copy = |text: &str, limit| {
         if text.len() > limit {
@@ -711,17 +791,21 @@ fn deferred_draft(call: &CallDraft) -> Option<CallDraft> {
                 },
             })
         })
-        .collect::<Option<Vec<_>>>()?;
-    Some(CallDraft {
-        id: call.id,
-        lease: call.lease.clone(),
-        run: call.run.clone(),
-        model: String::new(),
-        publication_pending: false,
-        attempt: call.attempt,
-        revision: call.revision,
-        parts,
-    })
+        .collect::<Option<Vec<_>>>()
+        .or_else(|| plain.as_ref().map(|_| Vec::new()))?;
+    Some((
+        CallDraft {
+            id: call.id,
+            lease: call.lease.clone(),
+            run: call.run.clone(),
+            model: String::new(),
+            publication_pending: false,
+            attempt: call.attempt,
+            revision: call.revision,
+            parts,
+        },
+        plain,
+    ))
 }
 
 fn match_publication(call: &CallDraft, saved: &PublishedMessage) -> Option<DraftHandoff> {
@@ -863,7 +947,7 @@ mod tests {
             host_generation: Uuid::now_v7(),
             lifetime: CancellationToken::new(),
         };
-        let prepared = source.prepare_final(&publication).unwrap();
+        let prepared = source.prepare_final(&publication, None).unwrap();
         let pending = reader.snapshot().unwrap();
         let final_answer = pending.final_answer.unwrap();
         let identity = final_answer.parts[0].id.clone();

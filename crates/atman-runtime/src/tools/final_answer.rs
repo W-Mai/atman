@@ -204,31 +204,29 @@ impl Tool for FinalAnswer {
 
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
-            let mut message = match args.named("message").or_else(|| args.positional.first()) {
-                Some(Value::Str(text)) => Message::assistant_text(
-                    ctx.turn_id
-                        .clone()
-                        .unwrap_or_else(crate::event::TurnId::now),
-                    text.clone(),
-                ),
-                Some(Value::Host(
-                    AtmanPayload::Message(message)
-                    | AtmanPayload::ProducedMessage(crate::value::ProducedMessage {
-                        message, ..
-                    }),
-                )) => message.clone(),
-                Some(other) => {
-                    return Err(RuntimeError::TypeMismatch {
-                        expected: "string or assistant message".into(),
-                        actual: other.kind_name().into(),
-                    });
-                }
-                None => {
-                    return Err(RuntimeError::ToolFailed(
-                        "final.answer: missing `message`".into(),
-                    ));
-                }
-            };
+            let input = args
+                .named("message")
+                .or_else(|| args.positional.first())
+                .ok_or_else(|| {
+                    RuntimeError::ToolFailed("final.answer: missing `message`".into())
+                })?;
+            let (mut message, producer) = match input {
+                Value::Str(text) => Some((
+                    Message::assistant_text(
+                        ctx.turn_id
+                            .clone()
+                            .unwrap_or_else(crate::event::TurnId::now),
+                        text.clone(),
+                    ),
+                    None,
+                )),
+                Value::Host(payload) => payload.clone().into_message_with_producer(),
+                _ => None,
+            }
+            .ok_or_else(|| RuntimeError::TypeMismatch {
+                expected: "string or assistant message".into(),
+                actual: input.kind_name().into(),
+            })?;
             if message.role != crate::message::MessageRole::Assistant {
                 return Err(RuntimeError::ToolFailed(
                     "final.answer requires an assistant message".into(),
@@ -248,7 +246,7 @@ impl Tool for FinalAnswer {
                 Some(lock) => Some(lock.lock().await),
                 None => None,
             };
-            super::session::commit_final_to_context(ctx, normalized).await?;
+            super::session::commit_final_to_context(ctx, normalized, producer).await?;
             Ok(Value::Str(answer))
         })
     }

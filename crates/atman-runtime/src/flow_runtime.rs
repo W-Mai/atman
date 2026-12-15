@@ -934,10 +934,11 @@ impl FlowWorker {
         &self,
         publication: MessagePublication,
         context: ToolCtx,
+        provider: Option<live::DeferredProviderDraft>,
     ) -> io::Result<PublishedMessage> {
         let witness = self
             .live_output
-            .prepare_final(&publication)
+            .prepare_final(&publication, provider.as_ref())
             .map(PublicationWitness::Final);
         self.publish_observed(publication, context, witness).await
     }
@@ -1689,6 +1690,61 @@ mod tests {
             assert_eq!(witnessed.parts[0].live, streaming_id);
             assert_eq!(witnessed.parts[0].published_parts, vec![0, 1, 2, 3]);
             assert_eq!(context.messages().last(), Some(&message));
+
+            // The awaited delivery run promotes the provider Message, even past the preview limit.
+            let draft = worker
+                .begin_live_call(lease.clone(), lease.run.clone(), "example".into())
+                .unwrap();
+            draft.restart();
+            let text = "界".repeat(6000);
+            draft.observe(&NodeEvent::LlmChunk {
+                text: text.clone(),
+                cumulative_tokens: 1,
+            });
+            let identity = observation.snapshot().unwrap().calls[0].parts[0].id.clone();
+            let producer = draft.defer_provider_draft().unwrap();
+            drop(draft);
+            let message = Message::assistant_text(lease.turn.clone(), text.clone());
+            let mut changed = publication.clone();
+            changed.message = Message::assistant_text(lease.turn.clone(), format!("{text}!"));
+            changed.message.origin = MessageOrigin::FinalAnswer;
+            let preview = worker
+                .live_output
+                .prepare_final(&changed, Some(&producer))
+                .unwrap();
+            assert_eq!(
+                observation.snapshot().unwrap().final_answer.unwrap().id,
+                changed.id
+            );
+            drop(preview);
+            let delivery = crate::event::FlowRunId::now();
+            let mut final_ctx = ctx
+                .clone()
+                .with_anchors(Some(lease.turn.clone()), Some(delivery.clone()), None)
+                .with_session_messages_handle(context.messages_handle());
+            final_ctx.instance_publication = Some(InstancePublication {
+                worker: worker.clone(),
+                lease: lease.clone(),
+            });
+            crate::tools::final_answer::FinalAnswer
+                .call(
+                    ToolArgs {
+                        positional: vec![Value::Host(AtmanPayload::from_provider(
+                            message,
+                            Some(producer),
+                        ))],
+                        named: Vec::new(),
+                    },
+                    &final_ctx,
+                )
+                .await
+                .unwrap();
+            let observed = observation.snapshot().unwrap();
+            let witness = observed.handoffs.last().unwrap();
+            assert_eq!(witness.run, delivery);
+            assert_ne!(witness.publication, identity.call);
+            assert_eq!(witness.parts[0].live, identity);
+            assert_eq!(context.messages().last().unwrap().text_concat(), text);
         }
         let mut cancelled = publication;
         cancelled.id = Uuid::new_v4();
@@ -1708,7 +1764,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(context.messages().len(), 2);
+        assert_eq!(context.messages().len(), 3);
         let clone = worker.clone();
         let mut store = worker.shutdown().await.unwrap();
         assert!(clone.publish(cancelled, ctx).await.is_err());
