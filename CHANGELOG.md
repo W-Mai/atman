@@ -6,6 +6,16 @@ All notable changes to atman are documented in this file.
 
 ## [Unreleased]
 
+## [1.27.0] — 2026-12-15
+
+### Remote sessions in the TUI
+
+- Browse local and remote Projects in the same wider sidebar. Use the familiar folder picker to open a directory under a remote host’s configured workspace roots.
+- Follow tool calls as they stream in. The daemon sends a bounded, redacted preview of the arguments, and the TUI requests saved tool inputs from hosts that support them. Expand a call to inspect its output.
+- Review Workflow graphs across multiple turns in a remote conversation. Turn dividers separate requests, and Work folds automatically as the final answer arrives.
+- Paste images into a remote Session and see the selected model, task status, and terminal activity for that host. Live updates wake the TUI when remote work changes.
+- Inspect remote approval outcomes and read the host’s MCP error details. Builds with `extended-panels` also show remote Flow links and explain why a worktree cannot be removed or its retention changed.
+
 ## [1.26.0] — 2026-12-09
 
 ### Remote hosts and ACP
