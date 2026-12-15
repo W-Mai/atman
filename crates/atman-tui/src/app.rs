@@ -3435,11 +3435,25 @@ impl AppState {
         ttl: std::time::Duration,
         position: ToastPosition,
     ) {
+        let message = text.into();
+        if let Some(pos) = self
+            .toasts
+            .iter()
+            .position(|t| t.level == level && t.position == position && t.message == message)
+        {
+            let mut existing = self.toasts.remove(pos);
+            existing.ttl = ttl;
+            existing.created = std::time::Instant::now();
+            existing.fading = false;
+            existing.fade_started = None;
+            self.toasts.push(existing);
+            return;
+        }
         let id = format!("toast-{}", self.toasts.len());
         self.toasts.push(ToastNote {
             id,
             level,
-            message: text.into(),
+            message,
             ttl,
             created: std::time::Instant::now(),
             position,

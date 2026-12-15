@@ -44,6 +44,19 @@ pub(crate) fn delivery_item(origin: MessageOrigin, text: &str) -> OutputItem {
     }
 }
 
+/// Convert a native runtime inbox delivery envelope into a Delivery card if it carries a user-visible
+/// delivery (watcher, process, or child-agent result); returns `None` for internal-only deliveries.
+pub(crate) fn native_delivery_item(text: &str) -> Option<OutputItem> {
+    let card = card(text)?;
+    Some(OutputItem::Delivery {
+        kind: card.kind,
+        label: card.label,
+        time: card.time,
+        body: card.body,
+        disclosure: Disclosure::Summary,
+    })
+}
+
 /// Matched output and patterns come from processes and files, so they are shown as literal text.
 /// Child answers are model-written Markdown and keep their formatting.
 pub(crate) fn delivery_markdown(kind: DeliveryKind, body: &str) -> std::borrow::Cow<'_, str> {

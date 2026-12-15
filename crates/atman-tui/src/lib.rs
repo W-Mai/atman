@@ -1295,27 +1295,20 @@ pub(crate) fn render_toast_notes(
             let inner = block.inner(rect);
             f.render_widget(block, rect);
 
-            // Progress bar
+            // Slim countdown rule aligned with the toast text.
             let elapsed = toast.created.elapsed();
             let remaining = toast.ttl.saturating_sub(elapsed);
             let pct = remaining.as_secs_f64() / toast.ttl.as_secs_f64().max(0.1);
             let bar_w = ((text_w as f64 * pct.clamp(0.0, 1.0)) as u16).max(1);
             let bar_rect = ratatui::layout::Rect {
-                x: inner.x,
+                x: inner.x + 1,
                 y: inner.y,
                 width: bar_w,
                 height: 1,
             };
             f.render_widget(
-                Block::default().style(
-                    Style::default()
-                        .bg(theme.work_hover_bg.into())
-                        .add_modifier(if toast.fading {
-                            Modifier::DIM
-                        } else {
-                            Modifier::empty()
-                        }),
-                ),
+                Paragraph::new("─".repeat(bar_w as usize))
+                    .style(border_style.bg(bg.into()).add_modifier(Modifier::DIM)),
                 bar_rect,
             );
 
@@ -1386,6 +1379,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn push_toast_deduplicates_identical_active_notices() {
+        let mut state = app::AppState::default();
+        for _ in 0..3 {
+            state.push_toast(
+                "failed to switch model",
+                NoteLevel::Error,
+                std::time::Duration::from_secs(8),
+                app::ToastPosition::TopRight,
+            );
+        }
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].message, "failed to switch model");
     }
 
     #[test]

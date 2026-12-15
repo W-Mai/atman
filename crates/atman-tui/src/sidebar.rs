@@ -1362,7 +1362,13 @@ fn render_lower_content(
                     ("◐", t.warn, "connecting".into())
                 }
                 atman_runtime::mcp::McpServerState::Connected { tool_count, .. } => {
-                    ("●", t.success, format!("{tool_count} tools"))
+                    let full = format!("{tool_count} tools");
+                    let detail = if content_w >= 4 + 12 + 7 + crate::width::width(&full) {
+                        full
+                    } else {
+                        format!("{tool_count}t")
+                    };
+                    ("●", t.success, detail)
                 }
                 atman_runtime::mcp::McpServerState::Error { message } => {
                     ("✗", t.error, crate::width::truncate(message, 16))
@@ -1374,7 +1380,14 @@ fn render_lower_content(
                     ("⏱", t.warn, crate::width::truncate(message, 16))
                 }
             };
-            let name_max = content_w.saturating_sub(16);
+            let right_raw = if detail.is_empty() {
+                format!(" {transport}")
+            } else {
+                format!(" {transport:<5} {detail}")
+            };
+            let right_max = content_w.saturating_sub(10);
+            let right = crate::width::truncate(&right_raw, right_max);
+            let name_max = content_w.saturating_sub(4 + crate::width::width(&right));
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("  {glyph} "),
@@ -1384,10 +1397,7 @@ fn render_lower_content(
                     crate::width::pad_right(&crate::width::truncate(&s.name, name_max), name_max),
                     Style::default().fg(t.tinted_fg.into()).bg(content_bg),
                 ),
-                Span::styled(
-                    format!(" {transport:<5} {detail}"),
-                    Style::default().fg(t.subtle_fg.into()).bg(content_bg),
-                ),
+                Span::styled(right, Style::default().fg(t.subtle_fg.into()).bg(content_bg)),
             ]));
         }
     }

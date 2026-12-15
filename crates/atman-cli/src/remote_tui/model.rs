@@ -94,10 +94,27 @@ pub(super) async fn switch(
 pub(super) async fn edit(client: &HttpClient, request: SetComposerPreferenceRequest) -> Result<()> {
     let flow = request.flow.clone();
     let request_id = request.request_id;
-    let result = client.set_composer_preference(request).await;
+    let mut result = client.set_composer_preference(request.clone()).await;
+    if request.session_only
+        && matches!(
+            &result,
+            Err(atman_client::ClientError::Rpc(
+                atman_proto::client::RpcDecodeError::Remote(err)
+            )) if err.code == atman_proto::JsonRpcError::INVALID_PARAMS
+                && err.message.contains("unknown field")
+        )
+    {
+        // Older peer hosts reject `session_only`; omitting it when false falls back cleanly.
+        let mut legacy = request;
+        legacy.session_only = false;
+        result = client.set_composer_preference(legacy).await;
+    }
     let outcome = match result {
         Ok(response) if response.outcome != ComposerPreferenceOutcome::Pending => response.outcome,
-        _ => tokio::time::timeout(Duration::from_secs(8), async {
+        Err(atman_client::ClientError::Rpc(err)) => {
+            return Err(anyhow::Error::new(atman_client::ClientError::Rpc(err)));
+        }
+        Ok(_) | Err(_) => tokio::time::timeout(Duration::from_secs(8), async {
             loop {
                 let response = client
                     .composer_preference_status(ComposerPreferenceStatusRequest {

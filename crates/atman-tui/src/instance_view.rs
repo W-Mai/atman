@@ -296,7 +296,7 @@ impl TuiHandle {
         title: Option<String>,
         project: Option<String>,
     ) -> io::Result<Self> {
-        let ViewAddress::Remote { host, flow } = &binding.flow else {
+        let ViewAddress::Remote { flow, .. } = &binding.flow else {
             return Err(io::Error::other("remote view has no Host binding"));
         };
         let observed = latest.borrow().page.flow.clone();
@@ -307,10 +307,6 @@ impl TuiHandle {
                 "remote conversation does not match its view",
             ));
         }
-        let title = Some(match title {
-            Some(title) => format!("{} · {title}", host.alias),
-            None => host.alias.to_string(),
-        });
         let mut handle = Self::history_view(
             Some(FlowViewSource::Remote(RemoteSource::new(
                 binding.flow.clone(),

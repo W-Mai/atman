@@ -904,35 +904,51 @@ async fn forward_rpc_compat(
     request: &JsonRpcRequest,
 ) -> Result<JsonRpcResponse, JsonRpcError> {
     let response = forward_rpc(routing, record, request).await?;
-    if method != Method::FlowConversation || !is_unknown_field_error(&response) {
+    if !is_unknown_field_error(&response) {
         return Ok(response);
     }
     let Some(mut params) = request.params.as_ref().and_then(|v| v.as_object()).cloned() else {
         return Ok(response);
     };
-    if params.remove("include_tool_input").is_some() {
-        let downgraded = JsonRpcRequest {
-            jsonrpc: request.jsonrpc.clone(),
-            id: request.id.clone(),
-            method: request.method.clone(),
-            params: Some(serde_json::Value::Object(params.clone())),
-        };
-        let retry = forward_rpc(routing, record, &downgraded).await?;
-        if !is_unknown_field_error(&retry) {
-            return Ok(retry);
+    match method {
+        Method::FlowConversation => {
+            if params.remove("include_tool_input").is_some() {
+                let downgraded = JsonRpcRequest {
+                    jsonrpc: request.jsonrpc.clone(),
+                    id: request.id.clone(),
+                    method: request.method.clone(),
+                    params: Some(serde_json::Value::Object(params.clone())),
+                };
+                let retry = forward_rpc(routing, record, &downgraded).await?;
+                if !is_unknown_field_error(&retry) {
+                    return Ok(retry);
+                }
+            }
+            let removed_work = params.remove("include_work_diffs").is_some()
+                | params.remove("include_work_logs").is_some()
+                | params.remove("inherited_logs_after").is_some();
+            if removed_work {
+                let downgraded = JsonRpcRequest {
+                    jsonrpc: request.jsonrpc.clone(),
+                    id: request.id.clone(),
+                    method: request.method.clone(),
+                    params: Some(serde_json::Value::Object(params)),
+                };
+                return forward_rpc(routing, record, &downgraded).await;
+            }
         }
-    }
-    let removed_work = params.remove("include_work_diffs").is_some()
-        | params.remove("include_work_logs").is_some()
-        | params.remove("inherited_logs_after").is_some();
-    if removed_work {
-        let downgraded = JsonRpcRequest {
-            jsonrpc: request.jsonrpc.clone(),
-            id: request.id.clone(),
-            method: request.method.clone(),
-            params: Some(serde_json::Value::Object(params)),
-        };
-        return forward_rpc(routing, record, &downgraded).await;
+        Method::FlowComposerPreferenceSet => {
+            if params.remove("session_only").is_some() {
+                let downgraded = JsonRpcRequest {
+                    jsonrpc: request.jsonrpc.clone(),
+                    id: request.id.clone(),
+                    method: request.method.clone(),
+                    params: Some(serde_json::Value::Object(params)),
+                };
+                return forward_rpc(routing, record, &downgraded).await;
+            }
+        }
+        _ => {}
     }
     Ok(response)
 }

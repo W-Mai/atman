@@ -329,14 +329,18 @@ impl ModelPicker {
             },
             &t,
         );
-        let detail = self.browser.selected().map_or(
-            if self.search.buf().is_empty() {
-                "No models available"
-            } else {
-                "No matches"
-            },
-            |row| row.label.as_str(),
-        );
+        let list_label_w = self.list_rect.width.saturating_sub(2) as usize;
+        let detail = match self.browser.selected() {
+            None => {
+                if self.search.buf().is_empty() {
+                    "No models available"
+                } else {
+                    "No matches"
+                }
+            }
+            Some(row) if crate::width::width(&row.label) > list_label_w => row.label.as_str(),
+            Some(_) => "Enter select · Tab expand",
+        };
         frame.render_widget(
             Paragraph::new(crate::width::truncate(
                 detail,
