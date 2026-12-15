@@ -2358,6 +2358,32 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
         .await
         .unwrap()
         .unwrap();
+
+    // Poll each phase separately so their debug stack frames do not accumulate.
+    check_bound_replies(&host, &mut views, &commands, &mut incoming, &forms).await;
+    check_session_creation(
+        dir.path(),
+        &host,
+        &scopes,
+        views[1].1.execution.as_ref().unwrap(),
+        commands,
+        forms,
+    )
+    .await;
+    host.shutdown().await.unwrap();
+    assert!(
+        !missing_project.exists(),
+        "history navigation must not recreate a missing project"
+    );
+}
+
+async fn check_bound_replies(
+    host: &RuntimeHost,
+    views: &mut [(Box<TuiHandle>, Box<ViewServices>)],
+    commands: &mpsc::UnboundedSender<BoundControl>,
+    incoming: &mut mpsc::UnboundedReceiver<BoundControl>,
+    forms: &Arc<atman_runtime::session::FormRegistry>,
+) {
     // Rename only the bound Session and preserve the flow's execution journal.
     let previous = views[0]
         .1
@@ -2393,7 +2419,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
             control.ticket.request_id,
             control.command,
             &control.replies,
-            &forms,
+            forms,
         )
         .await
         .unwrap();
@@ -2470,7 +2496,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
         .prepare_tui_view(
             &views[0].1.execution.as_ref().unwrap().worker,
             commands.clone(),
-            &forms,
+            forms,
         )
         .await
         .unwrap();
@@ -2534,7 +2560,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
                 control.ticket.request_id,
                 control.command,
                 &control.replies,
-                &forms,
+                forms,
             )
             .await
             .unwrap();
@@ -2650,7 +2676,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
                 control.ticket.request_id,
                 control.command,
                 &control.replies,
-                &forms,
+                forms,
             )
             .await
             .unwrap();
@@ -2688,8 +2714,18 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
             .collect();
         assert_eq!(answers.last().unwrap(), &format!("scope-{index}: selected"));
     }
-    let source = views[1].1.execution.as_ref().unwrap().scope.clone();
-    let original = views[1].1.execution.as_ref().unwrap().worker.clone();
+}
+
+async fn check_session_creation(
+    dir: &std::path::Path,
+    host: &RuntimeHost,
+    scopes: &Arc<scopes::Scopes>,
+    execution: &ExecutionServices,
+    commands: mpsc::UnboundedSender<BoundControl>,
+    forms: Arc<atman_runtime::session::FormRegistry>,
+) {
+    let source = execution.scope.clone();
+    let original = execution.worker.clone();
     source.command(&original, ":pause").await.unwrap();
     let original_state = original.state().await.unwrap();
     let original_messages = original.context().messages_full();
@@ -2706,11 +2742,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
             .await
             .is_err()
     );
-    assert!(
-        !RuntimeStore::session_ids(dir.path())
-            .unwrap()
-            .contains(&rejected)
-    );
+    assert!(!RuntimeStore::session_ids(dir).unwrap().contains(&rejected));
     std::fs::write(
         cfg.join("routes.at"),
         "route \"!\" { flow: echo }\ndefault_route { flow: agent }\n",
@@ -2739,7 +2771,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
         service,
         ..
     } = scopes
-        .create_tui_session((&source).into(), request, commands.clone(), forms.clone())
+        .create_tui_session((&source).into(), request, commands, forms)
         .await
         .unwrap()
     else {
@@ -2858,7 +2890,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
     assert_eq!(before.pending.len(), 1);
     assert!(worker.context().messages_full().is_empty());
     // An older Session with newer flow activity precedes a newly created Session.
-    let read = RuntimeStore::inspect_session(dir.path(), created.session_id.0).unwrap();
+    let read = RuntimeStore::inspect_session(dir, created.session_id.0).unwrap();
     let log = read
         .dir
         .join("flows")
@@ -2877,10 +2909,7 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
     assert_eq!(worker.snapshot().await.unwrap().cursor, before.cursor);
     assert!(worker.context().messages_full().is_empty());
     // Welcome cards merge original histories without conflating matching UUIDs or writing caches.
-    let legacy_dir = dir
-        .path()
-        .join("sessions")
-        .join(created.session_id.to_string());
+    let legacy_dir = dir.join("sessions").join(created.session_id.to_string());
     std::fs::create_dir_all(&legacy_dir).unwrap();
     let descriptor = source.session.snapshot().await.unwrap().catalog.descriptor;
     let project_root = descriptor.project.as_ref().unwrap().root();
@@ -2962,11 +2991,6 @@ async fn session_navigation_retains_bound_configuration_execution_and_reply_owne
             .unwrap()
             .acceptance
             .is_none()
-    );
-    host.shutdown().await.unwrap();
-    assert!(
-        !missing_project.exists(),
-        "history navigation must not recreate a missing project"
     );
 }
 
