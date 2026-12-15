@@ -537,6 +537,8 @@ async fn dispatch_llm_attempt(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
     };
     let mut signature_retries: u32 = 0;
     let mut media_size_retry_used = false;
+    // single_attempt advances the attempt number within one logical call.
+    let mut live_call = None;
     'llm_attempts: loop {
         for attempt in 0..=retry_count {
             let goal_operation = if let Some(control) = &ctx.goal_control {
@@ -718,18 +720,19 @@ async fn dispatch_llm_attempt(mut args: LlmNodeArgs, ctx: &ToolCtx) -> Value {
                 }
                 guard.committed = true;
             }
-            let live_call = ctx
-                .instance_publication
-                .as_ref()
-                .zip(ctx.flow_run_id.as_ref())
-                .filter(|_| user_visible_call)
-                .and_then(|(binding, run)| {
-                    binding.worker.begin_live_call(
-                        binding.lease.clone(),
-                        run.clone(),
-                        model.clone(),
-                    )
-                });
+            if user_visible_call
+                && live_call.is_none()
+                && let Some((binding, run)) = ctx
+                    .instance_publication
+                    .as_ref()
+                    .zip(ctx.flow_run_id.as_ref())
+            {
+                live_call = binding.worker.begin_live_call(
+                    binding.lease.clone(),
+                    run.clone(),
+                    model.clone(),
+                );
+            }
             let mut outcome = call_and_maybe_stream(
                 provider.as_ref(),
                 context_plan.into_request(),

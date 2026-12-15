@@ -704,10 +704,6 @@ impl Observation {
         }
         for call in draft.calls.into_iter().chain(draft.final_answer) {
             for part in call.parts {
-                let id = text_id(part.id.call, part.id.part);
-                if self.retired_text.contains(&id) {
-                    continue;
-                }
                 let (kind, value) = match part.body {
                     ObservedDraftPartBody::Thinking(value) => (TextKind::Thought, value),
                     ObservedDraftPartBody::Text(value)
@@ -724,12 +720,15 @@ impl Observation {
                         continue;
                     }
                 };
-                let text = value.text;
-                let prior = self.live_text.get(&id).map_or("", String::as_str);
-                if prior == text || (value.truncated && prior.starts_with(&text)) {
+                let id = live_text_id(part.id.call, part.id.part, kind);
+                if self.retired_text.contains(&id) {
                     continue;
                 }
-                let (new, replace) = text_delta(prior, &text);
+                let text = value.text;
+                let prior = self.live_text.get(&id).map_or("", String::as_str);
+                let Some((new, replace)) = draft_delta(prior, &text) else {
+                    continue;
+                };
                 self.emit(Update::Text {
                     id: id.clone(),
                     kind,
@@ -832,7 +831,9 @@ impl Observation {
         kind: TextKind,
         text: &str,
     ) {
-        let id = handoff.map_or(id, |part| text_id(part.live.call, part.live.part));
+        let id = handoff.map_or(id, |part| {
+            live_text_id(part.live.call, part.live.part, kind)
+        });
         self.retired_text.insert(id.clone());
         let prior = self.live_text.remove(&id).unwrap_or_default();
         let (text, replace) = text_delta(&prior, text);
@@ -1088,6 +1089,14 @@ impl Observation {
     }
 }
 
+// A retry can switch from reasoning to an answer at the same part index.
+fn live_text_id(call: Uuid, part: usize, kind: TextKind) -> String {
+    match kind {
+        TextKind::Answer => text_id(call, part),
+        TextKind::Thought => format!("{call}:{part}:thought"),
+    }
+}
+
 fn text_id(message: Uuid, part: usize) -> String {
     format!("{message}:{part}")
 }
@@ -1153,6 +1162,12 @@ fn bounded(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+// A retry can replay a shorter prefix across several snapshots. Only a
+// publication is authoritative enough to replace a draft with a shorter answer.
+fn draft_delta<'a>(prior: &str, current: &'a str) -> Option<(&'a str, bool)> {
+    (!prior.starts_with(current)).then(|| text_delta(prior, current))
+}
+
 fn text_delta<'a>(prior: &str, current: &'a str) -> (&'a str, bool) {
     current
         .strip_prefix(prior)
@@ -1161,7 +1176,18 @@ fn text_delta<'a>(prior: &str, current: &'a str) -> (&'a str, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::text_delta;
+    use super::{draft_delta, text_delta};
+
+    #[test]
+    fn retry_catches_up_before_appending_and_preserves_authoritative_corrections() {
+        let prior = "已有回复";
+        for prefix in ["", "已", "已有", prior] {
+            assert_eq!(draft_delta(prior, prefix), None);
+        }
+        assert_eq!(draft_delta(prior, "已有回复。"), Some(("。", false)));
+        assert_eq!(draft_delta(prior, "已有更改"), Some(("已有更改", true)));
+        assert_eq!(text_delta(prior, "已有"), ("已有", true));
+    }
 
     #[test]
     fn snapshots_append_missing_text_and_do_not_repeat_committed_drafts() {
