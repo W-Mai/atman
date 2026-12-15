@@ -1,8 +1,9 @@
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { mount } from "svelte";
 import { NativeDeviceSession } from "../src/index.ts";
 import Workbench from "../web/Workbench.svelte";
 import { bindDeviceWorkbench } from "../web/device-workspace.ts";
+import { observeTheme } from "../web/theme.ts";
 import { deviceStore, fetchDevice, fetchRelay, notificationTaps, scanInvitation } from "./device-bridge.ts";
 import { bindNativeNotifications } from "./notification-settings.ts";
 import "../web/styles.ts";
@@ -37,6 +38,9 @@ if (!crypto.randomUUID) {
   } });
 }
 const session = new NativeDeviceSession(deviceStore, { fetch: fetchDevice, relayFetch: fetchRelay });
+observeTheme((_choice, resolved) => {
+  void SystemBars.setStyle({ style: resolved === "dark" ? SystemBarsStyle.Dark : SystemBarsStyle.Light }).catch(() => {});
+});
 
 async function beforePair(signal: AbortSignal): Promise<void> {
   if (!(await deviceStore.load())?.notifications) return;

@@ -28,8 +28,12 @@ import com.google.firebase.messaging.FirebaseMessaging;
 import com.journeyapps.barcodescanner.ScanIntentResult;
 import com.journeyapps.barcodescanner.ScanOptions;
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import javax.net.ssl.SSLException;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -362,7 +366,7 @@ public class AtmanDevicePlugin extends Plugin {
                 request.transport.enqueue(new Callback() {
                     @Override
                     public void onFailure(Call transport, IOException error) {
-                        dispatch(() -> retire(request, "The device request could not be opened"));
+                        dispatch(() -> retire(request, classifyNetworkError(error)));
                     }
 
                     @Override
@@ -374,6 +378,22 @@ public class AtmanDevicePlugin extends Plugin {
                 call.reject("The device request could not be opened");
             }
         });
+    }
+
+    private static String classifyNetworkError(IOException error) {
+        if (error instanceof SSLException) {
+            return "The host TLS certificate is not trusted on this device. Install its CA certificate in Android Settings.";
+        }
+        if (error instanceof UnknownHostException) {
+            return "Could not resolve the host address.";
+        }
+        if (error instanceof ConnectException) {
+            return "Could not connect to the host.";
+        }
+        if (error instanceof SocketTimeoutException) {
+            return "The host connection timed out.";
+        }
+        return "Could not reach the host.";
     }
 
     @PluginMethod

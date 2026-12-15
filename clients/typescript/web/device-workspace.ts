@@ -411,7 +411,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
 
   let draftInvitation = "";
 
-  function signedOut(reason?: string, retry = false, automatic = false, reload = false): void {
+  function signedOut(reason?: string, retry = false, automatic = false, reload = false, unpairOption = false): void {
     clearRecovery();
     if (!retry) notice = undefined;
     retire();
@@ -419,6 +419,29 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     showSessionTitle("Shared Session");
     sidebarToggle.disabled = true;
     feedback();
+    if (unpairOption) {
+      const box = node("section", "empty");
+      box.append(node("h2", "", "Couldn’t reach paired host"));
+      const actionsBox = node("div", "empty-actions");
+      const reconnect = action("Reconnect", "primary", () => void connect());
+      const error = node("p", "dialog-error", reason || "Host unreachable.");
+      error.setAttribute("role", "alert");
+      if (automatic) recovery = { delay: firstRecoveryDelay, alert: error };
+      let armed = false;
+      const unpair = action("Unpair device", "", () => {
+        if (!armed) {
+          armed = true;
+          unpair.textContent = "Confirm unpair";
+          unpair.classList.add("danger");
+          return;
+        }
+        void signOut();
+      });
+      actionsBox.append(reconnect, ...(reload ? [action("Reload page", "", () => location.reload())] : []), unpair);
+      box.append(error, actionsBox);
+      content.replaceChildren(box);
+      return;
+    }
     const box = node("section", "empty");
     box.append(node("h2", "", native ? "Pair this device" : "Pair this browser"));
     const form = node("form", "dialog-form device-pair");
@@ -1138,13 +1161,14 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
             ? `${errorMessage(error)} Reload the page to load the updated web client.`
             : errorMessage(error);
         const recover = !link && transientFailure(error);
+        const keepPairedReachability = !link && !rejected(error) && !isCapabilityMismatch && (Boolean(native) || previouslyPaired);
         if (recover && recovery) {
           retire();
           connectionState.textContent = "Disconnected";
           feedback();
           recovery.alert.textContent = reason ?? "";
         } else {
-          signedOut(reason, !rejected(error) && !link && !isCapabilityMismatch, recover, isCapabilityMismatch);
+          signedOut(reason, !rejected(error) && !link && !isCapabilityMismatch, recover, isCapabilityMismatch, keepPairedReachability);
         }
       }
     } finally {
@@ -1219,7 +1243,30 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   refreshButton.hidden = true;
   narrow.addEventListener("change", () => drawer(!narrow.matches), listener);
   sidebarToggle.addEventListener("click", () => drawer(sidebarToggle.getAttribute("aria-expanded") !== "true"), listener);
-  disconnectButton.addEventListener("click", () => void signOut(), listener);
+  let signOutArmTimer: number | undefined;
+  const resetSignOutArm = () => {
+    if (signOutArmTimer !== undefined) {
+      window.clearTimeout(signOutArmTimer);
+      signOutArmTimer = undefined;
+    }
+    delete disconnectButton.dataset.armed;
+    disconnectButton.setAttribute("aria-label", "Sign out");
+    disconnectButton.title = "Sign out";
+  };
+  life.signal.addEventListener("abort", resetSignOutArm, { once: true });
+  disconnectButton.addEventListener("blur", resetSignOutArm, listener);
+  disconnectButton.addEventListener("click", () => {
+    if (disconnectButton.dataset.armed === "true") {
+      resetSignOutArm();
+      void signOut();
+      return;
+    }
+    disconnectButton.dataset.armed = "true";
+    disconnectButton.setAttribute("aria-label", "Confirm sign out");
+    disconnectButton.title = "Tap again to sign out";
+    feedback("Tap Sign out again to confirm.");
+    signOutArmTimer = window.setTimeout(resetSignOutArm, 4000);
+  }, listener);
   refreshButton.addEventListener("click", () => {
     if (native) void discoverNativeNotice();
     else void followNotification();

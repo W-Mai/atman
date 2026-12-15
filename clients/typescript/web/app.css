@@ -52,13 +52,19 @@ h2 {
   display: none !important;
 }
 .shell {
+  --safe-top: env(safe-area-inset-top, 0px);
   height: 100dvh;
+  padding-block-start: var(--safe-top);
+  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
   display: grid;
   grid-template-columns: var(--projects-width) minmax(0, 1fr) var(--focus-width);
   grid-template-rows: var(--bar-height) minmax(0, 1fr);
   isolation: isolate;
   position: relative;
   overflow: clip;
+}
+.shell .transcript dialog.panel-window {
+  inset-block-start: calc(var(--bar-height) + var(--safe-top, 0px));
 }
 .shell button.icon {
   display: inline-grid;
@@ -548,9 +554,9 @@ dialog {
 @media (pointer: coarse) {
   .shell { --bar-height: 44px; }
   .shell button.icon, .focus-controls button, .session-row, .project-summary { min-block-size: 44px; }
-  .shell button.icon { min-inline-size: 36px; }
+  .shell button.icon { min-inline-size: 44px; }
   .composer-slot { --console-control-overhang: 26px; }
-  .session-search, dialog input { font-size: max(1rem, 16px); }
+  .session-search, dialog input, dialog textarea, dialog select { font-size: max(1rem, 16px); }
 }
 
 .workspace {

@@ -5,6 +5,8 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "background_color": "#1c1c1c",
+  "theme_color": "#1c1c1c",
   "icons": [
     { "src": "./assets/ATMAN-LOGO.png", "sizes": "1000x1000", "type": "image/png" }
   ]

@@ -93,19 +93,19 @@
     padding: 0 12px;
     background: var(--bg);
   }
-  .focus-controls button { flex: 0 1 auto; min-inline-size: 14ch; }
+  .focus-controls button { flex: 1 1 0; min-inline-size: 0; }
   .focus-label { display: inline; }
   .focus-initial { display: none; }
   .overview { grid-area: 3 / 2; z-index: 1; background: var(--bg); padding: 12px; }
 }
 @media (width < 624px) {
-  .topbar { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .brand { padding-inline: 0.5ch; }
+  .topbar { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 1ch; }
+  .brand { padding-inline: 0.25ch 0.5ch; }
   .brand-chip { display: none; }
   .header-goal, .target-project, .path-separator { display: none; }
-  .connection { gap: 0; }
-  .connection-state { max-inline-size: 12ch; overflow: hidden; text-overflow: ellipsis; padding-inline: 0.5ch; }
-  .theme-switch { padding-inline: 0.5ch; }
+  .connection { gap: 0.25ch; padding-inline-end: 0.25ch; }
+  .connection-state { max-inline-size: 10ch; overflow: hidden; text-overflow: ellipsis; padding-inline: 0.35ch; font-size: var(--fs-xs); }
+  .theme-switch { padding-inline: 0.45ch; font-size: var(--fs-xs); }
 }
 
 /* Reading width: the conversation and the composer share one column. */

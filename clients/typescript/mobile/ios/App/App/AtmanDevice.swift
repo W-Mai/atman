@@ -116,6 +116,11 @@ final class AtmanNoticeInbox: NSObject, UNUserNotificationCenterDelegate, @unche
         }
     }
 
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         accept(response, completion: completionHandler)
@@ -690,13 +695,32 @@ private final class DeviceRequest: NSObject, URLSessionDataDelegate, @unchecked 
         session.finishTasksAndInvalidate()
         self.session = nil
         self.task = nil
-        if error != nil && failure == nil { failure = "The device connection ended unexpectedly" }
+        if let error, failure == nil { failure = classifyNetworkError(error) }
         ended = true
         if let started {
             self.started = nil
             started.reject(failure ?? "The host sent no HTTP response")
             close()
         } else { deliver() }
+    }
+
+    private func classifyNetworkError(_ error: Error) -> String {
+        guard let urlError = error as? URLError else { return "Could not reach the host." }
+        switch urlError.code {
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+             .serverCertificateHasUnknownRoot, .secureConnectionFailed, .clientCertificateRejected:
+            return "The host TLS certificate is not trusted by iOS."
+        case .cannotFindHost, .dnsLookupFailed:
+            return "Could not resolve the host address."
+        case .cannotConnectToHost:
+            return "Could not connect to the host."
+        case .timedOut:
+            return "The host connection timed out."
+        case .notConnectedToInternet, .networkConnectionLost:
+            return "No network connection to the host."
+        default:
+            return "The device connection ended unexpectedly."
+        }
     }
 
     private func deliver() {

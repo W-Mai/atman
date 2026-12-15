@@ -3,6 +3,13 @@
   "appName": "Atman",
   "webDir": "dist",
   "loggingBehavior": "none",
+  "ios": { "scrollEnabled": false },
   "android": { "minWebViewVersion": 116 },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css",
+      "initialViewportFitValueHint": "cover"
+    }
+  },
   "webContentsDebuggingEnabled": false
 }

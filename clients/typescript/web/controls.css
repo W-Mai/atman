@@ -117,3 +117,8 @@ details > summary:hover { background: var(--hover); }
 
 dialog { box-shadow: none; border-radius: 0; }
 dialog::backdrop { background: var(--scrim); }
+
+@media (pointer: coarse) {
+  input, textarea, select { font-size: max(1rem, 16px); }
+  button:not(.icon), .tab, [role="tab"] { min-block-size: 44px; }
+}

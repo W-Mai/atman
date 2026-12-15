@@ -19,7 +19,19 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   const id = event.notification.data?.id;
   event.notification.close();
-  if (typeof id === "string" && noticeId.test(id)) {
-    event.waitUntil(self.clients.openWindow(new URL(`./#notification=${id}`, self.registration.scope).href));
-  }
+  if (typeof id !== "string" || !noticeId.test(id)) return;
+  const targetUrl = new URL(`./#notification=${id}`, self.registration.scope).href;
+  event.waitUntil((async () => {
+    const scope = self.registration.scope;
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const existing = windows.find((client) => client.url.startsWith(scope)) ?? windows[0];
+    if (existing) {
+      await existing.focus();
+      if ("navigate" in existing && existing.url !== targetUrl) {
+        await existing.navigate(targetUrl).catch(() => {});
+      }
+      return;
+    }
+    await self.clients.openWindow(targetUrl);
+  })());
 });

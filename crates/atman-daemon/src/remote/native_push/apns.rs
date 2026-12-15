@@ -145,10 +145,7 @@ impl Apns {
             .header("apns-id", &id)
             .header("apns-collapse-id", &id)
             .header("apns-expiration", expiration.to_string())
-            .json(&json!({
-                "aps": { "alert": { "title": "atman", "body": message(notice) } },
-                "notification_id": id,
-            }))
+            .json(&payload(notice))
     }
 
     pub(super) async fn send(
@@ -187,5 +184,41 @@ impl Apns {
             }
         }
         SendResult::Retry
+    }
+}
+
+fn payload(notice: &Envelope) -> serde_json::Value {
+    json!({
+        "aps": {
+            "alert": { "title": "atman", "body": message(notice) },
+            "sound": "default",
+        },
+        "notification_id": notice.notification_id.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::remote::notification_queue::NoticeKind;
+
+    #[test]
+    fn apns_payload_includes_default_sound() {
+        let notice = Envelope {
+            notification_id: Uuid::nil(),
+            kind: NoticeKind::ApprovalRequested,
+        };
+        assert_eq!(
+            payload(&notice),
+            json!({
+                "aps": {
+                    "alert": { "title": "atman", "body": "A tool is waiting for approval." },
+                    "sound": "default",
+                },
+                "notification_id": Uuid::nil().to_string(),
+            }),
+        );
     }
 }

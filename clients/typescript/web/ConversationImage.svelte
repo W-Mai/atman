@@ -10,6 +10,7 @@
     visible: boolean;
   } = $props();
 
+  const isNativeShell = "Capacitor" in globalThis;
   // The thumbnail is read once the tile scrolls into view, so a long history does not fetch every image at open.
   let open = $state(false);
   let zoom = $state(false);
@@ -107,7 +108,7 @@
       </span>
     </button>
     {#if notice?.retry}<button type="button" class="tile-action" onclick={() => attempts += 1}>Retry</button>{/if}
-    {#if url}<a class="tile-action" href={url} target="_blank" rel="noopener noreferrer" aria-label="Open original image" title="Open original image">↗</a>{/if}
+    {#if url && !isNativeShell}<a class="tile-action" href={url} target="_blank" rel="noopener noreferrer" aria-label="Open original image" title="Open original image">↗</a>{/if}
   </div>
   {#if zoom && url}
     <ImageZoom src={url} title="Image" onclose={() => { zoom = false; opener?.focus(); }} />
