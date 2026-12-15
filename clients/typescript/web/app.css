@@ -121,8 +121,13 @@ h2 {
   overscroll-behavior: contain;
 }
 .sidebar-footer { display: flex; flex-wrap: wrap; margin-block-start: auto; padding: .55rem .25rem 0; border-block-start: 1px solid var(--line); }
-.sidebar-footer:has(> [hidden]) { display: none; }
+.sidebar-footer:not(:has(> :not([hidden]))) { display: none; }
 .sidebar-footer button { border: 0; white-space: nowrap; color: var(--muted); padding: .45rem .6rem; font-size: var(--fs-xs); }
+.rail-undo { display: flex; align-items: center; justify-content: space-between; gap: 1ch; padding: 4px 2ch; margin-block-end: 2px; background: var(--band); color: var(--muted); font-size: var(--fs-xs); }
+.rail-undo span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-undo button { flex: none; padding: 2px 1ch; min-block-size: 26px; font-size: var(--fs-xs); color: var(--accent); background: transparent; }
+.rail-undo button:hover { background: var(--hover); }
+.project-flag { display: inline-block; margin-inline-start: 1ch; color: var(--warn); font-size: var(--fs-xs); font-weight: 400; text-transform: uppercase; letter-spacing: 0.04em; }
 .directory-selection:not([hidden]) {
   display: flex; align-items: center; justify-content: space-between; gap: 1ch;
   margin: .35lh 1ch; color: var(--work-meta);
@@ -283,9 +288,12 @@ h2 {
   padding-block: 0.35rem;
 }
 .status-line.in-place {
-  grid-row: 4;
+  grid-row: 3;
   align-self: center;
   text-align: center;
+  position: relative;
+  z-index: 4;
+  background: var(--bg);
 }
 .status-line.error {
   color: var(--danger);
@@ -380,8 +388,38 @@ dialog {
 .setting-switch-row button {
   min-inline-size: 4rem;
 }
+.host-catalog-list {
+  display: grid;
+  gap: 0.5rem;
+  max-block-size: 28dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.host-catalog-list .setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1ch;
+  padding: 0.55rem 1ch;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.host-catalog-list .setting-row > div:first-child {
+  flex: 1 1 16ch;
+  min-inline-size: 0;
+  display: grid;
+  gap: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.host-catalog-list .setting-row .dialog-actions {
+  flex: none;
+  flex-wrap: wrap;
+}
 .setting-switch-row button[aria-checked="true"] {
-  border-color: var(--accent);
+  background: var(--tab-on);
+  color: var(--accent);
+  border-inline-start: 2px solid var(--accent);
 }
 .setting-switch-status {
   font-size: var(--fs-xs);
@@ -436,7 +474,7 @@ dialog {
   grid-area: 2 / 1 / -1 / -1;
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 6;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -455,8 +493,8 @@ dialog {
     position: absolute;
     inset: 0 auto 0 0;
     width: min(19rem, 85vw);
-    z-index: 3;
-    background: var(--bg);
+    z-index: 7;
+    background: var(--rail);
     border-inline-end: 1px solid var(--line);
   }
   .sidebar-open .sidebar {

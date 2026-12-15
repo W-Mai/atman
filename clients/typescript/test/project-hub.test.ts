@@ -43,7 +43,7 @@ function mount(groups: HubGroup<HubRow>[], current?: string, write?: () => Promi
   // happy-dom nodes are not the DOM lib types the hub is written against; the test drives them untyped.
   const container: any = win.document.createElement("div");
   // The inspector appears from 96 columns; happy-dom has no layout, so a wide container is declared.
-  if (width) Object.defineProperty(container, "clientWidth", { value: width });
+  if (width) Object.defineProperty(container, "clientWidth", { value: width, configurable: true });
   win.document.body.replaceChildren(container);
   const hub = createProjectHub<HubRow>({
     sessionNode: (row) => { const item = win.document.createElement("button") as unknown as HTMLElement; item.className = "session-row"; item.textContent = row.title ?? row.id; return item; },
@@ -276,4 +276,33 @@ test("Backspace is not a delete key in the grid; only Delete is, as in the termi
   expect(hub.writes).toEqual([]);
   await hub.press("Delete");
   expect(hub.text(".ph-actions")).toContain("[Del] Confirm");
+});
+
+test("resizing across 96 columns toggles the project inspector", async () => {
+  const listeners = new Set<() => void>();
+  const savedObserver = globalThis.ResizeObserver;
+  let width = 600;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly callback: () => void) {}
+    observe(target: Element) {
+      listeners.add(this.callback);
+      Object.defineProperty(target, "clientWidth", { get: () => width, configurable: true });
+    }
+    disconnect() { listeners.delete(this.callback); }
+  } as unknown as typeof ResizeObserver;
+  try {
+    const hub = mount([group("alpha", { path_available: true })], undefined, undefined, width);
+    await tick();
+    expect(Boolean(hub.container.querySelector(".ph-inspector"))).toBe(false);
+    width = 3000;
+    for (const notify of [...listeners]) notify();
+    await tick();
+    expect(hub.container.querySelector(".ph-inspector")?.textContent).toContain("PROJECTalpha");
+    width = 600;
+    for (const notify of [...listeners]) notify();
+    await tick();
+    expect(Boolean(hub.container.querySelector(".ph-inspector"))).toBe(false);
+  } finally {
+    globalThis.ResizeObserver = savedObserver;
+  }
 });

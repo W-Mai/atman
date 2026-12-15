@@ -195,7 +195,7 @@
 
 <style>
   nav, footer { display: flex; flex-wrap: wrap; gap: .4rem; }
-  nav button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+  nav button[aria-pressed="true"] { color: var(--accent); background: var(--tab-on); border-inline-start: 2px solid var(--accent); }
   h2, code { overflow-wrap: anywhere; }
   footer { justify-content: flex-end; }
   .confirm-stopped { display:flex; align-items:center; gap:1ch; }

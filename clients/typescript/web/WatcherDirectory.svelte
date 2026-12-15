@@ -192,7 +192,7 @@
 
 <style>
   .toolbar { display: flex; flex-wrap: wrap; gap: 1ch; margin-bottom: .8lh; }
-  button[aria-pressed="true"] { color: var(--accent); }
+  button[aria-pressed="true"] { color: var(--accent); background: var(--tab-on); }
   ul { margin: 0; padding: 0; list-style: none; }
   li, details { border-block-start: 1px solid var(--line); padding: .4lh 0; }
   li span, .muted { color: var(--muted); }

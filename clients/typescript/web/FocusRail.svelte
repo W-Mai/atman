@@ -98,7 +98,10 @@
         aria-controls={`${id}-activity`} aria-label={activityLabel} title={activityLabel} onclick={() => activate("activity")}>
         <span class="focus-initial" aria-hidden="true">⣿</span>
         <span class="focus-label">Activity</span>
-        {#if attention}<span class="attention loading-mark" aria-hidden="true"></span>{/if}
+        {#if attention}
+          {#if activity?.responseNeeded}<span class="attention urgent" aria-hidden="true">!</span>
+          {:else}<span class="attention loading-mark" aria-hidden="true"></span>{/if}
+        {/if}
       </button>
     {/if}
   </div>
@@ -118,5 +121,6 @@
 
 <style>
   .focus-content { min-height: 0; height: 100%; overflow: auto; overscroll-behavior: contain; }
-  .attention { position: absolute; inset-inline: 0; bottom: .08rem; margin: auto; line-height: 1; font-size: var(--fs-xs); }
+  .attention { position: absolute; inset-inline: 0; bottom: .08rem; margin: auto; line-height: 1; font-size: var(--fs-xs); text-align: center; }
+  .attention.urgent { color: var(--warn); font-weight: 700; }
 </style>

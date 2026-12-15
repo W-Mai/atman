@@ -254,7 +254,7 @@
   .bar input, .pair label { flex:1; min-width:8ch; }
   fieldset { border:0; padding:0; min-width:0; display:grid; gap:.4lh; }
   label:not(.switch) { display:grid; gap:.15lh; }
-  input, select { min-width:0; font:inherit; color:var(--fg); background:var(--bg); }
+  input, select { min-width:0; font:inherit; color:var(--fg); background-color:var(--bg); }
   .groups { display:grid; gap:4px; }
   .group-head { display:flex; align-items:center; gap:1ch; width:100%; text-align:start; background:var(--band); min-block-size:var(--row-h); }
   .group-head .count, .fold { color:var(--muted); }

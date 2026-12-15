@@ -143,5 +143,5 @@
   .params thead th { color: var(--faint); }
   .params tbody th { color: var(--fg); overflow-wrap: anywhere; }
   .params td { overflow-wrap: anywhere; }
-  button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+  button[aria-pressed="true"] { color: var(--accent); background: var(--tab-on); border-inline-start: 2px solid var(--accent); }
 </style>

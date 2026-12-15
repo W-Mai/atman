@@ -17,19 +17,23 @@
   type Navigation = () => boolean;
   type Props = {
     storage?: Storage | undefined;
+    host?: string | undefined;
     captureNavigation: () => Navigation;
     install: (source: AtmanClient, ready: Ready, signal: AbortSignal, current: Navigation) => Promise<boolean>;
     pinObserved: () => void;
     hasPending: (pending: boolean) => void;
     focusConversation: () => void;
   };
-  let { storage, captureNavigation, install, pinObserved, hasPending, focusConversation }: Props = $props();
+  let { storage, host, captureNavigation, install, pinObserved, hasPending, focusConversation }: Props = $props();
 
   const storageKey = "atman.web.workspace-open.v1";
   const fresh: Branch = { expanded: false, names: [] };
   const key = (root: string, parts: readonly string[]) => JSON.stringify([root, ...parts]);
   let dialog: HTMLDialogElement;
   let body = $state<HTMLDivElement>();
+  let filter = $state("");
+  let filterInput = $state<HTMLInputElement>();
+  let pickerHost = $state<string | undefined>();
   let opener: HTMLElement | undefined;
   let connection: Connection | undefined;
   let visible: AbortController | undefined;
@@ -142,14 +146,16 @@
     selections.clear();
     rootBusy = false;
     rootError = "";
+    filter = "";
     opener = undefined;
     if (dialog?.open) dialog.close();
   }
 
   onDestroy(resetDialog);
 
-  export function show(trigger: HTMLElement): void {
+  export function show(trigger: HTMLElement, targetHost?: string): void {
     if (dialog.open || !connection || connection.signal.aborted) return;
+    pickerHost = targetHost ?? host;
     opener = trigger;
     installed = false;
     visible = new AbortController();
@@ -215,6 +221,7 @@
   function switchRoot(next: Root): void {
     stopReads((read) => read.root !== next.id);
     root = next;
+    filter = "";
     selected = selections.get(next.id) ?? [];
     setBranch(next.id, [], { ...branch(next.id, []), expanded: true });
     if (!branch(next.id, []).page) void loadFolders(next.id, []);
@@ -266,6 +273,12 @@
             const target = page.folders[0];
             await tick();
             if (currentRead()) focusFolder(rootId, target ? [...parts, target] : parts);
+          } else if (!more && parts.length === 0) {
+            await tick();
+            if (currentRead() && dialog.open && !dialog.contains(document.activeElement)) {
+              const firstFolder = body?.querySelector<HTMLElement>("button[data-folder]");
+              (firstFolder ?? filterInput)?.focus({ preventScroll: true });
+            }
           }
           return;
         }
@@ -426,9 +439,11 @@
 
 {#snippet children(rootId: string, parent: readonly string[], depth: number)}
   {@const listing = branch(rootId, parent)}
-  {#if listing.names.length}
+  {@const term = depth === 0 ? filter.trim().toLowerCase() : ""}
+  {@const visibleNames = term ? listing.names.filter(name => name.toLowerCase().includes(term)) : listing.names}
+  {#if visibleNames.length}
     <ul class="folder-list">
-      {#each listing.names as name (name)}
+      {#each visibleNames as name (name)}
         {@const parts = [...parent, name]}
         {@const child = branch(rootId, parts)}
         {@const chosen = key(rootId, parts) === key(rootId, selected)}
@@ -437,7 +452,7 @@
             <button type="button" class="folder-disclosure" aria-expanded={child.expanded}
               aria-label={(child.expanded ? "Collapse " : "Expand ") + name}
               onclick={() => setExpanded(rootId, parts, !child.expanded)}>
-              <span aria-hidden="true">{child.expanded ? "▾" : "▸"}</span>
+              <span aria-hidden="true">{child.expanded ? "−" : "+"}</span>
             </button>
             <button type="button" class="folder-name" title={name} aria-pressed={chosen} data-folder={key(rootId, parts)}
               onkeydown={(event) => folderKeys(event, rootId, parts)} onclick={() => selectFolder(rootId, parts)}>
@@ -467,7 +482,7 @@
 <dialog class="workspace-picker" bind:this={dialog} aria-labelledby="workspace-picker-title" oncancel={(event) => { event.preventDefault(); close(); }}>
   <div class="picker-layout">
     <header class="dialog-heading">
-      <h2 id="workspace-picker-title">New Project</h2>
+      <h2 id="workspace-picker-title">New Project{pickerHost && pickerHost !== "local" ? ` · @${pickerHost}` : ""}</h2>
       <button type="button" class="icon" aria-label="Close" onclick={close}>×</button>
     </header>
     {#if pending}
@@ -506,6 +521,7 @@
             <button type="button" onclick={() => selectFolder(currentRoot.id, selected.slice(0, index + 1))}>{part}</button>
           {/each}
         </nav>
+        <input bind:this={filterInput} type="search" class="folder-filter" aria-label="Filter loaded folders" placeholder="Filter loaded folders…" bind:value={filter} />
         <div class="folder-tree" role="region" aria-label="Workspace folders" bind:this={body}>
           {@render children(currentRoot.id, [], 0)}
         </div>
@@ -535,7 +551,7 @@
   .picker-layout { display: grid; gap: 0.65rem; }
   select {
     color: inherit;
-    background: var(--surface);
+    background-color: var(--surface);
     border: 1px solid var(--line);
     border-radius: 0;
     font: inherit;

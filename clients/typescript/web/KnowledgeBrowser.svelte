@@ -227,7 +227,7 @@
 </div>
 
 <style>
-  [role="tab"][aria-selected="true"] { color:var(--accent); border-color:var(--accent); }
+  [role="tab"][aria-selected="true"] { color:var(--accent); background:var(--tab-on); border-inline-start:3px solid var(--accent); }
   .rule-source { overflow-wrap:anywhere; color:var(--work-meta); }
   nav[aria-label="Related records"] button { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   [role="tablist"], form, nav { display: flex; flex-wrap: wrap; align-items: center; gap: 1ch; margin-block: .5lh; }

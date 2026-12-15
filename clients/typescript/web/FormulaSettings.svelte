@@ -24,5 +24,5 @@
 <style>
   .choices { display:grid; gap:.3lh; margin-top:1lh; }
   .choices button { text-align:start; padding:.4lh 1ch; }
-  [aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
+  [aria-pressed="true"] { color: var(--accent); background: var(--tab-on); border-inline-start: 3px solid var(--accent); }
 </style>

@@ -199,7 +199,7 @@
   fieldset { border: 0; padding: 0; min-width: 0; }
   .editor, fieldset, details[open] { display: grid; gap: .45lh; }
   label:not(.switch) { display: grid; gap: .15lh; min-width: 0; }
-  input, select, textarea { min-width: 0; font: inherit; color: var(--fg); background: var(--bg); }
+  input, select, textarea { min-width: 0; font: inherit; color: var(--fg); background-color: var(--bg); }
   textarea { resize: vertical; }
   small, summary { color: var(--work-meta); } summary { cursor: pointer; }
   .rows { overflow: auto; max-height: 42dvh; }

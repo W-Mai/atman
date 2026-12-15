@@ -89,7 +89,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
   let frame = 0;
   let measured = "";
   let inspected: Row | undefined;
-  let inspector: HTMLElement | undefined;
+  let wideInspector = false;
 
   const current = () => entries[selectedIndex];
   const isCurrent = (entry: Entry<Row> | undefined) => !!entry && env.currentRoot() === entry.group.root;
@@ -261,18 +261,30 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
     root.append(main);
     if (view === "grid") renderGrid(board); else if (entry) renderDetail(board, entry);
     const wide = (container.clientWidth || 0) / columnPx >= 96;
+    wideInspector = wide;
+    let inspectorEl: HTMLElement | undefined;
     if (wide && entry) {
-      inspector = node("aside", "ph-inspector");
-      inspector.setAttribute("aria-label", "Selected project");
-      main.append(inspector);
-      drawInspector(entry);
+      inspectorEl = node("aside", "ph-inspector");
+      inspectorEl.setAttribute("aria-label", "Selected project");
+      main.append(inspectorEl);
+      drawInspectorInto(inspectorEl, entry);
       main.classList.add("ph-with-inspector");
-    } else inspector = undefined;
+    }
+    inspector = inspectorEl;
     root.append(footer(entry));
     const more = [...env.directoryControls(), ...(env.extra?.() ?? [])];
     if (more.length) { const tail = node("div", "ph-more"); tail.append(...more); root.append(tail); }
     container.replaceChildren(root);
-    observer ??= new ResizeObserver(() => { const board = container?.querySelector<HTMLElement>(".ph-board"); if (board) measure(board); });
+    observer ??= new ResizeObserver(() => {
+      const nextWide = ((container?.clientWidth || 0) / columnPx) >= 96;
+      if (nextWide !== wideInspector) {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => paint());
+        return;
+      }
+      const board = container?.querySelector<HTMLElement>(".ph-board");
+      if (board && view === "grid") measure(board);
+    });
     observer.disconnect();
     observer.observe(container);
     const boardNow = root.querySelector<HTMLElement>(".ph-board");
@@ -401,8 +413,13 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
     }
   }
 
+  let inspector: HTMLElement | undefined;
+
   function drawInspector(entry: Entry<Row>): void {
-    if (!inspector) return;
+    if (inspector) drawInspectorInto(inspector, entry);
+  }
+
+  function drawInspectorInto(target: HTMLElement, entry: Entry<Row>): void {
     const rows = entry.group.sessions;
     const recent = view === "detail" ? (inspected && rows.includes(inspected) ? inspected : rows[0]) : newest(rows);
     const state = cardState(entry.project);
@@ -418,7 +435,7 @@ export function createProjectHub<Row extends HubRow>(env: HubEnv<Row>) {
       ...field("GOAL", recent?.goal || noGoal),
       ...field("PROJECT STORAGE", storageLabel(entry.project), "ph-strong ph-tone-ok"),
     );
-    inspector.replaceChildren(list);
+    target.replaceChildren(list);
   }
 
   function footer(entry: Entry<Row> | undefined): HTMLElement {

@@ -53,6 +53,7 @@
   let devicesButton!: HTMLButtonElement;
   let indexedHistoryButton!:HTMLButtonElement;
   let forkStatusButton!: HTMLButtonElement;
+  let allProjectsButton!: HTMLButtonElement;
   let newProjectButton!: HTMLButtonElement;
   let refreshButton!: HTMLButtonElement;
   let themeChoice = $state<ThemeChoice>("system");
@@ -138,7 +139,12 @@
     const cleanup = onReady({
       shell, sidebarToggle, connectionState, sidebar, sessions, search,
       showSessionTitle: (title, project) => { sessionTitle = title; projectRoot = project || ""; },
-      tabs, content, composer, status, hostButton, disconnectButton, settingsButton, devicesButton, indexedHistoryButton, forkStatusButton, newProjectButton, refreshButton,
+      tabs, content, composer, status, hostButton, disconnectButton, settingsButton, devicesButton, indexedHistoryButton, forkStatusButton, allProjectsButton, newProjectButton, refreshButton,
+      openProjectsHub: () => {
+        if (projectsDrawer) closeProjects();
+        mapOpen = true;
+        void hub?.openTab("sessions");
+      },
       showConversationTarget: returnToConversation,
       presentFlowMap,
       presentFlowHub: (connection) => { hubConnection = connection; if (!connection) mapOpen = false; },
@@ -354,7 +360,7 @@
           </svg><span class="top-label">{mapOpen ? "transcript" : "flows"}</span>
         </button>
       {/if}
-      <button bind:this={hostButton} type="button" class="theme-switch host-switch" aria-label="Switch Host" title="Switch Host (hosts.toml)" aria-haspopup="dialog" hidden>@local ▾</button>
+      <button bind:this={hostButton} data-command="hosts" type="button" class="theme-switch host-switch" aria-label="Switch Host" title="Switch Host (hosts.toml)" aria-haspopup="dialog" hidden>@local ▾</button>
       <span bind:this={connectionState} class="connection-state">Disconnected</span>
       <button bind:this={forkStatusButton} type="button" class="icon workspace-pending" aria-label="Resume Session Fork"
         title="Resume Session Fork" aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>⑂</button>
@@ -375,8 +381,9 @@
         onclick={() => { sidebarToggle.click(); sidebarToggle.focus(); }}>‹</button>
     </div>
     <div class="sidebar-tools">
-      <button bind:this={newProjectButton} data-command="new-project" type="button" class="icon" aria-label="New Project" title="New Project" aria-haspopup="dialog" hidden>+</button>
-      <button bind:this={refreshButton} type="button" class="icon" aria-label="Refresh Projects and Sessions" title="Refresh Projects and Sessions">↻</button>
+      <button bind:this={allProjectsButton} data-command="all-projects" type="button" class="icon" aria-label="All projects" title="Browse all projects" data-hint="Browse and pin all projects">≡</button>
+      <button bind:this={newProjectButton} data-command="new-project" type="button" class="icon" aria-label="New Project" title="New Project" data-hint="Open a folder as a new project" aria-haspopup="dialog" hidden>+</button>
+      <button bind:this={refreshButton} type="button" class="icon" aria-label="Refresh Projects and Sessions" title="Refresh Projects and Sessions" data-hint="Refresh projects and sessions">↻</button>
     </div>
     <div class="project-search">
       <span aria-hidden="true">⌕</span>

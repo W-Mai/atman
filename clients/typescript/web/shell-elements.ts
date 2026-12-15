@@ -27,8 +27,10 @@ export type WorkbenchElements = {
   devicesButton: HTMLButtonElement;
   indexedHistoryButton: HTMLButtonElement;
   forkStatusButton: HTMLButtonElement;
+  allProjectsButton?: HTMLButtonElement;
   newProjectButton: HTMLButtonElement;
   refreshButton: HTMLButtonElement;
+  openProjectsHub?: () => void;
   presentFlowMap: (view: FlowMapView | undefined) => void;
   presentFlowHub: (connection: FlowHubConnection | undefined) => void;
   showConversationTarget: (target: HTMLElement) => Promise<void>;

@@ -35,6 +35,12 @@
       ?.focus({ preventScroll: true });
   }
 
+  export async function openTab(next: "sessions" | "flows" | "controls") {
+    show(next);
+    await tick();
+    await focus();
+  }
+
   function show(next: NonNullable<typeof requested>) {
     requested = next;
     if (next === "controls") showHistory = true;
@@ -44,7 +50,7 @@
 
 <section class="flow-hub" aria-label="Flow Hub" bind:this={root}>
   <nav aria-label="Flow Hub views">
-    {#if connection}<button type="button" aria-current={page === "sessions" ? "page" : undefined} onclick={() => show("sessions")}>Sessions</button>{/if}
+    {#if connection}<button type="button" aria-current={page === "sessions" ? "page" : undefined} onclick={() => show("sessions")}>Projects</button>{/if}
     <button type="button" aria-current={page === "flows" ? "page" : undefined} disabled={!map} onclick={() => show("flows")}>Flow Map</button>
     {#if connection?.controls}<button type="button" aria-current={page === "controls" ? "page" : undefined} onclick={() => show("controls")}>Control History</button>{/if}
   </nav>

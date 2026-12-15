@@ -106,8 +106,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     settingsButton,
     devicesButton, indexedHistoryButton,
     forkStatusButton,
+    allProjectsButton,
     newProjectButton,
     refreshButton,
+    openProjectsHub,
     presentOverview,
     presentFlowMap,
     presentFlowHub,
@@ -447,6 +449,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let projectEditSupported = false;
   let pinWrite: { fingerprint: string } | undefined;
   let pinError: { fingerprint: string; message: string } | undefined;
+  let lastUnpinned: { record: Dtos["ProjectListEntry"]; host: string } | undefined;
   let projectError: string | undefined;
   let catalogError: string | undefined;
   const sidebarProjects = new Map<string, boolean>();
@@ -632,9 +635,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   sessions.after(railHint);
   const hintFor = (event: Event) => {
     const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-hint]") : null;
-    railHint.textContent = event.type === "pointerover" || event.type === "focusin" ? target?.dataset.hint ?? "" : "";
+    railHint.textContent = (event.type === "pointerover" || event.type === "focusin") && target && sidebar.contains(target)
+      ? target.dataset.hint ?? "" : "";
   };
-  for (const type of ["pointerover", "pointerout", "focusin", "focusout"]) sessions.addEventListener(type, hintFor);
+  for (const type of ["pointerover", "pointerout", "focusin", "focusout"]) sidebar.addEventListener(type, hintFor, { signal: lifetime.signal });
   function chooseDeletion(enabled: boolean) {
     if (choosingDeletion === enabled) return;
     choosingDeletion = enabled;
@@ -692,6 +696,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }, { signal: lifetime.signal });
 
   function navigateSessionDirectory(event: KeyboardEvent, directory: HTMLElement, field: HTMLInputElement): void {
+    if (event.defaultPrevented) return;
     const origin = event.target;
     if (origin !== field && !(origin instanceof HTMLElement && origin.classList.contains("session-row"))) return;
     if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key) || event.isComposing) return;
@@ -1002,8 +1007,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     }
     return visible.sort(
       (left, right) =>
-        Number(openRoots.has(right.root)) - Number(openRoots.has(left.root)) ||
         Number(right.pinned) - Number(left.pinned) ||
+        Number(openRoots.has(right.root)) - Number(openRoots.has(left.root)) ||
         Number(!left.root) - Number(!right.root) ||
         left.label.localeCompare(right.label) ||
         left.root.localeCompare(right.root),
@@ -1023,17 +1028,22 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     for (const project of projects) {
       if (anyPinned && band !== project.pinned) {
         band = project.pinned;
-        tree.append(element("div", "rail-band", project.pinned ? "Pinned projects" : "Other projects"));
+        const otherLabel = !searching && projectPinSupported ? "Open projects" : "Other projects";
+        tree.append(element("div", "rail-band", project.pinned ? "Pinned projects" : otherLabel));
       }
       const group = element("details", "project-group");
       const summary = element("summary", "project-summary");
-      summary.title = project.root || project.label;
+      const flag = project.record?.path_available === false ? "MISSING"
+        : project.record?.archived ? "ARCHIVED" : "";
+      summary.title = [project.root || project.label, flag === "MISSING" ? "Missing path" : flag === "ARCHIVED" ? "Archived" : ""]
+        .filter(Boolean).join(" · ");
       summary.dataset.project = project.root;
       // Name and grey path on the left, the +/− fold marker on the right with the session count under it, as in
       // the terminal sidebar's project row (project_sidebar.rs: Action::Expand). Nothing else shares this row.
       const marker = element("span", "project-chevron");
       marker.setAttribute("aria-hidden", "true");
       const name = element("span", "project-name", project.label);
+      if (flag) name.append(element("span", "project-flag", flag));
       if (project.root) {
         // Cut in the middle to the cells that fit, half and half, as the terminal does (project_sidebar.rs:1710 calling
         // width.rs:82-96 `middle_truncate`), so the cut leaves no gap after the ellipsis.
@@ -1182,10 +1192,15 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const restore = preserveDirectoryPosition(sessions, search);
     clearPreviewRows();
     sessions.replaceChildren();
+    railHint.textContent = "";
     const opened = openedSessions();
     const projects = groupProjects(opened);
     const searching = Boolean(search.value.trim());
-    renderSessionDirectory(sessions, projects, sidebarProjects, searching, opened);
+    const railProjects = !searching && projectPinSupported
+      ? projects.filter((project) =>
+          project.pinned || project.sessions.some((row) => row.persistent != null && opened.has(row.id)))
+      : projects;
+    renderSessionDirectory(sessions, railProjects, sidebarProjects, searching, opened, projects.length);
     restore();
     renderHubSessions(projects);
   }
@@ -1196,7 +1211,23 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   function renderSessionDirectory(container: HTMLElement, projects: ProjectGroup[], expanded: Map<string, boolean>, searching: boolean,
-    opened?: ReadonlyMap<string, OpenSession>): void {
+    opened?: ReadonlyMap<string, OpenSession>, totalKnownProjects = projects.length): void {
+    if (opened !== undefined && !choosingDeletion && lastUnpinned?.host === activeHost) {
+      const undoRecord = lastUnpinned.record;
+      const bar = element("div", "rail-undo");
+      const label = element("span", "", `Unpinned ${undoRecord.display_name}`);
+      label.title = `Unpinned ${undoRecord.display_name}`;
+      const undo = button("Undo", `Re-pin ${undoRecord.display_name}`, () => {
+        lastUnpinned = undefined;
+        void setProjectPinned(undoRecord, true);
+      });
+      const dismiss = button("×", "Dismiss unpin notice", () => {
+        lastUnpinned = undefined;
+        renderSessions();
+      });
+      bar.append(label, undo, dismiss);
+      container.append(bar);
+    }
     if (projects.length) {
       container.append(projectTree(projects, expanded, searching, opened));
     }
@@ -1205,13 +1236,20 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       container.append(element("p", "sidebar-message error", catalogError));
     } else if (projects.length === 0 && (directorySupported ? projectDirectory.groups.value !== undefined : sessionRows !== undefined) && !projectRead &&
         projectError === undefined && projectPage?.after == null) {
-      container.append(
-        element(
-          "p",
-          "sidebar-message",
-          searching ? "No matches" : "No Projects",
-        ),
-      );
+      if (!searching && projectPinSupported && opened !== undefined && totalKnownProjects > 0) {
+        container.append(
+          element("p", "sidebar-message", "No pinned projects"),
+          button("All projects", "Browse and pin projects", () => openProjectsHub?.(), "directory-more"),
+        );
+      } else {
+        container.append(
+          element(
+            "p",
+            "sidebar-message",
+            searching ? "No matches" : "No Projects",
+          ),
+        );
+      }
     }
   }
 
@@ -1332,12 +1370,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const write = { fingerprint: record.fingerprint };
     pinWrite = write;
     pinError = undefined;
+    lastUnpinned = undefined;
     renderSessions();
     try {
       const receipt = await source.setProjectPinned({ fingerprint: record.fingerprint,
         expected_revision: observed, pinned });
       if (api !== source || pinWrite !== write) return;
       // Only replace the observed row. A fresh listing owns paging and any unrelated row changes.
+      if (!pinned) lastUnpinned = { record: receipt.project, host: activeHost };
       if (directorySupported) projectDirectory.applyPin(record, receipt);
       else if (projectPage?.revision === observed) {
         projectPage = { ...projectPage,
@@ -2389,6 +2429,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     connectionState.textContent = "Connecting…";
     if (!auth.node.open) empty("Connecting…", "");
     let unauthorized = false;
+    let hostUnauthorized = false;
     const hostBase = new URL("./", location.href).href;
     const activeEndpoint = activeHost === "local" ? hostBase : `${hostBase}hosts/${encodeURIComponent(activeHost)}/`;
     try {
@@ -2403,10 +2444,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         },
         fetch: async (input, init) => {
           const response = await fetch(input, init);
-          if (response.status === 401 && activeHost === "local") {
-            unauthorized = true;
-            if (attempt === connectionRevision && api !== undefined) {
-              disconnect("The connection credential has expired or is invalid.");
+          if (response.status === 401) {
+            if (activeHost === "local") {
+              unauthorized = true;
+              if (attempt === connectionRevision && api !== undefined) {
+                disconnect("The connection credential has expired or is invalid.");
+              }
+            } else {
+              hostUnauthorized = true;
             }
           }
           return response;
@@ -2570,8 +2615,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       disconnectButton.hidden = true;
       refreshButton.hidden = true;
       if (hostButton) hostButton.hidden = activeHost === "local";
-      if (unauthorized && saved("token") === token) remember("token");
+      if (unauthorized && activeHost === "local" && saved("token") === token) remember("token");
       const isCapabilityMismatch = error instanceof ClientError && error.kind === "capability";
+      const isRemoteAuthFailure = activeHost !== "local" && (hostUnauthorized || (error instanceof ClientError && error.kind === "http" && error.status === 401));
       if (isCapabilityMismatch) {
         auth.node.close();
         empty(
@@ -2581,6 +2627,18 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
           ...(activeHost !== "local"
             ? [button("Switch to local", "Switch back to local host", () => switchHost("local"))]
             : []),
+        );
+      } else if (isRemoteAuthFailure) {
+        auth.node.close();
+        empty(
+          `Authentication failed for @${activeHost}`,
+          `${message(error)} Check the remote token configured in hosts.toml on the local daemon or switch back to local.`,
+          button("Manage Hosts", "Manage Hosts", () => {
+            if (!hostDialog.node.open) hostDialog.node.showModal();
+            void renderHostDialog();
+          }, "primary"),
+          button("Switch to local", "Switch back to local host", () => switchHost("local")),
+          button("Enter local token", "Enter local daemon token", () => { clearStartupRetry(); auth.node.showModal(); }),
         );
       } else if (auth.node.open || unauthorized) {
         renderDisconnected();
@@ -2812,6 +2870,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     projectEditSupported = false;
     pinWrite = undefined;
     pinError = undefined;
+    lastUnpinned = undefined;
     projectError = undefined;
     catalogError = undefined;
     sidebarProjects.clear();
@@ -2883,12 +2942,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const hostSaveButton = element("button", "primary", "Add Host");
   hostSaveButton.type = "submit";
   let editingHost: { alias: string; endpoint: string; token_env: string } | undefined;
+  let confirmingRemove: string | undefined;
   const hostCancelEditButton = button("Cancel edit", "Cancel editing Host", () => resetHostEditor());
   hostCancelEditButton.hidden = true;
   const hostFormActions = element("div", "dialog-actions");
   hostFormActions.append(hostSaveButton, hostCancelEditButton);
   function resetHostEditor(): void {
     editingHost = undefined;
+    confirmingRemove = undefined;
     hostAddAlias.input.value = "";
     hostAddAlias.input.readOnly = false;
     hostAddEndpoint.input.value = "";
@@ -3007,6 +3068,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       return;
     }
     hostDialog.node.close();
+    lastUnpinned = undefined;
     clearStartupRetry();
     link.release(directoryLinkOwner);
     activeHost = nextHost;
@@ -3065,6 +3127,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
             }).finally(() => { testBtn.disabled = false; });
           });
           const editBtn = button("Edit", `Edit ${alias}`, () => {
+            confirmingRemove = undefined;
             editingHost = {
               alias: remoteEntry.alias,
               endpoint: remoteEntry.endpoint,
@@ -3079,18 +3142,31 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
             hostDialog.error.textContent = "";
             hostAddEndpoint.input.focus();
           });
-          const removeBtn = button("Remove", `Remove ${alias}`, () => {
-            removeBtn.disabled = true;
-            void catalogApi.remove(alias).then(() => {
-              if (editingHost?.alias === alias) resetHostEditor();
-              if (activeHost === alias) switchHost("local");
-              else void renderHostDialog();
-            }).catch((err: unknown) => {
-              hostDialog.error.textContent = message(err);
-              removeBtn.disabled = false;
+          if (confirmingRemove === alias) {
+            const confirmBtn = button("Confirm remove", `Confirm remove ${alias}`, () => {
+              confirmingRemove = undefined;
+              confirmBtn.disabled = true;
+              void catalogApi.remove(alias).then(() => {
+                if (editingHost?.alias === alias) resetHostEditor();
+                if (activeHost === alias) switchHost("local");
+                else void renderHostDialog();
+              }).catch((err: unknown) => {
+                hostDialog.error.textContent = message(err);
+                confirmBtn.disabled = false;
+              });
+            }, "danger");
+            const cancelBtn = button("Cancel", `Cancel remove ${alias}`, () => {
+              confirmingRemove = undefined;
+              void renderHostDialog();
             });
-          });
-          actions.append(editBtn, testBtn, removeBtn);
+            actions.append(editBtn, testBtn, confirmBtn, cancelBtn);
+          } else {
+            const removeBtn = button("Remove", `Remove ${alias}`, () => {
+              confirmingRemove = alias;
+              void renderHostDialog();
+            });
+            actions.append(editBtn, testBtn, removeBtn);
+          }
           meta.append(testResult);
         }
         row.append(meta, actions);
@@ -3152,7 +3228,28 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     void renderHostDialog();
   }, listener);
 
-  disconnectButton.addEventListener("click", () => disconnect(), listener);
+  let disconnectArmTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetDisconnectArm = () => {
+    clearTimeout(disconnectArmTimer);
+    disconnectArmTimer = undefined;
+    delete disconnectButton.dataset.armed;
+    disconnectButton.setAttribute("aria-label", "Disconnect");
+    disconnectButton.title = "Disconnect";
+  };
+  lifetime.signal.addEventListener("abort", () => clearTimeout(disconnectArmTimer), { once: true });
+  disconnectButton.addEventListener("blur", resetDisconnectArm, listener);
+  disconnectButton.addEventListener("click", () => {
+    if (disconnectButton.dataset.armed === "true") {
+      resetDisconnectArm();
+      disconnect();
+      return;
+    }
+    disconnectButton.dataset.armed = "true";
+    disconnectButton.setAttribute("aria-label", "Confirm disconnect");
+    disconnectButton.title = "Click again to disconnect";
+    setStatus("Click Disconnect again to disconnect.");
+    disconnectArmTimer = setTimeout(resetDisconnectArm, 4000);
+  }, listener);
   devicesButton.addEventListener("click", () => {
     if (!api || !originalCredential || !connectionRead) return;
     const read = activeWindow === undefined ? undefined : windowReads.get(activeWindow);
@@ -3188,7 +3285,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   settingsButton.addEventListener("click", () => openSettings(false), listener);
   settings.form.addEventListener("submit", (event) => event.preventDefault(), listener);
   newProjectButton.addEventListener("click", () => {
-    workspacePicker.show(newProjectButton);
+    workspacePicker.show(newProjectButton, activeHost);
+  }, listener);
+  allProjectsButton?.addEventListener("click", () => {
+    openProjectsHub?.();
   }, listener);
   indexedHistoryButton.addEventListener("click",()=>{if(api && connectionRead)historicalSessions.show(api,connectionRead.signal);},listener);
   refreshButton.addEventListener("click", () => { refreshDirectory(); syncOrigin(originSelection?.session, true); }, listener);

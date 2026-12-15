@@ -58,7 +58,7 @@
               {goal.status === "active" ? "Active" : goal.pause_reason ? pauseReason[goal.pause_reason] : "Paused"}
             </span></summary>
             {#if view?.manageGoal}<button class="goal-edit" onclick={view.manageGoal}>Manage goal</button>{/if}
-            <p class="goal-text">{@render text(goal.objective)}</p>
+            <p class="goal-text" title={goal.objective.text}>{@render text(goal.objective)}</p>
           </details>
         {/if}
         {#if !snapshot?.goal && view?.manageGoal}<button class="goal-edit" onclick={view.manageGoal}>Set goal</button>{/if}
@@ -127,7 +127,7 @@
       <dl class="context-metrics">
         {#each rows as row (row.key)}
           <dt>{row.key}</dt>
-          <dd>{#each row.parts as part}<span data-tone={part.tone} class:bar={part.bar}>{part.text}</span>{/each}</dd>
+          <dd title={row.parts.map(part => part.text).join("")}>{#each row.parts as part}<span data-tone={part.tone} class:bar={part.bar}>{part.text}</span>{/each}</dd>
         {/each}
       </dl>
     </details>
@@ -142,11 +142,12 @@
       <summary><span>MCP</span><span class="meter" aria-label={mcp.connected + " of " + mcp.total + " connected"}>{mcp.connected}/{mcp.total}</span></summary>
       <ul class="mcp-servers">
         {#each mcp.servers as server}
+          {@const detailText = `${server.transport}${server.tool_count != null && server.state === "connected" ? ` · ${server.tool_count} tools` : ` · ${mcpState[server.state]}`}`}
           <li data-state={server.state}>
             <span class="mcp-glyph" aria-hidden="true">{mcpGlyph[server.state]}</span>
-            <span class="mcp-name">{@render text(server.name)}</span>
-            <span class="mcp-detail">{server.transport}{#if server.tool_count != null && server.state === "connected"}{" · "}{server.tool_count} tools{/if}<span class="sr-only"> · {mcpState[server.state]}</span></span>
-            {#if server.message}<span class="reason" title="Why this server is not connected">{safeText(server.message.text)}{#if server.message.truncated}…{/if}</span>{/if}
+            <span class="mcp-name" title={server.name.text}>{@render text(server.name)}</span>
+            <span class="mcp-detail" title={`${server.name.text} · ${detailText} · ${mcpState[server.state]}`}>{server.transport}{#if server.tool_count != null && server.state === "connected"}{" · "}{server.tool_count} tools{:else}{" · "}{mcpState[server.state]}{/if}<span class="sr-only"> · {mcpState[server.state]}</span></span>
+            {#if server.message}<span class="reason" title={safeText(server.message.text)}>{safeText(server.message.text)}{#if server.message.truncated}…{/if}</span>{/if}
           </li>
         {/each}
       </ul>
@@ -164,11 +165,11 @@
   <section class="workspace-summary" aria-label="Workspace">
     <h3>Workspace</h3>
     {#if snapshot.workspace}
-      <p class="workspace-path">{@render text(snapshot.workspace.path)}</p>
+      <p class="workspace-path" title={snapshot.workspace.path.text}>{@render text(snapshot.workspace.path)}</p>
       <p class="muted">{snapshot.workspace.kind === "allocate" ? "Recorded · allocation" : "Recorded · shared"}</p>
     {/if}
     {#if snapshot.project_root}
-      <p class="workspace-path">{@render text(snapshot.project_root)}</p>
+      <p class="workspace-path" title={snapshot.project_root.text}>{@render text(snapshot.project_root)}</p>
       <p class="muted">Project root</p>
     {/if}
   </section>
@@ -181,7 +182,7 @@
    * glyphs and units --faint. Context is a key column and a value column that never wraps.
    */
   .goal-edit { color: var(--accent); margin-inline: 4ch 2ch; padding: 0 1ch; min-block-size: var(--row-h); }
-  .overview-planning { display: grid; }
+  .overview-planning { display: grid; min-inline-size: 0; }
   .overview-section, .workspace-summary { min-inline-size: 0; font: var(--fs-xs)/1.6 var(--atman-mono); }
   summary { list-style: none; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
@@ -214,13 +215,13 @@
   .context-metrics [data-tone="warn"] { color: var(--warn); }
   .context-metrics [data-tone="bad"] { color: var(--danger); }
   /* The bar is the first thing to go in a narrow panel, then the budget (window_parts). */
-  @container (max-width: 31ch) { .context-metrics .bar { display: none; } }
+  @container (max-width: 22ch) { .context-metrics .bar { display: none; } }
 
   /* MCP: glyph, name, transport and tool count, one row each. */
-  .mcp-servers { list-style: none; }
+  .mcp-servers { list-style: none; min-inline-size: 0; }
   .mcp-servers li { display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto; column-gap: 1ch; align-items: baseline; }
   .mcp-name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
-  .mcp-detail { color: var(--faint); white-space: nowrap; }
+  .mcp-detail { flex: none; color: var(--faint); white-space: nowrap; }
   .mcp-servers [data-state="connected"] .mcp-glyph { color: var(--success); }
   .mcp-servers :is([data-state="connecting"], [data-state="timeout"]) .mcp-glyph { color: var(--warn); }
   .mcp-servers :is([data-state="error"], [data-state="disconnected"]) .mcp-glyph { color: var(--danger); }

@@ -122,6 +122,7 @@
   let text = $state("");
   let problem = $state("");
   let busy = $state(false);
+  let confirmClearGoal = $state(false);
   let read: AbortController | undefined;
   const receiptKey = $derived(target.flow.address.session_id + "/" + target.flow.address.instance_id);
   let pending = $state.raw<Dtos["FlowGoalEdit"]>();
@@ -147,7 +148,7 @@
     await tick();
     mode = next;
     if (next === "suggest") observedHead = target.head;
-    problem = ""; result = undefined; index = 0; query = ""; edit = false;
+    problem = ""; result = undefined; index = 0; query = ""; edit = false; confirmClearGoal = false;
     mcp = workspace = undefined;
     if (next === "goal") { panel = undefined; pending = target.goalReceipts.get(receiptKey); }
     visible = true;
@@ -210,7 +211,7 @@
         const reply = command ? await target.flow.editGoal(command, { signal: controller.signal })
           : await target.flow.goalPanel(pending?.request_id, { signal: controller.signal });
         if (read !== controller || !target.current()) return;
-        panel = reply;
+        panel = reply; confirmClearGoal = false;
         if (command || (pending && reply.committed_request === pending.request_id)) { target.goalReceipts.delete(receiptKey); pending = undefined; edit = false; target.refreshed(); }
       }
     } catch (error) {
@@ -228,6 +229,7 @@
     return !problem && !edit;
   }
   function send(action: Dtos["WorkbenchGoalAction"]): Promise<void> | undefined {
+    confirmClearGoal = false;
     if (!panel?.editable || !target.current() || pending) return;
     pending = {flow: panel.flow, head: panel.head, goal_id: panel.goal?.id ?? null,
       expected_revision: panel.goal?.revision ?? null, request_id: crypto.randomUUID(), action,
@@ -385,7 +387,12 @@
         <button disabled={busy || panel.goal?.objective.truncated} onclick={() => {text = panel?.goal?.objective.text ?? ""; edit = true; void tick().then(() => dialog.querySelector("textarea")?.focus());}}>{panel.goal ? "Edit" : "Set goal"}</button>
         {#if panel.goal}
           <button disabled={busy || panel.goal.pause_reason === "parent_requested"} onclick={() => send(panel?.goal?.status === "active" ? "pause" : "resume")}>{panel.goal.status === "active" ? "Pause" : "Resume and start turn"}</button>
-          <button disabled={busy} onclick={() => {if (confirm("Clear this Flow’s goal?")) send("clear");}}>Clear goal</button>
+          {#if confirmClearGoal}
+            <button type="button" class="danger" disabled={busy} onclick={() => { confirmClearGoal = false; void send("clear"); }}>Confirm clear</button>
+            <button type="button" disabled={busy} onclick={() => { confirmClearGoal = false; }}>Cancel</button>
+          {:else}
+            <button type="button" disabled={busy} onclick={() => { confirmClearGoal = true; }}>Clear goal</button>
+          {/if}
         {/if}
       </div>{/if}
     {/if}
@@ -412,7 +419,7 @@
   .close-hint { color: var(--muted); font-size: var(--fs-xs); }
   header button { min-inline-size: var(--row-h); min-block-size: var(--row-h); }
   mark { background: transparent; color: var(--accent); font-weight: bold; }
-  form select { padding: .35lh .6ch; border: 1px solid var(--line); color: var(--fg); background: var(--bg); font: inherit; max-width: 42%; }
+  form select { padding: .35lh .6ch; border: 1px solid var(--line); color: var(--fg); background-color: var(--bg); font: inherit; max-width: 42%; }
   form input { min-width: 0; flex: 1; }
   .hits, .preview { overflow: auto; max-height: 26dvh; overscroll-behavior: contain; }
   .hits button { display: flex; width: 100%; text-align: start; gap: 2ch; border: 0; background: transparent; }

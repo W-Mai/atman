@@ -22,9 +22,9 @@ button {
   padding: 0.5rem 1.2ch;
   transition: color 90ms, background-color 90ms;
 }
-button:not(:disabled):hover { background: var(--hover); }
-button:not(:disabled):active, summary:active { background: var(--row-selected); }
-button:disabled, select:disabled, input:disabled { cursor: default; opacity: 0.4; }
+button:not(:disabled, [aria-disabled="true"]):hover { background: var(--hover); }
+button:not(:disabled, [aria-disabled="true"]):active, summary:active { background: var(--row-selected); }
+button:disabled, select:disabled, input:disabled, button[aria-disabled="true"], [role="button"][aria-disabled="true"] { cursor: not-allowed; opacity: 0.45; }
 button.primary, button[type="submit"].primary {
   background: var(--accent);
   color: var(--on-accent);
@@ -33,7 +33,7 @@ button.primary, button[type="submit"].primary {
 button.primary:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 82%, var(--fg)); }
 button.danger { color: var(--danger); }
 button.icon { min-width: 2.4rem; padding: 0.45rem; background: transparent; }
-button.icon:not(:disabled):hover { background: var(--hover); }
+button.icon:not(:disabled, [aria-disabled="true"]):hover { background: var(--hover); }
 /* Buttons that sit in a form or dialog row meet the 40px row size. */
 dialog button, .dialog-actions button, .empty-actions button { min-block-size: var(--row-h); }
 

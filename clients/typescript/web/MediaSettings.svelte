@@ -182,7 +182,7 @@
   nav, .switch { display:flex; flex-wrap:wrap; align-items:center; gap:1ch; margin-block:.35lh; }
   fieldset { border:0; padding:0; min-width:0; display:grid; gap:.4lh; }
   label:not(.switch) { display:grid; gap:.15lh; }
-  input, select, textarea { min-width:0; font:inherit; color:var(--fg); background:var(--bg); border-radius:0; }
+  input, select, textarea { min-width:0; font:inherit; color:var(--fg); background-color:var(--bg); border-radius:0; }
   small, .hint { color:var(--work-meta); }
   .group { margin-block:.6lh 0; color:var(--work-meta); text-transform:uppercase; border-block-end:1px dotted var(--work-rail); }
   .rows button { display:flex; flex-wrap:wrap; gap:1ch; justify-content:space-between; text-align:start; width:100%; border:0; padding:.35lh 1ch; }
