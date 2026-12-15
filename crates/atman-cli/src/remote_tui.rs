@@ -449,10 +449,10 @@ fn attach_with_keep<'a>(
                 )
             }
         };
-        let instance_id = requested_flow
-            .or(remembered_flow)
-            .or(session.default_flow)
-            .context("Remote Session has no default Flow")?;
+        let instance_id = match requested_flow.or(remembered_flow).or(session.default_flow) {
+            Some(instance_id) => instance_id,
+            None => prepare_session(&client, session.clone()).await?,
+        };
         let mut flow = FlowAddress {
             session_id: session.session_id,
             instance_id,
@@ -881,13 +881,14 @@ async fn conversation_page(
     before: Option<ConversationBefore>,
     inherited: Option<atman_proto::conversation::ConversationInheritedLogCursor>,
 ) -> Result<ConversationPage> {
-    let include_tool_input = client
+    let mut include_tool_input = client
         .has_feature(
             atman_proto::methods::Method::FlowConversation,
             atman_proto::capabilities::TOOL_INPUT,
         )
         .await
         .unwrap_or(false);
+    let mut include_work_fields = true;
     let mut limit = if inherited.is_some() { 1 } else { 32 };
     loop {
         let request = ReadConversationRequest {
@@ -895,28 +896,51 @@ async fn conversation_page(
             before: before.clone(),
             limit,
             include_source_parts: true,
-            include_work_diffs: inherited.is_none(),
-            include_work_logs: true,
-            inherited_logs_after: inherited.clone(),
+            include_work_diffs: include_work_fields && inherited.is_none(),
+            include_work_logs: include_work_fields,
+            inherited_logs_after: if include_work_fields {
+                inherited.clone()
+            } else {
+                None
+            },
             include_tool_input,
         };
-        match client.conversation(request).await? {
-            ReadConversationResponse::Ready { page } => return Ok(*page),
-            ReadConversationResponse::Capacity {
+        match client.conversation(request).await {
+            Ok(ReadConversationResponse::Ready { page }) => return Ok(*page),
+            Ok(ReadConversationResponse::Capacity {
                 kind:
                     ConversationCapacityKind::PageSourceBytes | ConversationCapacityKind::SelectionWork,
                 ..
-            } if limit > 1 => limit /= 2,
-            ReadConversationResponse::Capacity {
+            }) if limit > 1 => limit /= 2,
+            Ok(ReadConversationResponse::Capacity {
                 kind,
                 required_at_least,
                 allowed,
                 ..
-            } => {
+            }) => {
                 anyhow::bail!(
                     "Conversation page exceeds Host capacity ({kind:?}, {required_at_least} needed, {allowed} available)"
                 );
             }
+            // Mixed-version peer hosts behind a newer daemon may reject optional fields
+            // advertised by the daemon's own capabilities (e.g. include_tool_input or
+            // include_work_diffs/logs). Downgrade gracefully before failing.
+            Err(atman_client::ClientError::Rpc(atman_proto::client::RpcDecodeError::Remote(
+                ref err,
+            ))) if err.code == atman_proto::JsonRpcError::INVALID_PARAMS
+                && err.message.contains("unknown field") =>
+            {
+                if include_tool_input {
+                    include_tool_input = false;
+                    continue;
+                }
+                if include_work_fields && inherited.is_none() {
+                    include_work_fields = false;
+                    continue;
+                }
+                return Err(anyhow::anyhow!("{err}"));
+            }
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -2673,18 +2697,40 @@ async fn attach_created_session(
     })
 }
 
-async fn prepare_session(client: &HttpClient, session: SessionView) -> Result<Uuid> {
-    match session.default_flow {
-        Some(instance) => Ok(instance),
-        None => Ok(client
+async fn prepare_session(client: &HttpClient, mut session: SessionView) -> Result<Uuid> {
+    for attempt in 0..4u8 {
+        if let Some(instance) = session.default_flow {
+            return Ok(instance);
+        }
+        match client
             .bootstrap_session(BootstrapSessionRequest {
-                session_id: session.session_id,
-                expected_catalog: session.catalog,
+                session_id: session.session_id.clone(),
+                expected_catalog: session.catalog.clone(),
             })
-            .await?
-            .flow
-            .instance_id),
+            .await
+        {
+            Ok(launched) => return Ok(launched.flow.instance_id),
+            // A remote daemon that forwarded `session.create` to a peer TUI host may miss
+            // `session.bootstrap` before the peer flushes its host directory record. Calling
+            // `session.open` forces live peer lookup and refreshes ownership before retrying.
+            Err(atman_client::ClientError::Rpc(atman_proto::client::RpcDecodeError::Remote(
+                ref err,
+            ))) if attempt < 3
+                && err
+                    .message
+                    .contains("open the persistent session before accessing its flows") =>
+            {
+                tokio::time::sleep(Duration::from_millis(100 * u64::from(attempt + 1))).await;
+                session = client
+                    .open_session(SessionRequest {
+                        session_id: session.session_id.clone(),
+                    })
+                    .await?;
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
+    anyhow::bail!("Session {} could not be bootstrapped on Host", session.session_id.0)
 }
 
 pub(crate) async fn open_management(

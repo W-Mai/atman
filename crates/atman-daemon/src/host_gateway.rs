@@ -870,13 +870,15 @@ pub(crate) async fn rpc(
     } else {
         let create = method == Method::SessionCreate
             && state.host_role() == atman_proto::hosts::HostRole::Daemon;
-        destination(
-            state,
-            target,
-            create,
-            create || method == Method::SessionOpen,
-        )
-        .await
+        let eager_live_lookup = create
+            || matches!(
+                method,
+                Method::SessionOpen | Method::SessionBootstrap | Method::SessionNewFlow
+            );
+        match destination(state, target, create, eager_live_lookup).await {
+            Ok(None) if !eager_live_lookup => destination(state, target, false, true).await,
+            other => other,
+        }
     };
     let record = match routed {
         Ok(Some(record)) => record,
@@ -884,8 +886,55 @@ pub(crate) async fn rpc(
         Err(error) => return Some(JsonRpcResponse::err(request.id.clone(), error)),
     };
     let routing = state.host_routing.get().expect("routing was configured");
-    let response = forward_rpc(routing, &record, request).await;
+    let response = forward_rpc_compat(routing, &record, method, request).await;
     Some(response.unwrap_or_else(|error| JsonRpcResponse::err(request.id.clone(), error)))
+}
+
+fn is_unknown_field_error(response: &JsonRpcResponse) -> bool {
+    response.error.as_ref().is_some_and(|err| {
+        err.code == atman_proto::JsonRpcError::INVALID_PARAMS
+            && err.message.contains("unknown field")
+    })
+}
+
+async fn forward_rpc_compat(
+    routing: &HostRouting,
+    record: &HostRecord,
+    method: Method,
+    request: &JsonRpcRequest,
+) -> Result<JsonRpcResponse, JsonRpcError> {
+    let response = forward_rpc(routing, record, request).await?;
+    if method != Method::FlowConversation || !is_unknown_field_error(&response) {
+        return Ok(response);
+    }
+    let Some(mut params) = request.params.as_ref().and_then(|v| v.as_object()).cloned() else {
+        return Ok(response);
+    };
+    if params.remove("include_tool_input").is_some() {
+        let downgraded = JsonRpcRequest {
+            jsonrpc: request.jsonrpc.clone(),
+            id: request.id.clone(),
+            method: request.method.clone(),
+            params: Some(serde_json::Value::Object(params.clone())),
+        };
+        let retry = forward_rpc(routing, record, &downgraded).await?;
+        if !is_unknown_field_error(&retry) {
+            return Ok(retry);
+        }
+    }
+    let removed_work = params.remove("include_work_diffs").is_some()
+        | params.remove("include_work_logs").is_some()
+        | params.remove("inherited_logs_after").is_some();
+    if removed_work {
+        let downgraded = JsonRpcRequest {
+            jsonrpc: request.jsonrpc.clone(),
+            id: request.id.clone(),
+            method: request.method.clone(),
+            params: Some(serde_json::Value::Object(params)),
+        };
+        return forward_rpc(routing, record, &downgraded).await;
+    }
+    Ok(response)
 }
 
 async fn forward_rpc(
