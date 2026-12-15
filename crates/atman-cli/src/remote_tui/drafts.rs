@@ -86,10 +86,7 @@ async fn read(
                 }
                 let has_tools = snapshot.calls.iter().any(|call| {
                     call.parts.iter().any(|part| {
-                        matches!(
-                            part.body,
-                            atman_proto::live::FlowDraftPartBody::Tool { .. }
-                        )
+                        matches!(part.body, atman_proto::live::FlowDraftPartBody::Tool { .. })
                     })
                 });
                 live.send_modify(|updates| updates.drafts = Some(Arc::from(snapshot)));

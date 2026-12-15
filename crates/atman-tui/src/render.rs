@@ -813,7 +813,7 @@ fn render_auxiliary(
                     .filter(|_| crate::panel_registry::EXTENDED && area.width >= 24)
                     .map_or(0, |owner| {
                         app.flow_links
-                            .height(&owner, area.height.saturating_sub(28).min(19))
+                            .height(owner, area.height.saturating_sub(28).min(19))
                     }),
                 goal: goal
                     .as_ref()
@@ -867,7 +867,7 @@ fn render_auxiliary(
                 }
                 _ => None,
             };
-            app.flow_links.render_for(f, neighbors, &owner, remote);
+            app.flow_links.render_for(f, neighbors, owner, remote);
         }
         sidebar_result = sr;
     }

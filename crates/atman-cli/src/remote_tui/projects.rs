@@ -60,8 +60,7 @@ pub(crate) async fn browse_picker(
     host: RemoteHost,
     path: Option<PathBuf>,
 ) -> Result<DirectoryListing> {
-    let (client, host, _) =
-        connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
+    let (client, host, _) = connect(&HostCatalog::load()?, &host.alias, Some(host.profile)).await?;
     let roots = match client.workspace_roots().await? {
         WorkspaceRootsResponse::Ready { directory } => directory.roots,
         WorkspaceRootsResponse::Unavailable { reason } => bail!("{}", browse_error(reason)),

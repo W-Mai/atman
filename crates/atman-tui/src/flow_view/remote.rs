@@ -219,7 +219,9 @@ impl FlowViewModel {
                 earlier_work_anchors.entry(key).or_insert(wf_anchor);
                 match work_member.role {
                     ConversationWorkRole::Invocation => {
-                        earlier_work_starts.entry(key).or_insert(self.document.len());
+                        earlier_work_starts
+                            .entry(key)
+                            .or_insert(self.document.len());
                     }
                     ConversationWorkRole::FinalAnswer if has_produced => {
                         self.document.push(OutputItem::Divider);
@@ -414,11 +416,8 @@ impl FlowViewModel {
             for (offset, (_, output)) in previews.into_iter().enumerate() {
                 changed |= update_preview(&mut self.document, preview_start + offset, output);
             }
-            changed |= self.sync_remote_live_final_fold(
-                drafts.as_deref(),
-                preview_start,
-                final_offset,
-            );
+            changed |=
+                self.sync_remote_live_final_fold(drafts.as_deref(), preview_start, final_offset);
             return Ok(changed);
         }
 
@@ -1126,7 +1125,12 @@ impl FlowViewModel {
                 .or(snapshot.active.as_ref())
         });
         let work_start = lease
-            .and_then(|lease| self.remote.work_starts.get(&remote_turn_key(lease)).copied())
+            .and_then(|lease| {
+                self.remote
+                    .work_starts
+                    .get(&remote_turn_key(lease))
+                    .copied()
+            })
             .unwrap_or(preview_base);
         if work_start >= end {
             let had = self.live.final_fold.is_some();
@@ -2059,6 +2063,9 @@ mod tests {
         assert!(view.sync_remote(&conversation, None).unwrap());
         assert_eq!(view.work_folds.len(), 1);
         assert_eq!(view.work_folds[0].title, "Checked Cargo.toml");
-        assert!(matches!(view.document.iter().last(), Some(OutputItem::Divider)));
+        assert!(matches!(
+            view.document.iter().last(),
+            Some(OutputItem::Divider)
+        ));
     }
 }

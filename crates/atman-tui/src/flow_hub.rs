@@ -1734,18 +1734,20 @@ impl FlowHub {
                 self.key(KeyAction::CoursePrefill)
             }
             MouseEventKind::Down(MouseButton::Left) if self.controls_button.contains(point) => self
-                .key(if matches!(
-                    self.page,
-                    Some(
-                        FlowHubPage::Sessions(_)
-                            | FlowHubPage::RemoteSessions { .. }
-                            | FlowHubPage::SelectedSessions(_)
-                    )
-                ) {
-                    KeyAction::Delete
-                } else {
-                    KeyAction::CycleReasoning
-                }),
+                .key(
+                    if matches!(
+                        self.page,
+                        Some(
+                            FlowHubPage::Sessions(_)
+                                | FlowHubPage::RemoteSessions { .. }
+                                | FlowHubPage::SelectedSessions(_)
+                        )
+                    ) {
+                        KeyAction::Delete
+                    } else {
+                        KeyAction::CycleReasoning
+                    },
+                ),
             MouseEventKind::Down(MouseButton::Left) if self.graph_button.contains(point) => self
                 .key(
                     if self.create_watch.is_some()

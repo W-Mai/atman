@@ -1371,10 +1371,7 @@ impl ProjectSidebar {
                 let selected = (groups.host.clone(), group.project_root.clone());
                 let expanded = self.expanded_remote.contains(&selected);
                 rows.push(Row {
-                    action: Action::RemoteProject(
-                        groups.host.clone(),
-                        group.project_root.clone(),
-                    ),
+                    action: Action::RemoteProject(groups.host.clone(), group.project_root.clone()),
                     label: group.label.clone(),
                     detail: Some(match &group.project_root {
                         Some(root) => match &group.record {
@@ -1399,9 +1396,10 @@ impl ProjectSidebar {
                         host: groups.host.clone(),
                         session: session.id.0,
                     };
-                    let opened = self.opened.iter().find(|open| {
-                        open.flow.session_target().as_ref() == Some(&target)
-                    });
+                    let opened = self
+                        .opened
+                        .iter()
+                        .find(|open| open.flow.session_target().as_ref() == Some(&target));
                     rows.push(Row {
                         action: Action::Session(String::new(), target),
                         label: opened
@@ -1411,8 +1409,7 @@ impl ProjectSidebar {
                             .and_then(|open| open.preview.clone())
                             .or_else(|| session.preview.clone())
                             .filter(|preview| !preview.is_empty()),
-                        disabled: !session.available
-                            || session.kind != ProjectSessionKind::Native,
+                        disabled: !session.available || session.kind != ProjectSessionKind::Native,
                     });
                 }
                 let next = listed.and_then(|page| page.next.clone());
@@ -1471,11 +1468,7 @@ impl ProjectSidebar {
                         });
                     }
                     let (edit, label, confirm) = if record.archived {
-                        (
-                            RemoteProjectEdit::Delete,
-                            "Delete",
-                            "Delete project data",
-                        )
+                        (RemoteProjectEdit::Delete, "Delete", "Delete project data")
                     } else {
                         (
                             RemoteProjectEdit::Archive(true),
@@ -1655,12 +1648,13 @@ impl ProjectSidebar {
             let rect = Rect::new(self.area.x + position.x, y, position.width, position.height);
             let is_selected = focused && self.selected.as_ref() == Some(&row.action);
             let is_hovered = self.hover.as_ref() == Some(&row.action);
-            let bg = if matches!(&row.action, Action::CollapseHost(_)) && !is_selected && !is_hovered {
-                crate::theme::ThemeColor::new(crate::surface::Role::ProjectRail.background())
-                    .lerp(t.work_hover_bg, 0.32)
-            } else {
-                crate::settings_form::record_background(&t, is_selected, is_hovered)
-            };
+            let bg =
+                if matches!(&row.action, Action::CollapseHost(_)) && !is_selected && !is_hovered {
+                    crate::theme::ThemeColor::new(crate::surface::Role::ProjectRail.background())
+                        .lerp(t.work_hover_bg, 0.32)
+                } else {
+                    crate::settings_form::record_background(&t, is_selected, is_hovered)
+                };
             frame.render_widget(
                 crate::surface::block(crate::surface::Role::ProjectRail)
                     .style(Style::default().bg(bg)),
@@ -1674,19 +1668,21 @@ impl ProjectSidebar {
                 Action::BrowseRemoteProjects(_) | Action::NewRemote(_, None)
             );
             let symbol = row.action.symbol();
-            let style = Style::default().bg(bg).fg(if row.disabled || symbol.is_some() {
-                t.project_meta_fg.into()
-            } else if is_remote_host_action {
-                if is_selected || is_hovered {
-                    t.project_title_fg.into()
-                } else {
+            let style = Style::default()
+                .bg(bg)
+                .fg(if row.disabled || symbol.is_some() {
                     t.project_meta_fg.into()
-                }
-            } else if session {
-                t.project_session_fg.into()
-            } else {
-                t.project_title_fg.into()
-            });
+                } else if is_remote_host_action {
+                    if is_selected || is_hovered {
+                        t.project_title_fg.into()
+                    } else {
+                        t.project_meta_fg.into()
+                    }
+                } else if session {
+                    t.project_session_fg.into()
+                } else {
+                    t.project_title_fg.into()
+                });
             let style = if row.disabled {
                 style.add_modifier(Modifier::DIM)
             } else {
@@ -1823,13 +1819,13 @@ impl ProjectSidebar {
                 ))
             };
             frame.render_widget(
-                Paragraph::new(line)
-                    .style(style)
-                    .alignment(if symbol.is_some() || is_remote_host_action {
+                Paragraph::new(line).style(style).alignment(
+                    if symbol.is_some() || is_remote_host_action {
                         Alignment::Center
                     } else {
                         Alignment::Left
-                    }),
+                    },
+                ),
                 Rect::new(
                     rect.x + padding,
                     y + if symbol.is_some() { rect.height / 2 } else { 1 },
@@ -1910,12 +1906,7 @@ impl ProjectSidebar {
             frame.render_widget(
                 Paragraph::new(crate::width::truncate(&label, usize::from(width))).style(
                     Style::default()
-                        .fg(if active {
-                            t.accent
-                        } else {
-                            t.project_title_fg
-                        }
-                        .into())
+                        .fg(if active { t.accent } else { t.project_title_fg }.into())
                         .bg(bg),
                 ),
                 rect,
@@ -3327,7 +3318,8 @@ mod tests {
         let remote_proj = rows
             .iter()
             .position(|r| {
-                r.action == Action::RemoteProject(remote_host.clone(), Some("/home/user/mirui".into()))
+                r.action
+                    == Action::RemoteProject(remote_host.clone(), Some("/home/user/mirui".into()))
             })
             .unwrap();
         let remote_session = rows
@@ -3353,7 +3345,11 @@ mod tests {
         // Local projects appear directly under `local` and BEFORE remote host `@comp`.
         assert!(local_header < local_proj && local_proj < remote_header);
         // Remote project shows sessions BEFORE its compact bottom action bar, matching local.
-        assert!(remote_header < remote_proj && remote_proj < remote_session && remote_session < remote_action);
+        assert!(
+            remote_header < remote_proj
+                && remote_proj < remote_session
+                && remote_session < remote_action
+        );
 
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 44)).unwrap();

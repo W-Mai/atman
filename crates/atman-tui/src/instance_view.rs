@@ -663,11 +663,9 @@ impl AppState {
                 self.items.remote.approvals = observed.cloned();
                 self.install_remote_approvals(observed.map(std::sync::Arc::as_ref));
             }
-            if let Some(terminals) = live
-                .terminals
-                .as_ref()
-                .filter(|terminals| remote.disconnected.is_none() && terminals.generation == remote.generation)
-            {
+            if let Some(terminals) = live.terminals.as_ref().filter(|terminals| {
+                remote.disconnected.is_none() && terminals.generation == remote.generation
+            }) {
                 self.sync_remote_task_snapshots(remote.page.flow.session_id.0, terminals);
             }
         }
@@ -807,7 +805,10 @@ impl AppState {
     ) {
         use atman_runtime::{TaskId, TaskKind, TaskSnapshot, TaskStatus};
         let now = std::time::Instant::now();
-        let previous: std::collections::HashMap<TaskId, (std::time::Instant, Option<std::time::Instant>)> = self
+        let previous: std::collections::HashMap<
+            TaskId,
+            (std::time::Instant, Option<std::time::Instant>),
+        > = self
             .task_snapshots
             .iter()
             .map(|snap| (snap.id.clone(), (snap.started_at, snap.ended_at)))
