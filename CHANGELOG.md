@@ -6,6 +6,15 @@ All notable changes to atman are documented in this file.
 
 ## [Unreleased]
 
+## [1.27.1] — 2026-12-15
+
+- Resume or load an ACP Session already open in the local TUI or daemon through its authenticated host. The working directory must match, and the Session keeps its existing MCP configuration.
+- Restore model discovery and selection for editors that use the legacy ACP v1 model controls.
+- Prevent duplicate streamed text on model retries and keep the same message visible as a draft becomes the final answer.
+- Let an installed Unix ACP agent find the installing account’s configuration when an editor starts it with a fresh home directory. Explicit configuration paths and existing configuration directories still take precedence.
+- Route plain text to the agent when `routes.at` is missing. An existing file still controls all routing, even when empty.
+- Prepare private runtime directories before host startup and recognize exited Linux processes that are still waiting to be reaped.
+
 ## [1.27.0] — 2026-12-15
 
 ### Remote sessions in the TUI
