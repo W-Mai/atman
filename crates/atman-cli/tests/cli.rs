@@ -1256,6 +1256,11 @@ fn daemon_rotate_token_refuses_when_daemon_running() {
 fn repl_unrouted_input_hints_at_routes_at() {
     let data = tempfile::tempdir().unwrap();
     let cfg = tempfile::tempdir().unwrap();
+    std::fs::write(
+        cfg.path().join("routes.at"),
+        "route \"hello\" { flow: greet }",
+    )
+    .unwrap();
 
     let mut child = atman_command()
         .env("ATMAN_DATA_DIR", data.path())

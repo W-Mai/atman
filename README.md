@@ -365,6 +365,8 @@ atman run examples/edit_and_verify.at --flow edit_and_verify \
 
 ### Routing + lifecycle
 
+When `routes.at` is absent, ordinary routed messages go to `agent`. An existing file defines the entire routing policy, so an empty file or a file without a matching rule and default leaves the message unrouted.
+
 Routed prompts pass message text directly to the selected entry. URL query strings, code, quotes, and multiline pastes do not switch the message into command-argument parsing. See [input routing](docs/input-queue.md#sending-and-routing).
 
 ```atman

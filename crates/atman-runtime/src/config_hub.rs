@@ -426,9 +426,15 @@ impl ConfigHub {
     }
 
     pub fn load_routes_source(&self) -> Result<Option<String>, ConfigError> {
-        match std::fs::read_to_string(self.routes_at_path()) {
+        let path = self.routes_at_path();
+        match std::fs::read_to_string(&path) {
             Ok(source) => Ok(Some(source)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match path.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    _ => Err(ConfigError::Io(error)),
+                }
+            }
             Err(error) => Err(ConfigError::Io(error)),
         }
     }
@@ -448,11 +454,9 @@ impl ConfigHub {
         lock.lock_exclusive()?;
 
         let path = self.routes_at_path();
-        let source = match std::fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error.into()),
-        };
+        let source = self
+            .load_routes_source()?
+            .unwrap_or_else(|| crate::routing::DEFAULT_ROUTES.to_owned());
         parse_routes_source("existing routes.at", &source)?;
 
         let mut combined = source;
@@ -2956,6 +2960,7 @@ mod tests {
         assert_eq!(parsed.routes.len(), 1);
         assert_eq!(parsed.routes[0].pattern, "say \"hi\"\\now\n");
         assert_eq!(parsed.routes[0].flow.name, "review_code");
+        assert_eq!(parsed.default_route.unwrap().flow.name, "agent");
     }
 
     #[test]

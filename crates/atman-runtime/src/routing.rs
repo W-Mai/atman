@@ -22,32 +22,28 @@ impl fmt::Display for RouteLoadError {
 
 impl std::error::Error for RouteLoadError {}
 
+pub(crate) const DEFAULT_ROUTES: &str = "default_route { flow: agent }\n";
+
 #[derive(Debug)]
 pub struct RouteProgram {
-    file: Option<File>,
+    file: File,
 }
 
 impl RouteProgram {
     pub fn load(hub: &ConfigHub) -> Result<Self, RouteLoadError> {
-        let file = hub
-            .load_routes_source()
-            .map_err(RouteLoadError::Config)?
-            .map(|source| {
-                let file = atman_rt::parse_file(&source)
-                    .map_err(|error| RouteLoadError::Parse(error.to_string()))?;
-                if !file.uses.is_empty() {
-                    return Err(RouteLoadError::Parse(
-                        "`use` is not allowed in routes.at".to_owned(),
-                    ));
-                }
-                Ok(file)
-            })
-            .transpose()?;
+        let source = hub.load_routes_source().map_err(RouteLoadError::Config)?;
+        let file = atman_rt::parse_file(source.as_deref().unwrap_or(DEFAULT_ROUTES))
+            .map_err(|error| RouteLoadError::Parse(error.to_string()))?;
+        if !file.uses.is_empty() {
+            return Err(RouteLoadError::Parse(
+                "`use` is not allowed in routes.at".to_owned(),
+            ));
+        }
         Ok(Self { file })
     }
 
     pub fn resolve(&self, input: &str) -> Option<RouteMatch> {
-        atman_rt::resolve_route(self.file.as_ref()?, input)
+        atman_rt::resolve_route(&self.file, input)
     }
 }
 
@@ -89,22 +85,32 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_unmatched_routes_are_none() {
-        let (_missing_dir, missing_hub) = hub_with(None);
-        assert!(
-            RouteProgram::load(&missing_hub)
-                .unwrap()
-                .resolve("hello")
-                .is_none()
-        );
+    fn absent_file_routes_text_to_agent_without_writing() {
+        let (_dir, hub) = hub_with(None);
+        let input = "user_prompt=x=y \"a b\"\nsecond line";
+        let route = RouteProgram::load(&hub).unwrap().resolve(input).unwrap();
+        assert_eq!(route.command, "agent");
+        assert_eq!(route.args, input);
+        assert!(!hub.routes_at_path().exists());
+    }
 
-        let (_unmatched_dir, unmatched_hub) = hub_with(Some("route \"hello\" { flow: greet }\n"));
-        assert!(
-            RouteProgram::load(&unmatched_hub)
-                .unwrap()
-                .resolve("bye")
-                .is_none()
-        );
+    #[test]
+    fn existing_routes_can_omit_the_default() {
+        for source in ["", "route \"hello\" { flow: greet }\n"] {
+            let (_dir, hub) = hub_with(Some(source));
+            assert!(RouteProgram::load(&hub).unwrap().resolve("bye").is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_routes_link_is_a_configuration_error() {
+        let (_dir, hub) = hub_with(None);
+        std::os::unix::fs::symlink("missing.at", hub.routes_at_path()).unwrap();
+        assert!(matches!(
+            RouteProgram::load(&hub),
+            Err(RouteLoadError::Config(_))
+        ));
     }
 
     #[test]
@@ -134,11 +140,8 @@ mod tests {
     fn routes_toml_is_ignored() {
         let (dir, hub) = hub_with(None);
         std::fs::write(dir.path().join("routes.toml"), "\"!\" -> echo\n").unwrap();
-        assert!(
-            RouteProgram::load(&hub)
-                .unwrap()
-                .resolve("!hello")
-                .is_none()
-        );
+        let route = RouteProgram::load(&hub).unwrap().resolve("!hello").unwrap();
+        assert_eq!(route.command, "agent");
+        assert_eq!(route.args, "!hello");
     }
 }
