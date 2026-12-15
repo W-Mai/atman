@@ -75,3 +75,13 @@ export function projectReasoning(
   return { label, marker, stops, targets, selected, filled: fill(selected), fill };
 
 }
+
+export function filterModelRows<Row extends Pick<Dtos["ComposerModelCatalog"]["rows"][number], "key" | "model" | "provider">>(
+  rows: readonly Row[],
+  query: string,
+): Row[] {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [...rows];
+  return rows.filter((row) =>
+    tokens.every((token) => [row.key, row.model, row.provider].some((field) => field.toLowerCase().includes(token))));
+}

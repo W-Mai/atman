@@ -107,6 +107,7 @@
         <div class="diff-line" data-kind={line.kind}>
           <span class="number" title="Before">{line.before ?? ""}</span>
           <span class="number" title="After">{line.after ?? ""}</span>
+          <span class="sigil" aria-hidden="true">{line.kind === "added" ? "+" : line.kind === "removed" ? "−" : " "}</span>
           <code>{line.text}{line.truncated ? "…" : ""}</code>
         </div>
       {/each}
@@ -130,13 +131,14 @@
   }
   .diff-lines:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .diff-line {
-    display: grid; grid-template-columns: 5ch 5ch minmax(0, 1fr);
+    display: grid; grid-template-columns: 5ch 5ch 2ch minmax(0, 1fr);
     padding-inline: 0.4rem; font: var(--fs-xs)/1.55 var(--atman-mono);
   }
   .number { color: var(--muted); text-align: right; padding-inline-end: 0.45rem; overflow: hidden; }
+  .sigil { text-align: center; user-select: none; }
   code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
-  [data-kind="added"] { background: color-mix(in srgb, var(--accent) 13%, var(--surface)); }
-  [data-kind="removed"] { background: color-mix(in srgb, var(--danger) 16%, var(--surface)); }
+  [data-kind="added"] { background: var(--diff-add-bg); color: var(--diff-add-fg); }
+  [data-kind="removed"] { background: var(--diff-remove-bg); color: var(--diff-remove-fg); }
   [data-kind="hunk"] { color: var(--muted); background: var(--hover); }
   [data-kind="header"] { color: var(--fg); font-weight: 600; border-block-start: 1px solid var(--line); }
 </style>

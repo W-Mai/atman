@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { droppedImages, formatBytes, imageByteSize, imageDataUrl, imageMime } from "../web/composer-images.ts";
+import { clipboardImages, droppedImages, formatBytes, imageByteSize, imageDataUrl, imageMime } from "../web/composer-images.ts";
 
 const read = (path: string) => readFileSync(new URL(`../web/${path}`, import.meta.url), "utf8");
 
@@ -17,10 +17,14 @@ test("a tile shows the decoded size with a short unit", () => {
   expect([0, 512, 84 * 1024, 1.4 * 1024 * 1024].map(formatBytes)).toEqual(["0 B", "512 B", "84 KB", "1.4 MB"]);
 });
 
-test("a drop keeps only image files", () => {
-  const png = { type: "image/png" } as File, text = { type: "text/plain" } as File;
-  expect(droppedImages({ files: [text, png] } as unknown as DataTransfer)).toEqual([png]);
-  expect(droppedImages({ files: [text] } as unknown as DataTransfer)).toEqual([]);
+test("a drop keeps image files and recognizes image extensions when MIME type is empty", () => {
+  const png = { type: "image/png" } as File;
+  const emptyMimeJpg = { type: "", name: "Screenshot.JPG" } as File;
+  const emptyMimeDoc = { type: "", name: "notes.txt" } as File;
+  const textWithPngName = { type: "text/plain", name: "fake.png" } as File;
+  expect(droppedImages({ files: [textWithPngName, emptyMimeDoc, png, emptyMimeJpg] } as unknown as DataTransfer)).toEqual([png, emptyMimeJpg]);
+  expect(clipboardImages({ items: [], files: [textWithPngName, emptyMimeJpg] } as unknown as DataTransfer)).toEqual([emptyMimeJpg]);
+  expect(droppedImages({ files: [textWithPngName] } as unknown as DataTransfer)).toEqual([]);
 });
 
 test("paste, drop and the file picker feed one list, and each tile is reachable and removable by keyboard", () => {

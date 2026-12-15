@@ -79,6 +79,57 @@
   let zoomOpener: HTMLElement | undefined;
   const canAttachImages = $derived(!view.deviceInput || !!view.deviceImageInput);
   let imageFeedback = $state("");
+  let showPendingDelivery = $state(false);
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    clearTimeout(pendingTimer);
+    pendingTimer = undefined;
+    const isQuietSend = view.hasPending && !view.canRetry && (!view.feedback || view.feedback === "Sending…");
+    if (!view.hasPending || !isQuietSend) {
+      showPendingDelivery = view.hasPending;
+      return;
+    }
+    showPendingDelivery = false;
+    pendingTimer = setTimeout(() => {
+      showPendingDelivery = true;
+    }, 250);
+    return () => {
+      clearTimeout(pendingTimer);
+      pendingTimer = undefined;
+    };
+  });
+  $effect(() => {
+    void displayed;
+    const field = editor;
+    if (!field || (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content"))) return;
+    const scroller = field.closest<HTMLElement>(".workspace")?.querySelector<HTMLElement>(".content");
+    const savedScroll = scroller?.scrollTop;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+    if (scroller && savedScroll !== undefined) scroller.scrollTop = savedScroll;
+  });
+  $effect(() => {
+    const workspace = editor?.closest<HTMLElement>(".workspace");
+    if (!workspace) return;
+    const onWorkspaceDragOver = (event: DragEvent) => {
+      if (document.querySelector("dialog[open]:not(.panel-window)")) return;
+      if (event.target instanceof Element && event.target.closest(".input-console, .attachment-strip")) return;
+      dragOver(event);
+    };
+    const onWorkspaceDrop = (event: DragEvent) => {
+      if (document.querySelector("dialog[open]:not(.panel-window)")) return;
+      if (event.target instanceof Element && event.target.closest(".input-console, .attachment-strip")) return;
+      drop(event);
+    };
+    workspace.addEventListener("dragover", onWorkspaceDragOver);
+    workspace.addEventListener("dragleave", dragLeave);
+    workspace.addEventListener("drop", onWorkspaceDrop);
+    return () => {
+      workspace.removeEventListener("dragover", onWorkspaceDragOver);
+      workspace.removeEventListener("dragleave", dragLeave);
+      workspace.removeEventListener("drop", onWorkspaceDrop);
+    };
+  });
   let composing = false;
   type Completion = { token: string; label: string; insert?: string; control?: HTMLButtonElement };
   let completions = $state.raw<Completion[]>([]);
@@ -254,7 +305,13 @@
 
   function onKeydown(event: KeyboardEvent): void {
     if (!current(event) || event.isComposing || composing || event.keyCode === 229) return;
-    if (!editor || !view.editable || event.metaKey) return;
+    if (!editor || !view.editable) return;
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === "Enter") {
+      event.preventDefault();
+      if (!event.repeat) submitDraft();
+      return;
+    }
+    if (event.metaKey) return;
     const key = event.key.toLowerCase();
     if (view.canPrefillInterjections && (key !== "g" || view.canNudge) && (key !== "b" || view.canCourseCorrect) && (key !== "r" || view.canRedirect) && event.ctrlKey && !event.altKey && !event.shiftKey && prefillKeys[key]) {
       event.preventDefault();
@@ -470,9 +527,10 @@
   const hasFiles = (event: DragEvent) => !!event.dataTransfer && Array.from(event.dataTransfer.types).includes("Files");
   function dragOver(event: DragEvent): void {
     if (!hasFiles(event)) return;
+    const isBound = event.currentTarget instanceof HTMLElement && event.currentTarget.dataset.binding !== undefined;
     // A file dropped outside a handler would navigate the tab away from the draft.
     event.preventDefault();
-    dragging = current(event) && view.editable && canAttachImages;
+    dragging = (!isBound || current(event)) && view.editable && canAttachImages;
   }
   function dragLeave(event: DragEvent): void {
     if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return;
@@ -481,8 +539,9 @@
   function drop(event: DragEvent): void {
     dragging = false;
     if (!hasFiles(event) || !event.dataTransfer) return;
+    const isBound = event.currentTarget instanceof HTMLElement && event.currentTarget.dataset.binding !== undefined;
     event.preventDefault();
-    if (!current(event) || !view.editable || !canAttachImages) return;
+    if ((isBound && !current(event)) || !view.editable || !canAttachImages) return;
     const files = droppedImages(event.dataTransfer);
     if (files.length) void attach(files);
     else imageFeedback = "Choose a PNG, JPEG, GIF, or WebP image.";
@@ -593,7 +652,7 @@
       {#if view.hasEarlierView}
         <button type="button" class="console-button latest" aria-label="Scroll to latest" aria-keyshortcuts="Control+End"
           title="Scroll to latest · Ctrl+End" data-binding={binding}
-          onclick={(event) => { if (current(event)) jumpLatest(); }}>↓<span class="latest-word">{view.rowsBelow ? ` ${view.rowsBelow} new` : " new"}</span></button>
+          onclick={(event) => { if (current(event)) jumpLatest(); }}>↓<span class="latest-word">{view.rowsBelow ? ` ${view.rowsBelow} new` : " latest"}</span></button>
       {/if}
     </div>
     <div class="top-controls">
@@ -722,9 +781,9 @@
     check={() => checkPreference(identity)} retry={() => retryPreference(identity)} discard={() => discardPreference(identity)} />
   {/key}
 {/if}
-{#if view.hasPending || view.feedback || imageFeedback}
+{#if (view.hasPending && (showPendingDelivery || view.canRetry)) || (!view.hasPending && (view.feedback || imageFeedback))}
   <div class="delivery">
-    <span role="status">{view.hasPending ? view.feedback : imageFeedback || view.feedback}</span>
+    <span role="status">{view.hasPending ? (view.feedback || "Sending…") : imageFeedback || view.feedback}</span>
     {#if view.hasPending}
       <button type="button" class="console-button" disabled={!view.canCheck}
         data-binding={binding} onclick={(event) => { if (current(event)) checkDelivery(); }}>Check delivery</button>
@@ -932,7 +991,8 @@
   }
 
   /* A disabled label dims its text, not its background: the frame line must not show through it. */
-  .console-button:disabled { opacity: 1; color: var(--faint); }
+  .console-button:disabled { opacity: 1; color: color-mix(in srgb, var(--muted) 72%, var(--bg)); }
+  .console-button.send:disabled { color: var(--faint); }
 
   .console-button:not(:disabled):hover {
     color: var(--fg);

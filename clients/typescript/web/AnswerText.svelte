@@ -56,7 +56,12 @@
     if (selected && ![...root.querySelectorAll(".answer-diagram pre code")].some(code => code.textContent === selected.source)) opened = undefined;
     return stop;
   });
-  onDestroy(() => previews?.retain(new Set(), dark));
+  const copyTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+  onDestroy(() => {
+    previews?.retain(new Set(), dark);
+    for (const timer of copyTimers.values()) clearTimeout(timer);
+    copyTimers.clear();
+  });
   function closeDiagram() {
     const trigger = opened?.trigger;
     opened = undefined;
@@ -87,6 +92,14 @@
       button.textContent = "Code selected";
       button.setAttribute("aria-label", "Code selected for copying");
     }
+    clearTimeout(copyTimers.get(button));
+    copyTimers.set(button, setTimeout(() => {
+      copyTimers.delete(button);
+      if (button.isConnected) {
+        button.textContent = "Copy";
+        button.setAttribute("aria-label", "Copy code");
+      }
+    }, 1800));
   }
 </script>
 
@@ -106,6 +119,7 @@
   .answer-text :global(h1) { font-size: var(--fs-m); }
   .answer-text :global(h2) { font-size: var(--fs); }
   .answer-text :global(:is(ol, ul)) { padding-inline-start: 3ch; }
+  .answer-text :global(:is(li > ul, li > ol)) { margin-block: .2lh; }
   .answer-text :global(li::marker) { color: var(--accent); }
   .answer-text :global(li + li) { margin-block-start: .2lh; }
   .answer-text :global(a) { color: var(--heading); text-underline-offset: .2em; }
@@ -116,9 +130,9 @@
   .answer-text :global(.answer-code figcaption) { display: flex; align-items: center; justify-content: space-between; padding: .3lh 1ch .1lh 2ch; color: var(--muted); user-select: none; }
   .answer-text :global(.answer-code button) { padding: .1lh 1ch; color: inherit; font: inherit; background: transparent; border: 0; cursor: pointer; }
   .answer-text :global(.answer-code button:is(:hover,:focus-visible)) { color: var(--accent); background: var(--work-hover); }
-  .answer-text :global(.answer-code pre) { display: flex; align-items: start; gap: 2ch; margin: 0; line-height: 1.5; }
+  .answer-text :global(.answer-code pre) { display: flex; align-items: start; gap: .5ch; padding-inline-start: 0; margin: 0; line-height: 1.5; }
   .answer-text :global(.answer-code pre code) { font: inherit; }
-  .answer-text :global(.code-gutter) { color: var(--muted); text-align: end; user-select: none; }
+  .answer-text :global(.code-gutter) { position: sticky; inset-inline-start: 0; padding-inline: 2ch 1.5ch; background: var(--code-bg); color: var(--muted); text-align: end; user-select: none; }
   .answer-text :global(.answer-diagram pre), .answer-text :global(.diagram-preview) { max-height: 12lh; overflow: auto; }
   .answer-text :global(.diagram-preview:not(:empty)) { padding: .5lh 2ch; }
   .answer-text :global(.diagram-ready pre) { display: none; }
@@ -127,7 +141,7 @@
   .answer-text :global(.answer-math) { overflow-x:auto; margin:.65lh 0; text-align:center; }
   .answer-text :global(.math-source) { text-align:start; white-space:pre-wrap; }
   .answer-text :global(hr) { border: 0; border-block-start: 1px solid var(--line); }
-  .answer-text :global(table) { display: block; overflow: auto; border-collapse: collapse; }
+  .answer-text :global(table) { display: block; max-inline-size: 100%; overflow-x: auto; border-collapse: collapse; }
   .answer-text :global(:is(th, td)) { text-align: start; border-bottom: 1px solid var(--line); padding: .3lh 1.5ch; }
   .answer-text :global(th) { color: var(--heading); }
 </style>

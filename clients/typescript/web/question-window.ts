@@ -675,9 +675,12 @@ export class QuestionWindow {
         this.#change(true);
       },
     };
+    let previousTop = pane.scrollTop;
     const updatePosition = () => {
       const below = !atTranscriptEnd(pane);
-      const next = !readingAnchor?.node.isConnected && !below;
+      const movedUp = pane.scrollTop < previousTop;
+      previousTop = pane.scrollTop;
+      const next = !movedUp && !readingAnchor?.node.isConnected && !below;
       const rows = below ? rowsBelow(pane, paneRowPx(pane)) : 0;
       if (next === followTail && below === contentBelow && rows === rowsAbove) return;
       contentBelow = below;
@@ -688,18 +691,31 @@ export class QuestionWindow {
     const resize = new ResizeObserver(() => {
       if (!pane.clientHeight || tail.running) return;
       if (readingAnchor?.node.isConnected) pane.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
-      else if (followTail) pane.scrollTop = pane.scrollHeight;
+      else if (followTail) {
+        pane.scrollTop = pane.scrollHeight;
+        previousTop = pane.scrollTop;
+      }
       updatePosition();
     });
     resize.observe(pane);
     resize.observe(pane.querySelector(".transcript")!);
-    for (const event of ["pointerdown", "wheel", "touchmove"])
-      pane.addEventListener(event, releaseReadingAnchor, { signal, passive: true });
+    for (const eventName of ["pointerdown", "wheel", "touchmove"]) {
+      pane.addEventListener(eventName, (event) => {
+        releaseReadingAnchor();
+        if (eventName === "wheel" && (event as WheelEvent).deltaY < 0) {
+          followTail = false;
+          updatePosition();
+        }
+      }, { signal, passive: true });
+    }
     pane.addEventListener("keydown", (event) => {
       if (event.ctrlKey && event.key === "End") return;
-      if (["ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"].includes(event.key)) releaseReadingAnchor();
+      if (["ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
+        releaseReadingAnchor();
+        if (["ArrowUp", "Home", "PageUp"].includes(event.key)) followTail = false;
+      }
     }, { signal });
-    pane.addEventListener("scroll", updatePosition, { signal });
+    pane.addEventListener("scroll", updatePosition, { signal, passive: true });
 
     const bringAnswer = async (answer: string) => {
       const available = () => !signal.aborted && !this.#retired && !this.#disposal;
@@ -745,7 +761,10 @@ export class QuestionWindow {
         bring: (answer) => { void bringAnswer(answer); } }));
       renderedTail = this.#tail;
       renderedDrafts = this.#drafts;
-      if (followTail && !tail.running) pane.scrollTop = pane.scrollHeight;
+      if (followTail && !tail.running) {
+        pane.scrollTop = pane.scrollHeight;
+        previousTop = pane.scrollTop;
+      }
     };
 
     const update = () => {

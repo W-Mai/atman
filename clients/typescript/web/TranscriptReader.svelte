@@ -1,7 +1,6 @@
 <script lang="ts">
   import { flushSync, onDestroy, tick } from "svelte";
   import AnswerText from "./AnswerText.svelte";
-  import { renderFormulas } from "./formula-display.ts";
   import { ReaderSelection } from "./reader-selection.ts";
   import type { Part, Row } from "./live-projection.ts";
 
@@ -51,13 +50,14 @@
   const list = $derived(reading ? entries() : []);
   const index = $derived(list.findIndex(entry => entry.key === key));
   const item = $derived(list[index]);
-  const formatted = $derived(!raw && item?.kind === "assistant" && item.text.includes("$") && $renderFormulas);
+  const formatted = $derived(!raw && item?.kind === "assistant");
   $effect(() => { if (selection && item?.text !== selection.text) endSelection(); });
   $effect(() => { if (reading && !active) dialog.close(); });
 
   export async function open(unit?: string, part?: number) {
     if (!active || dialog.open) return;
     reading = true;
+    raw = false;
     notice = "";
     const initial = unit ? (part === undefined ? list.find(entry => entry.unit === unit)
       : list.find(entry => entry.key === JSON.stringify([unit, part]))) : list.at(-1);
@@ -171,6 +171,9 @@
       <button aria-label="Next message" disabled={index >= list.length - 1} onclick={() => step(index + 1)}>↓</button>
       <span>{index + 1} / {list.length} · {item.label}</span>
       <button disabled={!item.text} aria-pressed={!!selection} title="Select text with H/J/K/L or arrows. V sets the anchor." onclick={() => { source.focus(); if (selection) endSelection(); else select("v"); }}>Select text</button>
+      {#if item.kind === "assistant"}
+        <button type="button" aria-pressed={raw} onclick={() => { endSelection(); raw = !raw; focusSource(); }}>Raw</button>
+      {/if}
       <button onclick={() => copy(item.text)}>{item.part.kind === "tool_result" && (item.part.preview_truncated || item.part.artifact) ? "Copy preview" : "Copy"}</button>
       {#if artifacts?.targets.has(item.part)}<button disabled={!!copying} onclick={() => copyOutput(item)}>Copy full output</button>{/if}
       {#if copying}{@render cancelCopy()}{/if}
@@ -190,6 +193,7 @@
   dialog { width: min(86ch,95vw); max-height: 85dvh; color: var(--fg); background: var(--bg); border: 1px solid var(--console-border); padding: 1lh 2ch; font: var(--fs)/1.5 var(--atman-mono); }
   header, nav { display: flex; align-items: center; gap: 1ch; } header { justify-content: space-between; }
   nav { flex-wrap: wrap; padding-block: .5lh; color: var(--work-meta); } nav span { flex: 1; }
+  nav button[aria-pressed="true"] { color: var(--accent); background: var(--tab-on); }
   .source { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 58dvh; padding: .5lh 1ch; }
   .source:global(.selecting)::after { content: ""; position: absolute; pointer-events: none; left: var(--cursor-x); top: var(--cursor-y); height: var(--cursor-height, 0); width: 2px; background: var(--accent); }
   small { color: var(--work-meta); }

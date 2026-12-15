@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { RemoteError, type Dtos, type FlowClient } from "../src/index.ts";
-import { projectReasoning, type ConsoleSettings } from "../web/composer-settings.ts";
+import { filterModelRows, projectReasoning, type ConsoleSettings } from "../web/composer-settings.ts";
 import { PreferenceEditor } from "../web/preference-editor.ts";
 
 test("meter hits stay on the active model's scale, including the last of more than eight budgets", () => {
@@ -124,4 +124,15 @@ test("PreferenceEditor auto-polls pending outcome and supports discard()", async
   expect(edDiscard.view().unsettled).toBe(true);
   edDiscard.discard();
   expect(edDiscard.view()).toMatchObject({ unsettled: false, retryable: false, message: "" });
+});
+
+test("filterModelRows matches multiple whitespace-separated tokens case-insensitively", () => {
+  const rows = [
+    { alias: false, key: "sonnet-4", model: "vendor/reasoning-model", provider: "anthropic" },
+    { alias: true, key: "fast", model: "mini-model", provider: "openai-compatible" },
+  ];
+  expect(filterModelRows(rows, "")).toHaveLength(2);
+  expect(filterModelRows(rows, "anthropic reasoning").map(r => r.key)).toEqual(["sonnet-4"]);
+  expect(filterModelRows(rows, "OPENAI FAST").map(r => r.key)).toEqual(["fast"]);
+  expect(filterModelRows(rows, "anthropic openai")).toEqual([]);
 });

@@ -2,6 +2,9 @@ import type { Dtos } from "../src/index.ts";
 import type { DraftAttachments } from "./tab-drafts.ts";
 
 export const imageMimeTypes = "image/png,image/jpeg,image/gif,image/webp";
+const imageExtension = /\.(png|jpe?g|gif|webp)$/i;
+const isImageFile = (file: File): boolean =>
+  file.type.startsWith("image/") || (!file.type && Boolean(file.name && imageExtension.test(file.name)));
 export const maxImages = 16;
 // /rpc extracts a String with a 2 MiB body limit. Leave room for the envelope and history head.
 const userContentLimit = 2 * 1024 * 1024 - 4 * 1024;
@@ -21,10 +24,10 @@ export function fitsImageSubmission(text: string, attachments: DraftAttachments,
 
 export function clipboardImages(clipboard: DataTransfer): File[] {
   const items = Array.from(clipboard.items).flatMap((item) => {
-    const file = item.kind === "file" && item.type.startsWith("image/") ? item.getAsFile() : null;
-    return file ? [file] : [];
+    const file = item.kind === "file" && (item.type.startsWith("image/") || !item.type) ? item.getAsFile() : null;
+    return file && isImageFile(file) ? [file] : [];
   });
-  return items.length ? items : Array.from(clipboard.files).filter((file) => file.type.startsWith("image/"));
+  return items.length ? items : Array.from(clipboard.files).filter(isImageFile);
 }
 
 function startsWith(bytes: Uint8Array, prefix: readonly number[], offset = 0): boolean {
@@ -52,8 +55,8 @@ function encodedSize(bytes: number): number {
   return Math.ceil(bytes / 3) * 4;
 }
 
-async function resizePhoto(file: File, extension: string, budget: number, stillCurrent: () => boolean): Promise<Uint8Array | undefined> {
-  if (file.size > maxSourceBytes || budget <= 0) throw new Error(deviceImageSizeMessage);
+async function resizePhoto(file: File, extension: string, budget: number, stillCurrent: () => boolean, limitMessage: string): Promise<Uint8Array | undefined> {
+  if (file.size > maxSourceBytes || budget <= 0) throw new Error(limitMessage);
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();
@@ -72,7 +75,7 @@ async function resizePhoto(file: File, extension: string, budget: number, stillC
       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, mime, 0.84));
       if (blob && encodedSize(blob.size) <= budget) return new Uint8Array(await blob.arrayBuffer());
     }
-    throw new Error(deviceImageSizeMessage);
+    throw new Error(limitMessage);
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -83,8 +86,7 @@ export async function readComposerImages(
   deviceDraft?: { text: string; quote: string | undefined },
 ): Promise<Dtos["InlineImage"][]> {
   if (files.length + existing.length > maxImages) throw new Error(`Attach up to ${maxImages} images.`);
-  if (!deviceDraft && files.reduce((size, file) => size + encodedSize(file.size), 0) +
-      existing.reduce((size, image) => size + image.data_base64.length, 0) > userContentLimit) throw new Error(imageSizeMessage);
+  const limitMessage = deviceDraft ? deviceImageSizeMessage : imageSizeMessage;
 
   const sources: { file: File; name: string; extension: string; canResize: boolean; size: number }[] = [];
   for (const file of files) {
@@ -98,23 +100,24 @@ export async function readComposerImages(
 
   let budget = Infinity;
   let resizable = 0;
-  if (deviceDraft) {
-    budget = deviceContentLimit - jsonSize({ ...deviceDraft, images: existing });
-    for (const { name, size, canResize } of sources) {
-      budget -= jsonSize({ name, data_base64: "" }) + 1;
-      if (canResize) resizable++;
-      else budget -= size;
-    }
-    if (budget < 0) throw new Error(deviceImageSizeMessage);
-    if (sources.reduce((size, source) => size + (source.canResize ? source.size : 0), 0) <= budget) budget = Infinity;
+  const maxBytes = deviceDraft
+    ? deviceContentLimit - jsonSize({ ...deviceDraft, images: existing })
+    : userContentLimit - existing.reduce((size, image) => size + image.data_base64.length, 0);
+  budget = maxBytes;
+  for (const { name, size, canResize } of sources) {
+    if (deviceDraft) budget -= jsonSize({ name, data_base64: "" }) + 1;
+    if (canResize) resizable++;
+    else budget -= size;
   }
+  if (budget < 0 || (!resizable && sources.reduce((sum, s) => sum + s.size, 0) > budget)) throw new Error(limitMessage);
+  if (sources.reduce((size, source) => size + (source.canResize ? source.size : 0), 0) <= budget) budget = Infinity;
 
   const images: Dtos["InlineImage"][] = [];
   for (const { file, name, extension, canResize, size } of sources) {
     if (!stillCurrent()) return [];
     const allowance = canResize && resizable ? Math.floor(budget / resizable) : Infinity;
     const bytes = size > allowance
-      ? await resizePhoto(file, extension, allowance, stillCurrent)
+      ? await resizePhoto(file, extension, allowance, stillCurrent, limitMessage)
       : new Uint8Array(await file.arrayBuffer());
     if (!bytes || !stillCurrent()) return [];
     if (canResize && resizable) {
@@ -149,4 +152,4 @@ export function formatBytes(bytes: number): string {
 
 /** The dropped files that are images; a drag of text or links carries none. */
 export const droppedImages = (transfer: DataTransfer): File[] =>
-  Array.from(transfer.files).filter(file => file.type.startsWith("image/"));
+  Array.from(transfer.files).filter(isImageFile);

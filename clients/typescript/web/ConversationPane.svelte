@@ -449,7 +449,7 @@
                 title={revert ? "Review revert" : "Fork this turn"} onclick={(event) => view.history?.review(authored, event.currentTarget)}>{revert ? "↶" : "⑂"}</button>
               {@render present(part, visible)}
             </div>
-          {:else}<div class="read-part" data-read-part={partIndex} data-problem={problem}>{@render present(part, visible, unit.assistantText, live && !unit.thinkingDone && (part.kind !== "text" || !unit.truncated))}</div>{/if}
+          {:else}<div class="read-part" data-read-part={partIndex} data-problem={problem}>{@render present(part, visible, unit.assistantText, live && !unit.thinkingDone && partIndex === unit.parts.length - 1)}</div>{/if}
         {/each}
       {/if}
       {#if unit.truncated}<small class="entry-muted">Preview clipped</small>{/if}

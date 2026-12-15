@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
   import { trustThemes, type Dtos } from "../src/generated.ts";
-  import { reasoningLabel, type ConsoleSettings } from "./composer-settings.ts";
+  import { filterModelRows, reasoningLabel, type ConsoleSettings } from "./composer-settings.ts";
   import type { PreferenceEditorView } from "./preference-editor.ts";
 
   type Snapshot = ConsoleSettings;
@@ -32,8 +32,10 @@
   let observed = $state.raw<Snapshot>();
   let catalog = $state.raw<Dtos["ComposerModelCatalog"]>();
   let complete: Snapshot | undefined;
-  let selectedKey = $state("");
-  let activeIndex = $derived(Math.max(0, catalog?.rows.findIndex(row => row.key === selectedKey) ?? 0));
+  type CatalogRow = Dtos["ComposerModelCatalog"]["rows"][number];
+  const rowIdentity = (row: Pick<CatalogRow, "alias" | "provider" | "key">) => JSON.stringify([row.alias, row.provider, row.key]);
+  let selectedId = $state("");
+  let activeIndex = $derived(Math.max(0, catalog?.rows.findIndex(row => rowIdentity(row) === selectedId) ?? 0));
   let sent = $state<string | undefined>();
   let results = $state<HTMLDivElement>();
   let full = $state(false);
@@ -108,9 +110,10 @@
   function install(snapshot: Snapshot, rows: Dtos["ComposerModelCatalog"]): void {
     observed = snapshot;
     catalog = rows;
-    const current = snapshot.model.status === "ready" ? snapshot.model.key : "";
-    selectedKey = rows.rows.find(row => row.key === selectedKey)?.key ??
-      rows.rows.find(row => row.key === current)?.key ?? rows.rows[0]?.key ?? "";
+    const ready = snapshot.model.status === "ready" ? snapshot.model : undefined;
+    const matchCurrent = (row: CatalogRow) => ready && row.key === ready.key && (row.alias || row.provider === ready.provider);
+    selectedId = rows.rows.find(row => rowIdentity(row) === selectedId) ? selectedId
+      : (rows.rows.find(matchCurrent) ?? rows.rows[0]) ? rowIdentity((rows.rows.find(matchCurrent) ?? rows.rows[0])!) : "";
     phase = "ready";
   }
 
@@ -124,9 +127,7 @@
       return;
     }
     if (complete?.catalog) {
-      const match = term.toLowerCase();
-      install(complete, { truncated: false, rows: complete.catalog.rows.filter(row =>
-        [row.key, row.model, row.provider].some(field => field.toLowerCase().includes(match))) });
+      install(complete, { truncated: false, rows: filterModelRows(complete.catalog.rows, term) });
       return;
     }
     phase = "loading";
@@ -222,12 +223,17 @@
       if (!event.repeat) choose({ field: "model", key: row.key }, observed);
       return;
     }
-    if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)) return;
+    if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const height = results.querySelector(".model-option")?.getBoundingClientRect().height || 1;
-    const step = event.key.startsWith("Page") ? Math.max(1, Math.floor(results.clientHeight / height)) : 1;
-    const next = activeIndex + (event.key.endsWith("Up") ? -step : step);
-    selectedKey = catalog.rows[Math.max(0, Math.min(next, catalog.rows.length - 1))]!.key;
+    let next: number;
+    if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = catalog.rows.length - 1;
+    else {
+      const height = results.querySelector(".model-option")?.getBoundingClientRect().height || 1;
+      const step = event.key.startsWith("Page") ? Math.max(1, Math.floor(results.clientHeight / height)) : 1;
+      next = activeIndex + (event.key.endsWith("Up") ? -step : step);
+    }
+    selectedId = rowIdentity(catalog.rows[Math.max(0, Math.min(next, catalog.rows.length - 1))]!);
   }
 </script>
 
@@ -266,13 +272,15 @@
         <p class="result-status" role="status">No matching models.</p>
       {:else}
         <div>
-          {#each catalog.rows as row, index (JSON.stringify([row.alias, row.key]))}
+          {#each catalog.rows as row, index (rowIdentity(row))}
             {@const displayed = observed}
+            {@const activeModel = displayed?.model.status === "ready" ? displayed.model : undefined}
+            {@const isCurrent = Boolean(activeModel && row.key === activeModel.key && (row.alias || row.provider === activeModel.provider))}
             <button type="button" role="option" class="model-option" id={titleId + "-row-" + index}
               tabindex="-1" aria-selected={index === activeIndex}
               aria-disabled={locked || !displayed?.edit_revisions?.model || displayed.edit_revisions.model !== settings.edit_revisions?.model}
-              onclick={() => { if (displayed) { selectedKey = row.key; choose({ field: "model", key: row.key }, displayed); } }}>
-              <span class="model-key">{row.key}</span>
+              onclick={() => { if (displayed) { selectedId = rowIdentity(row); choose({ field: "model", key: row.key }, displayed); } }}>
+              <span class="model-key"><span class="model-check" aria-hidden="true">{isCurrent ? "✓ " : ""}</span>{row.key}</span>
               <span class="model-source">{row.alias ? row.model + " · " : ""}{row.provider}</span>
             </button>
           {/each}
@@ -287,7 +295,7 @@
     <div class="choices" aria-label="Reasoning choices">
       <button type="button" disabled={locked} aria-pressed={reasoning.requested == null}
           onclick={() => choose({ field: "reasoning", value: { kind: "model_default" } })}>Model default</button>
-      {#each reasoning.choices as choice (JSON.stringify(choice))}
+      {#each reasoning.choices.filter(choice => choice.type !== "provider_default") as choice (JSON.stringify(choice))}
         <button type="button" disabled={locked} aria-pressed={JSON.stringify(choice) === JSON.stringify(reasoning.requested)}
           onclick={() => choose({ field: "reasoning", value: { kind: "selection", selection: choice } })}>{reasoningLabel(choice)}</button>
       {/each}
@@ -343,7 +351,7 @@
   .model-browser {
     position: fixed; z-index: 6; background: var(--panel); color: var(--fg); border: 1px solid var(--line); inset: auto auto 6rem 50%; translate: -50% 0;
     inline-size: min(34rem, calc(100vw - 2rem));
-    max-block-size: min(32rem, calc(100dvh - 2rem));
+    max-block-size: min(32rem, calc(100dvh - 7rem));
     padding: 1rem;
     overflow: auto;
     border-radius: 0;
@@ -353,7 +361,7 @@
   .model-browser[open] { display: grid; gap: 0.7rem; }
   @supports (position-area: top) {
     @media (min-height: 36rem) and (min-width: 624px) {
-      .model-browser { position-anchor: --active-console; position-area: top; inset: auto; translate: none; margin: 0 auto .85rem; max-block-size: min(32rem, 100%); }
+      .model-browser { position-anchor: --active-console; position-area: top; inset: auto; translate: none; margin: 0 auto .85rem; max-block-size: min(32rem, calc(100dvh - 7rem)); }
     }
   }
   .model-browser.full {
@@ -380,6 +388,7 @@
   .model-option[aria-selected="true"] { color: var(--heading); background: var(--hover); box-shadow: inset 2px 0 var(--accent); }
   .model-option { inline-size: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; padding: 0.36rem 0.45rem; border: 0; border-block-end: 1px solid var(--line); text-align: start; font: inherit; }
   .model-source { text-align: end; }
+  .model-check { color: var(--accent); font-weight: 700; }
   .result-status { margin: 0; padding: 0.4rem 0.45rem; }
   .choices, .preference-state { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
   .choices button, .preference-state button { padding: .25rem .5rem; font: inherit; }
