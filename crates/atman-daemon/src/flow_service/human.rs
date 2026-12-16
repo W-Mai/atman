@@ -112,6 +112,7 @@ pub(crate) async fn submit_device_input(
 ) -> Result<serde_json::Value> {
     ensure!(!state.is_stopping(), "daemon is stopping");
     let service = super::service(&state);
+    service.ensure_target_waker(&state);
     let _operation = service.host.retain_host_operation()?;
     let session = request.flow.session_id.0;
     if service.host.session(session).is_err() {

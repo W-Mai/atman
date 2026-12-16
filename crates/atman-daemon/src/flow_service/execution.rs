@@ -170,6 +170,76 @@ impl SessionService {
         Ok((executor, authority, trust))
     }
 
+    pub(super) fn ensure_target_waker(&self, state: &Arc<DaemonState>) {
+        let weak = Arc::downgrade(state);
+        self.host.set_target_waker(Arc::new(move |flow| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let state = weak.upgrade().ok_or_else(|| {
+                    std::io::Error::other("daemon state is no longer available")
+                })?;
+                super::service(&state)
+                    .ensure_flow_scheduled(&state, flow)
+                    .await
+                    .map_err(std::io::Error::other)
+            })
+        }));
+    }
+
+    pub(super) async fn ensure_flow_scheduled(
+        &self,
+        state: &Arc<DaemonState>,
+        flow: atman_runtime::flow_store::FlowRef,
+    ) -> Result<()> {
+        let session = self
+            .host
+            .open_session(state.data_dir(), flow.session_id.0)
+            .await?;
+        let worker = self.host.flow(&flow).await?;
+        if session
+            .scheduling_status(flow.instance_id.clone())
+            .await?
+            .is_some_and(|status| {
+                *status.borrow()
+                    == atman_runtime::flow_runtime::scheduler::SchedulingStatus::Running
+            })
+        {
+            return Ok(());
+        }
+        if !matches!(
+            worker.state().await?.state(),
+            atman_rt::InstanceState::Open(_)
+        ) {
+            return Ok(());
+        }
+        let descriptor = worker.descriptor().await?;
+        if descriptor.entry().is_err() {
+            return Ok(());
+        }
+        let snapshot = session.snapshot().await?;
+        let project = worker.project().await?;
+        let (executor, authority, trust) = self
+            .prepare_entry(
+                state,
+                &snapshot.catalog.descriptor,
+                &descriptor,
+                project.as_ref(),
+                None,
+                launcher_home(state),
+            )
+            .await?;
+        let _ = session
+            .ensure_entry(
+                flow.instance_id.clone(),
+                executor,
+                authority,
+                trust,
+                YIELD_INTERVAL,
+            )
+            .await?;
+        Ok(())
+    }
+
     pub(super) async fn bind(
         &self,
         state: &Arc<DaemonState>,

@@ -340,6 +340,24 @@ pub(super) async fn attempt(
             pending_reason: None,
         };
     }
+    if record.intent.authorization == SendAuthorization::PeerGrants
+        && let Ok(session) = host.session(sender.address().session_id.0)
+    {
+        let authorized = host.allows_access(
+            &session,
+            sender.address(),
+            &record.intent.request.recipient,
+            crate::flow_store::access::FlowAction::Send,
+        ) || session.access.read().unwrap().allows_pending_send(
+            record.intent.request.request_id,
+            sender.address(),
+            &record.intent.request.recipient,
+        );
+        if authorized {
+            host.ensure_local_target_awake(&record.intent.request.recipient)
+                .await;
+        }
+    }
     let delivered = match super::peer::deliver_outbox(host, sender, &record).await {
         Ok(Some(accepted)) => Ok(accepted),
         Ok(None) => {

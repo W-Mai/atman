@@ -632,4 +632,236 @@ mod tests {
             0
         );
     }
+
+    #[tokio::test]
+    async fn detached_session_reads_succeed_without_attaching_target_owner() {
+        use crate::flow_store::access::FlowGrant;
+        use crate::flow_store::completion::InvocationResult;
+        use crate::flow_store::publication::MessagePublication;
+        use crate::message::{Message, MessageOrigin};
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let root = RuntimeStore::open(&data_dir).unwrap();
+
+        let sess_a_id = Uuid::now_v7();
+        let sess_b_id = Uuid::now_v7();
+        let seed_host = RuntimeHost::default();
+        let sess_b = seed_host
+            .attach_session(
+                root.create_session(SessionDescriptor {
+                    id: sess_b_id,
+                    title: "Detached Target".into(),
+                    project: None,
+                    configuration: Default::default(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let worker_b = sess_b
+            .create_flow(flow_descriptor(sess_b_id))
+            .await
+            .unwrap();
+        let lease_b = start_worker(&worker_b).await;
+        let target_b = worker_b.address().clone();
+        let mut msg = Message::assistant_text(lease_b.turn.clone(), "detached final answer");
+        msg.origin = MessageOrigin::FinalAnswer;
+        worker_b
+            .request({
+                let lease = lease_b.clone();
+                move |store| {
+                    store.publish_message(MessagePublication {
+                        id: Uuid::now_v7(),
+                        lease: lease.clone(),
+                        run: FlowRunId::new(lease.run.0),
+                        context_run: None,
+                        message: msg,
+                        tool_artifacts: Vec::new(),
+                    })?;
+                    store.finish_turn(
+                        lease,
+                        InvocationResult::Returned(
+                            crate::flow_store::completion::StoredValue::String("ok".into()),
+                        ),
+                    )?;
+                    Ok(())
+                }
+            })
+            .await
+            .unwrap();
+        // Shut down seed_host completely so Session B is detached on disk.
+        seed_host.shutdown().await.unwrap();
+
+        // New host attaches ONLY Session A via open_session so data_dir is bound on RuntimeHost.
+        root.create_session(SessionDescriptor {
+            id: sess_a_id,
+            title: "Reader".into(),
+            project: None,
+            configuration: Default::default(),
+        })
+        .unwrap();
+        let host = RuntimeHost::default();
+        let sess_a = host.open_session(&data_dir, sess_a_id).await.unwrap();
+        let worker_a = sess_a
+            .create_flow(flow_descriptor(sess_a_id))
+            .await
+            .unwrap();
+        let lease_a = start_worker(&worker_a).await;
+        let grant = FlowGrant {
+            id: Uuid::now_v7(),
+            grantee: worker_a.address().clone(),
+            target: AccessTarget::Session(sess_b_id),
+            actions: [FlowAction::Discover, FlowAction::ReadOutput].into(),
+        };
+        let cursor = sess_a.snapshot().await.unwrap().cursor;
+        sess_a.grant_access(cursor, grant).await.unwrap();
+
+        let client = host.bind_invocation(lease_a).await.unwrap();
+        // Confirm Session B is NOT attached on host.
+        assert!(host.session(sess_b_id).is_err());
+
+        let instances = client.instances_in(sess_b_id, None, 10).await.unwrap();
+        assert_eq!(instances.instances.len(), 1);
+        let obs = client.observe(target_b.clone()).await.unwrap();
+        assert!(!obs.loaded);
+        let output = client.read_output(target_b.clone()).await.unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(
+            output[0].publication.message.text_concat(),
+            "detached final answer"
+        );
+        let result = client.read_result(target_b.clone(), None).await.unwrap();
+        assert!(result.is_some());
+        let (title, _) = client.read_name(target_b.clone()).await.unwrap();
+        assert!(!title.is_empty());
+
+        // Reading a detached session never cold-opened an execution owner!
+        assert!(host.session(sess_b_id).is_err());
+    }
+
+    #[tokio::test]
+    async fn target_waker_wakes_detached_target_only_after_authorization() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::flow_store::access::FlowGrant;
+        use crate::flow_store::inbox::DeliveryMode;
+        use crate::flow_store::outbox::SendStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let root = RuntimeStore::open(&data_dir).unwrap();
+
+        let sess_a_id = Uuid::now_v7();
+        let sess_b_id = Uuid::now_v7();
+
+        // Seed Session B on disk then detach it.
+        let seed_host = RuntimeHost::default();
+        let sess_b = seed_host
+            .attach_session(
+                root.create_session(SessionDescriptor {
+                    id: sess_b_id,
+                    title: "Sleeping Target".into(),
+                    project: None,
+                    configuration: Default::default(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let worker_b = sess_b
+            .create_flow(flow_descriptor(sess_b_id))
+            .await
+            .unwrap();
+        let rev = worker_b.state().await.unwrap().revision();
+        worker_b
+            .transition(rev, FlowTransition::Activated)
+            .await
+            .unwrap();
+        let target_b = worker_b.address().clone();
+        seed_host.shutdown().await.unwrap();
+
+        // Live host attaches ONLY Session A and registers a target waker.
+        let host = RuntimeHost::default();
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        {
+            let host_clone = host.clone();
+            let data_clone = data_dir.clone();
+            let count = wake_count.clone();
+            host.set_target_waker(Arc::new(move |flow| {
+                let host_clone = host_clone.clone();
+                let data_clone = data_clone.clone();
+                let count = count.clone();
+                Box::pin(async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    host_clone
+                        .open_session(&data_clone, flow.session_id.0)
+                        .await?;
+                    let _ = host_clone.flow(&flow).await?;
+                    Ok(())
+                })
+            }));
+        }
+
+        let sess_a = host
+            .attach_session(
+                root.create_session(SessionDescriptor {
+                    id: sess_a_id,
+                    title: "Caller".into(),
+                    project: None,
+                    configuration: Default::default(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let worker_a = sess_a
+            .create_flow(flow_descriptor(sess_a_id))
+            .await
+            .unwrap();
+        let lease_a = start_worker(&worker_a).await;
+        let client = host.bind_invocation(lease_a).await.unwrap();
+
+        // 1. Unauthorized send MUST fail without waking the detached target!
+        let denied = client
+            .send(
+                target_b.clone(),
+                Uuid::now_v7(),
+                "unauthorized".into(),
+                DeliveryMode::NextTurn,
+                None,
+            )
+            .await;
+        assert!(denied.is_err());
+        assert_eq!(wake_count.load(Ordering::SeqCst), 0);
+        assert!(host.session(sess_b_id).is_err());
+
+        // 2. Grant Send access -> send automatically wakes detached target & delivers!
+        let cursor = sess_a.snapshot().await.unwrap().cursor;
+        sess_a
+            .grant_access(
+                cursor,
+                FlowGrant {
+                    id: Uuid::now_v7(),
+                    grantee: worker_a.address().clone(),
+                    target: AccessTarget::Session(sess_b_id),
+                    actions: [FlowAction::Send].into(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let attempt = client
+            .send(
+                target_b.clone(),
+                Uuid::now_v7(),
+                "wake up and check tests".into(),
+                DeliveryMode::NextTurn,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(attempt.record.status, SendStatus::Accepted { .. }));
+        assert!(wake_count.load(Ordering::SeqCst) >= 1);
+        assert!(host.session(sess_b_id).is_ok());
+    }
 }

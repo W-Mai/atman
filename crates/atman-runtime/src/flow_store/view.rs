@@ -285,6 +285,79 @@ impl super::SessionInspection {
         })
     }
 
+    /// Read all shared final-answer publications for a detached Flow without opening an execution owner.
+    pub fn read_flow_output(
+        &self,
+        id: &super::FlowInstanceId,
+    ) -> io::Result<Vec<super::publication::PublishedMessage>> {
+        let flow_dir = self.dir.join("flows").join(id.to_string());
+        let mut messages = Vec::new();
+        inspect_flow_journal(&self.dir, &self.projection, id, |receipt, facts| {
+            let mut selected_ids = Vec::new();
+            for fact in facts {
+                let FlowFact::MessagePublished(publication) = fact else {
+                    continue;
+                };
+                if publication.context_run.is_some()
+                    || publication.message.origin
+                        != super::super::message::MessageOrigin::FinalAnswer
+                {
+                    continue;
+                }
+                selected_ids.push(publication.id);
+            }
+            if selected_ids.is_empty() {
+                return Ok(());
+            }
+            let resolved = super::images::resolve(&flow_dir, facts)?;
+            for fact in resolved {
+                let FlowFact::MessagePublished(publication) = fact else {
+                    continue;
+                };
+                if selected_ids.contains(&publication.id) {
+                    messages.push(super::publication::PublishedMessage {
+                        publication: *publication,
+                        receipt: receipt.clone().into(),
+                    });
+                }
+            }
+            Ok(())
+        })?;
+        Ok(messages)
+    }
+
+    /// Read one committed entry result for a detached Flow without opening an execution owner.
+    pub fn read_flow_result(
+        &self,
+        id: &super::FlowInstanceId,
+        turn: Option<&crate::event::TurnId>,
+    ) -> io::Result<Option<completion::CommittedCompletion>> {
+        let mut matched = None;
+        inspect_flow_journal(&self.dir, &self.projection, id, |receipt, facts| {
+            for fact in facts {
+                if let FlowFact::TurnCompleted(done) = fact
+                    && turn.is_none_or(|wanted| &done.lease.turn == wanted)
+                {
+                    matched = Some(completion::CommittedCompletion {
+                        completion: (**done).clone(),
+                        receipt: receipt.clone().into(),
+                    });
+                }
+            }
+            Ok(())
+        })?;
+        Ok(matched)
+    }
+
+    /// Read the display title and name snapshot of a detached Flow without opening an execution owner.
+    pub fn read_flow_name(
+        &self,
+        id: &super::FlowInstanceId,
+    ) -> io::Result<(String, super::name::NameSnapshot)> {
+        let inspected = self.inspect_flow(id)?;
+        Ok((inspected.display_title, inspected.name))
+    }
+
     /// Read one shared final publication's identity and registered output metadata without
     /// opening an execution owner. The optional receipt binds the lookup to the caller's
     /// observed journal boundary.

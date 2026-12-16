@@ -487,6 +487,12 @@ impl FlowClient {
         {
             return Err(denied("peer goal edits cannot impersonate another actor"));
         }
+        if self.allows_scope(
+            &AccessTarget::Flow(target.clone()),
+            FlowAction::ManageGoal,
+        ) {
+            self.host.ensure_local_target_awake(&target).await;
+        }
         peer_reply!(
             self,
             super::peer::PeerOperation::EditGoal {
@@ -962,15 +968,24 @@ impl FlowClient {
             };
         }
         self.authorize_name(&target, FlowAction::Discover)?;
-        let client = self.clone();
-        self.host
-            .flow(&target)
-            .await?
-            .request(move |store| {
-                client.authorize_name(store.state().address(), FlowAction::Discover)?;
-                Ok((store.display_title(), store.name().clone()))
-            })
-            .await
+        if self.host.session(target.session_id.0).is_ok() {
+            let client = self.clone();
+            self.host
+                .flow(&target)
+                .await?
+                .request(move |store| {
+                    client.authorize_name(store.state().address(), FlowAction::Discover)?;
+                    Ok((store.display_title(), store.name().clone()))
+                })
+                .await
+        } else {
+            self.host
+                .session_catalog()
+                .read_name(&target, |address| {
+                    self.authorize_name(address, FlowAction::Discover)
+                })
+                .await
+        }
     }
 
     pub async fn update_name(
@@ -981,6 +996,9 @@ impl FlowClient {
         name: String,
         source: crate::flow_store::name::NameSource,
     ) -> io::Result<crate::flow_store::name::CommittedName> {
+        if self.allows_scope(&AccessTarget::Flow(target.clone()), FlowAction::Rename) {
+            self.host.ensure_local_target_awake(&target).await;
+        }
         peer_reply!(
             self,
             super::peer::PeerOperation::Rename {
@@ -1183,12 +1201,21 @@ impl FlowClient {
             Output
         );
         self.authorize(&target, FlowAction::ReadOutput)?;
-        let client = self.clone();
-        self.host
-            .flow(&target)
-            .await?
-            .read_output(move |address| client.authorize(address, FlowAction::ReadOutput))
-            .await
+        if self.host.session(target.session_id.0).is_ok() {
+            let client = self.clone();
+            self.host
+                .flow(&target)
+                .await?
+                .read_output(move |address| client.authorize(address, FlowAction::ReadOutput))
+                .await
+        } else {
+            self.host
+                .session_catalog()
+                .read_published_output(&target, |address| {
+                    self.authorize(address, FlowAction::ReadOutput)
+                })
+                .await
+        }
     }
 
     /// Read one committed entry result under the same authority as public output.
@@ -1207,15 +1234,24 @@ impl FlowClient {
             Result
         );
         self.authorize(&target, FlowAction::ReadOutput)?;
-        let client = self.clone();
-        self.host
-            .flow(&target)
-            .await?
-            .request(move |store| {
-                client.authorize(store.state().address(), FlowAction::ReadOutput)?;
-                Ok(store.completion(turn.as_ref()).cloned())
-            })
-            .await
+        if self.host.session(target.session_id.0).is_ok() {
+            let client = self.clone();
+            self.host
+                .flow(&target)
+                .await?
+                .request(move |store| {
+                    client.authorize(store.state().address(), FlowAction::ReadOutput)?;
+                    Ok(store.completion(turn.as_ref()).cloned())
+                })
+                .await
+        } else {
+            self.host
+                .session_catalog()
+                .read_result(&target, turn, |address| {
+                    self.authorize(address, FlowAction::ReadOutput)
+                })
+                .await
+        }
     }
 
     pub async fn read_context(&self, target: FlowRef) -> io::Result<Vec<Message>> {
@@ -1308,6 +1344,14 @@ impl FlowClient {
         &self,
         subscription: FlowSubscription,
     ) -> io::Result<SubscriptionRecord> {
+        if self.allows_scope(
+            &AccessTarget::Flow(subscription.source.clone()),
+            FlowAction::Watch,
+        ) {
+            self.host
+                .ensure_local_target_awake(&subscription.source)
+                .await;
+        }
         if let Some(record) = self.peer_watch_events(subscription.clone()).await? {
             return Ok(record);
         }
@@ -1414,15 +1458,17 @@ impl FlowClient {
         delivery: DeliveryMode,
         scope: Option<crate::flow_store::task_scope::TaskScopeRef>,
     ) -> io::Result<SendAttempt> {
-        if self.allows_scope(&AccessTarget::Flow(target.clone()), FlowAction::Send)
-            && !self.allows_durable_scope(&AccessTarget::Flow(target.clone()), FlowAction::Send)
-            && let Ok(session) = self.source_session()
-        {
-            session.access.write().unwrap().allow_pending_send(
-                request_id,
-                self.source().clone(),
-                target.clone(),
-            );
+        if self.allows_scope(&AccessTarget::Flow(target.clone()), FlowAction::Send) {
+            if !self.allows_durable_scope(&AccessTarget::Flow(target.clone()), FlowAction::Send)
+                && let Ok(session) = self.source_session()
+            {
+                session.access.write().unwrap().allow_pending_send(
+                    request_id,
+                    self.source().clone(),
+                    target.clone(),
+                );
+            }
+            self.host.ensure_local_target_awake(&target).await;
         }
         if let Some(attempt) = self
             .peer_send(DeliveryRequest {
@@ -1475,6 +1521,9 @@ impl FlowClient {
         expected_revision: u64,
         control: PeerControl,
     ) -> io::Result<FlowPosition> {
+        if self.allows_scope(&AccessTarget::Flow(target.clone()), FlowAction::Control) {
+            self.host.ensure_local_target_awake(&target).await;
+        }
         if let Some(reply) = self
             .peer_operation(super::peer::PeerOperation::Control {
                 request: crate::flow_store::control::ControlRequest {

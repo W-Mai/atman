@@ -71,7 +71,7 @@ impl Scopes {
         permissions: Option<Arc<PermissionClients>>,
         prompts: Arc<prompts::Prompts>,
     ) -> Self {
-        Self {
+        let scopes = Self {
             background: Default::default(),
             rpc: Default::default(),
             rpc_state: Default::default(),
@@ -91,7 +91,31 @@ impl Scopes {
             browse: Default::default(),
             indexed: Default::default(),
             indexed_read: Default::default(),
-        }
+        };
+        scopes
+    }
+
+    /// Install the local RuntimeHost target waker so authorized cross-session sends/watches/controls
+    /// can attach a detached session and restore its entry scheduler automatically.
+    pub(super) fn install_target_waker(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.host.set_target_waker(Arc::new(move |flow| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let scopes = weak
+                    .upgrade()
+                    .ok_or_else(|| std::io::Error::other("local session scopes unavailable"))?;
+                let attachment = scopes
+                    .open_flow_scope(&flow)
+                    .await
+                    .map_err(std::io::Error::other)?;
+                let _ = attachment
+                    .restore_scheduling()
+                    .await
+                    .map_err(std::io::Error::other)?;
+                Ok(())
+            })
+        }));
     }
 
     pub(super) async fn track_startup_session(&self, id: Uuid) -> Result<()> {
@@ -452,6 +476,8 @@ impl Scopes {
             "watcher controls cannot create internal result routes"
         );
         self.prepare_watch_source(&owner, &subscription).await?;
+        self.ensure_operator_watch_grant(&owner, &subscription.source)
+            .await?;
         self.host
             .watch_events(owner.clone(), subscription, move |actual| {
                 if actual == &owner {
@@ -477,6 +503,8 @@ impl Scopes {
             &replacement
         {
             self.prepare_watch_source(&owner, subscription).await?;
+            self.ensure_operator_watch_grant(&owner, &subscription.source)
+                .await?;
         }
         self.host
             .replace_watcher(owner.clone(), expected, replacement, move |actual| {
@@ -491,6 +519,47 @@ impl Scopes {
             })
             .await?;
         Ok(())
+    }
+
+    async fn ensure_operator_watch_grant(
+        &self,
+        owner: &atman_runtime::flow_store::FlowRef,
+        source: &atman_runtime::flow_store::FlowRef,
+    ) -> Result<()> {
+        use atman_runtime::flow_store::access::{AccessTarget, FlowAction, FlowGrant};
+        if owner.session_id == source.session_id {
+            return Ok(());
+        }
+        let session = self.host.session(owner.session_id.0)?;
+        if self.host.allows_durable_scope(
+            &session,
+            owner,
+            &AccessTarget::Flow(source.clone()),
+            FlowAction::Watch,
+        ) {
+            return Ok(());
+        }
+        let grant = FlowGrant {
+            id: Uuid::now_v7(),
+            grantee: owner.clone(),
+            target: AccessTarget::Flow(source.clone()),
+            actions: [FlowAction::Discover, FlowAction::Watch].into(),
+        };
+        for attempt in 0..3 {
+            let expected = session.snapshot().await?.cursor;
+            match session.grant_access(expected, grant.clone()).await {
+                Ok(_) => return Ok(()),
+                Err(error)
+                    if attempt < 2
+                        && error.kind() == std::io::ErrorKind::InvalidInput
+                        && error.to_string().contains("cursor") =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        anyhow::bail!("could not commit cross-session watcher access grant")
     }
 
     async fn prepare_watch_source(
@@ -514,7 +583,11 @@ impl Scopes {
                     .await
                 {
                     Ok(_) => return Ok(()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotConnected
+                        ) => {}
                     Err(error) => return Err(error.into()),
                 }
             }

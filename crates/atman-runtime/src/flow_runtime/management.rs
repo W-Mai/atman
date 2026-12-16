@@ -444,7 +444,7 @@ impl RuntimeHost {
             })
     }
 
-    pub(crate) fn allows_durable_scope(
+    pub fn allows_durable_scope(
         &self,
         session: &SessionHandle,
         source: &FlowRef,
@@ -495,7 +495,16 @@ impl RuntimeHost {
             .lock()
             .unwrap()
             .as_ref()
-            .map(|profile| profile.data_dir.clone());
+            .map(|profile| profile.data_dir.clone())
+            .or_else(|| {
+                self.directory
+                    .storage_roots
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .next()
+                    .cloned()
+            });
         super::super::catalog::SessionCatalog::new(Some(self.clone()), data)
     }
 

@@ -190,6 +190,7 @@ async fn run_workspace(
         Some(permissions.clone()),
         prompts.clone(),
     ));
+    scopes.install_target_waker();
     scopes.enable_rpc();
     let diagnostics = if crate::host_process::worker().is_some() {
         let root = root.to_owned();

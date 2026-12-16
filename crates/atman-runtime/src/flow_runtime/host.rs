@@ -99,6 +99,13 @@ pub type SessionRedactor = Arc<
     dyn Fn(&SessionDescriptor) -> io::Result<Option<Arc<crate::redact::Redactor>>> + Send + Sync,
 >;
 
+/// Wake a detached or unscheduled target Flow after authorization succeeds.
+pub type TargetFlowWaker = Arc<
+    dyn Fn(FlowRef) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<()>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Services installed before any instance opens. Approval endpoint ownership remains with the frontend or transport, independently of retained execution handles.
 #[derive(Clone, Default)]
 pub struct HostServices {
@@ -144,6 +151,7 @@ struct Directory {
     idle_shutdown_result: Mutex<Option<Result<(), String>>>,
     host_operations: Arc<std::sync::atomic::AtomicUsize>,
     host_operation_changes: watch::Sender<()>,
+    target_waker: std::sync::OnceLock<TargetFlowWaker>,
     #[cfg(test)]
     idle_before_commit: Mutex<Option<IdleCommitObserver>>,
 }
@@ -175,6 +183,7 @@ impl Default for Directory {
             idle_shutdown_result: Default::default(),
             host_operations: Default::default(),
             host_operation_changes: watch::channel(()).0,
+            target_waker: Default::default(),
             #[cfg(test)]
             idle_before_commit: Default::default(),
         }
@@ -232,6 +241,55 @@ impl RuntimeHost {
     /// Observe host directory changes without opening any Session or Flow.
     pub fn subscribe_changes(&self) -> watch::Receiver<()> {
         self.directory.changes.subscribe()
+    }
+
+    /// Install the host callback used to attach and bind scheduling on detached or unscheduled
+    /// target Flows after cross-session authorization succeeds. Idempotent: the first installation wins.
+    pub fn set_target_waker(&self, waker: TargetFlowWaker) {
+        let _ = self.directory.target_waker.set(waker);
+    }
+
+    /// True when the target Flow is attached on this host and already has a running scheduler.
+    pub(crate) async fn has_running_scheduler(&self, target: &FlowRef) -> bool {
+        let Ok(session) = self.session(target.session_id.0) else {
+            return false;
+        };
+        session
+            .scheduling_status(target.instance_id.clone())
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|status| *status.borrow() == SchedulingStatus::Running)
+    }
+
+    /// Best-effort local wakeup of a detached or unscheduled target Flow. Never steals ownership
+    /// from another live peer process. Callers must authorize access BEFORE calling this helper.
+    pub(crate) async fn ensure_local_target_awake(&self, target: &FlowRef) {
+        let Some(waker) = self.directory.target_waker.get().cloned() else {
+            return;
+        };
+        if self.session(target.session_id.0).is_ok() {
+            if self.has_running_scheduler(target).await {
+                return;
+            }
+            let _ = waker(target.clone()).await;
+            return;
+        }
+        if let Some(port) = self.peer_port() {
+            match port
+                .locate(super::peer::PeerTarget::Session(target.session_id.0))
+                .await
+            {
+                Ok(_) => return,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotConnected
+                    ) => {}
+                Err(_) => return,
+            }
+        }
+        let _ = waker(target.clone()).await;
     }
 
     pub(super) fn transient_retention(&self, flow: &FlowRef) -> io::Result<TransientRetention> {

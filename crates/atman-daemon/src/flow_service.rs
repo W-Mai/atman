@@ -1830,6 +1830,7 @@ pub(crate) async fn shutdown(state: &DaemonState) -> Result<()> {
 async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Value> {
     anyhow::ensure!(!state.is_stopping(), "daemon is stopping");
     let service = service(state);
+    service.ensure_target_waker(state);
     match request {
         Request::ManagementGet => Ok(serde_json::to_value(
             service.profile().await?.snapshot().await?,

@@ -148,6 +148,7 @@ impl Host {
             None,
             prompts.clone(),
         ));
+        scopes.install_target_waker();
         let result = async {
             let config = self.provider_config()?;
             let project = ProjectContext::resolve(&config, &cwd, &self.root)?;

@@ -431,12 +431,57 @@ async fn prepare_publisher(
     if let Some(port) = host.peer_port() {
         match port.locate(PeerTarget::Session(session)).await {
             Ok(_) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotConnected
+                ) => {}
             Err(error) => return Err(error.into()),
         }
     }
     host.open_session(state.data_dir(), session).await?;
     Ok(())
+}
+
+async fn ensure_operator_watch_grant(
+    host: &RuntimeHost,
+    owner: &FlowRef,
+    source: &FlowRef,
+) -> Result<()> {
+    use atman_runtime::flow_store::access::{AccessTarget, FlowAction, FlowGrant};
+    if owner.session_id == source.session_id {
+        return Ok(());
+    }
+    let session = host.session(owner.session_id.0)?;
+    if host.allows_durable_scope(
+        &session,
+        owner,
+        &AccessTarget::Flow(source.clone()),
+        FlowAction::Watch,
+    ) {
+        return Ok(());
+    }
+    let grant = FlowGrant {
+        id: uuid::Uuid::now_v7(),
+        grantee: owner.clone(),
+        target: AccessTarget::Flow(source.clone()),
+        actions: [FlowAction::Discover, FlowAction::Watch].into(),
+    };
+    for attempt in 0..3 {
+        let expected = session.snapshot().await?.cursor;
+        match session.grant_access(expected, grant.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if attempt < 2
+                    && error.kind() == std::io::ErrorKind::InvalidInput
+                    && error.to_string().contains("cursor") =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("could not commit cross-session watcher access grant")
 }
 
 pub(super) fn exact_owner(
@@ -470,6 +515,7 @@ pub(super) async fn save(state: &DaemonState, request: SaveWatcherRequest) -> Re
     let authorize = exact_owner(owner.clone());
     if let WatchDefinition::Flow(subscription) = &replacement {
         prepare_publisher(state, host, &worker, subscription).await?;
+        ensure_operator_watch_grant(host, &owner, &subscription.source).await?;
     }
     match (expected, replacement) {
         (Some(expected), replacement) => {
@@ -504,4 +550,129 @@ pub(super) async fn cancel(state: &DaemonState, request: CancelWatcherRequest) -
         id: request.id,
         receipt: wire::cursor(&receipt)?,
     })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atman_proto::directories::{WatchEventRule, WatcherDefinition, WatcherSource};
+    use atman_runtime::flow_store::{
+        EntrySnapshot, FlowDescriptor, FlowInstanceId, RuntimeStore, SessionDescriptor,
+    };
+    use atman_runtime::source_program::RevisionBundle;
+    use uuid::Uuid;
+
+    fn entry_descriptor(session_id: Uuid) -> FlowDescriptor {
+        FlowDescriptor {
+            address: FlowRef {
+                session_id: session_id.into(),
+                instance_id: FlowInstanceId::now(),
+            },
+            creation_request: Uuid::now_v7(),
+            created_by: None,
+            content: EntrySnapshot {
+                name: "main".into(),
+                path: "main.at".into(),
+                bundle: RevisionBundle {
+                    entry: "main.at".into(),
+                    sources: [("main.at".into(), "flow main() { }".into())].into(),
+                    edges: Default::default(),
+                },
+            }
+            .into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn human_save_watcher_commits_cross_session_watch_grant_and_opens_detached_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DaemonState::new(dir.path().to_path_buf());
+        let root = RuntimeStore::open(dir.path()).unwrap();
+
+        let owner_sess_id = Uuid::now_v7();
+        let source_sess_id = Uuid::now_v7();
+
+        let seed = RuntimeHost::default();
+        let owner_sess = seed
+            .attach_session(
+                root.create_session(SessionDescriptor {
+                    id: owner_sess_id,
+                    title: "Watcher Owner".into(),
+                    project: None,
+                    configuration: Default::default(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let source_sess = seed
+            .attach_session(
+                root.create_session(SessionDescriptor {
+                    id: source_sess_id,
+                    title: "Detached Publisher".into(),
+                    project: None,
+                    configuration: Default::default(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let owner_worker = owner_sess
+            .create_flow(entry_descriptor(owner_sess_id))
+            .await
+            .unwrap();
+        let rev = owner_worker.state().await.unwrap().revision();
+        owner_worker
+            .transition(rev, atman_runtime::flow_store::FlowTransition::Activated)
+            .await
+            .unwrap();
+        let owner_flow = owner_worker.address().clone();
+        let source_worker = source_sess
+            .create_flow(entry_descriptor(source_sess_id))
+            .await
+            .unwrap();
+        let rev = source_worker.state().await.unwrap().revision();
+        source_worker
+            .transition(rev, atman_runtime::flow_store::FlowTransition::Activated)
+            .await
+            .unwrap();
+        let source_flow = source_worker.address().clone();
+        seed.shutdown().await.unwrap();
+
+        let watcher_id = Uuid::now_v7();
+        let saved = save(
+            &state,
+            SaveWatcherRequest {
+                flow: super::super::address(&owner_flow),
+                expected: None,
+                replacement: WatcherDefinition {
+                    id: watcher_id,
+                    once: true,
+                    expires_at: None,
+                    source: WatcherSource::Flow {
+                        source: super::super::address(&source_flow),
+                        filter: WatchEventRule::InstanceClosed,
+                    },
+                },
+            },
+        )
+        .await
+        .expect("cross-session human watcher should succeed");
+        assert_eq!(saved["id"], serde_json::json!(watcher_id));
+
+        let host = &super::super::service(&state).host;
+        let owner_handle = host.session(owner_sess_id).unwrap();
+        let grants: Vec<_> = owner_handle
+            .snapshot()
+            .await
+            .unwrap()
+            .catalog
+            .access
+            .grants()
+            .cloned()
+            .collect();
+        assert_eq!(grants.len(), 1);
+        assert!(grants[0]
+            .grant
+            .actions
+            .contains(&atman_runtime::flow_store::access::FlowAction::Watch));
+    }
 }

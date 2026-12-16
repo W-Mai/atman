@@ -706,6 +706,59 @@ impl SessionCatalog {
         Ok(page)
     }
 
+    /// Read all shared final-answer publications without opening an execution owner.
+    pub async fn read_published_output(
+        &self,
+        flow: &FlowRef,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+    ) -> io::Result<Vec<crate::flow_store::publication::PublishedMessage>> {
+        authorize(flow)?;
+        let read = self.recorded(flow.session_id.0).await?;
+        authorize(flow)?;
+        let instance = flow.instance_id.clone();
+        let messages = crate::read_work::capture(move || read.read_flow_output(&instance))
+            .await
+            .map_err(io::Error::other)??;
+        authorize(flow)?;
+        Ok(messages)
+    }
+
+    /// Read one committed entry result without opening an execution owner.
+    pub async fn read_result(
+        &self,
+        flow: &FlowRef,
+        turn: Option<crate::event::TurnId>,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+    ) -> io::Result<Option<crate::flow_store::completion::CommittedCompletion>> {
+        authorize(flow)?;
+        let read = self.recorded(flow.session_id.0).await?;
+        authorize(flow)?;
+        let instance = flow.instance_id.clone();
+        let result =
+            crate::read_work::capture(move || read.read_flow_result(&instance, turn.as_ref()))
+                .await
+                .map_err(io::Error::other)??;
+        authorize(flow)?;
+        Ok(result)
+    }
+
+    /// Read a Flow's display title and name snapshot without opening an execution owner.
+    pub async fn read_name(
+        &self,
+        flow: &FlowRef,
+        authorize: impl Fn(&FlowRef) -> io::Result<()>,
+    ) -> io::Result<(String, crate::flow_store::name::NameSnapshot)> {
+        authorize(flow)?;
+        let read = self.recorded(flow.session_id.0).await?;
+        authorize(flow)?;
+        let instance = flow.instance_id.clone();
+        let name = crate::read_work::capture(move || read.read_flow_name(&instance))
+            .await
+            .map_err(io::Error::other)??;
+        authorize(flow)?;
+        Ok(name)
+    }
+
     /// Read one shared publication's identity and bounded registered artifact metadata through
     /// the read-only worker. No execution owner is opened or recovered.
     pub async fn output_detail(

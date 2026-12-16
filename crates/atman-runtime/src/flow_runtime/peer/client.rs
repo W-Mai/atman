@@ -150,19 +150,37 @@ impl FlowClient {
         let owner = if let Some(owner) = owner {
             owner
         } else {
+            let detached_fallback = |error: io::Error| {
+                if operation.supports_detached_read()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotConnected
+                    )
+                {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            };
             match &target {
                 AccessTarget::Flow(flow) => {
                     if self.host.session(flow.session_id.0).is_ok() {
                         self.host.peer_identity()?
                     } else {
-                        port.locate(PeerTarget::Session(flow.session_id.0)).await?
+                        match port.locate(PeerTarget::Session(flow.session_id.0)).await {
+                            Ok(found) => found,
+                            Err(error) => return detached_fallback(error),
+                        }
                     }
                 }
                 AccessTarget::Session(session) => {
                     if self.host.session(*session).is_ok() {
                         self.host.peer_identity()?
                     } else {
-                        port.locate(PeerTarget::Session(*session)).await?
+                        match port.locate(PeerTarget::Session(*session)).await {
+                            Ok(found) => found,
+                            Err(error) => return detached_fallback(error),
+                        }
                     }
                 }
                 AccessTarget::AllSessions => port.locate(PeerTarget::Profile).await?,
@@ -335,6 +353,20 @@ impl FlowClient {
 }
 
 impl PeerOperation {
+    pub(super) fn supports_detached_read(&self) -> bool {
+        match self {
+            Self::Observe { .. }
+            | Self::Instances { .. }
+            | Self::Output { .. }
+            | Self::Result { .. }
+            | Self::Name { .. } => true,
+            Self::Capture { request } => {
+                matches!(request.kind(), super::capture::ReadKind::Output)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn supports_finishing_context(&self) -> bool {
         if let Self::Capture { request } = self {
             return matches!(
