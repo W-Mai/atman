@@ -279,8 +279,28 @@ pub async fn request_approval_with_additional_risks(
                     };
                 }
                 ImmediateAuthorization::Auto { execution_boundary } => {
+                    let mut auth = permit(request_id.clone(), execution_boundary);
+                    if let Some(flow_access) = permit_provenance.flow_access.as_ref()
+                        && let Ok(Some(client)) = ctx.instance_client()
+                    {
+                        match client.issue_transient_flow_permit(
+                            flow_access.target.clone(),
+                            flow_access.actions.clone(),
+                        ) {
+                            Ok(guard) => {
+                                auth = auth.with_transient_flow_permit(std::sync::Arc::new(guard));
+                            }
+                            Err(error) => {
+                                return ApprovalOutcome::Deny {
+                                    reason: format!(
+                                        "{name}: failed to issue flow access permit: {error}"
+                                    ),
+                                };
+                            }
+                        }
+                    }
                     return ApprovalOutcome::Approve {
-                        authorization: Box::new(permit(request_id.clone(), execution_boundary)),
+                        authorization: Box::new(auth),
                     };
                 }
                 ImmediateAuthorization::Granted { grant } => {

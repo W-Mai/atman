@@ -209,7 +209,13 @@ impl RuntimeHost {
         source: &FlowRef,
     ) -> io::Result<()> {
         let session = self.session(recipient.session_id.0)?;
-        if !self.allows_access(&session, recipient, source, FlowAction::Watch) {
+        if !self.allows_access(&session, recipient, source, FlowAction::Watch)
+            && !session
+                .access
+                .read()
+                .unwrap()
+                .allows_pending_watch_source(recipient, source)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "flow observation is outside the current access grants",
@@ -447,13 +453,28 @@ async fn scan(
         return Ok(());
     }
     let owner = host.clone();
-    recipient
+    let watched_source = source.clone();
+    let still_active = recipient
         .request(move |store| {
             owner
                 .upgrade()?
-                .authorize_observation(store.state().address(), &source)?;
-            store.observe_events(&page)
+                .authorize_observation(store.state().address(), &watched_source)?;
+            store.observe_events(&page)?;
+            Ok(store.flow_subscriptions().any(|record| {
+                record.subscription.source == watched_source
+                    && record.status == SubscriptionStatus::Active
+            }))
         })
         .await?;
+    if !still_active
+        && let Ok(directory) = host.upgrade()
+        && let Ok(session) = directory.session(recipient.address().session_id.0)
+    {
+        session
+            .access
+            .write()
+            .unwrap()
+            .clear_pending_watches_for_source(recipient.address(), &source);
+    }
     Ok(())
 }

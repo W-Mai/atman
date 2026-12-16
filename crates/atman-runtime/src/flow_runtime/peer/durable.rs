@@ -442,6 +442,16 @@ pub(super) async fn validate_prepared(
                                 recipient,
                             )
                     ))
+                || (*action == FlowAction::Watch
+                    && matches!(
+                        (&identity.record, &binding.target),
+                        (DurableRecord::Subscription { record, .. }, AccessTarget::Flow(target))
+                            if access.allows_pending_watch(
+                                record.subscription.id,
+                                &source,
+                                target,
+                            )
+                    ))
         })
         .collect();
     Ok(InvocationWitness {

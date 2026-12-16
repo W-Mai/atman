@@ -312,9 +312,23 @@ pub(crate) async fn scan_subscription(
     }
     let guard = owner_guard(host, recipient.address()).await?;
     authorize(host, recipient.address(), source, guard.clone()).await?;
-    recipient
-        .request_with_authority(guard, move |store| store.observe_events(&page))
+    let watched_source = source.clone();
+    let still_active = recipient
+        .request_with_authority(guard, move |store| {
+            store.observe_events(&page)?;
+            Ok(store.flow_subscriptions().any(|record| {
+                record.subscription.source == watched_source
+                    && record.status == crate::flow_store::subscription::SubscriptionStatus::Active
+            }))
+        })
         .await?;
+    if !still_active && let Ok(session) = host.session(recipient.address().session_id.0) {
+        session
+            .access
+            .write()
+            .unwrap()
+            .clear_pending_watches_for_source(recipient.address(), source);
+    }
     Ok(Some(()))
 }
 
@@ -351,11 +365,11 @@ async fn authorize(
     }
     let _ = session.snapshot_with_authority(guard.clone()).await?;
     let target = AccessTarget::Flow(source.clone());
-    let local = session
-        .access
-        .read()
-        .unwrap()
-        .allows_scope(owner, &target, FlowAction::Watch);
+    let local = {
+        let access = session.access.read().unwrap();
+        access.allows_scope(owner, &target, FlowAction::Watch)
+            || access.allows_pending_watch_source(owner, source)
+    };
     if local || super::dispatch::profile_allows(host, owner, &target, FlowAction::Watch).await? {
         Ok(())
     } else {

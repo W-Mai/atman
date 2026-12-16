@@ -1344,40 +1344,74 @@ impl FlowClient {
         &self,
         subscription: FlowSubscription,
     ) -> io::Result<SubscriptionRecord> {
+        let mut registered_pending = false;
         if self.allows_scope(
             &AccessTarget::Flow(subscription.source.clone()),
             FlowAction::Watch,
         ) {
+            if subscription.once
+                && !self.allows_durable_scope(
+                    &AccessTarget::Flow(subscription.source.clone()),
+                    FlowAction::Watch,
+                )
+                && let Ok(session) = self.source_session()
+            {
+                session.access.write().unwrap().allow_pending_watch(
+                    subscription.id,
+                    self.source().clone(),
+                    subscription.source.clone(),
+                );
+                registered_pending = true;
+            }
             self.host
                 .ensure_local_target_awake(&subscription.source)
                 .await;
         }
-        if let Some(record) = self.peer_watch_events(subscription.clone()).await? {
-            return Ok(record);
+        let result = async {
+            if let Some(record) = self.peer_watch_events(subscription.clone()).await? {
+                return Ok(record);
+            }
+            self.authenticate()?;
+            let client = self.clone();
+            self.host
+                .watch_events(self.source().clone(), subscription.clone(), move |_| {
+                    client.authenticate()?;
+                    client.source_session()?;
+                    Ok(())
+                })
+                .await
         }
-        self.authenticate()?;
-        let client = self.clone();
-        self.host
-            .watch_events(self.source().clone(), subscription, move |_| {
-                client.authenticate()?;
-                client.source_session()?;
-                Ok(())
-            })
-            .await
+        .await;
+        if result.is_err()
+            && registered_pending
+            && let Ok(session) = self.source_session()
+        {
+            session
+                .access
+                .write()
+                .unwrap()
+                .clear_pending_watch(subscription.id);
+        }
+        result
     }
 
     /// Cancel owned observation even if access to its source has since been revoked.
     pub async fn unwatch_events(&self, id: Uuid) -> io::Result<FlowPosition> {
         self.authenticate()?;
         let client = self.clone();
-        self.host
+        let receipt = self
+            .host
             .flow(self.source())
             .await?
             .request(move |store| {
                 client.authenticate()?;
                 store.unsubscribe_events(id)
             })
-            .await
+            .await?;
+        if let Ok(session) = self.source_session() {
+            session.access.write().unwrap().clear_pending_watch(id);
+        }
+        Ok(receipt)
     }
 
     /// Schedule durable input for this instance. The registration survives the admitting turn.

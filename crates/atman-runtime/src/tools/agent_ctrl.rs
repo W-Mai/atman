@@ -2126,13 +2126,14 @@ impl Tool for FlowInterject {
     }
     fn description(&self) -> Option<&str> {
         Some(
-            "Interject a text message into a running FlowRun (root or sub-agent) by handle. \
+            "Interject a text message into a FlowRun (same-session or cross-session/cross-project) by handle. \
              L1 (nudge): inject text into context, flow continues. \
              L2 (course_correct): inject text, cancel current LLM call, flow continues with correction. \
              L3 (redirect): cancel current LLM call, redirect to a different flow. \
              L4 (hard_stop): kill the FlowRun immediately. \
              Legacy sessions accept handle \"root\" for the main agent. \
-             Persistent instances accept L1 through their durable inbox at a model boundary or the next turn; L4 requires expected_revision. L2/L3 are not supported for persistent instances.",
+             Persistent instances accept L1 through their durable inbox at a model boundary or the next turn; L4 requires expected_revision. L2/L3 are not supported for persistent instances. \
+             For persistent L1 interjections to another flow, watch_reply defaults to true: a one-shot final_answer watcher is registered before sending so the target's final answer is automatically delivered back to this flow without polling.",
         )
     }
     fn input_schema(&self) -> serde_json::Value {
@@ -2144,6 +2145,7 @@ impl Tool for FlowInterject {
                 "level": {"type": "string", "enum": ["l1_nudge", "l2_course_correct", "l3_redirect", "l4_hard_stop"], "default": "l1_nudge", "description": "Interjection level."},
                 "redirect_target": {"type": "string", "description": "Required for L3 redirect: the flow to redirect to."},
                 "delivery": {"type": "string", "enum": ["at_boundary", "next_turn"], "default": "at_boundary"},
+                "watch_reply": {"type": "boolean", "default": true, "description": "Automatically register a one-shot final_answer watcher on the target flow before sending so its reply is delivered back automatically (persistent L1 to another flow)."},
                 "scope": super::task_scope::reference_schema(),
                 "request_id": {"type": "string", "description": "Stable UUID for a persistent send; reuse only for an identical retry."},
                 "expected_revision": {"type": "integer", "minimum": 0}
@@ -2188,13 +2190,68 @@ impl Tool for FlowInterject {
         args: &ToolArgs,
         ctx: &ToolCtx,
     ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
-        let action = match args.named("level") {
-            Some(Value::Str(level)) if level == "l4_hard_stop" => {
-                crate::flow_store::access::FlowAction::Control
-            }
-            _ => crate::flow_store::access::FlowAction::Send,
+        use crate::flow_store::access::{AccessTarget, FlowAction};
+        if matches!(args.named("level"), Some(Value::Str(level)) if level == "l4_hard_stop") {
+            return super::flow_access_gate::provenance_for_handle(
+                args,
+                ctx,
+                "handle",
+                Some(0),
+                &[FlowAction::Control],
+            );
+        }
+        let explicit_watch = match args.named("watch_reply") {
+            Some(Value::Bool(enabled)) => Some(*enabled),
+            _ => None,
         };
-        super::flow_access_gate::provenance_for_handle(args, ctx, "handle", Some(0), &[action])
+        if explicit_watch == Some(false) {
+            return super::flow_access_gate::provenance_for_handle(
+                args,
+                ctx,
+                "handle",
+                Some(0),
+                &[FlowAction::Send],
+            );
+        }
+        // When watch_reply is omitted (default true), request Send + Watch together whenever Send
+        // is not already granted (so one approval authorizes both sending and receiving the reply),
+        // while keeping existing Send-only grants working without an unexpected extra prompt.
+        let need_watch = if explicit_watch == Some(true) {
+            true
+        } else if let Ok(Some(client)) = ctx.instance_client() {
+            let handle = args
+                .named("handle")
+                .or_else(|| args.positional(0).ok())
+                .and_then(|v| match v {
+                    Value::Str(s) => Some(s.as_str()),
+                    _ => None,
+                });
+            match handle.and_then(|h| client.resolve_address(h).ok()) {
+                Some(target) if target != *client.source() => {
+                    !client.allows_scope(&AccessTarget::Flow(target), FlowAction::Send)
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if need_watch {
+            super::flow_access_gate::provenance_for_handle(
+                args,
+                ctx,
+                "handle",
+                Some(0),
+                &[FlowAction::Send, FlowAction::Watch],
+            )
+        } else {
+            super::flow_access_gate::provenance_for_handle(
+                args,
+                ctx,
+                "handle",
+                Some(0),
+                &[FlowAction::Send],
+            )
+        }
     }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {

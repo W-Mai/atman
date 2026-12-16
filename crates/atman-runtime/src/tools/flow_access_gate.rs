@@ -179,6 +179,7 @@ mod tests {
     use crate::trust::{
         PolicyAction, RiskPolicyConfig, RiskPolicyOverrides, TrustConfig, TrustMode,
     };
+    use crate::value::ValueJson;
 
     fn flow_handle(addr: &FlowRef) -> String {
         format!("{}/{}", addr.session_id.0, addr.instance_id.0.0)
@@ -863,5 +864,266 @@ mod tests {
         assert!(matches!(attempt.record.status, SendStatus::Accepted { .. }));
         assert!(wake_count.load(Ordering::SeqCst) >= 1);
         assert!(host.session(sess_b_id).is_ok());
+    }
+
+    #[tokio::test]
+    async fn flow_interject_auto_registers_final_answer_reply_watch_even_on_allow_once() {
+        use crate::flow_store::publication::MessagePublication;
+        use crate::flow_store::subscription::{FlowEventFilter, SubscriptionStatus};
+        use crate::message::{Message, MessageOrigin};
+
+        let (_dir, _host, _sess_a, worker_a, worker_b, broker, _client_guard, ctx, _guard, _, _) =
+            build_two_session_fixture(false, TrustConfig::default()).await;
+        let handle_b = flow_handle(worker_b.address());
+        let interject = FlowInterject;
+        let args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("handle".into(), Value::Str(handle_b.clone())),
+                ("text".into(), Value::Str("ping with auto watch".into())),
+            ]
+            .into(),
+        };
+
+        let broker_task = {
+            let broker = broker.clone();
+            let sess_str = worker_a.address().session_id.0.to_string();
+            tokio::spawn(async move {
+                for _ in 0..50 {
+                    let reqs = pending_for_user(&broker, &sess_str);
+                    if let Some(req) = reqs.first() {
+                        let fa = req
+                            .intent
+                            .provenance
+                            .flow_access
+                            .as_ref()
+                            .expect("flow_access provenance");
+                        assert!(fa.actions.contains(&FlowAction::Send));
+                        assert!(fa.actions.contains(&FlowAction::Watch));
+                        let op = UserApprovalOperation {
+                            id: Uuid::now_v7(),
+                            principal: Uuid::now_v7(),
+                            selection: UserApprovalSelection::Requests(
+                                [(req.request_id.clone(), req.revision)].into(),
+                            ),
+                            action: PermissionAction::Approve,
+                            scope: Some(GrantScope::CurrentCall),
+                        };
+                        broker
+                            .resolve_user_approval(&sess_str, op, |_| Ok(()))
+                            .unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                panic!("timed out waiting for cross-project flow.interject approval");
+            })
+        };
+
+        let outcome = request_approval(
+            &ctx,
+            "call_interject_watch",
+            "flow.interject",
+            &args,
+            interject.approval_level(&args, &ctx),
+            Some(&interject),
+        )
+        .await;
+        broker_task.await.unwrap();
+        let ApprovalOutcome::Approve { authorization } = outcome else {
+            panic!("expected approval");
+        };
+        let auth_ctx = ctx.authorized_for(*authorization);
+        let res = interject.call(args, &auth_ctx).await.unwrap();
+        let json = res.to_json().unwrap();
+        assert!(
+            json["reply_watcher_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("w_")),
+            "expected automatic reply_watcher_id, got {json}"
+        );
+        // Drop the transient single-call authorization BEFORE target B publishes its FinalAnswer!
+        drop(auth_ctx);
+
+        // Verify the one-shot FinalAnswers subscription was registered on A.
+        let subs = worker_a.flow_subscriptions().await.unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].subscription.source, *worker_b.address());
+        assert_eq!(subs[0].subscription.filter, FlowEventFilter::FinalAnswers);
+        assert!(subs[0].subscription.once);
+        assert_eq!(subs[0].status, SubscriptionStatus::Active);
+
+        // Target B now publishes its FinalAnswer; A's observer must deliver it back into A's inbox!
+        let state_b = worker_b.state().await.unwrap();
+        let atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active_b)) =
+            state_b.state()
+        else {
+            panic!("expected worker_b to be active");
+        };
+        let lease_b = active_b.lease.clone();
+        let mut reply = Message::assistant_text(lease_b.turn.clone(), "pong from session B");
+        reply.origin = MessageOrigin::FinalAnswer;
+        let ctx_b = ToolCtx::default()
+            .with_session_messages_handle(Arc::new(std::sync::Mutex::new(Vec::new())));
+        worker_b
+            .publish_final(
+                MessagePublication {
+                    id: Uuid::now_v7(),
+                    lease: lease_b.clone(),
+                    run: lease_b.run.clone(),
+                    context_run: None,
+                    message: reply,
+                    tool_artifacts: Vec::new(),
+                },
+                ctx_b,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Wait for A's observer to deliver the FinalAnswer and retire the one-shot subscription.
+        let mut delivered = false;
+        for _ in 0..80 {
+            let subs = worker_a.flow_subscriptions().await.unwrap();
+            if subs
+                .first()
+                .is_some_and(|s| s.status == SubscriptionStatus::Matched)
+            {
+                delivered = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            delivered,
+            "target B's FinalAnswer should automatically complete A's reply watch"
+        );
+    }
+
+    #[tokio::test]
+    async fn remembering_target_session_on_read_covers_subsequent_interject_and_watch_without_prompting() {
+        let (_dir, _host, _sess_a, worker_a, worker_b, broker, _client_guard, ctx, _guard, _, _) =
+            build_two_session_fixture(false, TrustConfig::default()).await;
+        let handle_b = flow_handle(worker_b.address());
+        let output_tool = AgentOutput;
+        let out_args = ToolArgs {
+            positional: vec![],
+            named: [("handle".into(), Value::Str(handle_b.clone()))].into(),
+        };
+
+        let broker_task = {
+            let broker = broker.clone();
+            let sess_str = worker_a.address().session_id.0.to_string();
+            tokio::spawn(async move {
+                for _ in 0..50 {
+                    let reqs = pending_for_user(&broker, &sess_str);
+                    if let Some(req) = reqs.first() {
+                        let op = UserApprovalOperation {
+                            id: Uuid::now_v7(),
+                            principal: Uuid::now_v7(),
+                            selection: UserApprovalSelection::Requests(
+                                [(req.request_id.clone(), req.revision)].into(),
+                            ),
+                            action: PermissionAction::Approve,
+                            scope: Some(GrantScope::SessionFlowAccess),
+                        };
+                        broker
+                            .resolve_user_approval(&sess_str, op, |_| Ok(()))
+                            .unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                panic!("timed out waiting for initial flow.output approval");
+            })
+        };
+
+        let first = request_approval(
+            &ctx,
+            "call_out_1",
+            "flow.output",
+            &out_args,
+            output_tool.approval_level(&out_args, &ctx),
+            Some(&output_tool),
+        )
+        .await;
+        broker_task.await.unwrap();
+        assert!(matches!(first, ApprovalOutcome::Approve { .. }));
+
+        // Subsequent flow.interject (with automatic reply watch) MUST now require ZERO approvals!
+        let interject = FlowInterject;
+        let interject_args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("handle".into(), Value::Str(handle_b.clone())),
+                ("text".into(), Value::Str("follow-up after remember".into())),
+            ]
+            .into(),
+        };
+        let prov = interject
+            .invocation_provenance(&interject_args, &ctx)
+            .unwrap();
+        assert!(
+            prov.flow_access.is_none(),
+            "remembered target session grant must cover Send + Watch without re-prompting"
+        );
+        let res = interject.call(interject_args, &ctx).await.unwrap();
+        let json = res.to_json().unwrap();
+        assert!(json["reply_watcher_id"].as_str().is_some());
+
+        // watch_reply: false skips reply watch registration cleanly.
+        let no_watch_args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("handle".into(), Value::Str(handle_b)),
+                ("text".into(), Value::Str("fire and forget".into())),
+                ("watch_reply".into(), Value::Bool(false)),
+            ]
+            .into(),
+        };
+        let res_no_watch = interject.call(no_watch_args, &ctx).await.unwrap();
+        assert!(res_no_watch.to_json().unwrap()["reply_watcher_id"].is_null());
+    }
+
+    #[tokio::test]
+    async fn explicit_eager_cross_session_auto_override_bypasses_prompt_while_default_still_asks() {
+        let trust = TrustConfig {
+            mode: TrustMode::Eager,
+            escalation: crate::trust::EscalationPolicy::Allow,
+            risks: RiskPolicyConfig {
+                eager: RiskPolicyOverrides {
+                    cross_session: Some(PolicyAction::Auto),
+                    ..Default::default()
+                },
+            },
+            ..Default::default()
+        };
+        let (_dir, _host, _sess_a, _worker_a, worker_b, _broker, _client_guard, ctx, _guard, _, _) =
+            build_two_session_fixture(true, trust).await;
+        let handle_b = flow_handle(worker_b.address());
+        let interject = FlowInterject;
+        let args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("handle".into(), Value::Str(handle_b)),
+                ("text".into(), Value::Str("auto allowed same-project".into())),
+            ]
+            .into(),
+        };
+        let outcome = request_approval(
+            &ctx,
+            "call_auto_cs",
+            "flow.interject",
+            &args,
+            interject.approval_level(&args, &ctx),
+            Some(&interject),
+        )
+        .await;
+        let ApprovalOutcome::Approve { authorization } = outcome else {
+            panic!("explicit cross_session=auto override should approve immediately");
+        };
+        let auth_ctx = ctx.authorized_for(*authorization);
+        let res = interject.call(args, &auth_ctx).await.unwrap();
+        assert!(res.to_json().unwrap()["reply_watcher_id"].as_str().is_some());
     }
 }

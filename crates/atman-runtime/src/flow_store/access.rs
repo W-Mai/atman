@@ -85,6 +85,10 @@ pub struct SessionAccess {
     /// Single-request in-memory send permits for async outbox retries of an "Allow once" send.
     #[serde(skip)]
     pending_sends: BTreeMap<Uuid, (FlowRef, FlowRef)>,
+    /// Single-shot in-memory watch permits so an "Allow once" one-shot reply watch can deliver its
+    /// single matched FinalAnswer after the originating tool call's transient permit has dropped.
+    #[serde(skip)]
+    pending_watches: BTreeMap<Uuid, (FlowRef, FlowRef)>,
 }
 
 impl SessionAccess {
@@ -197,6 +201,41 @@ impl SessionAccess {
 
     pub(crate) fn clear_pending_send(&mut self, request_id: Uuid) {
         self.pending_sends.remove(&request_id);
+    }
+
+    pub(crate) fn allow_pending_watch(
+        &mut self,
+        subscription_id: Uuid,
+        owner: FlowRef,
+        source: FlowRef,
+    ) {
+        self.pending_watches.insert(subscription_id, (owner, source));
+    }
+
+    pub(crate) fn allows_pending_watch(
+        &self,
+        subscription_id: Uuid,
+        owner: &FlowRef,
+        source: &FlowRef,
+    ) -> bool {
+        self.pending_watches
+            .get(&subscription_id)
+            .is_some_and(|(o, s)| o == owner && s == source)
+    }
+
+    pub(crate) fn allows_pending_watch_source(&self, owner: &FlowRef, source: &FlowRef) -> bool {
+        self.pending_watches
+            .values()
+            .any(|(o, s)| o == owner && s == source)
+    }
+
+    pub(crate) fn clear_pending_watch(&mut self, subscription_id: Uuid) {
+        self.pending_watches.remove(&subscription_id);
+    }
+
+    pub(crate) fn clear_pending_watches_for_source(&mut self, owner: &FlowRef, source: &FlowRef) {
+        self.pending_watches
+            .retain(|_, (o, s)| !(o == owner && s == source));
     }
 
     pub(super) fn grant(&mut self, grant: FlowGrant) -> io::Result<()> {

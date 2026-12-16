@@ -93,20 +93,14 @@ impl FlowAccessIntent {
         };
         let mut actions = self.actions.clone();
         if target != AccessTarget::AllSessions {
-            // Remembering read/observe covers discovery + output on that target session;
-            // remembering send/watch enables practical two-way collaboration without opening
-            // destructive Control unless explicitly requested.
-            if actions.contains(&FlowAction::Send) || actions.contains(&FlowAction::Watch) {
-                actions.insert(FlowAction::Discover);
-                actions.insert(FlowAction::ReadOutput);
-                actions.insert(FlowAction::Send);
-                actions.insert(FlowAction::Watch);
-            } else if actions.contains(&FlowAction::Discover)
-                || actions.contains(&FlowAction::ReadOutput)
-            {
-                actions.insert(FlowAction::Discover);
-                actions.insert(FlowAction::ReadOutput);
-            }
+            // Remembering access to a specific target session grants practical two-way
+            // collaboration (discover + read_output + send + watch) so the user is not prompted
+            // repeatedly across steps of one task, without opening destructive Control or private
+            // ReadContext unless explicitly requested.
+            actions.insert(FlowAction::Discover);
+            actions.insert(FlowAction::ReadOutput);
+            actions.insert(FlowAction::Send);
+            actions.insert(FlowAction::Watch);
         }
         (target, actions)
     }
@@ -1236,12 +1230,36 @@ impl PermissionBroker {
         let requires_flow_access_approval = intent.provenance.flow_access.is_some();
         let immediate = if requires_flow_access_approval {
             // Ungranted cross-session / cross-project flow access never auto-approves under
-            // Unrestricted or Eager+Allow, while still respecting explicit PolicyAction::Deny.
+            // Unrestricted (Reckless) or default Eager+Allow escalation, while honoring explicit
+            // user RiskPolicyOverrides (`cross_session = "auto"` / `cross_project = "auto"` /
+            // `"deny"`).
+            let flow_risks: Vec<RiskKind> = intent
+                .risks
+                .iter()
+                .copied()
+                .filter(|risk| matches!(risk, RiskKind::CrossSession | RiskKind::CrossProject))
+                .collect();
+            let (_, flow_risk_resolution) = identity
+                .effective_authority
+                .constrain_policy_resolution(
+                    policy,
+                    crate::tool::Tier::Zero,
+                    flow_risks.iter().copied(),
+                );
             if execution_policy != ExecutionPolicy::Unrestricted
                 && resolution.action == PolicyAction::Deny
             {
                 Some(ImmediateAuthorization::Denied {
                     reason: "permission policy denied the invocation".into(),
+                })
+            } else if execution_policy != ExecutionPolicy::Unrestricted
+                && resolution.action == PolicyAction::Auto
+                && !flow_risks.is_empty()
+                && flow_risk_resolution.action == PolicyAction::Auto
+                && flow_risk_resolution.escalation == crate::trust::PolicyEscalation::None
+            {
+                Some(ImmediateAuthorization::Auto {
+                    execution_boundary: ExecutionBoundary::Sandboxed,
                 })
             } else {
                 None
