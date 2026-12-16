@@ -1,67 +1,155 @@
-import { renderDiagram } from "./diagram-renderer.ts";
+import {
+  downloadDiagramSvg,
+  inlineStageHeight,
+  mountMermaidStage,
+  type DiagramStageHandle,
+  type DiagramZoomAction,
+} from "./diagram-renderer.ts";
 
-export type DiagramImage = { url?: string; error?: string };
+type MountedDiagram = {
+  figure: HTMLElement;
+  source: string;
+  dark: boolean;
+  handle: DiagramStageHandle;
+  visible: boolean;
+  lastUsed: number;
+};
 
-type CachedImage = { controller: AbortController; value: Promise<DiagramImage>; url?: string };
+const MAX_LIVE_STAGES = 10;
 
 export class DiagramPreviews {
-  #images = new Map<string, CachedImage>();
+  #mounted = new Map<HTMLElement, MountedDiagram>();
+  #tick = 0;
 
-  read(source: string, dark: boolean): Promise<DiagramImage> {
-    const key = JSON.stringify([dark, source]);
-    const cached = this.#images.get(key);
-    if (cached) return cached.value;
-    const controller = new AbortController();
-    const entry: CachedImage = { controller, value:
-      renderDiagram(source, dark, controller.signal).then(blob => {
-        controller.signal.throwIfAborted();
-        entry.url = URL.createObjectURL(blob);
-        return {url: entry.url};
-      }).catch(() => ({error: "Diagram unavailable. Showing source."})),
-    };
-    this.#images.set(key, entry);
-    return entry.value;
-  }
-
-  retain(sources: Set<string>, dark: boolean) {
-    const keys = new Set([...sources].map(source => JSON.stringify([dark, source])));
-    for (const [key, entry] of this.#images) if (!keys.has(key)) {
-      entry.controller.abort();
-      if (entry.url) URL.revokeObjectURL(entry.url);
-      this.#images.delete(key);
+  #evictIfNeeded() {
+    if (this.#mounted.size <= MAX_LIVE_STAGES) return;
+    const candidates = [...this.#mounted.values()]
+      .filter((entry) => !entry.visible)
+      .sort((a, b) => a.lastUsed - b.lastUsed);
+    for (const candidate of candidates) {
+      if (this.#mounted.size <= MAX_LIVE_STAGES) break;
+      candidate.handle.destroy();
+      candidate.figure.classList.remove("diagram-ready");
+      candidate.figure.querySelector<HTMLElement>(".diagram-preview")?.replaceChildren();
+      this.#mounted.delete(candidate.figure);
     }
   }
 
-  observe(root: HTMLElement, dark: boolean) {
-    const sources = new Set<string>();
-    const observer = new IntersectionObserver(entries => {
-      for (const {target, isIntersecting} of entries) {
-        if (!isIntersecting) continue;
-        observer.unobserve(target);
-        const code = target.querySelector("pre code");
-        const preview = target.querySelector<HTMLElement>(".diagram-preview");
-        if (!code || !preview) continue;
-        const source = code.textContent ?? "";
-        void this.read(source, dark).then(({url, error}) => {
-          if (!visible || !root.contains(target)) return;
-          if (url) {
-            const img = new Image();
-            img.alt = "Mermaid diagram";
-            img.src = url;
-            preview.replaceChildren(img);
-            target.classList.add("diagram-ready");
-          } else preview.textContent = error ?? "";
-        });
+  #mount(figure: HTMLElement, source: string, dark: boolean) {
+    const existing = this.#mounted.get(figure);
+    if (existing) {
+      existing.visible = true;
+      existing.lastUsed = ++this.#tick;
+      if (existing.source !== source || existing.dark !== dark) {
+        existing.source = source;
+        existing.dark = dark;
+        existing.handle.update(source, dark);
       }
+      return;
+    }
+
+    const preview = figure.querySelector<HTMLElement>(".diagram-preview");
+    const errorBox = figure.querySelector<HTMLElement>(".diagram-error");
+    const scaleBadge = figure.querySelector<HTMLElement>("[data-diagram-scale]");
+    if (!preview) return;
+
+    preview.style.height = "220px";
+    const handle = mountMermaidStage(preview, {
+      source,
+      dark,
+      mode: "inline",
+      onState(state) {
+        if (!figure.isConnected) return;
+        if (state.status === "ready") {
+          figure.classList.add("diagram-ready");
+          figure.classList.remove("diagram-failed");
+          preview.style.height = `${inlineStageHeight(state.height)}px`;
+          if (scaleBadge) scaleBadge.textContent = `${Math.round(state.scale * 100)}%`;
+          if (errorBox) { errorBox.hidden = true; errorBox.textContent = ""; }
+        } else if (state.status === "error") {
+          figure.classList.remove("diagram-ready");
+          figure.classList.add("diagram-failed");
+          preview.style.height = "";
+          if (errorBox) {
+            errorBox.hidden = false;
+            errorBox.textContent = `Mermaid syntax error: ${state.message}`;
+          }
+        }
+      },
     });
-    let visible = true;
-    for (const figure of root.querySelectorAll(".answer-diagram")) {
-      sources.add(figure.querySelector("pre code")?.textContent ?? "");
-      figure.classList.remove("diagram-ready");
-      figure.querySelector(".diagram-preview")?.replaceChildren();
+
+    this.#mounted.set(figure, {
+      figure,
+      source,
+      dark,
+      handle,
+      visible: true,
+      lastUsed: ++this.#tick,
+    });
+    this.#evictIfNeeded();
+  }
+
+  zoom(figure: HTMLElement, action: DiagramZoomAction) {
+    this.#mounted.get(figure)?.handle.zoom(action);
+  }
+
+  async exportSvg(figure: HTMLElement) {
+    const entry = this.#mounted.get(figure);
+    if (!entry) return;
+    try {
+      const svg = await entry.handle.exportSvg();
+      if (svg) downloadDiagramSvg(svg);
+    } catch { /* Export optional. */ }
+  }
+
+  retain(figures: Set<HTMLElement>) {
+    for (const [figure, entry] of this.#mounted) {
+      if (!figures.has(figure) || !figure.isConnected) {
+        entry.handle.destroy();
+        this.#mounted.delete(figure);
+      }
+    }
+  }
+
+  destroyAll() {
+    for (const entry of this.#mounted.values()) entry.handle.destroy();
+    this.#mounted.clear();
+  }
+
+  observe(root: HTMLElement, dark: boolean, skipLast = false) {
+    const allFigures = [...root.querySelectorAll<HTMLElement>(".answer-diagram")];
+    const figures = skipLast && allFigures.length > 0 ? allFigures.slice(0, -1) : allFigures;
+    const activeSet = new Set(figures);
+    this.retain(activeSet);
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const { target, isIntersecting } of entries) {
+          const figure = target as HTMLElement;
+          const existing = this.#mounted.get(figure);
+          if (existing) existing.visible = isIntersecting;
+          if (!isIntersecting) continue;
+          const source = figure.querySelector("pre code")?.textContent ?? "";
+          if (!source.trim()) continue;
+          this.#mount(figure, source, dark);
+        }
+      },
+      { rootMargin: "240px 0px" },
+    );
+
+    for (const figure of figures) {
+      const existing = this.#mounted.get(figure);
+      const source = figure.querySelector("pre code")?.textContent ?? "";
+      if (existing && (existing.source !== source || existing.dark !== dark)) {
+        existing.source = source;
+        existing.dark = dark;
+        existing.handle.update(source, dark);
+      }
       observer.observe(figure);
     }
-    this.retain(sources, dark);
-    return () => { visible = false; observer.disconnect(); };
+
+    return () => {
+      observer.disconnect();
+    };
   }
 }

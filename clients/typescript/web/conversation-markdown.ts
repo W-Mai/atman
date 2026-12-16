@@ -28,6 +28,23 @@ export function hasMathSyntax(text: string): boolean {
     || /```[ \t]*(?:math|latex|tex)(?:\s|$)/i.test(text);
 }
 
+/** True when a streaming message ends inside an unclosed ```mermaid fence. */
+export function hasTrailingOpenMermaidFence(text: string): boolean {
+  const lines = text.split("\n");
+  let openLang: string | null = null;
+  for (const line of lines) {
+    const match = /^\s*(`{3,})([^\n]*)$/.exec(line);
+    if (!match) continue;
+    const info = match[2]!.trim().split(/\s+/, 1)[0]?.toLowerCase() ?? "";
+    if (openLang === null) {
+      openLang = info;
+    } else if (!info) {
+      openLang = null;
+    }
+  }
+  return openLang === "mermaid";
+}
+
 function renderFormulaHtml(content: string, display: boolean, env: MathContext): string | undefined {
   const trimmed = content.trim();
   if (!trimmed || !env.renderFormula || trimmed.length > MAX_FORMULA_CHARS || env.count >= MAX_FORMULAS_PER_MESSAGE) {
@@ -67,7 +84,7 @@ const codeBlock: NonNullable<typeof markdown.renderer.rules.fence> = (tokens, in
   const lines = content.split("\n").length - Number(content.endsWith("\n"));
   const numbers = Array.from({ length: lines }, (_, i) => i + 1).join("\n");
   if (language === "mermaid") {
-    return `<figure class="answer-code answer-diagram"><figcaption><span>◇　mermaid</span><button type="button" data-open-diagram aria-label="Expand Mermaid diagram" title="Expand diagram">⤢</button></figcaption><div class="diagram-preview"></div><pre><code>${escape(content)}</code></pre></figure>\n`;
+    return `<figure class="answer-code answer-diagram"><figcaption><span>◇　mermaid</span><span class="diagram-actions"><button type="button" data-diagram-zoom="out" aria-label="Zoom out" title="Zoom out">−</button><span class="diagram-scale" data-diagram-scale>100%</span><button type="button" data-diagram-zoom="in" aria-label="Zoom in" title="Zoom in">+</button><button type="button" data-diagram-zoom="fit" aria-label="Fit diagram" title="Fit">Fit</button><button type="button" data-diagram-toggle-source aria-label="Toggle diagram source" title="Toggle source">Source</button><button type="button" data-copy-code aria-label="Copy code" title="Copy source">Copy</button><button type="button" data-diagram-svg aria-label="Download SVG" title="Download SVG">SVG</button><button type="button" data-open-diagram aria-label="Expand Mermaid diagram" title="Expand diagram">⤢</button></span></figcaption><div class="diagram-preview"></div><div class="diagram-error" role="status" hidden></div><pre><code>${escape(content)}</code></pre></figure>\n`;
   }
   return `<figure class="answer-code"><figcaption><span>${escape(language)}</span><button type="button" data-copy-code aria-label="Copy code">Copy</button></figcaption><pre><span class="code-gutter" aria-hidden="true">${numbers}</span><code>${escape(content)}</code></pre></figure>\n`;
 };

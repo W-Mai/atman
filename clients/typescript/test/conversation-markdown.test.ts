@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { loadFormulaRenderer } from "../web/formula-display.ts";
-import { hasMathSyntax, renderAnswer } from "../web/conversation-markdown.ts";
+import { hasMathSyntax, hasTrailingOpenMermaidFence, renderAnswer } from "../web/conversation-markdown.ts";
 
 test("formats an assistant answer without turning embedded content into active markup", () => {
   const html = renderAnswer([
@@ -19,11 +19,18 @@ test("formats an assistant answer without turning embedded content into active m
   expect(html).toContain('<span class="code-gutter" aria-hidden="true">1</span><code>&lt;img src=x&gt;\n</code>');
 });
 
-test("Mermaid inside a list keeps its original escaped source and a scoped expand control", () => {
+test("Mermaid inside a list keeps its original escaped source and interactive toolbar controls", () => {
   const html = renderAnswer(["- Pipeline", "", "  ```mermaid", "  graph LR", "  A-->B", "  %% <img>", "  ```"].join("\n"));
   expect(html).toContain('data-open-diagram');
+  expect(html).toContain('data-diagram-zoom="in"');
+  expect(html).toContain('data-diagram-svg');
+  expect(html).toContain('data-diagram-toggle-source');
   expect(html).toContain('graph LR\nA--&gt;B\n%% &lt;img&gt;\n</code>');
   expect(html).not.toMatch(/<(?:iframe|img|svg)\b/);
+
+  expect(hasTrailingOpenMermaidFence("```mermaid\ngraph TD\nA-->B")).toBe(true);
+  expect(hasTrailingOpenMermaidFence("```mermaid\ngraph TD\nA-->B\n```")).toBe(false);
+  expect(hasTrailingOpenMermaidFence("```ts\nconst x = 1;")).toBe(false);
 });
 
 test("formula preference renders KaTeX across dollar, bracket, and fenced math syntaxes while preserving raw mode and security", async () => {

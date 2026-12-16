@@ -4,7 +4,8 @@
   import "katex/dist/katex.min.css";
   import DiagramReader from "./DiagramReader.svelte";
   import { DiagramPreviews } from "./diagram-previews.ts";
-  import { hasMathSyntax, renderAnswer } from "./conversation-markdown.ts";
+  import type { DiagramZoomAction } from "./diagram-renderer.ts";
+  import { hasMathSyntax, hasTrailingOpenMermaidFence, renderAnswer } from "./conversation-markdown.ts";
   import { observeTheme } from "./theme.ts";
   let { text, streaming = false }: { text: string; streaming?: boolean } = $props();
   const formulas = $derived(hasMathSyntax(text) && $renderFormulas);
@@ -16,6 +17,7 @@
   let opened = $state.raw<{source: string; trigger: HTMLButtonElement}>();
   let previews = $state.raw<DiagramPreviews>();
   const hasDiagram = $derived(html.includes(" data-open-diagram "));
+  const trailingDiagramOpen = $derived(streaming && hasTrailingOpenMermaidFence(text));
   $effect(() => {
     if (!streaming) return;
     // Reattach to the last rendered line after each Markdown replacement.
@@ -49,16 +51,16 @@
     return observeTheme((_choice, theme) => { dark = theme === "dark"; });
   });
   $effect(() => {
-    if (!html.includes(" data-open-diagram ")) { previews?.retain(new Set(), dark); opened = undefined; return; }
+    if (!html.includes(" data-open-diagram ")) { previews?.destroyAll(); opened = undefined; return; }
     previews ??= new DiagramPreviews();
-    const stop = previews.observe(root, dark);
+    const stop = previews.observe(root, dark, trailingDiagramOpen);
     const selected = untrack(() => opened);
     if (selected && ![...root.querySelectorAll(".answer-diagram pre code")].some(code => code.textContent === selected.source)) opened = undefined;
     return stop;
   });
   const copyTimers = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
   onDestroy(() => {
-    previews?.retain(new Set(), dark);
+    previews?.destroyAll();
     for (const timer of copyTimers.values()) clearTimeout(timer);
     copyTimers.clear();
   });
@@ -98,6 +100,29 @@
     if (trigger) {
       const source = trigger.closest("figure")?.querySelector("pre code")?.textContent;
       if (source != null) opened = {source, trigger};
+      return;
+    }
+    const zoomBtn = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-diagram-zoom]");
+    if (zoomBtn) {
+      const figure = zoomBtn.closest<HTMLElement>("figure.answer-diagram");
+      const action = zoomBtn.dataset.diagramZoom as DiagramZoomAction | undefined;
+      if (figure && action) previews?.zoom(figure, action);
+      return;
+    }
+    const sourceToggle = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-diagram-toggle-source]");
+    if (sourceToggle) {
+      const figure = sourceToggle.closest<HTMLElement>("figure.answer-diagram");
+      if (figure) {
+        const shown = figure.classList.toggle("diagram-show-source");
+        sourceToggle.textContent = shown ? "Diagram" : "Source";
+        sourceToggle.setAttribute("aria-pressed", String(shown));
+      }
+      return;
+    }
+    const svgBtn = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-diagram-svg]");
+    if (svgBtn) {
+      const figure = svgBtn.closest<HTMLElement>("figure.answer-diagram");
+      if (figure) void previews?.exportSvg(figure);
       return;
     }
     const copyTex = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-copy-tex]");
@@ -142,7 +167,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (delegates clicks from the generated native buttons) -->
 <div class="answer-text" bind:this={root} onclick={blockAction}>{@html html}</div>
-{#if opened && previews}<DiagramReader {previews} source={opened.source} {dark} close={closeDiagram} />{/if}
+{#if opened}<DiagramReader source={opened.source} {dark} close={closeDiagram} />{/if}
 
 <style>
   .answer-text { white-space: normal; display: flow-root; overflow-wrap: anywhere; }
@@ -170,10 +195,21 @@
   .answer-text :global(.answer-code pre) { display: flex; align-items: start; gap: .5ch; padding-inline-start: 0; margin: 0; line-height: 1.5; }
   .answer-text :global(.answer-code pre code) { font: inherit; }
   .answer-text :global(.code-gutter) { position: sticky; inset-inline-start: 0; padding-inline: 2ch 1.5ch; background: var(--code-bg); color: var(--muted); text-align: end; user-select: none; }
-  .answer-text :global(.answer-diagram pre), .answer-text :global(.diagram-preview) { max-height: 12lh; overflow: auto; overscroll-behavior-x: contain; }
-  .answer-text :global(.diagram-preview:not(:empty)) { padding: .5lh 2ch; }
-  .answer-text :global(.diagram-ready pre) { display: none; }
-  .answer-text :global(.diagram-preview img) { display: block; max-width: 100%; height: auto; }
+  .answer-text :global(.answer-diagram) { border: 1px solid var(--line); }
+  .answer-text :global(.answer-diagram figcaption) { flex-wrap: wrap; gap: .4ch 1ch; border-bottom: 1px solid var(--line); padding: .28lh 1ch .28lh 1.5ch; font-size: var(--fs-xs); }
+  .answer-text :global(.diagram-actions) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .2ch; }
+  .answer-text :global(.diagram-scale) { min-inline-size: 5ch; text-align: center; color: var(--fg); }
+  .answer-text :global(.answer-diagram:not(.diagram-ready) [data-diagram-zoom]),
+  .answer-text :global(.answer-diagram:not(.diagram-ready) [data-diagram-scale]),
+  .answer-text :global(.answer-diagram:not(.diagram-ready) [data-diagram-toggle-source]),
+  .answer-text :global(.answer-diagram:not(.diagram-ready) [data-diagram-svg]) { display: none; }
+  .answer-text :global(.answer-diagram pre) { max-height: 22lh; overflow: auto; overscroll-behavior-x: contain; }
+  .answer-text :global(.diagram-preview) { width: 100%; overflow: hidden; background: var(--code-bg); }
+  .answer-text :global(.diagram-preview iframe.diagram-stage) { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+  .answer-text :global(.diagram-error) { padding: .45lh 1.5ch; border-bottom: 1px solid var(--line); color: var(--danger); font-size: var(--fs-xs); background: var(--panel); }
+  .answer-text :global(.diagram-ready:not(.diagram-show-source) pre) { display: none; }
+  .answer-text :global(.diagram-show-source .diagram-preview) { display: none; }
+  .answer-text :global(.diagram-failed .diagram-preview) { display: none; }
   .answer-text :global(blockquote) { border-inline-start: 2px solid var(--line); padding-inline-start: 1.5ch; color: var(--muted); }
   .answer-text :global(.answer-math) { position: relative; overflow-x: auto; overscroll-behavior-x: contain; margin: .65lh 0; padding: .35lh 2ch; text-align: center; }
   .answer-text :global(.answer-math .katex-display) { margin: 0; }
