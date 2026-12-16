@@ -21,7 +21,8 @@ use crate::{
         launch::{EntryBinding, EntryRequest, EntryStart, LaunchInput},
     },
     remote_host::{
-        RemoteHostClient, load_host_entry_at, resolve_hosts_path, spawn_remote_reply_watcher,
+        connect_authorized, derive_deterministic_uuid, parse_delivery_mode, parse_request_id,
+        remote_host_arg, spawn_remote_reply_watcher,
     },
     storage::ProjectContext,
     tool::{ApprovalLevel, BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult},
@@ -37,10 +38,6 @@ fn optional_str(args: &ToolArgs, name: &str) -> Option<String> {
         Value::Str(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
         _ => None,
     })
-}
-
-fn remote_host_arg(args: &ToolArgs) -> Option<String> {
-    optional_str(args, "host").filter(|h| !h.eq_ignore_ascii_case("local"))
 }
 
 fn normalize_local_path(raw: &str) -> String {
@@ -86,14 +83,10 @@ fn find_local_session_for_project(data_dir: &Path, project_path: &str) -> Option
 }
 
 fn derived_reply_watch_id(request_id: Uuid) -> Uuid {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"atman:flow-open-final-answer-watch:v1:");
-    hasher.update(request_id.as_bytes());
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Uuid::from_bytes(bytes)
+    derive_deterministic_uuid(
+        b"atman:flow-open-final-answer-watch:v1:",
+        &[request_id.as_bytes()],
+    )
 }
 
 impl Tool for FlowOpen {
@@ -278,48 +271,19 @@ impl Tool for FlowOpen {
             let create_new = matches!(args.named("create_new"), Some(Value::Bool(true)));
             let prompt = optional_str(&args, "prompt");
             let watch_reply = !matches!(args.named("watch_reply"), Some(Value::Bool(false)));
-            let delivery = match args.named("delivery") {
-                Some(Value::Str(s)) if s == "next_turn" => DeliveryMode::NextTurn,
-                Some(Value::Str(s)) if s == "at_boundary" => DeliveryMode::AtBoundary,
-                None => DeliveryMode::AtBoundary,
-                _ => return Err(failed("delivery must be at_boundary or next_turn".into())),
-            };
-            let request_id = match args.named("request_id") {
-                Some(Value::Str(raw)) => Uuid::parse_str(raw.trim())
-                    .map_err(|_| failed("request_id must be a valid UUID".into()))?,
-                None => Uuid::now_v7(),
-                _ => return Err(failed("request_id must be a UUID string".into())),
-            };
+            let delivery = parse_delivery_mode(&args, DeliveryMode::AtBoundary, "flow.open")?;
+            let request_id = parse_request_id(&args, "flow.open")?;
 
             // --- Remote Host branch ---
             if let Some(host_alias) = remote_host_arg(&args) {
                 let local_client = ctx.instance_client()?;
-                if let Some(client) = local_client.as_ref() {
-                    let required = if prompt.is_some() {
-                        FlowAction::Send
-                    } else {
-                        FlowAction::Discover
-                    };
-                    if !client.allows_scope(&AccessTarget::RemoteHost(host_alias.clone()), required)
-                    {
-                        return Err(failed(format!(
-                            "permission denied: remote host `{host_alias}` is not authorized"
-                        )));
-                    }
-                }
-                let hosts_path = resolve_hosts_path(ctx.remote_hosts_path.as_deref())
-                    .map_err(|e| failed(format!("{e:#}")))?;
-                let alias_for_load = host_alias.clone();
-                let entry = tokio::task::spawn_blocking(move || {
-                    load_host_entry_at(&hosts_path, &alias_for_load)
-                })
-                .await
-                .map_err(|e| failed(e.to_string()))?
-                .map_err(|e| failed(format!("{e:#}")))?;
-
-                let remote = RemoteHostClient::connect(&entry)
-                    .await
-                    .map_err(|e| failed(format!("{e:#}")))?;
+                let required: &[FlowAction] = if prompt.is_some() {
+                    &[FlowAction::Send]
+                } else {
+                    &[FlowAction::Discover]
+                };
+                let (entry, remote) =
+                    connect_authorized(ctx, &host_alias, required, "flow.open").await?;
                 let opened = remote
                     .open_or_create_session(&project_path, title.as_deref(), create_new)
                     .await
@@ -352,7 +316,9 @@ impl Tool for FlowOpen {
                             entry,
                             opened.session_id,
                             opened.instance_id,
+                            request_id,
                             receipt.baseline_publication_id,
+                            receipt.pre_submit_busy,
                             watch_id,
                         );
                         reply_watcher_id = Some(format!("w_{}", watch_id.simple()));

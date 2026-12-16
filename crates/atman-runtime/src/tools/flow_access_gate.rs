@@ -166,7 +166,9 @@ pub(crate) fn provenance_for_remote_host(
     Ok(prov)
 }
 
-/// Convenience helper for tools accepting a `handle` argument (named `"handle"` or positional 0).
+/// Convenience helper for tools accepting a `handle` argument (named `"handle"` or positional 0),
+/// transparently routing both local handles (`<sid>[/<iid>]`) and remote handles
+/// (`<host>:<sid>[/<iid>]` or explicit `host` parameter) through the same trust gate.
 pub(crate) fn provenance_for_handle(
     args: &ToolArgs,
     ctx: &ToolCtx,
@@ -174,12 +176,28 @@ pub(crate) fn provenance_for_handle(
     positional_idx: Option<usize>,
     actions: &[FlowAction],
 ) -> Result<ResourceProvenance, RuntimeError> {
-    let Some(client) = ctx.instance_client()? else {
-        return Ok(ResourceProvenance::none());
-    };
+    let explicit_host = crate::remote_host::remote_host_arg(args);
     let handle = args
         .named(named_key)
         .or_else(|| positional_idx.and_then(|idx| args.positional(idx).ok()));
+    if let Some(Value::Str(raw)) = handle {
+        if let Ok(Some((host, sid, _))) =
+            crate::remote_host::parse_remote_handle(raw, explicit_host.as_deref())
+        {
+            return provenance_for_remote_host(
+                ctx,
+                &host,
+                Some(format!("{host}:{sid}")),
+                None,
+                actions,
+            );
+        }
+    } else if let Some(host) = explicit_host {
+        return provenance_for_remote_host(ctx, &host, Some(format!("Remote host {host}")), None, actions);
+    }
+    let Some(client) = ctx.instance_client()? else {
+        return Ok(ResourceProvenance::none());
+    };
     let Some(Value::Str(handle)) = handle else {
         return Ok(ResourceProvenance::none());
     };
@@ -189,20 +207,52 @@ pub(crate) fn provenance_for_handle(
     provenance_for_target(ctx, AccessTarget::Flow(address), actions)
 }
 
-/// Convenience helper for `flow.instances(session_id: ...)`.
+/// Convenience helper for tools accepting a `session_id` argument (and optional `host` parameter or
+/// `<host>:<session_id>` prefix), e.g. `flow.instances` and `memory.history.*`.
 pub(crate) fn provenance_for_session_arg(
     args: &ToolArgs,
     ctx: &ToolCtx,
     named_key: &str,
     actions: &[FlowAction],
 ) -> Result<ResourceProvenance, RuntimeError> {
+    let explicit_host = crate::remote_host::remote_host_arg(args);
+    if let Some(Value::Str(raw)) = args.named(named_key) {
+        if let Ok(Some((host, sid, _))) =
+            crate::remote_host::parse_remote_handle(raw, explicit_host.as_deref())
+        {
+            return provenance_for_remote_host(
+                ctx,
+                &host,
+                Some(format!("{host}:{sid}")),
+                None,
+                actions,
+            );
+        }
+        if let Some(host) = explicit_host {
+            return provenance_for_remote_host(
+                ctx,
+                &host,
+                Some(format!("{host}:{}", raw.trim())),
+                None,
+                actions,
+            );
+        }
+    } else if let Some(host) = explicit_host {
+        return provenance_for_remote_host(
+            ctx,
+            &host,
+            Some(format!("Remote host {host}")),
+            None,
+            actions,
+        );
+    }
     let Some(client) = ctx.instance_client()? else {
         return Ok(ResourceProvenance::none());
     };
     let Some(Value::Str(raw)) = args.named(named_key) else {
         return Ok(ResourceProvenance::none());
     };
-    let Ok(session_id) = Uuid::parse_str(raw) else {
+    let Ok(session_id) = Uuid::parse_str(raw.trim()) else {
         return Ok(ResourceProvenance::none());
     };
     if session_id == client.source().session_id.0 {
@@ -1622,6 +1672,8 @@ mod tests {
         let created_sid_slot = Arc::new(std::sync::Mutex::new(None::<Uuid>));
         let nudged = Arc::new(AtomicBool::new(false));
         let answer_pub_id = Uuid::now_v7();
+        let answer_turn_id = Uuid::now_v7();
+        let answer_run_id = Uuid::now_v7();
 
         let created_sid_srv = created_sid_slot.clone();
         let nudged_srv = nudged.clone();
@@ -1645,8 +1697,13 @@ mod tests {
                                 "id": existing_sid,
                                 "title": "Remote Existing",
                                 "project_root": "/srv/existing",
-                                "default_flow": existing_iid,
                                 "status": "idle",
+                                "first_ts": "2026-12-16T00:00:00Z",
+                                "persistent": {
+                                    "default_flow": existing_iid,
+                                    "flow_count": 1,
+                                    "loaded_flows": 0,
+                                },
                             }],
                             "next": null,
                             "total": 1,
@@ -1679,15 +1736,68 @@ mod tests {
                         }
                         "flow.nudge" | "flow.submit" => {
                             nudged_srv.store(true, Ordering::SeqCst);
-                            serde_json::json!({ "status": "accepted" })
+                            serde_json::json!({
+                                "flow": params["flow"],
+                                "request_id": params["request_id"],
+                                "acceptance": {
+                                    "message_id": Uuid::now_v7(),
+                                    "receipt": { "journal_id": Uuid::now_v7(), "sequence": 3, "digest": "ghi" },
+                                    "disposition": { "state": "queued" },
+                                }
+                            })
                         }
-                        "flow.get" => serde_json::json!({ "state": "idle" }),
+                        "flow.execution" => serde_json::json!({
+                            "flow": params["flow"],
+                            "cursor": { "journal_id": Uuid::now_v7(), "sequence": 3, "digest": "ghi" },
+                            "revision": 3,
+                            "loaded": true,
+                            "paused": false,
+                            "phase": "idle",
+                            "interruption": null,
+                            "allowed_actions": [],
+                        }),
+                        "flow.input_status" => {
+                            let flow = params["flow"].clone();
+                            serde_json::json!({
+                                "flow": flow,
+                                "request_id": params["request_id"],
+                                "observation": if nudged_srv.load(Ordering::SeqCst) {
+                                    serde_json::json!({
+                                        "message_id": Uuid::now_v7(),
+                                        "accepted": { "journal_id": Uuid::now_v7(), "sequence": 3, "digest": "ghi" },
+                                        "observed_receipt": { "journal_id": Uuid::now_v7(), "sequence": 4, "digest": "jkl" },
+                                        "input": {
+                                            "state": "committed",
+                                            "receipt": { "journal_id": Uuid::now_v7(), "sequence": 4, "digest": "jkl" },
+                                            "lease": {
+                                                "flow": params["flow"],
+                                                "turn": answer_turn_id,
+                                                "run": answer_run_id,
+                                                "epoch": 1,
+                                            }
+                                        }
+                                    })
+                                } else {
+                                    serde_json::Value::Null
+                                }
+                            })
+                        }
                         "flow.output" => {
                             if nudged_srv.load(Ordering::SeqCst) {
                                 serde_json::json!({
                                     "messages": [{
-                                        "publication_id": answer_pub_id,
-                                        "text": "remote build green on comp",
+                                        "publication": {
+                                            "id": answer_pub_id,
+                                            "lease": { "turn": answer_turn_id, "run": answer_run_id, "epoch": 1 },
+                                            "run": answer_run_id,
+                                            "message": {
+                                                "role": "assistant",
+                                                "turn_id": answer_turn_id,
+                                                "origin": "final_answer",
+                                                "parts": [{ "type": "text", "text": "remote build green on comp" }]
+                                            }
+                                        },
+                                        "receipt": { "journal_id": Uuid::now_v7(), "sequence": 5, "digest": "mno" }
                                     }],
                                     "next": answer_pub_id,
                                     "has_more": false,

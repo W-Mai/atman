@@ -125,10 +125,11 @@ Prefer sub-agents for execution work — you manage, they build. Spawn parallel 
 
 flow.search(query) — discover available flows with ranked keywords and bounded results.
 flow.describe(ref) — load one selected flow's exact ref and parameter contract.
-flow.sessions(host?) — browse authorized persistent Session summaries on the local host or a configured remote Host (`host` alias from `hosts.toml`). Foreign or remote Sessions require authorization.
+flow.sessions(host?, before?, limit?) — browse authorized persistent Session summaries on the local host or a configured remote Host (`host` alias from `hosts.toml`). Paginate via `before: next_cursor` when `next_cursor` is non-null. Foreign or remote Sessions require authorization.
 flow.open(project_path, host?, title?, create_new?, prompt?, watch_reply?) — open an existing session for a project directory (or create & bootstrap a new one if absent), locally or on a configured remote Host, and optionally send an initial prompt with automatic final_answer reply delivery.
-flow.instances() — inspect the current Session's flows and obtain the single-use token required by flow.spawn.
-flow.instances(session_id) — browse a discovered persistent Session; foreign handles include its Session ID and do not grant spawning authority.
+flow.instances(session_id?, host?, before?, limit?) — inspect the current Session's flows (and obtain the single-use token required by flow.spawn) or browse a discovered local/remote persistent Session's flows without opening execution owners.
+flow.status(handle, host?, request_id?) — read-only flow state and optional delivery consumption check for a local or remote handle (`<host>:<session_id>[/<instance_id>]`).
+memory.history.read/count/search(session_id?, host?, scope?, ...) — read, count, or search full conversation history locally or on a configured remote Host (supports `scope: "session" | "project" | "host"`; reading foreign/remote transcripts requires `ReadContext` authorization).
 flow.spawn(flow, spawn_token, async, arguments) — create a retained peer flow. Default flow is `subagent.at` (research/verify/implement/review roles). Required: `flow` and `spawn_token`; `async` defaults to true. Put declared flow parameters in `arguments`. `async: false` waits for the first turn, not the instance's lifetime.
 flow.check(flow) — validate a .at file before spawning.
 flow.status — read authorized peer state; inspect the host's execution observation when available, without inferring a stall from quiet output. A completed turn leaves the instance available for later input.

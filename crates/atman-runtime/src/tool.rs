@@ -440,6 +440,12 @@ impl ToolCtx {
         self.peer_client.as_ref()
     }
 
+    /// Attach an identity-bound `FlowClient` to this tool context.
+    pub fn with_flow_client(mut self, client: crate::flow_runtime::access::FlowClient) -> Self {
+        self.peer_client = Some(client);
+        self
+    }
+
     pub(crate) fn instance_client(
         &self,
     ) -> Result<Option<&crate::flow_runtime::access::FlowClient>, crate::RuntimeError> {

@@ -143,18 +143,17 @@ impl Target<'_> {
                 "persistent interjection does not redirect an instance entry",
             ));
         }
-        let delivery = match args.named("delivery") {
-            None => DeliveryMode::AtBoundary,
-            Some(Value::Str(mode)) if mode == "at_boundary" => DeliveryMode::AtBoundary,
-            Some(Value::Str(mode)) if mode == "next_turn" => DeliveryMode::NextTurn,
-            _ => return Err(failed("delivery must be at_boundary or next_turn")),
-        };
+        let delivery = crate::remote_host::parse_delivery_mode(
+            args,
+            DeliveryMode::AtBoundary,
+            "flow instance",
+        )?;
         let explicit_watch_reply = match args.named("watch_reply") {
             None => None,
             Some(Value::Bool(enabled)) => Some(*enabled),
             Some(_) => return Err(failed("watch_reply must be a boolean")),
         };
-        let request_id = request_id(args)?;
+        let request_id = crate::remote_host::parse_request_id(args, "flow instance")?;
         let is_other_flow = self.address != *self.client.source();
         let watch_allowed = self.client.allows_scope(
             &crate::flow_store::access::AccessTarget::Flow(self.address.clone()),
@@ -168,14 +167,10 @@ impl Target<'_> {
         // Register the one-shot final_answer watcher BEFORE sending so a fast target cannot
         // publish its reply before the observation anchor is recorded.
         let reply_watcher_id = if should_watch {
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(b"atman:interject-final-answer-watch:v1:");
-            hasher.update(request_id.as_bytes());
-            let mut bytes = [0u8; 16];
-            bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
-            bytes[6] = (bytes[6] & 0x0f) | 0x50;
-            bytes[8] = (bytes[8] & 0x3f) | 0x80;
-            let watch_id = Uuid::from_bytes(bytes);
+            let watch_id = crate::remote_host::derive_deterministic_uuid(
+                b"atman:interject-final-answer-watch:v1:",
+                &[request_id.as_bytes()],
+            );
             self.client
                 .watch_interject_reply(watch_id, self.address.clone(), delivery)
                 .await
