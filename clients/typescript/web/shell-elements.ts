@@ -6,6 +6,7 @@ import type { ActivityView, ExecutionActivity } from "./execution-activity.ts";
 import type { UsageObservation } from "./work-usage.ts";
 import type { LogObservation } from "./work-log.ts";
 import type { InteractionActivity, InteractionView } from "./interaction-activity.ts";
+import type { HostSettingsTarget } from "./host-settings.ts";
 
 import type { FlowClient } from "../src/index.ts";
 
@@ -33,6 +34,7 @@ export type WorkbenchElements = {
   openProjectsHub?: () => void;
   presentFlowMap: (view: FlowMapView | undefined) => void;
   presentFlowHub: (connection: FlowHubConnection | undefined) => void;
+  presentHostSettings?: (target: HostSettingsTarget | undefined, hasFlowPanels?: boolean) => void;
   showConversationTarget: (target: HTMLElement) => Promise<void>;
   presentOverview: (view: OverviewView | undefined) => void;
   bindOverviewActions: (actions: Pick<FlowOverview, "refresh" | "visible">) => void;

@@ -10,13 +10,14 @@
 
   type Edit = Dtos["ComposerPreferenceEdit"];
   type Section = "model" | "reasoning" | "trust_mode" | "escalation" | "theme";
-  let { settings, browse, close, section, openTheme, setTheme, preference, edit, check, retry, discard }: {
+  let { settings, browse, close, section, openTheme, setTheme, openProviders, preference, edit, check, retry, discard }: {
     settings: Snapshot;
     browse: (query: string, signal: AbortSignal) => Promise<Snapshot | undefined>;
     close: () => void;
     section: Section;
     openTheme: () => void;
     setTheme: (theme: Dtos["ComposerTrustTheme"]) => void;
+    openProviders?: (() => void) | undefined;
     preference: PreferenceEditorView | undefined;
     edit: (revision: string, value: Edit) => string | undefined;
     check: () => void;
@@ -269,7 +270,16 @@
       {:else if phase === "unavailable"}
         <p class="result-status" role="status">Model directory unavailable for this target.</p>
       {:else if !catalog?.rows.length}
-        <p class="result-status" role="status">No matching models.</p>
+        {#if query.trim()}
+          <p class="result-status" role="status">No matching models.</p>
+        {:else}
+          <div class="empty-models" role="status">
+            <p class="result-status">No models configured on this host.</p>
+            {#if openProviders}
+              <button type="button" class="primary" onclick={() => { const open = openProviders; dismiss(); open(); }}>Manage providers</button>
+            {/if}
+          </div>
+        {/if}
       {:else}
         <div>
           {#each catalog.rows as row, index (rowIdentity(row))}
@@ -390,6 +400,8 @@
   .model-source { text-align: end; max-inline-size: 20ch; }
   .model-check { color: var(--accent); font-weight: 700; }
   .result-status { margin: 0; padding: 0.4rem 0.45rem; }
+  .empty-models { display: grid; justify-items: start; gap: 0.5rem; padding: 0.4rem 0.45rem; }
+  .empty-models .result-status { padding: 0; }
   .choices, .preference-state { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
   .choices button, .preference-state button { padding: .25rem .5rem; font: inherit; }
   .theme-choices { display:grid; align-items:stretch; }

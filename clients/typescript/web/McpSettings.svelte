@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import type { Dtos, FlowClient } from "../src/index.ts";
+  import type { Dtos } from "../src/index.ts";
+  import type { McpSettingsFlow } from "./host-settings.ts";
   import { changed, saveShortcut } from "./edit-guard.ts";
   import LeaveReview from "./LeaveReview.svelte";
   import Pager from "./Pager.svelte";
 
-  let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
+  let { flow, current, testAvailable = true }: { flow: McpSettingsFlow; current: () => boolean; testAvailable?: boolean } = $props();
   type Row = Dtos["McpConfigRow"];
-  let page = $state.raw<Dtos["McpConfigPage"]>();
+  let page = $state.raw<Dtos["McpConfigCatalog"]>();
   let query = $state("");
   let row = $state.raw<Row>();
   let editing = $state(false);
@@ -120,7 +121,7 @@
     finally { if (active === call) { active = undefined; busy = false; } }
   }
   async function testSaved() {
-    if (!current() || !row || busy) return;
+    if (!current() || !row || busy || !flow.testMcp) return;
     cancelRead();
     const call = new AbortController();
     active = call; busy = true; error = notice = "";
@@ -171,7 +172,7 @@
         </details>
         <nav>
           <button type="submit">Save registration</button>
-          {#if row}<button type="button" onclick={testSaved}>Test saved connection</button><button type="button" onclick={() => apply({kind:"set_enabled",enabled:row!.disabled})}>{row.disabled ? "Enable" : "Disable"}</button>
+          {#if row}{#if testAvailable && flow.testMcp}<button type="button" onclick={testSaved}>Test saved connection</button>{/if}<button type="button" onclick={() => apply({kind:"set_enabled",enabled:row!.disabled})}>{row.disabled ? "Enable" : "Disable"}</button>
             <button type="button" onclick={() => {removing = true; error = "";}}>Remove…</button>{/if}
         </nav>
       </fieldset>

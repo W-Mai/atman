@@ -29,6 +29,8 @@
   import type { ApprovalView } from "./approval-activity.ts";
   import type { ActivityView, ExecutionAction } from "./execution-activity.ts";
   import type { WorkbenchElements } from "./shell-elements.ts";
+  import HostSettingsWindow from "./HostSettingsWindow.svelte";
+  import type { HostSettingsTarget } from "./host-settings.ts";
   import { chooseTheme, nextChoice, observeTheme, type ThemeChoice } from "./theme.ts";
 
   let { onReady }: { onReady: (elements: WorkbenchElements) => void | (() => void) } = $props();
@@ -110,6 +112,8 @@
   let projectsDrawer = $state(false);
   let compactFocus = $state(false);
   let desktopOverview = matchMedia(mediaPanelDocked).matches;
+  let hostSettings = $state.raw<HostSettingsTarget | undefined>();
+  let hasFlowPanels = $state(false);
   let map = $state.raw<FlowMapView | undefined>();
   let hubConnection = $state.raw<FlowHubConnection>();
   let hub: FlowHub | undefined = $state();
@@ -148,6 +152,7 @@
       showConversationTarget: returnToConversation,
       presentFlowMap,
       presentFlowHub: (connection) => { hubConnection = connection; if (!connection) mapOpen = false; },
+      presentHostSettings: (target, flowOpen = false) => { hostSettings = target; hasFlowPanels = flowOpen; },
       presentOverview: (view) => { overview = view; },
       bindOverviewActions: (actions) => { overviewActions = actions; },
       presentTerminals: (flow, stop = false) => { terminalFlow = flow; terminalStop = stop; },
@@ -188,9 +193,11 @@
       });
     }
     const paintTone = () => {
-      const { tone: next, mark } = connectionTone(connectionState.textContent ?? "");
+      const label = (connectionState.textContent ?? "").trim();
+      const { tone: next, mark } = connectionTone(label);
       if (connectionState.dataset.tone !== next) connectionState.dataset.tone = next;
       if (connectionState.dataset.mark !== mark) connectionState.dataset.mark = mark;
+      if (label) connectionState.setAttribute("aria-label", label);
     };
     const tone = new MutationObserver(paintTone);
     paintTone();
@@ -340,9 +347,9 @@
       <span class="header-goal" title={goalLine}>{goalLine}</span>
     </div>
     <div class="connection" inert={projectsDrawer}>
-      <button type="button" class="icon" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
+      <button type="button" class="icon palette-toggle" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
       <button type="button" class="theme-switch" aria-label={"Theme: " + themeChoice + ". Activate to change."} title={"Theme: " + themeChoice}
-        onclick={() => chooseTheme(nextChoice(themeChoice))}>◐ {themeChoice}</button>
+        onclick={() => chooseTheme(nextChoice(themeChoice))}><span aria-hidden="true">◐</span><span class="theme-word"> {themeChoice}</span></button>
       <FormulaSettings/>
       <button type="button" class="command-action" data-command="keybindings" onclick={() => menu.open(true)}>Keybindings</button>
       {#if interactions?.manual && !mapOpen}
@@ -368,7 +375,7 @@
         aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>
         <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12M6 3.5v3M12 7.5v3M8 11.5v3"/></svg><span class="top-label">settings</span>
       </button>
-      <button bind:this={disconnectButton} type="button" class="icon" aria-label="Disconnect" title="Disconnect">
+      <button bind:this={disconnectButton} type="button" class="icon disconnect-toggle" aria-label="Disconnect" title="Disconnect">
         <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M8 3.5H3.5v11H8m1-5.5h6m-2.5-2.5L15 9l-2.5 2.5"/></svg>
       </button>
     </div>
@@ -470,6 +477,7 @@
     {/if}
   {/snippet}
   <CommandMenu bind:this={menu} {shell} />
+  <HostSettingsWindow target={hostSettings} hasFlowCommands={hasFlowPanels} />
   <FocusRail bind:this={focusRail} open={overviewOpen} compact={compactFocus} blocked={projectsDrawer} availableTarget={!!(map || overview || activity || terminalFlow)}
     primaryLabel={mapOpen ? "Flow Hub" : "Transcript"} setOpen={setFocusPanelOpen} {overviewContent} {showOverview}
     activity={activity || approvals || interactions || usage || logs || terminalFlow ? {

@@ -30,6 +30,8 @@ import { ExecutionActivity } from "./execution-activity.ts";
 import { ApprovalActivity } from "./approval-activity.ts";
 import { InteractionActivity } from "./interaction-activity.ts";
 import type { ApprovalView } from "./approval-activity.ts";
+import type { HostSettingsTarget } from "./host-settings.ts";
+import { chooseTheme, currentChoice, type ThemeChoice } from "./theme.ts";
 import { flowWindows } from "./flow-windows.ts";
 import { ProjectPreviews } from "./project-previews.ts";
 import { ProjectDirectory } from "./project-directory.ts";
@@ -113,6 +115,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     presentOverview,
     presentFlowMap,
     presentFlowHub,
+    presentHostSettings,
     bindOverviewActions,
     showConversationTarget: revealConversation,
     presentActivity, presentTerminals,
@@ -167,8 +170,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   });
 
   composer.hidden = true;
+  shell.dataset.operator = "true";
 
   let api: AtmanClient | undefined;
+  let hostSettingsTarget: HostSettingsTarget | undefined;
+  const hostSettingsChanges = new EventTarget();
   let connectionRevision = 0;
   let revision = 0;
   let listingRead: AbortController | undefined;
@@ -323,6 +329,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     activity.select(activitySupported ? target : undefined);
     approvals.select(approvalsSupported ? target : undefined);
     interactions.select(target, target?.draft.head());
+    presentHostSettings?.(hostSettingsTarget, Boolean(target && conversationSupported && !question));
     syncWorkDetails();
   }
   const windowReads = new Map<string, AbortController>();
@@ -2328,8 +2335,14 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const refreshSettings = button("Refresh", "Refresh settings", () => void loadCoAuthor());
   refreshSettings.hidden = true;
   coAuthorRow.append(element("span", "", "Commit co-author"), coAuthor);
+  const appearanceRow = element("div", "setting-theme-row");
+  const appearanceChoices = element("div", "tabs");
+  appearanceChoices.setAttribute("role", "group");
+  appearanceChoices.setAttribute("aria-label", "Appearance");
+  appearanceRow.append(element("span", "", "Appearance"), appearanceChoices);
   const settingsLinks = element("div", "setting-links");
-  settings.form.append(settingsLinks, coAuthorRow, coAuthorStatus, refreshSettings);
+  const workbenchLinks = element("div", "setting-links setting-workbench");
+  settings.form.append(appearanceRow, settingsLinks, coAuthorRow, coAuthorStatus, refreshSettings, workbenchLinks);
   let coAuthorValue: boolean | undefined;
   let settingsRequest: AbortController | undefined;
   let coAuthorFocusFrom: Element | null = null;
@@ -2581,9 +2594,28 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         models: questionsSupported && questionModelMethods.every(available), live: questionsSupported && available(questionLiveMethod),
         images: questionsSupported && available(questionImageMethod) };
       newSessionCommand.disabled = !available("session.create");
+      const hasHostSettings = available("host.settings");
+      const hostProviders = hasHostSettings && available("host.provider.edit");
+      const hostProviderAccount = hostProviders && available("host.provider.account");
+      const hostDefinitions = hasHostSettings && available("host.model_definitions.edit");
+      const hostMcp = hasHostSettings && available("host.mcp.edit");
+      const hostMedia = hasHostSettings && available("host.media.edit");
+      hostSettingsTarget = hasHostSettings && (hostProviders || hostDefinitions || hostMcp || hostMedia)
+        ? {
+            api: source,
+            providers: hostProviders,
+            providerAccount: hostProviderAccount,
+            definitions: hostDefinitions,
+            mcpConfig: hostMcp,
+            mediaSettings: hostMedia,
+            catalogChanged: () => hostSettingsChanges.dispatchEvent(new Event("change")),
+            current: () => api === source && !connection.signal.aborted,
+          }
+        : undefined;
+      presentHostSettings?.(hostSettingsTarget, false);
       coAuthorSupported = ["settings.git_co_author", "settings.git_co_author.set"].every(available);
       coAuthorCommand.disabled = !coAuthorSupported;
-      settingsButton.hidden = !(coAuthorSupported || conversationSupported);
+      settingsButton.hidden = false;
       preferenceScope = ["flow.composer.prepare", "flow.composer.preference.set", "flow.composer.preference.status"].every(available)
         ? draftScope : undefined;
       if (preferenceScope) preferenceArchive.connect(preferenceScope);
@@ -2762,6 +2794,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   function disconnect(reason = ""): void {
     connectionRevision++;
+    hostSettingsTarget = undefined;
+    presentHostSettings?.(undefined, false);
     presentFlowHub(undefined);
     retireProjectPreviews();
     workspacePicker.unbind(!reason);
@@ -3266,16 +3300,59 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }, listener);
   function openSettings(focusCoAuthor: boolean) {
     if (settings.node.open) return;
+    appearanceChoices.replaceChildren(...(["system", "dark", "light"] as const satisfies readonly ThemeChoice[]).map((choice) => {
+      const node = button(choice, `Theme: ${choice}`, () => {
+        chooseTheme(choice);
+        for (const item of appearanceChoices.querySelectorAll<HTMLButtonElement>("button")) {
+          item.setAttribute("aria-pressed", String(item.dataset.theme === choice));
+        }
+      }, "tab");
+      node.dataset.theme = choice;
+      node.setAttribute("aria-pressed", String(choice === currentChoice()));
+      return node;
+    }));
     settingsLinks.replaceChildren();
     for (const command of collectCommands(shell)) {
-      if (!["storage", "formula", "providers", "models", "aliases", "media", "mcp", "mode-theme"].includes(command.id)) continue;
+      if (!["providers", "models", "aliases", "mcp", "media", "storage", "formula", "mode-theme"].includes(command.id)) continue;
       settingsLinks.append(button(command.label, command.label, () => {
         settings.node.close();
         if (usable(shell, command.control)) command.control.click();
       }));
     }
-    if (!settingsLinks.childElementCount && !coAuthorSupported)
-      settingsLinks.append(element("p", "dialog-copy", "Open a Flow to view its settings."));
+    workbenchLinks.replaceChildren();
+    const paletteControl = shell.querySelector<HTMLButtonElement>(".palette-toggle");
+    if (paletteControl && !paletteControl.disabled) {
+      workbenchLinks.append(button("Command palette (Ctrl P)", "Command palette", () => {
+        settings.node.close();
+        paletteControl.click();
+      }));
+    }
+    if (hostButton && !hostButton.hidden) {
+      workbenchLinks.append(button(`Switch host (@${activeHost})`, "Switch Host", () => {
+        settings.node.close();
+        hostButton.click();
+      }));
+    }
+    if (!devicesButton.hidden) {
+      workbenchLinks.append(button("Paired devices", "Devices", () => {
+        settings.node.close();
+        devicesButton.click();
+      }));
+    }
+    if (!disconnectButton.hidden) {
+      let armed = false;
+      const leaveButton = button("Disconnect host", "Disconnect", () => {
+        if (!armed) {
+          armed = true;
+          leaveButton.textContent = "Confirm disconnect";
+          leaveButton.classList.add("danger");
+          return;
+        }
+        settings.node.close();
+        disconnect();
+      });
+      workbenchLinks.append(leaveButton);
+    }
     coAuthorRow.hidden = coAuthorStatus.hidden = !coAuthorSupported;
     refreshSettings.hidden = true;
     settings.node.showModal();
@@ -3313,6 +3390,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   return () => {
+    delete shell.dataset.operator;
+    hostSettingsTarget = undefined;
+    presentHostSettings?.(undefined, false);
     connectionRevision++;
     retireProjectPreviews();
     projectDirectory.close();

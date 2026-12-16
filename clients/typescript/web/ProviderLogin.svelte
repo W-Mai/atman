@@ -1,8 +1,9 @@
 <script lang="ts">
   import {onMount, tick} from "svelte";
-  import type {Dtos, FlowClient} from "../src/index.ts";
+  import type {Dtos} from "../src/index.ts";
+  import type { ProviderLoginFlow } from "./host-settings.ts";
   import WorkMark from "./WorkMark.svelte";
-  let {flow, scope, current, back, refreshed}: {flow:FlowClient;scope:string;current:()=>boolean;back:()=>void;refreshed:()=>void} = $props();
+  let {flow, scope, current, back, refreshed}: {flow:ProviderLoginFlow;scope:string;current:()=>boolean;back:()=>void;refreshed:()=>void} = $props();
   let attempt = $state.raw<Dtos["ProviderLoginAttempt"]>();
   let name = $state("Codex"), problem = $state(""), busy = $state(false), ready = $state(false);
   let input = $state<HTMLInputElement>();
@@ -19,8 +20,9 @@
     const call = new AbortController();
     pending = call; busy = true; problem = "";
     try {
-      const result = start ? await flow.startProviderLogin(scope,requestId ??= crypto.randomUUID(),name.trim(),{signal:call.signal})
-        : await flow.providerLoginStatus(scope,{signal:call.signal});
+      const result = start ? await flow.startProviderLogin?.(scope,requestId ??= crypto.randomUUID(),name.trim(),{signal:call.signal})
+        : await flow.providerLoginStatus?.(scope,{signal:call.signal});
+      if (!result) return;
       if (pending !== call || !current()) return;
       attempt = result.attempt ?? undefined;
       if (attempt) {name = attempt.name; requestId = undefined;}

@@ -3144,4 +3144,74 @@ export class AtmanClient {
   listSessions(request: Dtos["ListSessionsRequest"] = {}, options: RequestOptions = {}): Promise<Dtos["ListSessionsResponse"]> {
     return this.#transport.request(methods.list_sessions, request, options);
   }
+
+  /** Read host-wide operator settings catalogs (`providers`, `models`, `aliases`, `mcp`, `media`). */
+  async hostSettings(request: Dtos["ReadHostSettingsRequest"], options: RequestOptions = {}): Promise<Dtos["HostSettingsPage"]> {
+    const result = await this.#transport.request(methods["host.settings"], request, options);
+    source(result.section === request.section, "Host settings section belongs to another request");
+    if (result.section === "media") {
+      source(result.catalog.sections.length === 3 &&
+        (["image", "audio", "video"] as const).every((kind, i) => result.catalog.sections[i]?.kind === kind),
+      "Media settings belong to another page");
+    } else {
+      source(result.catalog.query === request.query && result.catalog.offset === request.offset &&
+        result.catalog.rows.length === Math.min(48, Math.max(0, result.catalog.total - request.offset)),
+      "Host settings catalog belongs to another page");
+      if (result.section === "models" || result.section === "aliases") {
+        source(result.catalog.section === request.section &&
+          result.catalog.rows.every((row) => (row.options != null) === (request.section === "models")),
+        "Model definitions belong to another page");
+      }
+    }
+    return result;
+  }
+
+  /** Edit a host-level provider registration (`host.provider.edit`). */
+  async editHostProvider(request: Dtos["EditHostProviderRequest"], options: RequestOptions = {}): Promise<Dtos["HostProviderReceipt"]> {
+    const result = await this.#transport.request(methods["host.provider.edit"], request, options);
+    source(result.scope === request.scope && result.observed_revision === request.revision && result.name === request.name,
+      "Provider receipt belongs to another edit");
+    return result;
+  }
+
+  /** Manage a host-level signed-in provider account (`host.provider.account`). */
+  async manageHostProviderAccount(request: Dtos["HostProviderAccountRequest"], options: RequestOptions = {}): Promise<Dtos["HostProviderAccountReceipt"]> {
+    const result = await this.#transport.request(methods["host.provider.account"], request, { timeoutMs: 75_000, ...options });
+    const reply = result.request;
+    source(reply.scope === request.scope && reply.id === request.id && reply.revision === request.revision &&
+      reply.action === request.action && (result.refreshed_models != null) === (request.action === "refresh"),
+    "Account receipt belongs to another operation");
+    return result;
+  }
+
+  /** Drive a host-level provider relay sign-in (`host.provider.login`). */
+  async hostProviderLogin(request: Dtos["HostProviderLoginRequest"], options: RequestOptions = {}): Promise<Dtos["HostProviderLoginReceipt"]> {
+    const result = await this.#transport.request(methods["host.provider.login"], request, options);
+    source(result.scope === request.scope && result.request_id === request.request_id, "Sign-in belongs to another request");
+    return result;
+  }
+
+  /** Edit a host-level model or alias definition (`host.model_definitions.edit`). */
+  async editHostModelDefinitions(request: Dtos["EditHostModelDefinitionsRequest"], options: RequestOptions = {}): Promise<Dtos["HostModelDefinitionReceipt"]> {
+    const result = await this.#transport.request(methods["host.model_definitions.edit"], request, options);
+    source(result.scope === request.scope && result.observed_revision === request.revision && result.name === request.change.name,
+      "Model definition receipt belongs to another edit");
+    return result;
+  }
+
+  /** Edit a host-level MCP server registration (`host.mcp.edit`). */
+  async editHostMcp(request: Dtos["EditHostMcpRequest"], options: RequestOptions = {}): Promise<Dtos["HostMcpReceipt"]> {
+    const result = await this.#transport.request(methods["host.mcp.edit"], request, options);
+    source(result.scope === request.scope && result.original === request.original && (result.name ?? null) ===
+      (request.change.kind === "remove" ? null : request.change.kind === "save" ? request.change.name : request.original),
+    "MCP settings receipt belongs to another change");
+    return result;
+  }
+
+  /** Edit host-level media settings (`host.media.edit`). */
+  async editHostMedia(request: Dtos["EditHostMediaRequest"], options: RequestOptions = {}): Promise<Dtos["HostMediaReceipt"]> {
+    const result = await this.#transport.request(methods["host.media.edit"], request, options);
+    source(result.scope === request.scope && result.kind === request.change.kind, "Media settings receipt belongs to another change");
+    return result;
+  }
 }

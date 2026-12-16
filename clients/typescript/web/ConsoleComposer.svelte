@@ -268,6 +268,12 @@
     returnToEditor = false;
   }
 
+  function providerCommand(): HTMLButtonElement | undefined {
+    const shell = editor?.closest<HTMLElement>(".shell");
+    if (!shell) return undefined;
+    return collectCommands(shell).find((command) => command.id === "providers")?.control;
+  }
+
   export function update(next: ConsoleSnapshot, identity: number, owner?: object): void {
     if (binding === identity && view.inbox && !next.inbox && queue?.ownsFocus()) editor?.focus({preventScroll: true});
     if (binding !== identity) {
@@ -776,7 +782,8 @@
 {#if settingsOpen && settings}
   {@const identity = binding}
   {#key settingsSection}
-  <ComposerSettings {settings} openTheme={() => settingsSection = "theme"} setTheme={theme => { selectTrustTheme(theme); closeSettings(); }} browse={browseModels} close={closeSettings} section={settingsSection}
+  <ComposerSettings {settings} openTheme={() => settingsSection = "theme"} setTheme={theme => { selectTrustTheme(theme); closeSettings(); }}
+    openProviders={providerCommand() ? () => providerCommand()?.click() : undefined} browse={browseModels} close={closeSettings} section={settingsSection}
     preference={view.preference} edit={(revision, value) => editPreference(identity, revision, value)}
     check={() => checkPreference(identity)} retry={() => retryPreference(identity)} discard={() => discardPreference(identity)} />
   {/key}

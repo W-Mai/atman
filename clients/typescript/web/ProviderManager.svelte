@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import type { Dtos, FlowClient } from "../src/index.ts";
+  import type { Dtos } from "../src/index.ts";
+  import type { ProviderManagerFlow } from "./host-settings.ts";
   import ProviderLogin from "./ProviderLogin.svelte";
   import LeaveReview from "./LeaveReview.svelte";
   import Pager from "./Pager.svelte";
   import { saveShortcut } from "./edit-guard.ts";
   type Row = Dtos["ProviderRow"];
-  let { flow, current, refreshed, testAvailable, accountAvailable, loginAvailable }: { loginAvailable:boolean; accountAvailable:boolean; testAvailable:boolean; flow: FlowClient; current: () => boolean; refreshed: () => void } = $props();
-  let page = $state.raw<Dtos["ProviderPage"]>();
+  let { flow, current, refreshed, testAvailable, accountAvailable, loginAvailable }: { loginAvailable:boolean; accountAvailable:boolean; testAvailable:boolean; flow: ProviderManagerFlow; current: () => boolean; refreshed: () => void } = $props();
+  let page = $state.raw<Dtos["ProviderCatalog"]>();
   let selected = $state.raw<Row>();
   let view = $state<"list" | "details" | "edit" | "login">("list");
   let review = $state<"remove" | "discard">();
@@ -97,7 +98,7 @@
       max_tokens:maxTokens ?? null,max_tools:maxTools ?? null};
   }
   async function test(saved?: Row) {
-    if (!page || busy || !current() || !testAvailable) return;
+    if (!page || busy || !current() || !testAvailable || !flow.testProvider) return;
     const o = saved?.options;
     const probe = saved && o ? {
       create:false,provider_type:saved.kind,enabled:o.enabled,api_key:null,api_key_env:o.api_key_env ?? null,
@@ -129,7 +130,7 @@
   }
   async function manageAccount(action: Dtos["AccountAction"]) {
     const row = selected, original = page;
-    if (!row?.account || !original || busy || !current() || !accountAvailable) return;
+    if (!row?.account || !original || busy || !current() || !accountAvailable || !flow.manageProviderAccount) return;
     const call = new AbortController(); active = call; busy = true; problem = notice = "";
     try {
       const receipt = await flow.manageProviderAccount(original.scope,row,action,{signal:call.signal});

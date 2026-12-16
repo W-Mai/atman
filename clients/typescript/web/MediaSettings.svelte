@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import type { Dtos, FlowClient } from "../src/index.ts";
+  import type { Dtos } from "../src/index.ts";
+  import type { MediaSettingsFlow } from "./host-settings.ts";
   import LeaveReview from "./LeaveReview.svelte";
   import { changed, saveShortcut } from "./edit-guard.ts";
   import { afterRefusal, FIRST_FIELD, mediaDraft, mediaText, mediaTitle, savedNotice } from "./media-settings.ts";
   type Kind = Dtos["MediaKind"];
-  let { flow, current }: { flow: FlowClient; current: () => boolean } = $props();
-  let page = $state.raw<Dtos["MediaSettingsPage"]>();
+  let { flow, current }: { flow: MediaSettingsFlow; current: () => boolean } = $props();
+  let page = $state.raw<Dtos["MediaCatalog"]>();
   let editing = $state<Kind>();
   let texts = $state<Record<string, string>>({});
   let clearKey = $state(false);

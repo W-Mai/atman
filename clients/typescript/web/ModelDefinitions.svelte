@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import type { Dtos, FlowClient } from "../src/index.ts";
+  import type { Dtos } from "../src/index.ts";
+  import type { ModelDefinitionsFlow } from "./host-settings.ts";
   import { changed, saveShortcut } from "./edit-guard.ts";
   import LeaveReview from "./LeaveReview.svelte";
   import Pager from "./Pager.svelte";
@@ -9,10 +10,10 @@
   type Section = Dtos["DefinitionSection"];
   type Row = Dtos["ModelDefinitionRow"];
   type Reasoning = Dtos["ComposerReasoning"];
-  let { initial, flow, current, refreshed, testAvailable }: { testAvailable:boolean; initial:Section; flow:FlowClient; current:()=>boolean; refreshed:()=>void } = $props();
+  let { initial, flow, current, refreshed, testAvailable }: { testAvailable:boolean; initial:Section; flow:ModelDefinitionsFlow; current:()=>boolean; refreshed:()=>void } = $props();
   let section = $state<Section>(untrack(() => initial));
   let query = $state("");
-  let page = $state.raw<Dtos["ModelDefinitionsPage"]>();
+  let page = $state.raw<Dtos["ModelDefinitionsCatalog"]>();
   let selected = $state.raw<Row>();
   let testing = $state(false);
   let tested = $state.raw<{draft: string; status: Dtos["ModelProbeStatus"]}>();
@@ -85,6 +86,7 @@
     section = next; query = ""; notice = ""; page = undefined; void load();
   }
   async function suggest(query: string) {
+    if (!flow.composer) { choices = []; return; }
     hints?.abort(); const call = new AbortController(); hints = call;
     try {
       const {result} = await flow.composer({catalog_query:query.slice(0,256)},{signal:call.signal});
@@ -131,7 +133,7 @@
   });
   const probeKey = $derived(JSON.stringify(probeDraft));
   async function testConnection() {
-    if (!current() || busy || !testAvailable || !page || !probeDraft.provider || !probeDraft.model) return;
+    if (!current() || busy || !testAvailable || !flow.testModelDraft || !page || !probeDraft.provider || !probeDraft.model) return;
     cancel();
     const call = new AbortController(), draft = probeKey;
     active = call; busy = testing = true; tested = undefined; problem = notice = "";

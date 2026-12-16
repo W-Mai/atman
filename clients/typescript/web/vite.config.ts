@@ -35,7 +35,7 @@ export default defineConfig({
     ...(devOrigin
       ? {
           proxy: Object.fromEntries(
-            ["/rpc", "/events", "/openapi.json", "/assets/diagram", "/assets/mermaid.js"].map((route) => [
+            ["/rpc", "/events", "/openapi.json", "/hosts", "/devices", "/assets/diagram", "/assets/mermaid.js"].map((route) => [
               route,
               devOrigin,
             ]),

@@ -383,6 +383,17 @@ dialog {
   gap: .35rem;
 }
 .setting-links button { text-align: start; }
+.setting-workbench { padding-block-start: 0.75rem; border-block-start: 1px solid var(--line); }
+.setting-workbench:empty { display: none; }
+.setting-theme-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+.setting-theme-row .tabs { gap: 4px; }
+.setting-theme-row .tab { min-inline-size: 6ch; padding: 0.35rem 1ch; }
 .setting-switch-row:not([hidden]) {
   display: flex;
   align-items: center;
