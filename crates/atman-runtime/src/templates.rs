@@ -125,7 +125,8 @@ Prefer sub-agents for execution work — you manage, they build. Spawn parallel 
 
 flow.search(query) — discover available flows with ranked keywords and bounded results.
 flow.describe(ref) — load one selected flow's exact ref and parameter contract.
-flow.sessions() — browse authorized persistent Session summaries without opening execution. Foreign Sessions require an explicit discovery grant.
+flow.sessions(host?) — browse authorized persistent Session summaries on the local host or a configured remote Host (`host` alias from `hosts.toml`). Foreign or remote Sessions require authorization.
+flow.open(project_path, host?, title?, create_new?, prompt?, watch_reply?) — open an existing session for a project directory (or create & bootstrap a new one if absent), locally or on a configured remote Host, and optionally send an initial prompt with automatic final_answer reply delivery.
 flow.instances() — inspect the current Session's flows and obtain the single-use token required by flow.spawn.
 flow.instances(session_id) — browse a discovered persistent Session; foreign handles include its Session ID and do not grant spawning authority.
 flow.spawn(flow, spawn_token, async, arguments) — create a retained peer flow. Default flow is `subagent.at` (research/verify/implement/review roles). Required: `flow` and `spawn_token`; `async` defaults to true. Put declared flow parameters in `arguments`. `async: false` waits for the first turn, not the instance's lifetime.
@@ -313,7 +314,7 @@ flow agent(user_prompt: string) -> string {
             stall_timeout: 600,
             tools: [
                 "final.answer", "fs.read", "fs.edit", "fs.write", "fs.list", "fs.grep",
-                "flow.spawn", "flow.sessions", "flow.instances", "flow.output", "flow.interject",
+                "flow.spawn", "flow.sessions", "flow.open", "flow.instances", "flow.output", "flow.interject",
                 "form.ask", "memory.goal.get", "memory.goal.set", "memory.goal.pause",
                 "plan.read", "plan.write", "plan.tick",
                 "mcp.status", "mcp.tools", "mcp.await", "mcp.call",
@@ -334,7 +335,7 @@ flow agent(user_prompt: string) -> string {
                 "plan.write", "plan.read", "plan.tick",
                 "permission.list", "permission.get", "permission.group", "permission.ungroup",
                 "permission.approve", "permission.deny", "permission.defer", "permission.batch",
-                "flow.current", "flow.update", "flow.sessions", "flow.instances", "flow.spawn", "flow.status", "flow.result", "flow.output", "flow.kill", "flow.close", "flow.interject", "flow.search", "flow.describe", "flow.check", "flow.control_batch", "flow.control_status",
+                "flow.current", "flow.update", "flow.sessions", "flow.open", "flow.instances", "flow.spawn", "flow.status", "flow.result", "flow.output", "flow.kill", "flow.close", "flow.interject", "flow.search", "flow.describe", "flow.check", "flow.control_batch", "flow.control_status",
                 "form.ask",
                 "help.show",
                 "host.list", "host.add",

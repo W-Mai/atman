@@ -2089,4 +2089,105 @@ mod tests {
         assert_eq!(cbuf[(4, 2)].bg, t.work_hover_bg.into_inner());
         assert_eq!(cbuf[(0, 4)].bg, t.work_bg.into_inner());
     }
+
+    #[test]
+    fn cross_host_approval_card_renders_cross_host_title_and_allow_host_button() {
+        use atman_runtime::flow_store::access::{AccessTarget, FlowAction};
+        use atman_runtime::flow_store::{FlowInstanceId, FlowRef};
+        use atman_runtime::permission::FlowAccessIntent;
+        use atman_runtime::permission_audit::{
+            PermissionAuditTarget, PermissionPolicyReference, PermissionProvenanceSummary,
+            PermissionRequestAudit,
+        };
+        use std::collections::BTreeSet;
+
+        let mut app = AppState::new("Main".into(), None);
+        let req_id = PermissionRequestId::now();
+        let run_id = atman_rt::RunId::<atman_runtime::event::AtmanUuid>::now();
+        let flow = FlowRef {
+            session_id: uuid::Uuid::now_v7().into(),
+            instance_id: FlowInstanceId::now(),
+        };
+        let intent =
+            atman_runtime::message::ToolCallIntent::new("列出远端主机 comp 的 session").unwrap();
+        let req = PendingPermission {
+            request_id: req_id.clone(),
+            revision: 1,
+            payload: PermissionRequestAudit {
+                request_id: Some(req_id.clone()),
+                revision: 1,
+                session_id: flow.session_id.0.to_string(),
+                requesting_run_id: run_id.clone(),
+                parent_run_id: None,
+                root_run_id: run_id,
+                tool: "flow.sessions".into(),
+                tool_use_id: "call_remote_1".into(),
+                call_intent: Some(intent),
+                tier: atman_runtime::tool::Tier::Zero,
+                execution_boundary: None,
+                provenance: PermissionProvenanceSummary {
+                    risks: BTreeSet::from(["CrossHost".into()]),
+                    flow_access: Some(FlowAccessIntent {
+                        source: flow,
+                        target: AccessTarget::RemoteHost("comp".into()),
+                        actions: BTreeSet::from([FlowAction::Discover]),
+                        source_project_root: None,
+                        target_session_title: Some("Remote host comp".into()),
+                        target_project_root: None,
+                        cross_project: true,
+                    }),
+                    ..Default::default()
+                },
+                target: PermissionAuditTarget::User,
+                group_ids: Vec::new(),
+                policy: PermissionPolicyReference {
+                    snapshot_id: "snap".into(),
+                    rule_id: "cross_host".into(),
+                },
+                escalation_path: Vec::new(),
+                decision_id: None,
+                user_approval: None,
+                actor: None,
+                scope: None,
+                reason: None,
+                at: chrono::Utc::now(),
+            },
+            preview: None,
+            one_time_only: false,
+            session_flow_grant: true,
+        };
+        app.pending_permissions.insert(req_id, req);
+        app.approval_review.open = true;
+
+        let h = height(&app, 88);
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(88, h)).unwrap();
+        let mut hits = ApprovalHitMap::default();
+        term.draw(|frame| {
+            hits = render(frame, frame.area(), &mut app);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let joined: String = (0..h)
+            .map(|y| {
+                let mut row = String::new();
+                let mut x = 0u16;
+                while x < 88 {
+                    let sym = buf[(x, y)].symbol();
+                    row.push_str(sym);
+                    x += (crate::width::width(sym) as u16).max(1);
+                }
+                row
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("Approval · Cross Host"), "{joined}");
+        assert!(joined.contains("Remote host comp"), "{joined}");
+        assert!(joined.contains("Allow host  m"), "{joined}");
+        assert!(hits.0.iter().any(|(_, a)| matches!(
+            a,
+            ApprovalClick::Decide(req)
+                if req.grant_scope == Some(GrantScope::SessionFlowAccess)
+        )));
+    }
 }

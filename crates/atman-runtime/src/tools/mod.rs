@@ -14,6 +14,7 @@ pub mod flow_access_gate;
 pub mod flow_check;
 pub mod flow_control;
 pub mod flow_list;
+pub mod flow_open;
 pub mod flow_name;
 pub mod flow_source;
 pub mod form;
@@ -133,6 +134,7 @@ pub fn register_tier_zero_with_rules(reg: &ToolRegistry, rule_fetch: memory_stub
     reg.register(Arc::new(hosts::HostAdd));
     reg.register(Arc::new(flow_list::FlowList));
     reg.register(Arc::new(flow_list::FlowSessions));
+    reg.register(Arc::new(flow_open::FlowOpen));
     reg.register(Arc::new(flow_list::FlowInstances));
     reg.register(Arc::new(flow_list::FlowCurrent));
     reg.register(Arc::new(flow_list::FlowSearch));

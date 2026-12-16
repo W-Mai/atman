@@ -1490,4 +1490,430 @@ mod tests {
             "remembered RemoteHost grant must clear subsequent prompts"
         );
     }
+
+    #[tokio::test]
+    async fn local_flow_open_creates_session_for_directory_reuses_it_and_watches_reply() {
+        use crate::flow_store::publication::MessagePublication;
+        use crate::flow_store::subscription::SubscriptionStatus;
+        use crate::message::{Message, MessageOrigin};
+        use crate::tools::flow_open::FlowOpen;
+
+        let eager_allow = TrustConfig {
+            mode: TrustMode::Eager,
+            escalation: crate::trust::EscalationPolicy::Allow,
+            ..Default::default()
+        };
+        let (dir, host, _sess_a, worker_a, _worker_b, _broker, _client_guard, ctx, _guard, _, _) =
+            build_two_session_fixture(true, eager_allow).await;
+
+        let project_c = dir.path().join("project-c");
+        std::fs::create_dir_all(&project_c).unwrap();
+        let project_c_str = project_c.to_string_lossy().into_owned();
+
+        let open_tool = FlowOpen;
+        let args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("project_path".into(), Value::Str(project_c_str.clone())),
+                ("title".into(), Value::Str("Project C Worker".into())),
+                ("prompt".into(), Value::Str("run checks in project C".into())),
+            ]
+            .into(),
+        };
+
+        // Eager + Allow approves local cross-project flow.open automatically without prompting.
+        let outcome = request_approval(
+            &ctx,
+            "call_open_local",
+            open_tool.name(),
+            &args,
+            open_tool.approval_level(&args, &ctx),
+            Some(&open_tool),
+        )
+        .await;
+        let ApprovalOutcome::Approve { authorization } = outcome else {
+            panic!("eager+allow should approve local flow.open immediately");
+        };
+        let auth_ctx = ctx.authorized_for(*authorization);
+        let res = open_tool
+            .call(args, &auth_ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(res["host"], "local");
+        assert_eq!(res["created"], true);
+        assert_eq!(res["prompt_sent"], true);
+        assert!(res["reply_watcher_id"].as_str().is_some_and(|s| s.starts_with("w_")));
+        let created_sid = Uuid::parse_str(res["session_id"].as_str().unwrap()).unwrap();
+        let created_iid = Uuid::parse_str(res["instance_id"].as_str().unwrap()).unwrap();
+
+        // Simulate target C executing and publishing its FinalAnswer -> caller's auto watcher matches!
+        let target_ref = FlowRef {
+            session_id: created_sid.into(),
+            instance_id: atman_rt::FlowInstanceId(created_iid.into()),
+        };
+        let worker_c = host.flow(&target_ref).await.unwrap();
+        let lease_c = start_worker(&worker_c).await;
+        let mut reply = Message::assistant_text(lease_c.turn.clone(), "project C checks passed");
+        reply.origin = MessageOrigin::FinalAnswer;
+        let ctx_c = ToolCtx::default()
+            .with_session_messages_handle(Arc::new(std::sync::Mutex::new(Vec::new())));
+        worker_c
+            .publish_final(
+                MessagePublication {
+                    id: Uuid::now_v7(),
+                    lease: lease_c.clone(),
+                    run: lease_c.run.clone(),
+                    context_run: None,
+                    message: reply,
+                    tool_artifacts: Vec::new(),
+                },
+                ctx_c,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let mut matched = false;
+        for _ in 0..80 {
+            let subs = worker_a.flow_subscriptions().await.unwrap();
+            if subs
+                .iter()
+                .any(|s| s.subscription.source == target_ref && s.status == SubscriptionStatus::Matched)
+            {
+                matched = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(matched, "newly created local session reply must complete auto reply watcher");
+
+        // Second flow.open on the same project_path reuses the existing session (created: false)!
+        let reuse_args = ToolArgs {
+            positional: vec![],
+            named: [("project_path".into(), Value::Str(project_c_str))].into(),
+        };
+        let reuse = open_tool
+            .call(reuse_args, &ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(reuse["created"], false);
+        assert_eq!(reuse["session_id"], created_sid.to_string());
+    }
+
+    #[tokio::test]
+    async fn remote_host_end_to_end_asks_once_remembers_host_and_delivers_remote_reply() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use crate::tools::flow_list::FlowSessions;
+        use crate::tools::flow_open::FlowOpen;
+        use crate::tools::hosts::HostAdd;
+
+        // Spin up a real loopback HTTP JSON-RPC 2.0 mock remote Atman Daemon.
+        let existing_sid = Uuid::now_v7();
+        let existing_iid = Uuid::now_v7();
+        let created_sid_slot = Arc::new(std::sync::Mutex::new(None::<Uuid>));
+        let nudged = Arc::new(AtomicBool::new(false));
+        let answer_pub_id = Uuid::now_v7();
+
+        let created_sid_srv = created_sid_slot.clone();
+        let nudged_srv = nudged.clone();
+        let app = axum::Router::new().route(
+            "/rpc",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let created_sid_srv = created_sid_srv.clone();
+                let nudged_srv = nudged_srv.clone();
+                async move {
+                    let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+                    let method = body
+                        .get("method")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or_default();
+                    let params = body.get("params").cloned().unwrap_or(serde_json::json!({}));
+                    let result = match method {
+                        "ping" => serde_json::json!({ "pong": true, "version": "1.27.1" }),
+                        "capabilities" => serde_json::json!({ "protocol_revision": 2 }),
+                        "host.sessions" => serde_json::json!({
+                            "sessions": [{
+                                "id": existing_sid,
+                                "title": "Remote Existing",
+                                "project_root": "/srv/existing",
+                                "default_flow": existing_iid,
+                                "status": "idle",
+                            }],
+                            "next": null,
+                            "total": 1,
+                        }),
+                        "session.create" => {
+                            let sid = Uuid::parse_str(
+                                params["session_id"].as_str().unwrap(),
+                            )
+                            .unwrap();
+                            *created_sid_srv.lock().unwrap() = Some(sid);
+                            serde_json::json!({
+                                "session_id": sid,
+                                "title": params["title"],
+                                "project_root": params["project_root"],
+                                "default_flow": null,
+                                "flow_count": 0,
+                                "catalog": { "journal_id": sid, "sequence": 1, "digest": "abc" },
+                            })
+                        }
+                        "session.bootstrap" => {
+                            let sid = Uuid::parse_str(
+                                params["session_id"].as_str().unwrap(),
+                            )
+                            .unwrap();
+                            serde_json::json!({
+                                "flow": { "session_id": sid, "instance_id": sid },
+                                "receipt": { "journal_id": sid, "sequence": 2, "digest": "def" },
+                                "acceptance": null,
+                            })
+                        }
+                        "flow.nudge" | "flow.submit" => {
+                            nudged_srv.store(true, Ordering::SeqCst);
+                            serde_json::json!({ "status": "accepted" })
+                        }
+                        "flow.get" => serde_json::json!({ "state": "idle" }),
+                        "flow.output" => {
+                            if nudged_srv.load(Ordering::SeqCst) {
+                                serde_json::json!({
+                                    "messages": [{
+                                        "publication_id": answer_pub_id,
+                                        "text": "remote build green on comp",
+                                    }],
+                                    "next": answer_pub_id,
+                                    "has_more": false,
+                                })
+                            } else {
+                                serde_json::json!({
+                                    "messages": [],
+                                    "next": null,
+                                    "has_more": false,
+                                })
+                            }
+                        }
+                        _ => serde_json::json!({}),
+                    };
+                    axum::Json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": result,
+                    }))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let eager_allow = TrustConfig {
+            mode: TrustMode::Eager,
+            escalation: crate::trust::EscalationPolicy::Allow,
+            ..Default::default()
+        };
+        let (dir, _host, _sess_a, worker_a, _worker_b, broker, _client_guard, mut ctx, _guard, _, _) =
+            build_two_session_fixture(true, eager_allow).await;
+        ctx.remote_hosts_path = Some(dir.path().join("hosts.toml"));
+
+        // 1. Register remote host via `host.add` (asks once under Eager+Allow, probes loopback mock).
+        let add_tool = HostAdd;
+        let add_args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("alias".into(), Value::Str("comp".into())),
+                ("endpoint".into(), Value::Str(format!("http://{addr}"))),
+                ("test_connection".into(), Value::Bool(true)),
+            ]
+            .into(),
+        };
+        let approve_add = {
+            let broker = broker.clone();
+            let sid = ctx.session_id.clone().unwrap();
+            tokio::spawn(async move {
+                for _ in 0..60 {
+                    if let Some(req) = pending_for_user(&broker, &sid).first() {
+                        assert!(req.intent.risks.contains(&RiskKind::CrossHost));
+                        let op = UserApprovalOperation {
+                            id: Uuid::now_v7(),
+                            principal: Uuid::now_v7(),
+                            selection: UserApprovalSelection::Requests(
+                                [(req.request_id.clone(), req.revision)].into(),
+                            ),
+                            action: PermissionAction::Approve,
+                            scope: Some(GrantScope::CurrentCall),
+                        };
+                        broker.resolve_user_approval(&sid, op, |_| Ok(())).unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                panic!("expected CrossHost prompt for host.add");
+            })
+        };
+        let outcome = request_approval(
+            &ctx,
+            "call_add_comp",
+            add_tool.name(),
+            &add_args,
+            add_tool.approval_level(&add_args, &ctx),
+            Some(&add_tool),
+        )
+        .await;
+        approve_add.await.unwrap();
+        assert!(matches!(outcome, ApprovalOutcome::Approve { .. }));
+        let add_res = add_tool.call(add_args, &ctx).await.unwrap().to_json().unwrap();
+        assert_eq!(add_res["probe"]["ok"], true, "{add_res}");
+        assert_eq!(add_res["probe"]["sessions"], 1, "{add_res}");
+
+        // 2. First cross-Host `flow.sessions(host: "comp")` asks once -> user clicks `Allow host`!
+        let sessions_tool = FlowSessions;
+        let sess_args = ToolArgs {
+            positional: vec![],
+            named: [("host".into(), Value::Str("comp".into()))].into(),
+        };
+        let approve_host = {
+            let broker = broker.clone();
+            let sid = ctx.session_id.clone().unwrap();
+            tokio::spawn(async move {
+                for _ in 0..60 {
+                    if let Some(req) = pending_for_user(&broker, &sid).first() {
+                        assert!(req.intent.risks.contains(&RiskKind::CrossHost));
+                        let op = UserApprovalOperation {
+                            id: Uuid::now_v7(),
+                            principal: Uuid::now_v7(),
+                            selection: UserApprovalSelection::Requests(
+                                [(req.request_id.clone(), req.revision)].into(),
+                            ),
+                            action: PermissionAction::Approve,
+                            scope: Some(GrantScope::SessionFlowAccess),
+                        };
+                        broker.resolve_user_approval(&sid, op, |_| Ok(())).unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                panic!("expected CrossHost prompt for first flow.sessions(host: comp)");
+            })
+        };
+        let sess_outcome = request_approval(
+            &ctx,
+            "call_remote_sessions",
+            sessions_tool.name(),
+            &sess_args,
+            sessions_tool.approval_level(&sess_args, &ctx),
+            Some(&sessions_tool),
+        )
+        .await;
+        approve_host.await.unwrap();
+        assert!(matches!(sess_outcome, ApprovalOutcome::Approve { .. }));
+        let listed = sessions_tool
+            .call(sess_args, &ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(listed["host"], "comp");
+        assert_eq!(listed["total"], 1);
+        assert_eq!(
+            listed["sessions"][0]["handle"],
+            format!("comp:{existing_sid}/{existing_iid}")
+        );
+
+        // 3. Subsequent `flow.open(host: "comp", project_path: "/srv/trunk", prompt: ...)` needs
+        //    ZERO approval prompt, creates new remote session, dispatches prompt, and automatically
+        //    delivers the remote FinalAnswer back into local worker_a's durable inbox!
+        let open_tool = FlowOpen;
+        let open_args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("host".into(), Value::Str("comp".into())),
+                ("project_path".into(), Value::Str("/srv/trunk".into())),
+                ("prompt".into(), Value::Str("run remote checks".into())),
+            ]
+            .into(),
+        };
+        assert!(
+            open_tool
+                .invocation_provenance(&open_args, &ctx)
+                .unwrap()
+                .flow_access
+                .is_none(),
+            "remembered RemoteHost grant must bypass re-prompting on flow.open"
+        );
+        let opened = open_tool
+            .call(open_args, &ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(opened["host"], "comp");
+        assert_eq!(opened["created"], true);
+        assert_eq!(opened["prompt_sent"], true);
+        assert!(opened["reply_watcher_id"].as_str().is_some());
+        let remote_handle = opened["handle"].as_str().unwrap().to_owned();
+
+        // Wait for background remote reply watcher to deliver into worker_a's durable inbox!
+        let mut received_reply = false;
+        let data_dir = ctx.runtime_data_dir.as_ref().unwrap();
+        for _ in 0..40 {
+            let page = RuntimeStore::inspect_session(data_dir, worker_a.address().session_id.0)
+                .unwrap()
+                .inspect_inbox(
+                    &worker_a.address().instance_id,
+                    crate::flow_store::inbox_view::InboxSide::Received,
+                    None,
+                    20,
+                )
+                .unwrap();
+            if page
+                .items
+                .iter()
+                .any(|item| format!("{item:?}").contains("remote build green on comp"))
+            {
+                received_reply = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            received_reply,
+            "remote reply watcher must deliver remote FinalAnswer into caller's durable inbox"
+        );
+
+        // 4. `flow.output(handle: "comp:<sid>/<iid>")` also runs with ZERO prompt!
+        let out_tool = AgentOutput;
+        let out_args = ToolArgs {
+            positional: vec![],
+            named: [("handle".into(), Value::Str(remote_handle))].into(),
+        };
+        assert!(
+            out_tool
+                .invocation_provenance(&out_args, &ctx)
+                .unwrap()
+                .flow_access
+                .is_none()
+        );
+        let out_res = out_tool
+            .call(out_args, &ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(out_res["host"], "comp");
+        assert!(
+            out_res["chunk"]
+                .as_str()
+                .unwrap()
+                .contains("remote build green on comp"),
+            "{out_res}"
+        );
+
+        server_task.abort();
+    }
 }

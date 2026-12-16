@@ -1912,7 +1912,7 @@ impl Tool for AgentOutput {
     }
     fn description(&self) -> Option<&str> {
         Some(
-            "Read flow output with a character cursor. Persistent instances expose committed public final answers.",
+            "Read flow output with a character cursor (local or remote Host via `host` or `<host>:<session_id>/<instance_id>`). Persistent instances expose committed public final answers.",
         )
     }
     fn input_schema(&self) -> serde_json::Value {
@@ -1920,6 +1920,7 @@ impl Tool for AgentOutput {
             "type": "object",
             "properties": {
                 "handle": {"type": "string", "description": instance::HANDLE_DESCRIPTION},
+                "host": {"type": "string", "description": "Optional configured remote Host alias from hosts.toml (or prefix handle with `<host>:`)."},
                 "cursor": {"type": "integer", "default": 0},
                 "limit": {"type": "integer", "default": 4096}
             },
@@ -1938,6 +1939,22 @@ impl Tool for AgentOutput {
         args: &ToolArgs,
         ctx: &ToolCtx,
     ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        let explicit_host = args.named("host").and_then(|v| match v {
+            Value::Str(s) => Some(s.as_str()),
+            _ => None,
+        });
+        if let Ok(handle) = extract_string(args, "handle", 0)
+            && let Ok(Some((host, sid, _))) =
+                crate::remote_host::parse_remote_handle(&handle, explicit_host)
+        {
+            return super::flow_access_gate::provenance_for_remote_host(
+                ctx,
+                &host,
+                Some(format!("{host}:{sid}")),
+                None,
+                &[crate::flow_store::access::FlowAction::ReadOutput],
+            );
+        }
         super::flow_access_gate::provenance_for_handle(
             args,
             ctx,
@@ -1949,6 +1966,10 @@ impl Tool for AgentOutput {
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let handle = extract_string(&args, "handle", 0)?;
+            let explicit_host = args.named("host").and_then(|v| match v {
+                Value::Str(s) => Some(s.as_str()),
+                _ => None,
+            });
             let cursor = args
                 .named("cursor")
                 .and_then(|v| {
@@ -1971,6 +1992,60 @@ impl Tool for AgentOutput {
                 })
                 .unwrap_or(4096)
                 .max(1) as usize;
+
+            if let Some((host, sid, maybe_iid)) =
+                crate::remote_host::parse_remote_handle(&handle, explicit_host)
+                    .map_err(|e| RuntimeError::ToolFailed(format!("flow.output: {e:#}")))?
+            {
+                if let Ok(Some(client)) = ctx.instance_client()
+                    && !client.allows_scope(
+                        &crate::flow_store::access::AccessTarget::RemoteHost(host.clone()),
+                        crate::flow_store::access::FlowAction::ReadOutput,
+                    )
+                {
+                    return Err(RuntimeError::ToolFailed(format!(
+                        "flow.output: permission denied for remote host `{host}`"
+                    )));
+                }
+                let hosts_path =
+                    crate::remote_host::resolve_hosts_path(ctx.remote_hosts_path.as_deref())
+                        .map_err(|e| RuntimeError::ToolFailed(format!("flow.output: {e:#}")))?;
+                let alias = host.clone();
+                let entry = tokio::task::spawn_blocking(move || {
+                    crate::remote_host::load_host_entry_at(&hosts_path, &alias)
+                })
+                .await
+                .map_err(|e| RuntimeError::ToolFailed(format!("flow.output: {e}")))?
+                .map_err(|e| RuntimeError::ToolFailed(format!("flow.output: {e:#}")))?;
+                let remote = crate::remote_host::RemoteHostClient::connect(&entry)
+                    .await
+                    .map_err(|e| RuntimeError::ToolFailed(format!("flow.output: {e:#}")))?;
+                let iid = match maybe_iid {
+                    Some(id) => id,
+                    None => remote
+                        .resolve_default_flow(sid)
+                        .await
+                        .map_err(|e| RuntimeError::ToolFailed(format!("flow.output: {e:#}")))?,
+                };
+                let remote_out = remote
+                    .read_output(sid, iid)
+                    .await
+                    .map_err(|e| RuntimeError::ToolFailed(format!("flow.output: {e:#}")))?;
+                let output = remote_out.output.unwrap_or_default();
+                let chunk = output.chars().skip(cursor).take(limit).collect::<String>();
+                let next_cursor = cursor + chunk.chars().count();
+                let eof = next_cursor >= output.chars().count();
+                return Ok(Value::Struct(vec![
+                    ("host".into(), Value::Str(remote_out.host)),
+                    ("handle".into(), Value::Str(remote_out.handle)),
+                    ("status".into(), Value::Str(remote_out.status)),
+                    ("chunk".into(), Value::Str(chunk)),
+                    ("cursor".into(), Value::Int(cursor as i64)),
+                    ("next_cursor".into(), Value::Int(next_cursor as i64)),
+                    ("eof".into(), Value::Bool(eof)),
+                ]));
+            }
+
             let output = if let Some(target) = instance::resolve(&handle, ctx)? {
                 target.output().await?
             } else {
@@ -2141,11 +2216,12 @@ impl Tool for FlowInterject {
             "type": "object",
             "properties": {
                 "handle": {"type": "string", "description": instance::HANDLE_DESCRIPTION},
+                "host": {"type": "string", "description": "Optional configured remote Host alias from hosts.toml (or prefix handle with `<host>:`)."},
                 "text": {"type": "string", "description": "Interjection text."},
                 "level": {"type": "string", "enum": ["l1_nudge", "l2_course_correct", "l3_redirect", "l4_hard_stop"], "default": "l1_nudge", "description": "Interjection level."},
                 "redirect_target": {"type": "string", "description": "Required for L3 redirect: the flow to redirect to."},
                 "delivery": {"type": "string", "enum": ["at_boundary", "next_turn"], "default": "at_boundary"},
-                "watch_reply": {"type": "boolean", "default": true, "description": "Automatically register a one-shot final_answer watcher on the target flow before sending so its reply is delivered back automatically (persistent L1 to another flow)."},
+                "watch_reply": {"type": "boolean", "default": true, "description": "Automatically register a one-shot final_answer watcher on the target flow before sending so its reply is delivered back automatically (local or remote Host)."},
                 "scope": super::task_scope::reference_schema(),
                 "request_id": {"type": "string", "description": "Stable UUID for a persistent send; reuse only for an identical retry."},
                 "expected_revision": {"type": "integer", "minimum": 0}
@@ -2191,6 +2267,28 @@ impl Tool for FlowInterject {
         ctx: &ToolCtx,
     ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
         use crate::flow_store::access::{AccessTarget, FlowAction};
+        let explicit_host = args.named("host").and_then(|v| match v {
+            Value::Str(s) => Some(s.as_str()),
+            _ => None,
+        });
+        if let Ok(handle) = extract_string(args, "handle", 0)
+            && let Ok(Some((host, sid, _))) =
+                crate::remote_host::parse_remote_handle(&handle, explicit_host)
+        {
+            let watch = !matches!(args.named("watch_reply"), Some(Value::Bool(false)));
+            let actions: &[FlowAction] = if watch {
+                &[FlowAction::Send, FlowAction::Watch]
+            } else {
+                &[FlowAction::Send]
+            };
+            return super::flow_access_gate::provenance_for_remote_host(
+                ctx,
+                &host,
+                Some(format!("{host}:{sid}")),
+                None,
+                actions,
+            );
+        }
         if matches!(args.named("level"), Some(Value::Str(level)) if level == "l4_hard_stop") {
             return super::flow_access_gate::provenance_for_handle(
                 args,
@@ -2257,6 +2355,106 @@ impl Tool for FlowInterject {
         Box::pin(async move {
             let handle = extract_string(&args, "handle", 0)?;
             let text = extract_string(&args, "text", 1)?;
+            let explicit_host = args.named("host").and_then(|v| match v {
+                Value::Str(s) => Some(s.as_str()),
+                _ => None,
+            });
+            if let Some((host, sid, maybe_iid)) =
+                crate::remote_host::parse_remote_handle(&handle, explicit_host)
+                    .map_err(|e| RuntimeError::ToolFailed(format!("flow.interject: {e:#}")))?
+            {
+                let failed = |msg: String| RuntimeError::ToolFailed(format!("flow.interject: {msg}"));
+                if let Some(Value::Str(level)) = args.named("level")
+                    && level != "l1_nudge"
+                {
+                    return Err(failed(
+                        "remote Host interjections only support l1_nudge (remote control/hard_stop is disabled)".into(),
+                    ));
+                }
+                let local_client = ctx.instance_client()?;
+                if let Some(client) = local_client.as_ref()
+                    && !client.allows_scope(
+                        &crate::flow_store::access::AccessTarget::RemoteHost(host.clone()),
+                        crate::flow_store::access::FlowAction::Send,
+                    )
+                {
+                    return Err(failed(format!(
+                        "permission denied for remote host `{host}`"
+                    )));
+                }
+                let delivery = match args.named("delivery") {
+                    Some(Value::Str(mode)) if mode == "next_turn" => {
+                        crate::flow_store::inbox::DeliveryMode::NextTurn
+                    }
+                    Some(Value::Str(mode)) if mode == "at_boundary" => {
+                        crate::flow_store::inbox::DeliveryMode::AtBoundary
+                    }
+                    None => crate::flow_store::inbox::DeliveryMode::AtBoundary,
+                    _ => return Err(failed("delivery must be at_boundary or next_turn".into())),
+                };
+                let request_id = match args.named("request_id") {
+                    Some(Value::Str(raw)) => uuid::Uuid::parse_str(raw.trim())
+                        .map_err(|_| failed("request_id must be a valid UUID".into()))?,
+                    None => uuid::Uuid::now_v7(),
+                    _ => return Err(failed("request_id must be a UUID string".into())),
+                };
+                let watch_reply = !matches!(args.named("watch_reply"), Some(Value::Bool(false)));
+                let hosts_path =
+                    crate::remote_host::resolve_hosts_path(ctx.remote_hosts_path.as_deref())
+                        .map_err(|e| failed(format!("{e:#}")))?;
+                let alias = host.clone();
+                let entry = tokio::task::spawn_blocking(move || {
+                    crate::remote_host::load_host_entry_at(&hosts_path, &alias)
+                })
+                .await
+                .map_err(|e| failed(e.to_string()))?
+                .map_err(|e| failed(format!("{e:#}")))?;
+                let remote = crate::remote_host::RemoteHostClient::connect(&entry)
+                    .await
+                    .map_err(|e| failed(format!("{e:#}")))?;
+                let iid = match maybe_iid {
+                    Some(id) => id,
+                    None => remote
+                        .resolve_default_flow(sid)
+                        .await
+                        .map_err(|e| failed(format!("{e:#}")))?,
+                };
+                let receipt = remote
+                    .interject(sid, iid, &text, delivery, request_id)
+                    .await
+                    .map_err(|e| failed(format!("{e:#}")))?;
+                let reply_watcher_id = if watch_reply
+                    && let Some(client) = local_client.as_ref()
+                {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(b"atman:remote-interject-final-answer-watch:v1:");
+                    hasher.update(request_id.as_bytes());
+                    let mut bytes = [0u8; 16];
+                    bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+                    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+                    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                    let watch_id = uuid::Uuid::from_bytes(bytes);
+                    crate::remote_host::spawn_remote_reply_watcher(
+                        client.weak_host(),
+                        client.source().clone(),
+                        entry,
+                        sid,
+                        iid,
+                        receipt.baseline_publication_id,
+                        watch_id,
+                    );
+                    Some(format!("w_{}", watch_id.simple()))
+                } else {
+                    None
+                };
+                return Ok(Value::from_json(serde_json::json!({
+                    "host": receipt.host,
+                    "handle": receipt.handle,
+                    "request_id": receipt.request_id,
+                    "delivery": receipt.status,
+                    "reply_watcher_id": reply_watcher_id,
+                })));
+            }
             if let Some(target) = instance::resolve(&handle, ctx)? {
                 return target.interject(&args, text).await;
             }
@@ -2325,6 +2523,18 @@ fn flow_handle_scheduling_claim(
     mode: AccessMode,
 ) -> Result<SchedulingClaims, RuntimeError> {
     let handle = extract_string(args, "handle", 0)?;
+    let explicit_host = args.named("host").and_then(|v| match v {
+        Value::Str(s) => Some(s.as_str()),
+        _ => None,
+    });
+    if let Ok(Some((host, sid, _))) =
+        crate::remote_host::parse_remote_handle(&handle, explicit_host)
+    {
+        return Ok(SchedulingClaims::declared([ResourceAccess::new(
+            ResourceKey::Flow(format!("remote:{host}:{sid}")),
+            mode,
+        )]));
+    }
     if let Some(target) = instance::resolve(&handle, ctx)? {
         return Ok(SchedulingClaims::declared([ResourceAccess::new(
             ResourceKey::Flow(target.resource_key()),

@@ -252,7 +252,11 @@ impl Tool for FlowSessions {
 
     fn description(&self) -> Option<&str> {
         Some(
-            "Page Session metadata authorized for this persistent flow. Includes detached and unavailable Sessions without starting execution. Results contain no conversation or goal bodies. Use a returned session_id with flow.instances to browse its flows; foreign Sessions require explicit Session-wide Discover authority.",
+            "Page Session metadata authorized for this persistent flow (local host by default, or \
+             a configured remote Host when `host` is passed). Includes detached and unavailable \
+             Sessions without starting execution. Results contain no conversation or goal bodies. \
+             Remote results return handles formatted as `<host>:<session_id>/<instance_id>` for \
+             use with flow.output and flow.interject.",
         )
     }
 
@@ -260,6 +264,7 @@ impl Tool for FlowSessions {
         serde_json::json!({
             "type": "object",
             "properties": {
+                "host": {"type": "string", "description": "Optional configured remote Host alias from hosts.toml (omit or 'local' for this host)."},
                 "before": {"type": "string", "description": "The next_cursor returned by the previous page; Sessions are ordered by descending UUID."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 50}
             },
@@ -269,9 +274,21 @@ impl Tool for FlowSessions {
 
     fn invocation_provenance(
         &self,
-        _args: &ToolArgs,
+        args: &ToolArgs,
         ctx: &ToolCtx,
     ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        if let Some(Value::Str(host)) = args.named("host") {
+            let host = host.trim();
+            if !host.is_empty() && !host.eq_ignore_ascii_case("local") {
+                return super::flow_access_gate::provenance_for_remote_host(
+                    ctx,
+                    host,
+                    Some(format!("Remote host {host}")),
+                    None,
+                    &[crate::flow_store::access::FlowAction::Discover],
+                );
+            }
+        }
         super::flow_access_gate::provenance_for_target(
             ctx,
             crate::flow_store::access::AccessTarget::AllSessions,
@@ -282,6 +299,47 @@ impl Tool for FlowSessions {
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let failed = |error: &str| RuntimeError::ToolFailed(format!("flow.sessions: {error}"));
+            let limit = limit_arg(&args, "flow.sessions", MAX_SEARCH_LIMIT)?;
+            if let Some(host) = optional_string_arg(&args, "host", "flow.sessions")?
+                .map(|h| h.trim().to_owned())
+                .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("local"))
+            {
+                if let Ok(Some(client)) = ctx.instance_client()
+                    && !client.allows_scope(
+                        &crate::flow_store::access::AccessTarget::RemoteHost(host.clone()),
+                        crate::flow_store::access::FlowAction::Discover,
+                    )
+                {
+                    return Err(failed(&format!(
+                        "permission denied: remote host `{host}` discovery is not authorized"
+                    )));
+                }
+                let hosts_path =
+                    crate::remote_host::resolve_hosts_path(ctx.remote_hosts_path.as_deref())
+                        .map_err(|e| failed(&format!("{e:#}")))?;
+                let alias = host.clone();
+                let entry = tokio::task::spawn_blocking(move || {
+                    crate::remote_host::load_host_entry_at(&hosts_path, &alias)
+                })
+                .await
+                .map_err(|e| failed(&e.to_string()))?
+                .map_err(|e| failed(&format!("{e:#}")))?;
+                let remote = crate::remote_host::RemoteHostClient::connect(&entry)
+                    .await
+                    .map_err(|e| failed(&format!("{e:#}")))?;
+                let sessions = remote
+                    .list_sessions(limit)
+                    .await
+                    .map_err(|e| failed(&format!("{e:#}")))?;
+                let total = sessions.len();
+                return Ok(Value::from_json(serde_json::json!({
+                    "host": host,
+                    "sessions": sessions,
+                    "next_cursor": serde_json::Value::Null,
+                    "total": total,
+                })));
+            }
+
             let client = ctx
                 .instance_client()?
                 .ok_or_else(|| failed("requires a persistent flow invocation"))?;
@@ -290,7 +348,6 @@ impl Tool for FlowSessions {
                 .map(uuid::Uuid::parse_str)
                 .transpose()
                 .map_err(|_| failed("invalid session page cursor"))?;
-            let limit = limit_arg(&args, "flow.sessions", MAX_SEARCH_LIMIT)?;
             let page = client
                 .sessions(before, limit)
                 .await
