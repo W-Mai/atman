@@ -224,6 +224,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let workDiffsSupported = false;
   let toolInputSupported = false;
   let mediaSupported = false;
+  let previewBlockSupported = false;
+  let projectPreviewsSupported = false;
   let workLogsSupported = false;
   let workUsageSupported = false;
   let knowledgeSupported = false;
@@ -2280,11 +2282,12 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workDiffs: workDiffsSupported,
       toolInput: toolInputSupported,
       media: mediaSupported,
+      previewBlock: previewBlockSupported,
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
       operator: { memory: knowledgeSupported, knowledgeEdit, knowledgeOrganize, mcp: mcpSupported, mcpBrowser, mcpConfig, mediaSettings, providers, providerTest, providerAccount, providerLogin, definitions, modelTest, storage: storageSupported, workspace: flowWorkspaceSupported, worktrees: worktreesSupported, changeWorktree: changeWorktreeSupported, inboxHistory: inboxHistorySupported,
-        links: linksSupported, ...(managementSupported ? { management: source } : {}), ...(namesSupported ? { directory: source } : {}), watchers: watchersSupported, cancelWatcher: cancelWatcherSupported, saveWatcher: saveWatcherSupported, timers: timersSupported, cancelTimer: cancelTimerSupported,
+        links: linksSupported, ...(projectPreviewsSupported && view?.project_root ? { previews: { api: source, projectRoot: view.project_root } } : {}), ...(managementSupported ? { management: source } : {}), ...(namesSupported ? { directory: source } : {}), watchers: watchersSupported, cancelWatcher: cancelWatcherSupported, saveWatcher: saveWatcherSupported, timers: timersSupported, cancelTimer: cancelTimerSupported,
         flowAt: address => source.session(address.session_id).flow(address.instance_id),
         navigateTo: (session, address) => {
           if (source !== api || read.signal.aborted) return;
@@ -2683,6 +2686,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       workDiffsSupported = conversationSupported && available("flow.conversation_diff");
       toolInputSupported = conversationSupported && !!negotiated.methods["flow.conversation"]?.features?.includes("tool_input");
       mediaSupported = available("flow.media");
+      previewBlockSupported = available("flow.preview_block");
+      projectPreviewsSupported = available("project.preview_topics") && available("project.preview_topic");
       workLogsSupported = conversationSupported && available("flow.conversation_log");
       workUsageSupported = conversationSupported && available("flow.conversation_usage");
       knowledgeSupported = available("flow.knowledge");

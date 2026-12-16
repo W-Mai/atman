@@ -23,6 +23,7 @@
     changeWorktree: boolean;
     inboxHistory: boolean;
     links: boolean;
+    previews?: { api: AtmanClient; projectRoot: string };
     management?: AtmanClient;
     /** Session and Flow names for pickers and labels; absent when the host cannot list them. */
     directory?: NameSource;
@@ -56,6 +57,7 @@
   import ManagementPanel from "./ManagementPanel.svelte";
   import WorktreeDirectory from "./WorktreeDirectory.svelte";
   import FlowLinks from "./FlowLinks.svelte";
+  import PreviewBrowser from "./PreviewBrowser.svelte";
   import WatcherDirectory from "./WatcherDirectory.svelte";
   import InboxHistory from "./InboxHistory.svelte";
   import ProviderManager from "./ProviderManager.svelte";
@@ -107,7 +109,7 @@
   }
   let field = $state<HTMLInputElement>();
   let observedHead = $state.raw<Dtos["HistoryHead"]>();
-  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", worktrees:"Worktrees", inbox:"Inbox History", links:"Links", management:"Management Session", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", media:"Media generation", models:"Models and aliases", aliases:"Models and aliases"} as const;
+  const titles = {providers:"Providers", suggest:"Suggest a reusable Flow", storage:"Project storage", workspace:"Flow Workspace", worktrees:"Worktrees", inbox:"Inbox History", links:"Links", previews:"Previews", management:"Management Session", watchers:"Watchers", history:"Search history", goal:"Manage goal", memory:"Knowledge", mcp:"MCP servers", media:"Media generation", models:"Models and aliases", aliases:"Models and aliases"} as const;
   let mode = $state<keyof typeof titles>("history");
   let mcp = $state.raw<Dtos["OverviewMcp"] | null>();
   let workspace = $state.raw<Dtos["WorkbenchWorkspace"] | null>();
@@ -274,6 +276,7 @@
 {#if target.inboxHistory}<button type="button" class="command-action" data-command="inbox" onclick={e => open("inbox", e.currentTarget)}>Inbox History</button>{/if}
 {#if target.management}<button type="button" class="command-action" data-command="atman" onclick={e => open("management", e.currentTarget)}>Management Session</button>{/if}
 {#if target.links}<button type="button" class="command-action" data-command="links" onclick={e => open("links", e.currentTarget)}>Links</button>{/if}
+{#if target.previews}<button type="button" class="command-action" data-command="previews" onclick={e => open("previews", e.currentTarget)}>Previews</button>{/if}
 {#if target.watchers}<button type="button" class="command-action" data-command="watchers" onclick={e => open("watchers", e.currentTarget)}>Watchers</button>{/if}
 {#if target.providers}<button type="button" class="command-action" data-command="providers" onclick={e => open("providers", e.currentTarget)}>Manage providers</button>{/if}
 {#if target.definitions}
@@ -322,6 +325,8 @@
     {#if visible && target.management}<ManagementPanel bind:this={guarded} api={target.management} focus={target.flow.address} current={target.current} {navigateTo}/>{/if}
   {:else if mode === "links"}
     {#if visible}<FlowLinks flow={target.flow} current={target.current} {navigateTo}/>{/if}
+  {:else if mode === "previews"}
+    {#if visible && target.previews}<PreviewBrowser api={target.previews.api} projectRoot={target.previews.projectRoot} current={target.current} />{/if}
   {:else if mode === "watchers"}
     {#if visible}<WatcherDirectory bind:this={guarded} flow={target.flow} current={target.current} flowAt={target.flowAt} cancelSupported={target.cancelWatcher} saveSupported={target.saveWatcher} timersSupported={target.timers} cancelTimerSupported={target.cancelTimer} {navigateTo}/>{/if}
   {:else if mode === "workspace"}

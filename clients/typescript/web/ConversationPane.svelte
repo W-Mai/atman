@@ -16,6 +16,7 @@
   import WorkLog from "./WorkLog.svelte";
   import type { ArtifactTargets, ReadArtifact } from "./tool-output.ts";
   import type { ReadMedia } from "./media-files.ts";
+  import type { ReadPreviewBlock } from "./preview-blocks.ts";
   import type { ImageObservation } from "./conversation-image.ts";
   import type { DiffTargets, ReadDiff } from "./work-diff.ts";
   import type { LogObservation, LogTargets, ReadLog } from "./work-log.ts";
@@ -45,6 +46,7 @@
     messages?: {targets: WeakMap<Dtos["ConversationItem"], Dtos["ConversationMessageLocator"]>; read: MessageReader};
     images?: (part: Part) => ImageObservation | undefined;
     media?: ReadMedia;
+    previewBlock?: ReadPreviewBlock;
     diffs?: { targets: DiffTargets; read: ReadDiff; clipped: boolean };
     logs?: { targets: LogTargets; read: ReadLog; clipped: boolean };
     inheritedLogs?: LogObservation & { clipped: boolean; loading: boolean; error: string;
@@ -393,7 +395,7 @@
     <p class="entry-muted">{part.name}</p>
   {:else if part.kind === "tool_result"}
     <ToolOutput {part} tool={resultTools.get(part)?.name} input={resultTools.get(part)?.input} {anchor} {visible} active={artifactActive}
-      target={view.artifacts?.targets.get(part)} read={view.artifacts?.read} media={view.media} />
+      target={view.artifacts?.targets.get(part)} read={view.artifacts?.read} media={view.media} previewBlock={view.previewBlock} />
   {:else if part.kind === "image"}
     <ConversationImage {visible} active={artifactActive}
       target={view.images?.(part)} />

@@ -51,6 +51,7 @@ export const commands = {
   "all-projects": ["All Projects", "Navigation"],
   workspace: ["Flow Workspace", "Project"],
   worktrees: ["Worktrees", "Project"],
+  previews: ["Project Previews", "Project"],
   inbox: ["Inbox History", "Session"],
   links: ["Links", "Session"],
   atman: ["Management Session", "Session"],

@@ -6,13 +6,15 @@
   import { resultStatus } from "./tool-status.ts";
   import ToolCard from "./ToolCard.svelte";
   import MediaFile from "./MediaFile.svelte";
+  import PreviewCard from "./PreviewCard.svelte";
   import { mediaFiles, type ReadMedia } from "./media-files.ts";
+  import { previewBlockRef, type ReadPreviewBlock } from "./preview-blocks.ts";
   import { describeArtifact, type ArtifactTarget, type OutputPage, type ReadArtifact } from "./tool-output.ts";
 
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
   type Notice = { text: string; retry: boolean };
 
-  let { part, tool, input, target, read, media, active, visible, anchor }: {
+  let { part, tool, input, target, read, media, previewBlock, active, visible, anchor }: {
     part: Extract<Dtos["ConversationPart"], { kind: "tool_result" }>;
     /** Name of the call this result belongs to, when the transcript links them. */
     tool?: string | undefined;
@@ -22,6 +24,8 @@
     read: ReadArtifact | undefined;
     /** Reads a saved media file. Only operator tokens have it. */
     media?: ReadMedia | undefined;
+    /** Reads a pushed `preview.push` block inline in the conversation stream. */
+    previewBlock?: ReadPreviewBlock | undefined;
     active: boolean;
     visible: boolean;
     anchor: (node: HTMLElement) => void;
@@ -33,6 +37,7 @@
   const status = $derived(resultStatus(name, part));
   const card = $derived(part.preview ? buildCard(name, { failed: part.failed, preview: part.preview, clipped: part.preview_truncated === true, tool: part.tool, soft_failed: part.soft_failed }, input as Record<string, unknown> | undefined) : undefined);
   const files = $derived(media ? mediaFiles(name, part.preview) : []);
+  const previewRef = $derived(previewBlock ? previewBlockRef(name, part.preview) : undefined);
   let full = $state(false);
   let page = $state.raw<OutputPage>();
   let notice = $state.raw<Notice>();
@@ -177,7 +182,9 @@
         {/if}
       </div>
     {/if}
-    {#if card && !full}
+    {#if previewRef && previewBlock && !full}
+      <PreviewCard ref={previewRef} read={previewBlock} {active} {visible} />
+    {:else if card && !full}
       <ToolCard {card} />
       {#if media}{#each files as file (file.name)}<MediaFile {file} read={media} {active} {visible} />{/each}{/if}
     {:else if full || !part.preview}

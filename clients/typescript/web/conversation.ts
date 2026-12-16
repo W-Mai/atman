@@ -152,7 +152,9 @@ type ConversationOptions = {
   toolInput?: boolean;
   /** The daemon has `flow.media`. Without it a media tile would only show a failed read. */
   media?: boolean;
-  operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "mediaSettings" | "providers" | "providerLogin" | "providerAccount" | "providerTest" | "definitions" | "modelTest" | "storage" | "workspace" | "worktrees" | "changeWorktree" | "inboxHistory" | "links" | "management" | "directory" | "watchers" | "cancelWatcher" | "saveWatcher" | "timers" | "cancelTimer" | "flowAt" | "navigateTo" | "suggest" | "goalReceipts" | "refreshed">;
+  /** The daemon has `flow.preview_block`. Enables inline rendering of `preview.push` artifacts. */
+  previewBlock?: boolean;
+  operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "mediaSettings" | "providers" | "providerLogin" | "providerAccount" | "providerTest" | "definitions" | "modelTest" | "storage" | "workspace" | "worktrees" | "changeWorktree" | "inboxHistory" | "links" | "previews" | "management" | "directory" | "watchers" | "cancelWatcher" | "saveWatcher" | "timers" | "cancelTimer" | "flowAt" | "navigateTo" | "suggest" | "goalReceipts" | "refreshed">;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
     after?: Dtos["ForkSourceReviewRequest"]) => void;
@@ -780,7 +782,7 @@ export function showConversation(
     projection = next?.state;
     transcript.update({
       rows: next?.rows ?? [],
-      ...(verified && page && options.operator && (options.operator.history || options.operator.goals || options.operator.memory || options.operator.mcp || options.operator.definitions || options.operator.storage || options.operator.suggest)
+      ...(verified && page && options.operator && (options.operator.history || options.operator.goals || options.operator.memory || options.operator.mcp || options.operator.definitions || options.operator.storage || options.operator.suggest || options.operator.previews)
         ? { operator: { ...options.operator, flow, head:page.head, catalogChanged: () => { options.operator?.refreshed(); void refreshSettings(); }, current: () => verified && !closed.aborted && options.active() } } : {}),
       placeholder,
       hasEarlier: before != null,
@@ -791,6 +793,8 @@ export function showConversation(
       // Generated files are read by name from this Flow's own media folder. Only operator tokens may.
       ...(options.operator && options.media && verified ? { media: (name, offset, length, signal) =>
         flow.media(name, offset, length, { signal: AbortSignal.any([closed, signal]) }) } : {}),
+      ...(options.previewBlock && verified ? { previewBlock: (projectId, topicId, blockId, signal) =>
+        flow.previewBlock(projectId, topicId, blockId, { signal: AbortSignal.any([closed, signal]) }) } : {}),
       ...(options.images && verified ? { images: part => {
         const target = imageTargets.get(part);
         return target && { key: target.key, read: signal => readImage(target, signal) };

@@ -1,0 +1,113 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import type { Dtos } from "../src/index.ts";
+  import PreviewBlockView from "./PreviewBlockView.svelte";
+  import {
+    getCachedPreviewBlock,
+    setCachedPreviewBlock,
+    type PreviewBlockRef,
+    type ReadPreviewBlock,
+  } from "./preview-blocks.ts";
+
+  let {
+    ref,
+    read,
+    active,
+    visible,
+  }: {
+    ref: PreviewBlockRef;
+    read: ReadPreviewBlock;
+    active: boolean;
+    visible: boolean;
+  } = $props();
+
+  let seen = $state(false);
+  let collapsed = $state(false);
+  let loaded = $state.raw<Dtos["FlowPreviewBlockResponse"] | undefined>(untrack(() => getCachedPreviewBlock(ref)));
+  let busy = $state(false);
+  let error = $state<string>();
+  let attempts = $state(0);
+
+  function watch(node: HTMLElement) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) seen = true;
+      },
+      { rootMargin: "200px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }
+
+  $effect(() => {
+    const cached = getCachedPreviewBlock(ref);
+    if (cached) {
+      loaded = cached;
+      error = undefined;
+      busy = false;
+      return;
+    }
+    if (!seen || !active || !visible || collapsed) return;
+    attempts;
+    const controller = new AbortController();
+    busy = true;
+    error = undefined;
+    const target = untrack(() => ref);
+    void read(target.projectId, target.topicId, target.blockId, controller.signal)
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        setCachedPreviewBlock(target, response);
+        loaded = response;
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        error = err instanceof Error && err.message ? err.message : "Could not load preview artifact.";
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) busy = false;
+      });
+    return () => controller.abort();
+  });
+
+  const heading = $derived(loaded?.topic_title ?? ref.title ?? ref.topicId);
+  const kind = $derived(loaded?.block.kind ?? ref.kind ?? "preview");
+</script>
+
+<section class="preview-card" aria-label={`Preview: ${heading}`} {@attach watch}>
+  <header class="preview-card-head">
+    <span class="preview-badge">▣ {kind}</span>
+    <strong class="preview-title">{heading}</strong>
+    <span class="preview-topic">{ref.topicId}</span>
+    <span class="preview-head-actions">
+      {#if error}
+        <button type="button" onclick={() => { attempts += 1; }}>Retry</button>
+      {/if}
+      <button type="button" aria-expanded={!collapsed} onclick={() => { collapsed = !collapsed; }}>
+        {collapsed ? "Expand" : "Collapse"}
+      </button>
+    </span>
+  </header>
+
+  {#if !collapsed}
+    {#if loaded}
+      <PreviewBlockView block={loaded.block} title={heading} />
+    {:else if error}
+      <div class="preview-card-status error" role="status">{error}</div>
+    {:else}
+      <div class="preview-card-status" role="status">{busy ? "Loading preview…" : "Waiting to load preview…"}</div>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .preview-card { margin-block: .35rem; border: 1px solid var(--line); border-inline-start: 2px solid var(--accent); background: var(--surface); min-width: 0; }
+  .preview-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5ch 1ch; padding: .3lh 1ch; border-bottom: 1px solid var(--line); background: var(--band); font-size: var(--fs-xs); }
+  .preview-badge { color: var(--accent); font-weight: 700; text-transform: lowercase; }
+  .preview-title { color: var(--heading); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .preview-topic { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .preview-head-actions { display: inline-flex; gap: .5ch; }
+  .preview-head-actions button { padding: .1lh .7ch; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+  .preview-head-actions button:is(:hover, :focus-visible) { color: var(--accent); background: var(--work-hover); }
+  .preview-card-status { padding: .6lh 1.2ch; color: var(--muted); font-size: var(--fs-xs); }
+  .preview-card-status.error { color: var(--danger); }
+</style>
