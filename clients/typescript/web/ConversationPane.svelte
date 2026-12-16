@@ -767,6 +767,7 @@
     padding-inline: 2ch;
     font: var(--fs)/1.6 var(--atman-mono);
     overflow-wrap: anywhere;
+    contain: style;
   }
 
   .entry p, .entry blockquote { white-space: pre-wrap; }

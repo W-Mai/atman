@@ -14,6 +14,10 @@
 }
 [hidden]:not([hidden="until-found"]) { display: none !important; }
 ::selection { background: color-mix(in srgb, var(--accent) 27%, var(--bg)); color: var(--fg); }
+html,
+body {
+  overscroll-behavior: none;
+}
 body {
   margin: 0;
 }

@@ -124,7 +124,7 @@
   .answer-text :global(li + li) { margin-block-start: .2lh; }
   .answer-text :global(a) { color: var(--heading); text-underline-offset: .2em; }
   .answer-text :global(code) { font: 1em var(--atman-mono); padding: .08em .4ch; background: var(--code-bg); }
-  .answer-text :global(pre) { padding: .75lh 2ch; overflow: auto; white-space: pre; background: var(--code-bg); tab-size: 4; }
+  .answer-text :global(pre) { padding: .75lh 2ch; overflow: auto; overscroll-behavior-x: contain; white-space: pre; background: var(--code-bg); tab-size: 4; }
   .answer-text :global(pre code) { padding: 0; background: none; line-height: 1.5; }
   .answer-text :global(.answer-code) { margin: .75lh 0; min-width: 0; background: var(--code-bg); }
   .answer-text :global(.answer-code figcaption) { display: flex; align-items: center; justify-content: space-between; padding: .3lh 1ch .1lh 2ch; color: var(--muted); user-select: none; }
@@ -133,15 +133,15 @@
   .answer-text :global(.answer-code pre) { display: flex; align-items: start; gap: .5ch; padding-inline-start: 0; margin: 0; line-height: 1.5; }
   .answer-text :global(.answer-code pre code) { font: inherit; }
   .answer-text :global(.code-gutter) { position: sticky; inset-inline-start: 0; padding-inline: 2ch 1.5ch; background: var(--code-bg); color: var(--muted); text-align: end; user-select: none; }
-  .answer-text :global(.answer-diagram pre), .answer-text :global(.diagram-preview) { max-height: 12lh; overflow: auto; }
+  .answer-text :global(.answer-diagram pre), .answer-text :global(.diagram-preview) { max-height: 12lh; overflow: auto; overscroll-behavior-x: contain; }
   .answer-text :global(.diagram-preview:not(:empty)) { padding: .5lh 2ch; }
   .answer-text :global(.diagram-ready pre) { display: none; }
   .answer-text :global(.diagram-preview img) { display: block; max-width: 100%; height: auto; }
   .answer-text :global(blockquote) { border-inline-start: 2px solid var(--line); padding-inline-start: 1.5ch; color: var(--muted); }
-  .answer-text :global(.answer-math) { overflow-x:auto; margin:.65lh 0; text-align:center; }
+  .answer-text :global(.answer-math) { overflow-x:auto; overscroll-behavior-x:contain; margin:.65lh 0; text-align:center; }
   .answer-text :global(.math-source) { text-align:start; white-space:pre-wrap; }
   .answer-text :global(hr) { border: 0; border-block-start: 1px solid var(--line); }
-  .answer-text :global(table) { display: block; max-inline-size: 100%; overflow-x: auto; border-collapse: collapse; }
+  .answer-text :global(table) { display: block; max-inline-size: 100%; overflow-x: auto; overscroll-behavior-x: contain; border-collapse: collapse; }
   .answer-text :global(:is(th, td)) { text-align: start; border-bottom: 1px solid var(--line); padding: .3lh 1.5ch; }
   .answer-text :global(th) { color: var(--heading); }
 </style>

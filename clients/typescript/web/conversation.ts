@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, DurableCursor, FlowClient } from "../src/index.ts";
 import ConversationPane from "./ConversationPane.svelte";
-import { atTranscriptEnd, paneRowPx, rowsBelow, tailScroll, visibleInPane, type ConversationReading, type ReadingPosition, type WorkOverrides } from "./conversation-reading.ts";
+import { atTranscriptEnd, createScrollInteraction, maxScrollTop, paneRowPx, rowsBelow, tailScroll, visibleAnchor, visibleInPane, type ConversationReading, type ReadingPosition, type WorkOverrides } from "./conversation-reading.ts";
 import type { ApprovalView } from "./approval-activity.ts";
 import type { LinkDown } from "./link-state.ts";
 import type { PendingApproval } from "../src/approvals.ts";
@@ -70,7 +70,7 @@ export type ConsoleSnapshot = Readonly<{
 export type ConversationConsole = Readonly<{
   pane: HTMLElement;
   draftIdentity: object;
-  releaseReadingAnchor: () => void;
+  releaseReadingAnchor: (upward?: boolean) => void;
   toggleLatestWork: () => void;
   toggleLatestTool: () => void;
   inputHistory: () => string[];
@@ -211,19 +211,6 @@ function workWitness(item: Item): boolean {
     !hostEntry(item);
 }
 
-function visibleAnchor(content: HTMLElement): HTMLElement | undefined {
-  const items = content.querySelectorAll<HTMLElement>("[data-conversation-item]");
-  const top = content.getBoundingClientRect().top;
-  let begin = 0;
-  let end = items.length;
-  while (begin < end) {
-    const middle = Math.floor((begin + end) / 2);
-    if (items[middle]!.getBoundingClientRect().bottom > top) end = middle;
-    else begin = middle + 1;
-  }
-  return items[begin];
-}
-
 export function showConversation(
   flow: FlowClient,
   content: HTMLElement,
@@ -301,9 +288,39 @@ export function showConversation(
   let pending: Dtos["FlowDraftSnapshot"] | undefined;
   const checkpoints = new Map<string, DurableCursor>();
   let frame = 0;
+  let scrollFrame = 0;
+  let cachedRowPx = paneRowPx(content);
+  let deferredOlderPage: Page | undefined;
+  let deferredOlderTimer: ReturnType<typeof setTimeout> | undefined;
   let readingAnchor: { node: HTMLElement; top: number; manual: boolean } | undefined;
-  const tail = tailScroll(content, closed, updateReadingPosition);
-  const releaseAnchor = () => { tail.cancel(); readingAnchor = undefined; };
+  const tail = tailScroll(content, closed, () => {
+    interaction.syncClampedTop();
+    updateReadingPosition();
+  });
+  const releaseAnchor = (upward?: boolean) => {
+    if (upward) interaction.noteUpwardIntent();
+    else { tail.cancel(); readingAnchor = undefined; }
+  };
+  const releaseAndDetachUp = () => {
+    tail.cancel();
+    readingAnchor = undefined;
+    if (followingTail) {
+      followingTail = false;
+      syncComposer();
+    }
+    scheduleScrollSync();
+  };
+  const interaction = createScrollInteraction(content, closed, {
+    onCancelTail: () => {
+      tail.cancel();
+      if (readingAnchor?.manual) readingAnchor = undefined;
+    },
+    onUserScrollUp: releaseAndDetachUp,
+    onInteractionEnd: () => {
+      flushDeferredOlderPage();
+      scheduleScrollSync();
+    },
+  });
   const live = options.live ? createDraftObserver({ flow, signal: closed, onState: newDraftState }) : undefined;
   if (options.pauseWhenHidden && document.visibilityState === "hidden") live?.pause();
 
@@ -856,10 +873,35 @@ export function showConversation(
     } else if (state.state === "stale_head") schedule();
   }
 
+  function clearDeferredOlderPage(): void {
+    deferredOlderPage = undefined;
+    if (deferredOlderTimer !== undefined) {
+      clearTimeout(deferredOlderTimer);
+      deferredOlderTimer = undefined;
+    }
+  }
+
+  function installOlderPage(next: Page): void {
+    clearDeferredOlderPage();
+    recordDetails(next);
+    before = next.before;
+    items = [...next.items, ...items];
+    if (options.workUsage || options.workWorkflow) workWitnesses = workRows(items);
+    draw(false, true);
+  }
+
+  function flushDeferredOlderPage(force = false): void {
+    if (!deferredOlderPage || closed.aborted) return;
+    if (!force && interaction.elasticOrTouching) return;
+    const next = deferredOlderPage;
+    installOlderPage(next);
+  }
+
   function updateReadingPosition(): void {
     const below = content.clientHeight > 0 && !atTranscriptEnd(content);
-    const next = !readingAnchor?.manual && !below;
-    const rows = below ? rowsBelow(content, paneRowPx(content)) : 0;
+    const next = !readingAnchor?.manual && !below && !interaction.interacting;
+    const rows = below ? rowsBelow(content, cachedRowPx) : 0;
+    if (next) readingAnchor = undefined;
     if (next !== followingTail || below !== contentBelow || rows !== rowsAbove) {
       contentBelow = below;
       rowsAbove = rows;
@@ -868,11 +910,35 @@ export function showConversation(
     }
   }
 
+  let pendingScrollMovedUp = false;
+  function scheduleScrollSync(): void {
+    if (scrollFrame || closed.aborted) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      if (closed.aborted) return;
+      const movedUp = pendingScrollMovedUp;
+      pendingScrollMovedUp = false;
+      updateReadingPosition();
+      if (!followingTail && !tail.running && !readingAnchor?.manual) {
+        const node = visibleAnchor(content);
+        readingAnchor = node ? { node, top: node.getBoundingClientRect().top, manual: false } : undefined;
+      }
+      flushDeferredOlderPage();
+      const clamped = Math.max(0, Math.min(content.scrollTop, maxScrollTop(content)));
+      const nearingStart = movedUp && clamped < Math.min(320, content.clientHeight * 0.45);
+      if (nearingStart && !tail.running && !followingTail && !readingAnchor?.manual && !deferredOlderPage &&
+          !interaction.elasticOrTouching && before && verified && !loading && !earlierReadFailed &&
+          content.clientHeight > 0 && options.active()) {
+        void read(true);
+      }
+    });
+  }
+
   function draw(scrollToTail: boolean, preserveAnchor: boolean, restored?: ReadingPosition["anchor"]): void {
     if (!preserveAnchor || restored) tail.cancel();
     if (tail.running) { flushSync(syncTranscript); return; }
     const manual = preserveAnchor && readingAnchor?.manual && readingAnchor.node.isConnected;
-    const keepTail = scrollToTail && !manual;
+    const keepTail = scrollToTail && !manual && !interaction.interacting;
     const anchor = !keepTail && preserveAnchor ? visibleAnchor(content) : undefined;
     if (keepTail || !preserveAnchor) readingAnchor = undefined;
     else if (anchor && !readingAnchor?.node.isConnected)
@@ -886,12 +952,15 @@ export function showConversation(
       content.scrollTop += rect.top - content.getBoundingClientRect().top - offset;
       readingAnchor = { node: restoredNode, top: restoredNode.getBoundingClientRect().top, manual: false };
     } else if (keepTail) {
-      content.scrollTop = content.scrollHeight;
+      const target = maxScrollTop(content);
+      if (Math.abs(content.scrollTop - target) > 0.5) content.scrollTop = target;
     } else if (readingAnchor?.node.isConnected) {
-      content.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+      const delta = readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+      if (Math.abs(delta) > 0.5) content.scrollTop += delta;
     } else if (!preserveAnchor) {
       content.scrollTop = 0;
     }
+    interaction.syncClampedTop();
     updateReadingPosition();
   }
 
@@ -1182,12 +1251,15 @@ export function showConversation(
       const next = result.page;
       placeholder = "No messages yet";
       if (older) {
-        recordDetails(next);
-        before = next.before;
-        items = [...next.items, ...items];
-        if (options.workUsage || options.workWorkflow) workWitnesses = workRows(items);
-        draw(false, true);
+        if (interaction.elasticOrTouching) {
+          clearDeferredOlderPage();
+          deferredOlderPage = next;
+          deferredOlderTimer = setTimeout(() => flushDeferredOlderPage(true), 450);
+        } else {
+          installOlderPage(next);
+        }
       } else {
+        clearDeferredOlderPage();
         const restored = !page && options.reading ? options.reading.archive.read(options.reading.scope, next) : undefined;
         const key = restored?.anchor?.key;
         const last = items.at(-1);
@@ -1358,43 +1430,41 @@ export function showConversation(
   }
 
   const resize = new ResizeObserver(() => {
+    cachedRowPx = paneRowPx(content);
     if (content.clientHeight === 0 || tail.running) return;
-    if (readingAnchor?.manual && readingAnchor.node.isConnected)
-      content.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
-    else if (followingTail && page !== undefined) content.scrollTop = content.scrollHeight;
-    else if (readingAnchor?.node.isConnected)
-      content.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+    if (readingAnchor?.manual && readingAnchor.node.isConnected) {
+      const delta = readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+      if (Math.abs(delta) > 0.5) content.scrollTop += delta;
+      interaction.syncClampedTop();
+    } else if (followingTail && !interaction.interacting && page !== undefined) {
+      const target = maxScrollTop(content);
+      if (Math.abs(content.scrollTop - target) > 0.5) content.scrollTop = target;
+      interaction.syncClampedTop();
+    } else if (!followingTail && !interaction.interacting && readingAnchor?.node.isConnected) {
+      const delta = readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+      if (Math.abs(delta) > 0.5) content.scrollTop += delta;
+      interaction.syncClampedTop();
+    }
     updateReadingPosition();
   });
   resize.observe(content);
   const transcriptRoot = content.querySelector(".transcript");
   if (transcriptRoot) resize.observe(transcriptRoot);
-  let previousTop = content.scrollTop;
   content.addEventListener("scroll", () => {
-    const top = content.scrollTop;
-    const movedUp = top < previousTop;
-    const nearingStart = movedUp && top < Math.min(180, content.clientHeight / 3);
-    previousTop = top;
-    // Following the tail: rows that grew after the last pin (markdown, Work, images) leave the end below the view
-    // without the reader moving. Only an upward move lets go of the tail; anything else pins it again.
-    if (followingTail && !movedUp && !tail.running && !readingAnchor?.manual && !atTranscriptEnd(content)) {
-      content.scrollTop = content.scrollHeight;
-      previousTop = content.scrollTop;
-      return;
+    const state = interaction.observeScroll();
+    if (state.movedUp) {
+      pendingScrollMovedUp = true;
+      if (followingTail) {
+        followingTail = false;
+        syncComposer();
+      }
     }
-    const keep = readingAnchor?.node.isConnected &&
-      (readingAnchor.manual || Math.abs(readingAnchor.node.getBoundingClientRect().top - readingAnchor.top) < 1);
-    if (!keep) readingAnchor = undefined;
-    updateReadingPosition();
-    if (nearingStart && !tail.running && !followingTail && !readingAnchor?.manual && before && verified && !loading && !earlierReadFailed &&
-      content.clientHeight > 0 && options.active()) void read(true);
+    if (readingAnchor && (!readingAnchor.node.isConnected ||
+        (!readingAnchor.manual && Math.abs(readingAnchor.node.getBoundingClientRect().top - readingAnchor.top) >= 1))) {
+      readingAnchor = undefined;
+    }
+    scheduleScrollSync();
   }, { signal: closed, passive: true });
-  for (const type of ["pointerdown", "wheel", "touchmove"])
-    content.addEventListener(type, releaseAnchor, { signal: closed, passive: true });
-  content.addEventListener("keydown", (event) => {
-    if (event.ctrlKey && event.key === "End") return;
-    if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(event.key)) releaseAnchor();
-  }, { signal: closed });
   window.addEventListener("pagehide", () => {
     saveDraft();
     saveReading();
@@ -1423,8 +1493,10 @@ export function showConversation(
           });
         }
       }
+      clearDeferredOlderPage();
       if (timer !== undefined) clearTimeout(timer);
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(scrollFrame);
       resize.disconnect();
       void unmount(transcript);
     },
@@ -1465,7 +1537,8 @@ export function showConversation(
     flushSync(syncTranscript);
   } else if (cached) {
     flushSync(syncTranscript);
-    content.scrollTop = cached.followingTail ? content.scrollHeight : cached.scrollTop;
+    content.scrollTop = cached.followingTail ? maxScrollTop(content) : cached.scrollTop;
+    interaction.syncClampedTop();
   }
   syncComposer();
   if (!seed) void read();

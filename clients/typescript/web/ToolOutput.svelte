@@ -234,7 +234,8 @@
     box-sizing: border-box;
     max-block-size: 14rem;
     overflow: auto;
-    overscroll-behavior: contain;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
     margin-block: 0.2rem 0.4rem;
     padding: 0.55rem 0.65rem;
     border: 1px solid var(--line);

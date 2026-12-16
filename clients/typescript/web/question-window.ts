@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { ClientError, RemoteError, cursorId } from "../src/index.ts";
 import type { Dtos, FlowClient } from "../src/index.ts";
-import { atTranscriptEnd, paneRowPx, rowsBelow, tailScroll, visibleInPane } from "./conversation-reading.ts";
+import { atTranscriptEnd, createScrollInteraction, maxScrollTop, paneRowPx, rowsBelow, tailScroll, visibleAnchor, visibleInPane } from "./conversation-reading.ts";
 import ConversationPane from "./ConversationPane.svelte";
 import { fitsImageSubmission, imageSizeMessage } from "./composer-images.ts";
 import { questionEffort, type ConsoleSettings } from "./composer-settings.ts";
@@ -468,9 +468,33 @@ export class QuestionWindow {
     let followTail = true;
     let contentBelow = false;
     let rowsAbove = 0;
-    let readingAnchor: { node: HTMLElement; top: number } | undefined;
-    const tail = tailScroll(pane, signal, () => updatePosition());
-    const releaseReadingAnchor = () => { tail.cancel(); readingAnchor = undefined; };
+    let cachedRowPx = paneRowPx(pane);
+    let scrollFrame = 0;
+    let readingAnchor: { node: HTMLElement; top: number; manual: boolean } | undefined;
+    const tail = tailScroll(pane, signal, () => {
+      interaction.syncClampedTop();
+      updatePosition();
+    });
+    const releaseReadingAnchor = (upward?: boolean) => {
+      if (upward) interaction.noteUpwardIntent();
+      else { tail.cancel(); readingAnchor = undefined; }
+    };
+    const interaction = createScrollInteraction(pane, signal, {
+      onCancelTail: () => {
+        tail.cancel();
+        if (readingAnchor?.manual) readingAnchor = undefined;
+      },
+      onUserScrollUp: () => {
+        tail.cancel();
+        readingAnchor = undefined;
+        if (followTail) {
+          followTail = false;
+          update();
+        }
+        scheduleScrollSync();
+      },
+      onInteractionEnd: () => scheduleScrollSync(),
+    });
     let resumeKeep = !!this.#keep;
     let readerNotice = "";
     let bringNotice = "";
@@ -495,7 +519,7 @@ export class QuestionWindow {
       anchor: (node) => {
         tail.cancel();
         followTail = false;
-        readingAnchor = visibleInPane(node, pane) ? { node, top: node.getBoundingClientRect().top } : undefined;
+        readingAnchor = visibleInPane(node, pane) ? { node, top: node.getBoundingClientRect().top, manual: true } : undefined;
         update();
       },
     } });
@@ -675,47 +699,62 @@ export class QuestionWindow {
         this.#change(true);
       },
     };
-    let previousTop = pane.scrollTop;
     const updatePosition = () => {
-      const below = !atTranscriptEnd(pane);
-      const movedUp = pane.scrollTop < previousTop;
-      previousTop = pane.scrollTop;
-      const next = !movedUp && !readingAnchor?.node.isConnected && !below;
-      const rows = below ? rowsBelow(pane, paneRowPx(pane)) : 0;
+      const below = pane.clientHeight > 0 && !atTranscriptEnd(pane);
+      const next = !readingAnchor?.manual && !below && !interaction.interacting;
+      const rows = below ? rowsBelow(pane, cachedRowPx) : 0;
+      if (next) readingAnchor = undefined;
       if (next === followTail && below === contentBelow && rows === rowsAbove) return;
       contentBelow = below;
       rowsAbove = rows;
       followTail = next;
       update();
     };
+    const scheduleScrollSync = () => {
+      if (scrollFrame || signal.aborted) return;
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        if (signal.aborted) return;
+        updatePosition();
+        if (!followTail && !tail.running && !readingAnchor?.manual) {
+          const node = visibleAnchor(pane);
+          readingAnchor = node ? { node, top: node.getBoundingClientRect().top, manual: false } : undefined;
+        }
+      });
+    };
     const resize = new ResizeObserver(() => {
+      cachedRowPx = paneRowPx(pane);
       if (!pane.clientHeight || tail.running) return;
-      if (readingAnchor?.node.isConnected) pane.scrollTop += readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
-      else if (followTail) {
-        pane.scrollTop = pane.scrollHeight;
-        previousTop = pane.scrollTop;
+      if (readingAnchor?.manual && readingAnchor.node.isConnected) {
+        const delta = readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+        if (Math.abs(delta) > 0.5) pane.scrollTop += delta;
+        interaction.syncClampedTop();
+      } else if (followTail && !interaction.interacting) {
+        const target = maxScrollTop(pane);
+        if (Math.abs(pane.scrollTop - target) > 0.5) pane.scrollTop = target;
+        interaction.syncClampedTop();
+      } else if (!followTail && !interaction.interacting && readingAnchor?.node.isConnected) {
+        const delta = readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+        if (Math.abs(delta) > 0.5) pane.scrollTop += delta;
+        interaction.syncClampedTop();
       }
       updatePosition();
     });
     resize.observe(pane);
     resize.observe(pane.querySelector(".transcript")!);
-    for (const eventName of ["pointerdown", "wheel", "touchmove"]) {
-      pane.addEventListener(eventName, (event) => {
-        releaseReadingAnchor();
-        if (eventName === "wheel" && (event as WheelEvent).deltaY < 0) {
-          followTail = false;
-          updatePosition();
-        }
-      }, { signal, passive: true });
-    }
-    pane.addEventListener("keydown", (event) => {
-      if (event.ctrlKey && event.key === "End") return;
-      if (["ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
-        releaseReadingAnchor();
-        if (["ArrowUp", "Home", "PageUp"].includes(event.key)) followTail = false;
+    pane.addEventListener("scroll", () => {
+      const state = interaction.observeScroll();
+      if (state.movedUp && followTail) {
+        followTail = false;
+        update();
       }
-    }, { signal });
-    pane.addEventListener("scroll", updatePosition, { signal, passive: true });
+      if (readingAnchor && (!readingAnchor.node.isConnected ||
+          (!readingAnchor.manual && Math.abs(readingAnchor.node.getBoundingClientRect().top - readingAnchor.top) >= 1))) {
+        readingAnchor = undefined;
+      }
+      scheduleScrollSync();
+    }, { signal, passive: true });
+    signal.addEventListener("abort", () => cancelAnimationFrame(scrollFrame), { once: true });
 
     const bringAnswer = async (answer: string) => {
       const available = () => !signal.aborted && !this.#retired && !this.#disposal;
@@ -761,9 +800,14 @@ export class QuestionWindow {
         bring: (answer) => { void bringAnswer(answer); } }));
       renderedTail = this.#tail;
       renderedDrafts = this.#drafts;
-      if (followTail && !tail.running) {
-        pane.scrollTop = pane.scrollHeight;
-        previousTop = pane.scrollTop;
+      if (followTail && !tail.running && !interaction.interacting) {
+        const target = maxScrollTop(pane);
+        if (Math.abs(pane.scrollTop - target) > 0.5) pane.scrollTop = target;
+        interaction.syncClampedTop();
+      } else if (!followTail && !tail.running && !interaction.interacting && readingAnchor?.node.isConnected) {
+        const delta = readingAnchor.node.getBoundingClientRect().top - readingAnchor.top;
+        if (Math.abs(delta) > 0.5) pane.scrollTop += delta;
+        interaction.syncClampedTop();
       }
     };
 

@@ -126,7 +126,7 @@
   .diff-bar button { padding: 0.2rem 0.55rem; min-block-size: 1.65rem; }
   button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
   .diff-lines {
-    block-size: 14rem; overflow: auto; overscroll-behavior: contain;
+    block-size: 14rem; overflow: auto; overscroll-behavior-x: contain; overscroll-behavior-y: auto;
     margin-block: 0.25rem 0.4rem; border: 1px solid var(--line); background: var(--surface);
   }
   .diff-lines:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

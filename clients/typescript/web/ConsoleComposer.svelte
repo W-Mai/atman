@@ -592,6 +592,14 @@
 </script>
 
 {#key binding}
+{#if view.hasEarlierView && !settingsOpen && !completions.length && !lookupNotice}
+  <div class="jump-latest-anchor">
+    <button type="button" class="console-button latest" data-unread={view.rowsBelow ? "true" : undefined}
+      aria-label="Scroll to latest" aria-keyshortcuts="Control+End"
+      title="Scroll to latest · Ctrl+End" data-binding={binding}
+      onclick={(event) => { if (current(event)) jumpLatest(); }}>↓<span class="latest-word">{view.rowsBelow ? ` ${view.rowsBelow} new` : " latest"}</span></button>
+  </div>
+{/if}
 {#if view.inbox}
   {@const identity = binding}
   <InboxQueue bind:this={queue} returnToDraft={() => editor?.focus({preventScroll: true})} view={view.inbox} dispatch={(action) => inbox(identity, action)} />
@@ -654,11 +662,6 @@
       {#if lastFold !== undefined}
         <button type="button" class="console-button" title="Expand pasted text (Tab at marker)" aria-label="Expand pasted text"
           onclick={() => { if (!expandPaste()) expandPaste(lastFold); editor?.focus(); }}>↔</button>
-      {/if}
-      {#if view.hasEarlierView}
-        <button type="button" class="console-button latest" aria-label="Scroll to latest" aria-keyshortcuts="Control+End"
-          title="Scroll to latest · Ctrl+End" data-binding={binding}
-          onclick={(event) => { if (current(event)) jumpLatest(); }}>↓<span class="latest-word">{view.rowsBelow ? ` ${view.rowsBelow} new` : " latest"}</span></button>
       {/if}
     </div>
     <div class="top-controls">
@@ -908,9 +911,50 @@
     text-overflow: ellipsis;
     font-size: var(--fs-xs);
   }
-  .latest { flex: none; color: var(--accent); }
-  /* The terminal shows \`↓ N new\` (input_console.rs) and shrinks it to ↓ in a narrow input. */
-  @media (width < 624px) { .latest-word { display: none; } }
+  .jump-latest-anchor {
+    position: relative;
+    block-size: 0;
+    max-inline-size: var(--read-width);
+    margin-inline: auto;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .latest {
+    position: absolute;
+    inset-block-end: 0.65rem;
+    inset-inline-start: 50%;
+    translate: -50% 0;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35ch;
+    min-block-size: var(--row-h);
+    padding: 0.25rem 1.3ch;
+    border: 1px solid var(--line);
+    border-inline-start: 2px solid var(--accent);
+    border-radius: 0;
+    background: var(--surface);
+    color: var(--fg);
+    font-family: var(--atman-mono);
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .latest[data-unread="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .latest:not(:disabled):is(:hover, :focus-visible) {
+    background: var(--work-hover);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  @media (pointer: coarse) {
+    .latest {
+      min-block-size: 44px;
+      padding-inline: 1.6ch;
+    }
+  }
   .console-top,
   .console-bottom {
     position: static;

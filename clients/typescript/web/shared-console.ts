@@ -110,10 +110,12 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
       jumpLatest();
     } else if (!event.ctrlKey && !event.altKey && (event.key === "PageUp" || event.key === "PageDown")) {
       event.preventDefault();
-      releaseReadingAnchor();
+      const up = event.key === "PageUp";
+      releaseReadingAnchor(up);
       const style = getComputedStyle(pane.querySelector(".entry") ?? pane);
       const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.5;
-      pane.scrollBy({ top: (event.key === "PageUp" ? -10 : 10) * line, behavior: "instant" });
+      const step = Math.max(10 * line, Math.floor(pane.clientHeight * 0.85));
+      pane.scrollBy({ top: up ? -step : step, behavior: "instant" });
     }
   }, { signal: lifetime.signal });
 
