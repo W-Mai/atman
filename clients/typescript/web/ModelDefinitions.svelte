@@ -196,7 +196,7 @@
           {#if reasoning === "budget_tokens"}<label>Reasoning tokens<input type="number" min="1" step="1" required bind:value={tokens}/></label>{/if}
           <label class="switch"><input type="checkbox" bind:checked={enabled}/>Enabled</label>
         {/if}
-        <nav><button>Save {singular}</button>
+        <nav class="editor-actions"><button class="primary">Save {singular}</button>
           {#if section === "models" && testAvailable}
             <button type="button" disabled={!probeDraft.provider || !probeDraft.model} title="Send one test prompt using this draft" onclick={testConnection}>Test connection</button>
           {/if}
@@ -213,7 +213,7 @@
     <button class="tab" aria-pressed={section === "aliases"} onclick={() => tab("aliases")}>Aliases</button></nav>
   <form class="bar" onsubmit={e => {e.preventDefault(); void load();}}>
     <input aria-label="Filter definitions" bind:value={query} oninput={search} placeholder="Filter by name, model or provider…" maxlength="256"/>
-    <button disabled={busy}>Refresh</button><button type="button" disabled={busy || !page} onclick={() => edit()}>Add {singular}</button>
+    <button disabled={busy}>Refresh</button><button type="button" class="primary" disabled={busy || !page} onclick={() => edit()}>Add {singular}</button>
   </form>
   {#if page}
     {#if section === "models"}

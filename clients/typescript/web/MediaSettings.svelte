@@ -168,7 +168,7 @@
         <nav><button type="button" disabled={busy} onclick={() => removing = false}>Cancel</button>
           <button type="button" disabled={busy} onclick={() => apply({action:"remove", kind:section.kind}, mediaTitle(section.kind) + " section removed.")}>Confirm removal</button></nav>
       {:else}
-        <nav><button>Save</button>
+        <nav class="editor-actions"><button class="primary">Save</button>
           {#if section.kind === "video" && !section.configured}<button type="button" onclick={example}>Add from example</button>{/if}
           {#if section.configured}<button type="button" onclick={() => removing = true}>Remove…</button>{/if}</nav>
       {/if}

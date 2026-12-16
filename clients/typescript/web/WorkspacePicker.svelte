@@ -10,7 +10,7 @@
   type OpenRequest = Dtos["OpenWorkspaceRequest"];
   type Receipt = Dtos["WorkspaceOpenResponse"];
   type Ready = Extract<Dtos["WorkspaceOpenProgress"], { state: "conversation_ready" }>;
-  type Connection = { api: AtmanClient; scope: string; signal: AbortSignal };
+  type Connection = { api: AtmanClient; scope: string; signal: AbortSignal; rootsSupported?: boolean };
   type Pending = { scope: string; path: string; request: OpenRequest };
   type Branch = { expanded: boolean; names: readonly string[]; page?: FolderPage | undefined; busy?: boolean; error?: string | undefined };
   type Read = { root: string; parts: readonly string[]; controller: AbortController };
@@ -23,8 +23,10 @@
     pinObserved: () => void;
     hasPending: (pending: boolean) => void;
     focusConversation: () => void;
+    openDirectoryPath?: (projectRoot: string, signal: AbortSignal) => Promise<void>;
+    knownProjects?: () => readonly string[];
   };
-  let { storage, host, captureNavigation, install, pinObserved, hasPending, focusConversation }: Props = $props();
+  let { storage, host, captureNavigation, install, pinObserved, hasPending, focusConversation, openDirectoryPath, knownProjects }: Props = $props();
 
   const storageKey = "atman.web.workspace-open.v1";
   const fresh: Branch = { expanded: false, names: [] };
@@ -54,6 +56,13 @@
   let mayChooseAgain = $state(false);
   let storageFailed = $state(false);
   let installed = false;
+  let directMode = $state(false);
+  let directPath = $state("");
+  let directBusy = $state(false);
+  let directError = $state("");
+  let directInput = $state<HTMLInputElement>();
+  let recentProjects = $state.raw<readonly string[]>([]);
+  let directRequestId: string | undefined;
 
   const branch = (rootId: string, parts: readonly string[]) => branches.get(key(rootId, parts)) ?? fresh;
   const setBranch = (rootId: string, parts: readonly string[], next: Branch) => {
@@ -147,6 +156,12 @@
     rootBusy = false;
     rootError = "";
     filter = "";
+    directMode = false;
+    directPath = "";
+    directBusy = false;
+    directError = "";
+    directRequestId = undefined;
+    recentProjects = [];
     opener = undefined;
     if (dialog?.open) dialog.close();
   }
@@ -158,11 +173,20 @@
     pickerHost = targetHost ?? host;
     opener = trigger;
     installed = false;
+    directMode = connection.rootsSupported === false;
+    directPath = "";
+    directError = "";
+    directRequestId = undefined;
+    recentProjects = knownProjects?.() ?? [];
     visible = new AbortController();
     dialog.showModal();
     if (pending) {
       if (!operation) void checkOpen();
-    } else void loadRoots();
+    } else if (directMode) {
+      void tick().then(() => directInput?.focus({ preventScroll: true }));
+    } else {
+      void loadRoots();
+    }
   }
 
   function close(): void {
@@ -201,7 +225,13 @@
         roots = result.directory.roots;
         const next = roots.find(({ id }) => id === root?.id) ?? roots[0];
         if (next) switchRoot(next);
-        else root = undefined;
+        else {
+          root = undefined;
+          if (openDirectoryPath) {
+            await tick();
+            if (!signal.aborted && dialog.open) directInput?.focus({ preventScroll: true });
+          }
+        }
       } else rootError = workspaceBrowseError[result.reason];
     } catch {
       if (!signal.aborted) rootError = "Could not load workspace roots.";
@@ -423,6 +453,29 @@
     void installReady(connection, pending, receipt.progress, visible, captureNavigation());
   }
 
+  async function submitDirectPath(): Promise<void> {
+    const source = connection;
+    const view = visible;
+    const projectRoot = directPath.trim();
+    if (!source || !view || !openDirectoryPath || !projectRoot || directBusy) return;
+    const signal = AbortSignal.any([source.signal, view.signal]);
+    directBusy = true;
+    directError = "";
+    directRequestId ??= projectRoot;
+    try {
+      await openDirectoryPath(projectRoot, signal);
+      if (signal.aborted || connection !== source || visible !== view) return;
+      installed = true;
+      close();
+    } catch (error) {
+      if (!signal.aborted && connection === source && visible === view) {
+        directError = error instanceof Error ? error.message : "Could not open project directory.";
+      }
+    } finally {
+      directBusy = false;
+    }
+  }
+
   function chooseAgain(): void {
     if (!mayChooseAgain || operation) return;
     remember(undefined);
@@ -506,11 +559,51 @@
           <button type="button" class="primary" onclick={() => void submitOpen()} disabled={operation !== undefined}>Retry open</button>
         {/if}
       </footer>
+    {:else if openDirectoryPath && (directMode || (!root && !rootBusy && !rootError))}
+      {#if roots.length > 0}
+        <div class="picker-mode-row">
+          <button type="button" onclick={() => { directMode = false; directError = ""; }}>‹ Browse workspace roots</button>
+        </div>
+      {/if}
+      <p class="dialog-copy">
+        {roots.length === 0
+          ? "No workspace roots are configured on this host. Enter any host directory path to open a project."
+          : "Enter a directory path on this host to open a project."}
+      </p>
+      {#if recentProjects.length > 0}
+        <div class="known-projects" role="group" aria-label="Known project directories">
+          {#each recentProjects.slice(0, 6) as path (path)}
+            <button type="button" class="known-project-chip" title={path} disabled={directBusy}
+              onclick={() => { directPath = path; directError = ""; directInput?.focus(); }}>
+              {path.split(/[/\\]/).filter(Boolean).at(-1) || path}
+            </button>
+          {/each}
+        </div>
+      {/if}
+      <form id="workspace-direct-form" class="direct-path-form" onsubmit={(event) => { event.preventDefault(); void submitDirectPath(); }}>
+        <label>
+          <span>Project directory path</span>
+          <input bind:this={directInput} bind:value={directPath} placeholder="/path/to/project" spellcheck="false" autocomplete="off" readonly={directBusy} />
+        </label>
+        {#if directError}<p class="workspace-error" role="alert">{directError}</p>{/if}
+      </form>
+      <footer class="workspace-actions">
+        <button type="submit" form="workspace-direct-form" class="primary" disabled={directBusy || !directPath.trim()}>
+          {directBusy ? "Opening…" : "Open project"}
+        </button>
+      </footer>
     {:else}
-      {#if roots.length > 1 && root}
-        <select aria-label="Workspace root" value={root.id} onchange={changeRoot}>
-          {#each roots as entry (entry.id)}<option value={entry.id}>{entry.label}</option>{/each}
-        </select>
+      {#if (roots.length > 1 && root) || (root && openDirectoryPath)}
+        <div class="picker-mode-row">
+          {#if roots.length > 1 && root}
+            <select aria-label="Workspace root" value={root.id} onchange={changeRoot}>
+              {#each roots as entry (entry.id)}<option value={entry.id}>{entry.label}</option>{/each}
+            </select>
+          {/if}
+          {#if root && openDirectoryPath}
+            <button type="button" onclick={() => { directMode = true; directError = ""; void tick().then(() => directInput?.focus()); }}>Enter path…</button>
+          {/if}
+        </div>
       {/if}
       {#if root}
         {@const currentRoot = root}
@@ -531,7 +624,12 @@
             <p><span class="loading-mark" aria-hidden="true"></span> Loading workspace roots…</p>
           {:else if rootError}
             <p class="workspace-error">{rootError}</p>
-            <button type="button" onclick={() => void loadRoots()}>Retry</button>
+            <div class="picker-mode-row">
+              <button type="button" onclick={() => void loadRoots()}>Retry</button>
+              {#if openDirectoryPath}
+                <button type="button" class="primary" onclick={() => { directMode = true; rootError = ""; void tick().then(() => directInput?.focus()); }}>Enter path instead</button>
+              {/if}
+            </div>
           {:else}
             <p>No workspace roots</p>
             <p class="dialog-copy">Add a root in workspace-roots.toml on this host.</p>
@@ -605,4 +703,10 @@
   .workspace-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; min-inline-size: 0; gap: 0.45rem; }
   .workspace-actions .workspace-path { margin-inline-end: auto; }
   .workspace-path { min-inline-size: 0; color: var(--muted); overflow-wrap: anywhere; font-size: var(--fs); }
+  .picker-mode-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.45rem; }
+  .known-projects { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+  .known-project-chip { font-size: var(--fs-xs); padding: 0.25rem 0.7ch; }
+  .direct-path-form { display: grid; gap: 0.5rem; }
+  .direct-path-form label { display: grid; gap: 0.3rem; font-size: var(--fs-xs); color: var(--muted); }
+  .direct-path-form input { font-size: var(--fs); color: var(--fg); }
 </style>

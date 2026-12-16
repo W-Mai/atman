@@ -211,4 +211,15 @@
   }
   .close-hint { color: var(--muted); font-size: var(--fs-xs); }
   header button { min-inline-size: var(--row-h); min-block-size: var(--row-h); }
+  dialog.panel-window.panel-window .window-body :global(button.primary) { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+  dialog.panel-window.panel-window .window-body :global(button.primary:not(:disabled):hover) { background: color-mix(in srgb, var(--accent) 82%, var(--fg)); }
+  dialog.panel-window.panel-window .window-body :global(nav > button) { flex: none; }
+  dialog.panel-window.panel-window .window-body :global(nav.editor-actions) {
+    position: sticky;
+    inset-block-end: -12px;
+    z-index: 1;
+    background: var(--panel);
+    padding-block: 0.55rem;
+    border-block-start: 1px solid var(--line);
+  }
 </style>

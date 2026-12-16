@@ -167,7 +167,7 @@
 {:else if view === "list"}
   <form class="bar" onsubmit={e => { e.preventDefault(); void load(); }}>
     <input bind:this={filter} aria-label="Filter providers" bind:value={query} oninput={search} onkeydown={navigate} maxlength="256" placeholder="Filter providers…"/>
-    <button disabled={busy}>Refresh</button><button type="button" disabled={busy || !page} onclick={() => edit()}>Add provider</button>
+    <button disabled={busy}>Refresh</button><button type="button" class="primary" disabled={busy || !page} onclick={() => edit()}>Add provider</button>
     {#if loginAvailable}<button type="button" disabled={busy || !page} onclick={() => {view="login";problem=notice="";}}>Sign in…</button>{/if}
   </form>
   {#if page}
@@ -234,7 +234,7 @@
       <div class="pair"><label>Max output tokens<input type="number" min="1" step="1" bind:value={maxTokens}/></label>
         <label>Max tools<input type="number" min="0" step="1" bind:value={maxTools}/></label></div>
       <label class="switch"><input type="checkbox" bind:checked={enabled}/>Enabled</label>
-      <nav><button>Save provider</button>
+      <nav class="editor-actions"><button class="primary">Save provider</button>
         {#if testAvailable}<button type="button" disabled={!name.trim()} onclick={e => { if (e.currentTarget.form?.reportValidity()) void test(); }}>Test connection</button>{/if}</nav>
     </fieldset>
   </form>

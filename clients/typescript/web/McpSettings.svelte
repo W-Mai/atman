@@ -170,8 +170,8 @@
           <label class="switch"><input type="checkbox" bind:checked={replaceToken}/>{row?.has_token ? "Replace saved bearer token" : "Set bearer token"}</label>
           {#if replaceToken}<label>Bearer token<input type="password" autocomplete="new-password" bind:value={token} placeholder="Empty clears the stored token"/></label>{/if}
         </details>
-        <nav>
-          <button type="submit">Save registration</button>
+        <nav class="editor-actions">
+          <button type="submit" class="primary">Save registration</button>
           {#if row}{#if testAvailable && flow.testMcp}<button type="button" onclick={testSaved}>Test saved connection</button>{/if}<button type="button" onclick={() => apply({kind:"set_enabled",enabled:row!.disabled})}>{row.disabled ? "Enable" : "Disable"}</button>
             <button type="button" onclick={() => {removing = true; error = "";}}>Remove…</button>{/if}
         </nav>
@@ -181,7 +181,7 @@
 {:else}
   <form class="bar" onsubmit={e => {e.preventDefault(); void load();}}>
     <input aria-label="Find MCP registrations" placeholder="Filter registrations…" maxlength="256" bind:value={query} oninput={search}/>
-    <button disabled={busy}>Refresh</button><button type="button" disabled={!page || busy} onclick={() => open()}>Add server</button>
+    <button disabled={busy}>Refresh</button><button type="button" class="primary" disabled={!page || busy} onclick={() => open()}>Add server</button>
   </form>
   <p><small>Changes apply to Sessions using this configuration. Use Reload servers in the live catalog to reconnect this Flow.</small></p>
   {#if page}<div class="rows">

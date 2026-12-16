@@ -372,6 +372,21 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       return installed;
     },
     focusConversation: () => content.focus({ preventScroll: true }),
+    knownProjects: () => groupProjects().map((project) => project.root).filter(Boolean),
+    openDirectoryPath: async (projectRoot: string, signal: AbortSignal) => {
+      const source = api;
+      if (!source || signal.aborted) return;
+      const selection = revision;
+      const sessionId = crypto.randomUUID();
+      const folderName = projectRoot.split(/[/\\]/).filter(Boolean).at(-1) || "Untitled Session";
+      await source.createSession({ session_id: sessionId, title: folderName, project_root: projectRoot }, { signal });
+      if (api !== source || signal.aborted) return;
+      refreshDirectory();
+      if (selection === revision) {
+        setSidebar(false);
+        await selectSession(sessionId, true);
+      }
+    },
   } });
   forkStatusButton.addEventListener("click", () => fork.show(forkStatusButton), { signal: lifetime.signal });
   type SessionRow = Dtos["ListSessionsResponse"][number] & {cleanupPending?: boolean; updated_at?: string | null; tail?: string; goal?: string | null};
@@ -497,6 +512,21 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       newProjectButton.classList.toggle("workspace-pending", pending);
     },
     focusConversation: () => content.focus({ preventScroll: true }),
+    knownProjects: () => groupProjects().map((project) => project.root).filter(Boolean),
+    openDirectoryPath: async (projectRoot: string, signal: AbortSignal) => {
+      const source = api;
+      if (!source || signal.aborted) return;
+      const selection = revision;
+      const sessionId = crypto.randomUUID();
+      const folderName = projectRoot.split(/[/\\]/).filter(Boolean).at(-1) || "Untitled Session";
+      await source.createSession({ session_id: sessionId, title: folderName, project_root: projectRoot }, { signal });
+      if (api !== source || signal.aborted) return;
+      refreshDirectory();
+      if (selection === revision) {
+        setSidebar(false);
+        await selectSession(sessionId, true);
+      }
+    },
   } });
 
   const browserKeys = {
@@ -2586,8 +2616,11 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       projectPreviewSupported = conversationSupported && available("flow.preview");
       const workspaceSupported = projectsSupported && conversationSupported && ["project.workspaceRoots", "project.workspaceFolders",
         "project.openWorkspace", "project.workspaceOpenStatus", "session.open", "session.flows", "flow.events"].every(available);
-      newProjectButton.hidden = !workspaceSupported;
-      if (workspaceSupported) workspacePicker.bind({ api: source, scope: draftScope, signal: connection.signal });
+      const canCreateSession = available("session.create");
+      newProjectButton.hidden = !(workspaceSupported || canCreateSession);
+      if (workspaceSupported || canCreateSession) {
+        workspacePicker.bind({ api: source, scope: draftScope, signal: connection.signal, rootsSupported: workspaceSupported });
+      }
       questionsSupported = conversationSupported && questionMethods.every(available);
       questionControls = { stop: questionsSupported && questionStopMethods.every(available),
         refresh: questionsSupported && questionRefreshMethods.every(available), keep: questionsSupported && questionKeepMethods.every(available),
@@ -2707,13 +2740,21 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const createDialog = creation.node;
   const title = field("Title", "Untitled Session");
   const directory = field("Project directory", "Host directory (optional)");
+  const createProjects = element("div", "create-project-chips");
+  const createActions = element("div", "dialog-actions");
+  const browseCreateFolder = button("Browse folders…", "Browse folders on host", () => {
+    createDialog.close();
+    workspacePicker.show(newProjectButton, activeHost);
+  });
   const createButton = element("button", "primary", "Create");
   createButton.type = "submit";
+  createActions.append(browseCreateFolder, createButton);
   creation.form.append(
     title.label,
     directory.label,
+    createProjects,
     creation.error,
-    createButton,
+    createActions,
   );
   /**
    * New Session. The directory starts as the project asked for, else the selected Session's project. From a project's own
@@ -2728,6 +2769,18 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       creation.form.requestSubmit();
       return;
     }
+    const known = groupProjects().map((entry) => entry.root).filter(Boolean).slice(0, 6);
+    createProjects.replaceChildren(...known.map((rootPath) => {
+      const label = rootPath.split(/[/\\]/).filter(Boolean).at(-1) || rootPath;
+      const chip = button(label, rootPath, () => {
+        directory.input.value = rootPath;
+        title.input.focus();
+      });
+      chip.title = rootPath;
+      return chip;
+    }));
+    createProjects.hidden = known.length === 0;
+    browseCreateFolder.hidden = newProjectButton.hidden;
     if (!createDialog.open) createDialog.showModal();
     title.input.focus();
   }

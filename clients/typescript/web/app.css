@@ -360,8 +360,18 @@ dialog {
 }
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.65rem;
+}
+.create-project-chips:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.create-project-chips button {
+  font-size: var(--fs-xs);
+  padding: 0.25rem 0.7ch;
 }
 .dialog-heading {
   display: flex;

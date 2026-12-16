@@ -418,6 +418,34 @@
   header strong { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .close-hint { color: var(--muted); font-size: var(--fs-xs); }
   header button { min-inline-size: var(--row-h); min-block-size: var(--row-h); }
+  dialog.panel-window.panel-window > header > button.icon { inline-size: var(--row-h); min-inline-size: var(--row-h); min-block-size: var(--row-h); padding: 0; background: transparent; color: var(--muted); }
+  dialog.panel-window.panel-window > header > button.icon:not(:disabled):is(:hover, :focus-visible) { background: var(--work-hover); color: var(--fg); }
+  dialog.panel-window.panel-window .window-body :global(button) {
+    inline-size: auto;
+    min-block-size: var(--row-h);
+    justify-content: center;
+    padding: 0.45rem 1.2ch;
+    background: var(--band);
+    color: var(--fg);
+    font: var(--fs) var(--atman-mono);
+  }
+  dialog.panel-window.panel-window .window-body :global(button:not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)) { background: var(--hover); color: var(--fg); }
+  dialog.panel-window.panel-window .window-body :global(button.primary) { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+  dialog.panel-window.panel-window .window-body :global(button.primary:not(:disabled):hover) { background: color-mix(in srgb, var(--accent) 82%, var(--fg)); }
+  dialog.panel-window.panel-window .window-body :global(button.danger) { color: var(--danger); }
+  dialog.panel-window.panel-window .window-body :global(nav > button) { flex: none; }
+  dialog.panel-window.panel-window .window-body :global(:is(.rows, .hits) button) { inline-size: 100%; justify-content: space-between; text-align: start; background: transparent; }
+  dialog.panel-window.panel-window .window-body :global(button:is(.group-head, .record)) { inline-size: 100%; justify-content: flex-start; text-align: start; }
+  dialog.panel-window.panel-window .window-body :global(.record) { background: var(--surface); }
+  dialog.panel-window.panel-window .window-body :global(button[aria-pressed="true"].tab) { background: var(--tab-on); color: var(--accent); }
+  dialog.panel-window.panel-window .window-body :global(nav.editor-actions) {
+    position: sticky;
+    inset-block-end: -12px;
+    z-index: 1;
+    background: var(--panel);
+    padding-block: 0.55rem;
+    border-block-start: 1px solid var(--line);
+  }
   mark { background: transparent; color: var(--accent); font-weight: bold; }
   form select { padding: .35lh .6ch; border: 1px solid var(--line); color: var(--fg); background-color: var(--bg); font: inherit; max-width: 42%; }
   form input { min-width: 0; flex: 1; }
