@@ -59,6 +59,7 @@
   let newProjectButton!: HTMLButtonElement;
   let refreshButton!: HTMLButtonElement;
   let themeChoice = $state<ThemeChoice>("system");
+  let connectionBadge = $state<{ tone: string; mark: string; label: string }>({ tone: "bad", mark: "[ ]", label: "Disconnected" });
   $effect(() => observeTheme((choice) => { themeChoice = choice; }));
   let focusRail: FocusRail | undefined = $state();
   let overview = $state.raw<OverviewView | undefined>();
@@ -198,6 +199,7 @@
       if (connectionState.dataset.tone !== next) connectionState.dataset.tone = next;
       if (connectionState.dataset.mark !== mark) connectionState.dataset.mark = mark;
       if (label) connectionState.setAttribute("aria-label", label);
+      connectionBadge = { tone: next, mark, label: label || "Disconnected" };
     };
     const tone = new MutationObserver(paintTone);
     paintTone();
@@ -369,6 +371,7 @@
       {/if}
       <button bind:this={hostButton} data-command="hosts" type="button" class="theme-switch host-switch" aria-label="Switch Host" title="Switch Host (hosts.toml)" aria-haspopup="dialog" hidden>@local ▾</button>
       <span bind:this={connectionState} class="connection-state">Disconnected</span>
+      <span class="connection-badge" data-tone={connectionBadge.tone} title={connectionBadge.label} aria-hidden="true">{connectionBadge.mark}</span>
       <button bind:this={forkStatusButton} type="button" class="icon workspace-pending" aria-label="Resume Session Fork"
         title="Resume Session Fork" aria-haspopup="dialog" hidden inert={projectsDrawer || (overviewOpen && compactFocus)}>⑂</button>
       <button bind:this={settingsButton} data-command="settings" type="button" class="icon labeled settings-toggle" aria-label="Settings" title="Settings"

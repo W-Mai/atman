@@ -756,9 +756,10 @@
         {/key}
       {/if}
       {#if view.settings}
-        <button type="button" class="model" data-command="model" title="Browse Models" aria-label="Browse Models" aria-haspopup="dialog"
+        <button type="button" class="model" data-command="model" data-unavailable={model?.status !== "ready" && model?.status !== "pending" ? "true" : undefined}
+          title="Browse Models" aria-label="Browse Models" aria-haspopup="dialog"
           data-binding={binding} onclick={(event) => openSettings(event)}>
-          {model?.status === "ready" ? model.model : model?.status === "pending" ? "Models" : "Model unavailable"}
+          {model?.status === "ready" ? model.model : model?.status === "pending" ? "Models" : "Model unavailable · Setup"}
         </button>
       {/if}
     </div>
@@ -885,7 +886,8 @@
     anchor-name: --active-console;
     border: 1px solid var(--frame);
     background: var(--bg);
-    padding: .85rem 2ch .95rem;
+    padding: 0;
+    display: grid;
   }
   .input-console[data-trust="cyan"] { --frame: var(--accent); }
   .input-console[data-trust="green"] { --frame: var(--success); }
@@ -896,8 +898,7 @@
   .input-console { transition: border-color .35s; }
   .input-console[data-working][data-trust], .input-console[data-working] { --frame: var(--faint); }
 
-  /* One clean line, as in the terminal: no second inner line, so the corners and the label gaps stay whole.
-     Focus is shown by the line at full strength; a frame the keys do not go to is a little dimmer. */
+  /* Focus is shown by the line at full strength; an unfocused frame dims subtly without breaking the inset chrome. */
   .input-console:not(:focus-within) { border-color: color-mix(in srgb, var(--frame) 70%, var(--bg)); }
 
   .console-target {
@@ -912,24 +913,25 @@
   @media (width < 624px) { .latest-word { display: none; } }
   .console-top,
   .console-bottom {
-    position: absolute;
-    inset-inline: 0.65rem;
+    position: static;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.35rem;
+    gap: 0.45rem;
     min-inline-size: 0;
+    padding: 0.2rem 0.65rem;
+    background: var(--surface);
     line-height: 1;
   }
 
   .console-top {
-    inset-block-start: 0;
-    translate: 0 -50%;
+    min-block-size: 2rem;
+    border-block-end: 1px solid var(--line);
   }
 
   .console-bottom {
-    inset-block-end: 0;
-    translate: 0 50%;
+    min-block-size: 2.1rem;
+    border-block-start: 1px solid var(--line);
   }
 
   .input-heading,
@@ -939,16 +941,8 @@
   .composer-buttons {
     display: flex;
     align-items: center;
-    gap: 0.45rem;
+    gap: 0.4rem;
     min-inline-size: 0;
-  }
-
-  /* Only the labels hide the frame line behind them; the gaps between labels show it, so the border has no holes. */
-  .input-heading > *,
-  .top-controls > *,
-  .model-settings > *,
-  .composer-buttons > * {
-    background: var(--bg);
   }
 
   .composer-buttons {
@@ -967,13 +961,13 @@
   }
 
   textarea {
-    --editor-padding: 0.25rem;
+    --editor-padding: 0.65rem;
     display: block;
     inline-size: 100%;
     field-sizing: content;
     min-block-size: min(32dvh, calc(3lh + 2 * var(--editor-padding)));
     max-block-size: min(36dvh, calc(12lh + 2 * var(--editor-padding)));
-    padding: var(--editor-padding) 0.15rem;
+    padding: var(--editor-padding) 0.85rem;
     border: 0;
     resize: none;
     color: var(--fg);
@@ -988,17 +982,16 @@
   }
 
   .console-button {
-    min-block-size: 1.8rem;
-    padding: 0.18rem 0.45rem;
+    min-block-size: 1.85rem;
+    padding: 0.2rem 0.55rem;
     border: 0;
     border-radius: 0;
     color: var(--muted);
-    background: var(--bg);
+    background: transparent;
     white-space: nowrap;
   }
 
-  /* A disabled label dims its text, not its background: the frame line must not show through it. */
-  .console-button:disabled { opacity: 1; color: color-mix(in srgb, var(--muted) 72%, var(--bg)); }
+  .console-button:disabled { opacity: 0.45; color: var(--muted); }
   .console-button.send:disabled { color: var(--faint); }
 
   .console-button:not(:disabled):hover {
@@ -1006,8 +999,16 @@
     background: var(--hover);
   }
 
+  .console-button.send:not(:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 700;
+    padding-inline: 0.85rem;
+  }
+
   .console-button.send:not(:disabled):hover {
-    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 82%, var(--fg));
+    color: var(--on-accent);
   }
 
   .latest,
@@ -1035,9 +1036,13 @@
     border: 0;
     border-radius: 0;
     color: inherit;
-    background: var(--bg);
+    background: transparent;
     padding-inline: .45rem;
     font: inherit;
+  }
+
+  .model[data-unavailable="true"] {
+    color: var(--warn);
   }
 
   .model:hover,
@@ -1066,7 +1071,7 @@
     align-items: center;
     gap: 0.5rem 0.75rem;
     flex-wrap: wrap;
-    margin-block-start: 0.95rem;
+    margin-block-start: 0.65rem;
     color: var(--muted);
   }
 
@@ -1076,16 +1081,16 @@
   }
 
   @media (max-width: 430px) {
-    .console-top, .console-bottom { inset-inline: .45rem; }
-    .console-button { min-block-size: 2.6rem; padding-inline: .4rem; }
-    .console-top, .trust, .top-controls, .model-settings, .composer-buttons { gap: .12rem; }
-    .console-target { max-inline-size: 14ch; }
+    .console-top, .console-bottom { padding: 0.15rem 0.45rem; }
+    .console-button { min-block-size: 2.35rem; padding-inline: .45rem; }
+    .console-top, .trust, .top-controls, .model-settings, .composer-buttons { gap: .18rem; }
+    .console-target { max-inline-size: 12ch; }
     .top-controls > button, .composer-buttons button { min-inline-size: 2rem; }
-    .input-console { padding-inline: 1.2ch; }
+    textarea { padding: 0.55rem 0.65rem; }
   }
   @media (pointer: coarse) {
     textarea { font-size: max(1rem, 16px); }
-    .console-button, .model { min-block-size: 44px; }
-    .composer-buttons button { min-inline-size: 44px; }
+    .console-button, .model { min-block-size: 40px; }
+    .composer-buttons button { min-inline-size: 42px; }
   }
 </style>

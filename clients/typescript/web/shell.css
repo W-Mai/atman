@@ -42,10 +42,11 @@
 }
 .connection { gap: 1ch; padding-inline-end: 1ch; }
 .connection-state { color: var(--muted); padding-inline: 1ch; }
-.connection-state[data-tone="ok"] { color: var(--success); }
-.connection-state[data-tone="warn"] { color: var(--warn); }
-.connection-state[data-tone="bad"] { color: var(--danger); }
+.connection-state[data-tone="ok"], .connection-badge[data-tone="ok"] { color: var(--success); }
+.connection-state[data-tone="warn"], .connection-badge[data-tone="warn"] { color: var(--warn); }
+.connection-state[data-tone="bad"], .connection-badge[data-tone="bad"] { color: var(--danger); }
 .connection-state::before { content: attr(data-mark) " "; }
+.connection-badge { display: none; padding-inline: 0.3ch; font-size: var(--fs-xs); }
 .target-path { display: flex; align-items: baseline; gap: 2ch; min-inline-size: 0; }
 .target-project { max-inline-size: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-xs); }
 .path-separator { color: var(--faint); }
@@ -99,12 +100,15 @@
   .overview { grid-area: 3 / 2; z-index: 1; background: var(--bg); padding: 12px; }
 }
 @media (width < 624px) {
-  .topbar { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 1ch; }
-  .brand { padding-inline: 0.25ch 0.5ch; }
+  .topbar { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 0.75ch; }
+  .brand { padding-inline: 0.25ch 0.4ch; }
   .brand-chip { display: none; }
-  .header-goal, .target-project, .path-separator { display: none; }
-  .connection { gap: 0.25ch; padding-inline-end: 0.25ch; }
-  .connection-state { max-inline-size: 10ch; overflow: hidden; text-overflow: ellipsis; padding-inline: 0.35ch; font-size: var(--fs-xs); }
+  .target-title { flex: 1 1 auto; max-inline-size: 100%; }
+  .header-goal, .target-project, .path-separator, .theme-word, .palette-toggle { display: none; }
+  .shell[data-operator="true"] .disconnect-toggle { display: none; }
+  .connection { gap: 0.2ch; padding-inline-end: 0.25ch; }
+  .connection-state { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .connection-badge { display: inline; }
   .theme-switch { padding-inline: 0.45ch; font-size: var(--fs-xs); }
 }
 

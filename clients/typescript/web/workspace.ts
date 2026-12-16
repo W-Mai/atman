@@ -1154,10 +1154,10 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
           node.dataset.action = action;
           return node;
         };
-        actions.append(cell("+", `New Session in ${project.label}`, "New session in this project", "create",
+        actions.append(cell("+ Session", `New Session in ${project.label}`, "New session in this project", "create",
           () => openCreateSession(project.root, true)));
         if (projectPinSupported) {
-          const pin = cell(record.pinned ? "×" : "◇", `${record.pinned ? "Unpin" : "Pin"} ${project.label}`,
+          const pin = cell(record.pinned ? "Unpin" : "Pin", `${record.pinned ? "Unpin" : "Pin"} ${project.label}`,
             record.pinned ? "Unpin project" : "Pin project", "pin", () => void setProjectPinned(record, !record.pinned));
           pin.setAttribute("aria-disabled", String(pinWrite !== undefined));
           if (pinWrite?.fingerprint === record.fingerprint) pin.setAttribute("aria-busy", "true");

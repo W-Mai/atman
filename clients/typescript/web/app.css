@@ -126,7 +126,8 @@ h2 {
   padding-inline-end: 0.15rem;
   overscroll-behavior: contain;
 }
-.sidebar-footer { display: flex; flex-wrap: wrap; margin-block-start: auto; padding: .55rem .25rem 0; border-block-start: 1px solid var(--line); }
+.sidebar-footer { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-block-start: auto; padding: .55rem .25rem 0; border-block-start: 1px solid var(--line); }
+.sidebar-footer > button { flex: 1 1 0; text-align: center; }
 .sidebar-footer:not(:has(> :not([hidden]))) { display: none; }
 .sidebar-footer button { border: 0; white-space: nowrap; color: var(--muted); padding: .45rem .6rem; font-size: var(--fs-xs); }
 .rail-undo { display: flex; align-items: center; justify-content: space-between; gap: 1ch; padding: 4px 2ch; margin-block-end: 2px; background: var(--band); color: var(--muted); font-size: var(--fs-xs); }
@@ -564,7 +565,7 @@ dialog:has(.host-catalog-list) .dialog-form {
   }
 }
 .composer-slot {
-  --console-control-overhang: calc(1rem + 5px);
+  --console-control-overhang: 0.6rem;
   grid-row: 4;
   min-width: 0;
   padding-block: var(--console-control-overhang)
@@ -586,7 +587,7 @@ dialog:has(.host-catalog-list) .dialog-form {
   .shell { --bar-height: 44px; }
   .shell button.icon, .focus-controls button, .session-row, .project-summary { min-block-size: 44px; }
   .shell button.icon { min-inline-size: 44px; }
-  .composer-slot { --console-control-overhang: 26px; }
+  .composer-slot { --console-control-overhang: 0.45rem; }
   .session-search, dialog input, dialog textarea, dialog select { font-size: max(1rem, 16px); }
 }
 

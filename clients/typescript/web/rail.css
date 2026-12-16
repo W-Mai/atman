@@ -61,7 +61,7 @@
 /* Equal cells, one centred symbol each, the whole cell is the target (Action::Hub / New / Pin in the terminal). */
 /* The strip is the footer of its own project: one band-coloured block directly under the last Session, with room before the next project. */
 .project-actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-block: 1px 8px; background: var(--band); }
-.rail-action { min-block-size: var(--row-h); border: 0; background: transparent; color: var(--project-meta); font-size: var(--fs-m); }
+.rail-action { min-block-size: var(--row-h); border: 0; background: transparent; color: var(--project-meta); font-size: var(--fs-xs); }
 .rail-action:is(:hover, :focus-visible) { background: var(--hover); }
 .rail-action[aria-busy="true"] { color: var(--accent); }
 .rail-action[aria-disabled="true"] { opacity: .55; }
