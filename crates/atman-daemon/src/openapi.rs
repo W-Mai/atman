@@ -91,6 +91,7 @@ fn openapi_endpoint() {}
         atman_proto::approvals::FlowApprovalOperationResponse,
         atman_proto::approvals::FlowApprovalRow,
         atman_proto::approvals::FlowApprovalDetail,
+        atman_proto::approvals::ApprovalFlowAccessView,
         atman_proto::approvals::ApprovalExecutionBoundary,
         atman_proto::approvals::ApprovalRisk,
         atman_proto::approvals::ApprovalTier,

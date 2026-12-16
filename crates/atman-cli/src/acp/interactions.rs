@@ -143,6 +143,7 @@ impl Approvals {
                 approval.revision,
             )])),
             action,
+            scope: None,
         };
         let context = self.context.clone();
         let flow = self.flow.clone();

@@ -444,6 +444,50 @@ impl RuntimeHost {
             })
     }
 
+    pub(crate) fn allows_durable_scope(
+        &self,
+        session: &SessionHandle,
+        source: &FlowRef,
+        target: &AccessTarget,
+        action: FlowAction,
+    ) -> bool {
+        if session.is_stopped() {
+            return false;
+        }
+        if self.is_transient(source) && target != &AccessTarget::Flow(source.clone()) {
+            return false;
+        }
+        if let AccessTarget::Flow(target) = target
+            && target != source
+            && self.is_transient(target)
+        {
+            return false;
+        }
+        if session
+            .access
+            .read()
+            .unwrap()
+            .allows_durable_scope(source, target, action)
+        {
+            return true;
+        }
+        self.directory
+            .profile
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|profile| {
+                let view = profile.state.borrow();
+                !profile.commands.is_closed()
+                    && view.unavailable.is_none()
+                    && view
+                        .profile
+                        .management
+                        .as_ref()
+                        .is_some_and(|binding| binding.allows_scope(source, target, action))
+            })
+    }
+
     pub fn session_catalog(&self) -> super::super::catalog::SessionCatalog {
         let data = self
             .directory

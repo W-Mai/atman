@@ -312,7 +312,8 @@ flow agent(user_prompt: string) -> string {
             stall_timeout: 600,
             tools: [
                 "final.answer", "fs.read", "fs.edit", "fs.write", "fs.list", "fs.grep",
-                "flow.spawn", "form.ask", "memory.goal.get", "memory.goal.set", "memory.goal.pause",
+                "flow.spawn", "flow.sessions", "flow.instances", "flow.output", "flow.interject",
+                "form.ask", "memory.goal.get", "memory.goal.set", "memory.goal.pause",
                 "plan.read", "plan.write", "plan.tick",
                 "mcp.status", "mcp.tools", "mcp.await", "mcp.call",
                 "host.list",

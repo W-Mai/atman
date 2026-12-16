@@ -79,6 +79,12 @@ pub struct GrantRecord {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SessionAccess {
     grants: BTreeMap<Uuid, GrantRecord>,
+    /// Single-invocation in-memory permits issued for "Allow once" user approvals (never persisted).
+    #[serde(skip)]
+    transient: BTreeMap<Uuid, FlowGrant>,
+    /// Single-request in-memory send permits for async outbox retries of an "Allow once" send.
+    #[serde(skip)]
+    pending_sends: BTreeMap<Uuid, (FlowRef, FlowRef)>,
 }
 
 impl SessionAccess {
@@ -99,13 +105,46 @@ impl SessionAccess {
         self.grants
             .values()
             .any(|record| !record.revoked && record.grant.allows_scope(source, target, action))
+            || self
+                .transient
+                .values()
+                .any(|grant| grant.allows_scope(source, target, action))
     }
+
+    /// Check only durable journal grants (excluding single-call transient permits).
+    pub(crate) fn allows_durable_scope(
+        &self,
+        source: &FlowRef,
+        target: &AccessTarget,
+        action: FlowAction,
+    ) -> bool {
+        if let AccessTarget::Flow(flow) = target {
+            return self.allows_durable(source, flow, action);
+        }
+        if matches!(target, AccessTarget::Session(id) if *id == source.session_id.0)
+            && action == FlowAction::Discover
+        {
+            return true;
+        }
+        self.grants
+            .values()
+            .any(|record| !record.revoked && record.grant.allows_scope(source, target, action))
+    }
+
     pub fn grants(&self) -> impl Iterator<Item = &GrantRecord> {
         self.grants.values()
     }
 
     /// The host authenticates the source and resolves the target before using this policy.
     pub fn allows(&self, source: &FlowRef, target: &FlowRef, action: FlowAction) -> bool {
+        self.allows_durable(source, target, action)
+            || self
+                .transient
+                .values()
+                .any(|grant| grant.allows(source, target, action))
+    }
+
+    fn allows_durable(&self, source: &FlowRef, target: &FlowRef, action: FlowAction) -> bool {
         if source == target
             && !matches!(action, FlowAction::Delegate | FlowAction::ApprovePermission)
         {
@@ -126,6 +165,38 @@ impl SessionAccess {
         self.grants
             .values()
             .any(|record| !record.revoked && record.grant.allows(source, target, action))
+    }
+
+    pub(crate) fn insert_transient(&mut self, id: Uuid, grant: FlowGrant) {
+        self.transient.insert(id, grant);
+    }
+
+    pub(crate) fn remove_transient(&mut self, id: Uuid) {
+        self.transient.remove(&id);
+    }
+
+    pub(crate) fn allow_pending_send(
+        &mut self,
+        request_id: Uuid,
+        source: FlowRef,
+        recipient: FlowRef,
+    ) {
+        self.pending_sends.insert(request_id, (source, recipient));
+    }
+
+    pub(crate) fn allows_pending_send(
+        &self,
+        request_id: Uuid,
+        source: &FlowRef,
+        recipient: &FlowRef,
+    ) -> bool {
+        self.pending_sends
+            .get(&request_id)
+            .is_some_and(|(s, r)| s == source && r == recipient)
+    }
+
+    pub(crate) fn clear_pending_send(&mut self, request_id: Uuid) {
+        self.pending_sends.remove(&request_id);
     }
 
     pub(super) fn grant(&mut self, grant: FlowGrant) -> io::Result<()> {

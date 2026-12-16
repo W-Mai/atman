@@ -430,11 +430,18 @@ pub(super) async fn validate_prepared(
         .iter()
         .copied()
         .filter(|action| {
-            session
-                .access
-                .read()
-                .unwrap()
-                .allows_scope(&source, &binding.target, *action)
+            let access = session.access.read().unwrap();
+            access.allows_scope(&source, &binding.target, *action)
+                || (*action == FlowAction::Send
+                    && matches!(
+                        (&identity.record, &binding.target),
+                        (DurableRecord::Outbox(expected), AccessTarget::Flow(recipient))
+                            if access.allows_pending_send(
+                                expected.intent.request.request_id,
+                                &source,
+                                recipient,
+                            )
+                    ))
         })
         .collect();
     Ok(InvocationWitness {

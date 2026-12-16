@@ -259,9 +259,18 @@ impl DeviceRequest {
             Method::FlowApprovalQueue => serde_json::from_value(params)
                 .map(Self::ApprovalQueue)
                 .map_err(invalid),
-            Method::FlowApprovalApply => serde_json::from_value(params)
-                .map(Self::ApprovalApply)
-                .map_err(invalid),
+            Method::FlowApprovalApply => {
+                let apply: ApplyFlowApprovalRequest =
+                    serde_json::from_value(params).map_err(invalid)?;
+                if apply.scope.as_ref().is_some_and(|scope| {
+                    !matches!(scope, atman_proto::PermissionRpcScope::CurrentCall)
+                }) {
+                    return Err(JsonRpcError::invalid_params(
+                        "paired devices can only approve for the current call",
+                    ));
+                }
+                Ok(Self::ApprovalApply(apply))
+            }
             Method::FlowApprovalStatus => serde_json::from_value(params)
                 .map(Self::ApprovalStatus)
                 .map_err(invalid),

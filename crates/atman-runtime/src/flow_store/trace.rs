@@ -148,9 +148,13 @@ impl<'a> ApprovalReceiptQuery<'a> {
                 || request_id.is_nil()
                 || decision_id.is_nil()
                 || match action {
-                    PermissionAction::Approve => {
-                        audit.scope != Some(PermissionAuditScope::CurrentCall)
-                    }
+                    PermissionAction::Approve => !matches!(
+                        audit.scope,
+                        Some(
+                            PermissionAuditScope::CurrentCall
+                                | PermissionAuditScope::SessionFlowAccess
+                        )
+                    ),
                     PermissionAction::Deny | PermissionAction::Defer => audit.scope.is_some(),
                 }
                 || decisions.iter().any(|other| {

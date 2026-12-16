@@ -199,6 +199,8 @@ impl PreferenceEdit {
                     RiskKind::FilesystemWrite => "filesystem_write",
                     RiskKind::ProcessSpawn => "process_spawn",
                     RiskKind::RepositoryMutation => "repository_mutation",
+                    RiskKind::CrossSession => "cross_session",
+                    RiskKind::CrossProject => "cross_project",
                 },
             ),
             Self::Model(_) | Self::Reasoning(_) => unreachable!("requires a trust preference"),
@@ -236,6 +238,8 @@ fn set_risk(trust: &mut TrustConfig, risk: RiskKind, action: Option<PolicyAction
         RiskKind::FilesystemWrite => &mut risks.filesystem_write,
         RiskKind::ProcessSpawn => &mut risks.process_spawn,
         RiskKind::RepositoryMutation => &mut risks.repository_mutation,
+        RiskKind::CrossSession => &mut risks.cross_session,
+        RiskKind::CrossProject => &mut risks.cross_project,
     } = action;
 }
 

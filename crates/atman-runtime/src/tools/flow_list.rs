@@ -267,6 +267,18 @@ impl Tool for FlowSessions {
         })
     }
 
+    fn invocation_provenance(
+        &self,
+        _args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_target(
+            ctx,
+            crate::flow_store::access::AccessTarget::AllSessions,
+            &[crate::flow_store::access::FlowAction::Discover],
+        )
+    }
+
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let failed = |error: &str| RuntimeError::ToolFailed(format!("flow.sessions: {error}"));
@@ -320,6 +332,19 @@ impl Tool for FlowInstances {
             },
             "additionalProperties": false
         })
+    }
+
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_session_arg(
+            args,
+            ctx,
+            "session_id",
+            &[crate::flow_store::access::FlowAction::Discover],
+        )
     }
 
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {

@@ -236,7 +236,7 @@ pub async fn request_approval_with_additional_risks(
         .chars()
         .take(4000)
         .collect();
-    let preview = if level == ApprovalLevel::Auto {
+    let preview = if level == ApprovalLevel::Auto && provenance.flow_access.is_none() {
         None
     } else {
         match tool {
@@ -384,13 +384,14 @@ pub async fn request_approval_with_additional_risks(
         Some(resolution) => resolution,
         None => pending.resolution.await,
     };
-    let (decision, execution_boundary) = match resolution {
+    let (decision, execution_boundary, grant_scope) = match resolution {
         Ok(crate::permission::PermissionResolution::Decision(decision))
             if decision.action == crate::permission::PermissionAction::Approve =>
         {
             (
                 crate::session::ApprovalDecision::Approve,
                 decision.execution_boundary,
+                decision.grant_scope,
             )
         }
         Ok(crate::permission::PermissionResolution::Decision(decision)) => (
@@ -400,22 +401,74 @@ pub async fn request_approval_with_additional_risks(
                     .unwrap_or_else(|| "denied by permission broker".into()),
             },
             crate::permission::ExecutionBoundary::Sandboxed,
+            None,
         ),
         Ok(crate::permission::PermissionResolution::Cancelled { reason }) => (
             crate::session::ApprovalDecision::Deny { reason },
             crate::permission::ExecutionBoundary::Sandboxed,
+            None,
         ),
         Err(_) => (
             crate::session::ApprovalDecision::Deny {
                 reason: "permission request dropped".into(),
             },
             crate::permission::ExecutionBoundary::Sandboxed,
+            None,
         ),
     };
     match decision {
-        crate::session::ApprovalDecision::Approve => ApprovalOutcome::Approve {
-            authorization: Box::new(permit(request_id, execution_boundary)),
-        },
+        crate::session::ApprovalDecision::Approve => {
+            let mut auth = permit(request_id, execution_boundary);
+            if let Some(flow_access) = permit_provenance.flow_access.as_ref() {
+                match ctx.instance_client() {
+                    Ok(Some(client)) => {
+                        if matches!(
+                            grant_scope,
+                            Some(crate::permission::GrantScope::SessionFlowAccess)
+                        ) {
+                            let (grant_target, grant_actions) = flow_access.remembered_grant();
+                            if let Err(error) = client
+                                .commit_user_flow_grant(grant_target, grant_actions)
+                                .await
+                            {
+                                return ApprovalOutcome::Deny {
+                                    reason: format!(
+                                        "{name}: failed to persist session flow access grant: {error}"
+                                    ),
+                                };
+                            }
+                        } else {
+                            match client.issue_transient_flow_permit(
+                                flow_access.target.clone(),
+                                flow_access.actions.clone(),
+                            ) {
+                                Ok(guard) => {
+                                    auth = auth.with_transient_flow_permit(std::sync::Arc::new(
+                                        guard,
+                                    ));
+                                }
+                                Err(error) => {
+                                    return ApprovalOutcome::Deny {
+                                        reason: format!(
+                                            "{name}: failed to issue one-shot flow access permit: {error}"
+                                        ),
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        return ApprovalOutcome::Deny {
+                            reason: format!("{name}: flow access identity unavailable: {error}"),
+                        };
+                    }
+                }
+            }
+            ApprovalOutcome::Approve {
+                authorization: Box::new(auth),
+            }
+        }
         crate::session::ApprovalDecision::Deny { reason } => ApprovalOutcome::Deny { reason },
     }
 }

@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{FlowRunId, PermissionGroupView, PermissionRpcAction, flows::FlowAddress};
+use crate::{
+    FlowRunId, PermissionGroupView, PermissionRpcAction, PermissionRpcScope, flows::FlowAddress,
+};
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +52,9 @@ pub struct FlowApprovalRow {
     /// Whether the original tool identity is available for a same-tool grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_tool_grant: Option<bool>,
+    /// Whether approving can durably grant cross-session access to the target Session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_flow_grant: Option<bool>,
     /// Redacted native renderer data. The ordinary paired surface omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Object)]
@@ -66,6 +71,24 @@ pub enum ApprovalTier {
     Four,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+pub struct ApprovalFlowAccessView {
+    pub cross_project: bool,
+    pub target_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_instance_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_project: Option<String>,
+    pub actions: Vec<String>,
+    pub remembered_actions: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct FlowApprovalDetail {
     pub intent: Option<String>,
@@ -76,6 +99,9 @@ pub struct FlowApprovalDetail {
     pub risks: Vec<ApprovalRisk>,
     pub network: bool,
     pub execution_boundary: Option<ApprovalExecutionBoundary>,
+    /// Structured cross-session / cross-project flow collaboration target metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_access: Option<ApprovalFlowAccessView>,
     /// Some review content is unavailable because it exceeded the projection budget.
     pub incomplete: bool,
 }
@@ -96,6 +122,8 @@ pub enum ApprovalRisk {
     FilesystemWrite,
     ProcessSpawn,
     RepositoryMutation,
+    CrossSession,
+    CrossProject,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
@@ -142,6 +170,8 @@ pub struct ApplyFlowApprovalRequest {
     pub operation: FlowApprovalOperation,
     pub selection: FlowApprovalSelection,
     pub action: PermissionRpcAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<PermissionRpcScope>,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]

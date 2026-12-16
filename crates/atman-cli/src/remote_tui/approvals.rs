@@ -181,8 +181,11 @@ pub(super) async fn apply(
         "The Host approval source changed. Reopen the request."
     );
     ensure!(
-        matches!(request.grant_scope, None | Some(GrantScope::CurrentCall)),
-        "The Host approval applies only to the displayed call"
+        matches!(
+            request.grant_scope,
+            None | Some(GrantScope::CurrentCall | GrantScope::SessionFlowAccess)
+        ),
+        "The Host approval applies only to the displayed call or target session flow access"
     );
     let revision = request.expected_revision;
     let (selection, members) = match &request.selector {
@@ -228,11 +231,17 @@ pub(super) async fn apply(
         flow: flow.clone(),
         operation_id: request.id,
     };
+    let scope = match request.grant_scope {
+        Some(GrantScope::SessionFlowAccess) => Some(atman_proto::PermissionRpcScope::SessionFlowAccess),
+        Some(GrantScope::CurrentCall) => Some(atman_proto::PermissionRpcScope::CurrentCall),
+        _ => None,
+    };
     let response = match client
         .apply_approval(ApplyFlowApprovalRequest {
             operation: operation.clone(),
             selection,
             action,
+            scope,
         })
         .await
     {

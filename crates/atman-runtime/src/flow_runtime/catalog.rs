@@ -104,6 +104,10 @@ impl SessionCatalog {
         Self { host, data_dir }
     }
 
+    pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
+        self.data_dir.as_deref()
+    }
+
     pub async fn ids(&self) -> io::Result<Vec<Uuid>> {
         let mut ids = match self.data_dir.clone() {
             Some(data) => crate::read_work::capture(move || RuntimeStore::session_ids(&data))

@@ -162,6 +162,8 @@ pub enum RiskKind {
     FilesystemWrite,
     ProcessSpawn,
     RepositoryMutation,
+    CrossSession,
+    CrossProject,
 }
 
 /// Optional Eager-mode overrides for each tool Tier.
@@ -215,6 +217,10 @@ pub struct RiskPolicyOverrides {
     pub process_spawn: Option<PolicyAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository_mutation: Option<PolicyAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_session: Option<PolicyAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_project: Option<PolicyAction>,
 }
 
 impl RiskPolicyOverrides {
@@ -226,6 +232,8 @@ impl RiskPolicyOverrides {
             RiskKind::FilesystemWrite => self.filesystem_write,
             RiskKind::ProcessSpawn => self.process_spawn,
             RiskKind::RepositoryMutation => self.repository_mutation,
+            RiskKind::CrossSession => self.cross_session,
+            RiskKind::CrossProject => self.cross_project,
         }
         .unwrap_or(PolicyAction::Ask)
     }

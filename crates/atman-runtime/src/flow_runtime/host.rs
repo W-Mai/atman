@@ -799,6 +799,15 @@ impl RuntimeHost {
         sessions
     }
 
+    pub(crate) fn storage_root(&self, session_id: Uuid) -> Option<std::path::PathBuf> {
+        self.directory
+            .storage_roots
+            .lock()
+            .unwrap()
+            .get(&session_id)
+            .cloned()
+    }
+
     pub(super) fn owned_flows(&self) -> io::Result<Vec<FlowWorker>> {
         let sessions = self.directory.sessions.lock().unwrap();
         if self

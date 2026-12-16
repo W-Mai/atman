@@ -1749,6 +1749,19 @@ impl Tool for AgentStatus {
     ) -> Result<SchedulingClaims, RuntimeError> {
         flow_handle_scheduling_claim(args, ctx, AccessMode::Read)
     }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "handle",
+            Some(0),
+            &[crate::flow_store::access::FlowAction::Discover],
+        )
+    }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let handle = extract_string(&args, "handle", 0)?;
@@ -1850,6 +1863,19 @@ impl Tool for FlowResult {
     ) -> Result<SchedulingClaims, RuntimeError> {
         flow_handle_scheduling_claim(args, ctx, AccessMode::Read)
     }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "handle",
+            Some(0),
+            &[crate::flow_store::access::FlowAction::ReadOutput],
+        )
+    }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let handle = extract_string(&args, "handle", 0)?;
@@ -1906,6 +1932,19 @@ impl Tool for AgentOutput {
         ctx: &ToolCtx,
     ) -> Result<SchedulingClaims, RuntimeError> {
         flow_handle_scheduling_claim(args, ctx, AccessMode::Read)
+    }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "handle",
+            Some(0),
+            &[crate::flow_store::access::FlowAction::ReadOutput],
+        )
     }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
@@ -1985,6 +2024,19 @@ impl Tool for AgentKill {
     ) -> Result<SchedulingClaims, RuntimeError> {
         flow_handle_scheduling_claim(args, ctx, AccessMode::Exclusive)
     }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "handle",
+            Some(0),
+            &[crate::flow_store::access::FlowAction::Control],
+        )
+    }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let handle = extract_string(&args, "handle", 0)?;
@@ -2032,6 +2084,19 @@ impl Tool for FlowClose {
         ctx: &ToolCtx,
     ) -> Result<SchedulingClaims, RuntimeError> {
         flow_handle_scheduling_claim(args, ctx, AccessMode::Exclusive)
+    }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "handle",
+            Some(0),
+            &[crate::flow_store::access::FlowAction::Control],
+        )
     }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
@@ -2092,6 +2157,44 @@ impl Tool for FlowInterject {
         ctx: &ToolCtx,
     ) -> Result<SchedulingClaims, RuntimeError> {
         flow_handle_scheduling_claim(args, ctx, AccessMode::Exclusive)
+    }
+    fn preview_call<'a>(
+        &'a self,
+        args: &'a ToolArgs,
+        _ctx: &'a ToolCtx,
+    ) -> BoxFut<'a, Option<String>> {
+        Box::pin(async move {
+            let text = args
+                .named("text")
+                .or_else(|| args.positional(1).ok())
+                .and_then(|v| match v {
+                    Value::Str(s) => Some(s.as_str()),
+                    _ => None,
+                })?;
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let preview: String = trimmed.chars().take(400).collect();
+            Some(if trimmed.chars().count() > 400 {
+                format!("{preview}…")
+            } else {
+                preview
+            })
+        })
+    }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        let action = match args.named("level") {
+            Some(Value::Str(level)) if level == "l4_hard_stop" => {
+                crate::flow_store::access::FlowAction::Control
+            }
+            _ => crate::flow_store::access::FlowAction::Send,
+        };
+        super::flow_access_gate::provenance_for_handle(args, ctx, "handle", Some(0), &[action])
     }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {

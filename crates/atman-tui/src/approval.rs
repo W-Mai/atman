@@ -330,6 +330,7 @@ pub(crate) fn scope_text(scope: &PermissionAuditScope) -> String {
             tool_name,
             workspace_relative_path,
         } => format!("Exact path · {run_id} / {tool_name} / {workspace_relative_path}"),
+        PermissionAuditScope::SessionFlowAccess => "Target session flow access".into(),
     }
 }
 

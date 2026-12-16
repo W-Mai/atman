@@ -176,6 +176,9 @@ fn project_node(
                             preview(workspace_relative_path),
                             run_id.0
                         ),
+                        PermissionAuditScope::SessionFlowAccess => {
+                            "Target session flow access".into()
+                        }
                     }
                 ));
             }

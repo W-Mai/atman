@@ -41,6 +41,9 @@ fn permission_scope(
             tool_name,
             workspace_relative_path,
         },
+        PermissionRpcScope::SessionFlowAccess => {
+            atman_runtime::permission::GrantScope::SessionFlowAccess
+        }
     })
 }
 

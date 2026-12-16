@@ -78,6 +78,48 @@ impl Tool for FlowControlBatch {
         })
     }
 
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        let Some(client) = ctx.instance_client()? else {
+            return Ok(crate::permission::ResourceProvenance::none());
+        };
+        let Ok(batch) = parse::<Batch>(args.clone()) else {
+            return Ok(crate::permission::ResourceProvenance::none());
+        };
+        let mut target_sessions = std::collections::BTreeSet::new();
+        let mut first_target = None;
+        for command in &batch.commands {
+            let Ok(target) = client.resolve_address(&command.handle) else {
+                continue;
+            };
+            if !client.allows_scope(
+                &crate::flow_store::access::AccessTarget::Flow(target.clone()),
+                crate::flow_store::access::FlowAction::Control,
+            ) {
+                target_sessions.insert(target.session_id.0);
+                if first_target.is_none() {
+                    first_target = Some(target);
+                }
+            }
+        }
+        if target_sessions.is_empty() {
+            return Ok(crate::permission::ResourceProvenance::none());
+        }
+        let target = if target_sessions.len() == 1 {
+            crate::flow_store::access::AccessTarget::Flow(first_target.unwrap())
+        } else {
+            crate::flow_store::access::AccessTarget::AllSessions
+        };
+        super::flow_access_gate::provenance_for_target(
+            ctx,
+            target,
+            &[crate::flow_store::access::FlowAction::Control],
+        )
+    }
+
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let batch: Batch = parse(args)?;

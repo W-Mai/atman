@@ -67,6 +67,19 @@ impl Tool for FlowUpdate {
             AccessMode::Exclusive,
         )]))
     }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "handle",
+            None,
+            &[crate::flow_store::access::FlowAction::Rename],
+        )
+    }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let mut fields = std::collections::HashSet::new();

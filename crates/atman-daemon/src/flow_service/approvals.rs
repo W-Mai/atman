@@ -10,8 +10,8 @@ use atman_proto::{
     JsonRpcError, PermissionGroupView,
     approvals::{
         ApplyFlowApprovalRequest, ApprovalDecisionAction, ApprovalDecisionView,
-        ApprovalExecutionBoundary, ApprovalPathOrigin, ApprovalRisk, ApprovalTier,
-        FlowApprovalDecision, FlowApprovalDetail, FlowApprovalOperation,
+        ApprovalExecutionBoundary, ApprovalFlowAccessView, ApprovalPathOrigin, ApprovalRisk,
+        ApprovalTier, FlowApprovalDecision, FlowApprovalDetail, FlowApprovalOperation,
         FlowApprovalOperationResponse, FlowApprovalQueueResponse, FlowApprovalRow,
         FlowApprovalSelection, ReadFlowApprovalQueueRequest,
     },
@@ -120,6 +120,7 @@ fn project_queue(
         if scoped {
             request.same_tool_grant = None;
             request.workspace_relative_grant_path = None;
+            request.session_flow_grant = None;
         }
         request.tool_call_key = request
             .tool_use_id
@@ -207,11 +208,13 @@ pub(crate) async fn apply(
                 UserApprovalSelection::Group(PermissionGroupId(group_id), revision)
             }
         };
+        let scope = crate::permission_scope(request.scope);
         let operation = UserApprovalOperation {
             principal,
             id: request.operation.operation_id,
             selection,
             action,
+            scope,
         };
         let results = context
             .apply_instance_effect(move || {
@@ -415,6 +418,20 @@ fn redact_row(row: &mut FlowApprovalRow, redactor: &Redactor) {
     let tool = redacted(redactor, &row.tool, MAX_TEXT_BYTES);
     detail.incomplete |= tool.is_none();
     row.tool = tool.unwrap_or_default();
+    if let Some(flow_access) = detail.flow_access.as_mut() {
+        flow_access.target_session_title = flow_access
+            .target_session_title
+            .take()
+            .and_then(|value| redacted(redactor, &value, MAX_TEXT_BYTES));
+        flow_access.source_project = flow_access
+            .source_project
+            .take()
+            .and_then(|value| redacted(redactor, &value, MAX_TEXT_BYTES));
+        flow_access.target_project = flow_access
+            .target_project
+            .take()
+            .and_then(|value| redacted(redactor, &value, MAX_TEXT_BYTES));
+    }
     let fields = [
         (&mut detail.intent, MAX_TEXT_BYTES),
         (&mut detail.preview, MAX_PREVIEW_BYTES),
@@ -494,6 +511,53 @@ fn row(request: &PermissionRequest) -> FlowApprovalRow {
         }
     }
     let risks = intent.risks.iter().copied().map(risk).collect();
+    let flow_access = provenance.flow_access.as_ref().map(|fa| {
+        use atman_runtime::flow_store::access::{AccessTarget, FlowAction};
+        let action_label = |a: FlowAction| match a {
+            FlowAction::Discover => "discover",
+            FlowAction::ReadOutput => "read_output",
+            FlowAction::ReadContext => "read_context",
+            FlowAction::Send => "send",
+            FlowAction::Watch => "watch",
+            FlowAction::Control => "control",
+            FlowAction::Rename => "rename",
+            FlowAction::ManageGoal => "manage_goal",
+            FlowAction::ApprovePermission => "approve_permission",
+            FlowAction::Delegate => "delegate",
+        }
+        .to_string();
+        let (target_kind, target_session_id, target_instance_id) = match &fa.target {
+            AccessTarget::AllSessions => ("all_sessions".to_string(), None, None),
+            AccessTarget::Session(id) => ("session".to_string(), Some(*id), None),
+            AccessTarget::Flow(flow) => (
+                "flow".to_string(),
+                Some(flow.session_id.0),
+                Some(flow.instance_id.0.0),
+            ),
+        };
+        let (_, remembered) = fa.remembered_grant();
+        ApprovalFlowAccessView {
+            cross_project: fa.cross_project,
+            target_kind,
+            target_session_id,
+            target_instance_id,
+            target_session_title: fa
+                .target_session_title
+                .as_deref()
+                .and_then(|text| review.text(text, MAX_TEXT_BYTES)),
+            source_project: fa
+                .source_project_root
+                .as_deref()
+                .and_then(|text| review.text(text, MAX_TEXT_BYTES)),
+            target_project: fa
+                .target_project_root
+                .as_deref()
+                .and_then(|text| review.text(text, MAX_TEXT_BYTES)),
+            actions: fa.actions.iter().copied().map(action_label).collect(),
+            remembered_actions: remembered.into_iter().map(action_label).collect(),
+        }
+    });
+    let session_flow_grant = flow_access.is_some().then_some(true);
     FlowApprovalRow {
         request_id: request.request_id.0,
         revision: request.revision,
@@ -505,6 +569,7 @@ fn row(request: &PermissionRequest) -> FlowApprovalRow {
             .workspace_relative_path()
             .filter(|path| path.len() <= MAX_TEXT_BYTES),
         same_tool_grant: None,
+        session_flow_grant,
         native_audit: None,
         tool,
         tier: match intent.tier {
@@ -523,6 +588,7 @@ fn row(request: &PermissionRequest) -> FlowApprovalRow {
             risks,
             network: provenance.network,
             execution_boundary,
+            flow_access,
             incomplete: review.incomplete,
         },
     }
@@ -536,6 +602,8 @@ fn risk(value: RiskKind) -> ApprovalRisk {
         RiskKind::FilesystemWrite => ApprovalRisk::FilesystemWrite,
         RiskKind::ProcessSpawn => ApprovalRisk::ProcessSpawn,
         RiskKind::RepositoryMutation => ApprovalRisk::RepositoryMutation,
+        RiskKind::CrossSession => ApprovalRisk::CrossSession,
+        RiskKind::CrossProject => ApprovalRisk::CrossProject,
     }
 }
 

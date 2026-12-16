@@ -39,6 +39,20 @@ impl Tool for MemoryGoalGet {
         goal_schema(false)
     }
 
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "target_handle",
+            None,
+            &[crate::flow_store::access::FlowAction::ReadContext],
+        )
+    }
+
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             if let Some(target) = instance_goal::target(&args, ctx)? {
@@ -87,6 +101,20 @@ impl Tool for MemoryGoalSet {
         schema["properties"]["text"] = serde_json::json!({"type":"string", "description":"Concrete objective and acceptance criteria."});
         schema["required"] = serde_json::json!(["text"]);
         schema
+    }
+
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "target_handle",
+            None,
+            &[crate::flow_store::access::FlowAction::ManageGoal],
+        )
     }
 
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
@@ -227,6 +255,19 @@ impl Tool for MemoryGoalControl {
                 serde_json::json!(["goal_id", "expected_revision", "reason", "summary"]);
         }
         schema
+    }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "target_handle",
+            None,
+            &[crate::flow_store::access::FlowAction::ManageGoal],
+        )
     }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
@@ -842,6 +883,20 @@ impl Tool for MemoryGoalClear {
 
     fn input_schema(&self) -> serde_json::Value {
         goal_schema(false)
+    }
+
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        super::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "target_handle",
+            None,
+            &[crate::flow_store::access::FlowAction::ManageGoal],
+        )
     }
 
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {

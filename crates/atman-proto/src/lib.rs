@@ -369,6 +369,7 @@ pub enum PermissionRpcScope {
         tool_name: String,
         workspace_relative_path: String,
     },
+    SessionFlowAccess,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

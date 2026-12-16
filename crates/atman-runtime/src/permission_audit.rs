@@ -167,6 +167,7 @@ pub enum PermissionAuditScope {
         tool_name: String,
         workspace_relative_path: String,
     },
+    SessionFlowAccess,
 }
 
 impl From<&GrantScope> for PermissionAuditScope {
@@ -186,6 +187,7 @@ impl From<&GrantScope> for PermissionAuditScope {
                 tool_name: tool_name.clone(),
                 workspace_relative_path: workspace_relative_path.clone(),
             },
+            GrantScope::SessionFlowAccess => Self::SessionFlowAccess,
         }
     }
 }

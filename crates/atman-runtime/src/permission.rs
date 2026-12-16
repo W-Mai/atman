@@ -61,6 +61,57 @@ pub struct PermissionGroup {
     pub revision: u64,
 }
 
+/// Structured cross-session / cross-project flow access intent carried on `ResourceProvenance`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowAccessIntent {
+    pub source: crate::flow_store::FlowRef,
+    pub target: crate::flow_store::access::AccessTarget,
+    pub actions: BTreeSet<crate::flow_store::access::FlowAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_project_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_project_root: Option<String>,
+    pub cross_project: bool,
+}
+
+impl FlowAccessIntent {
+    /// Compute the durable `FlowGrant` scope committed when the user chooses
+    /// "Allow & remember for target session" (`GrantScope::SessionFlowAccess`).
+    pub fn remembered_grant(
+        &self,
+    ) -> (
+        crate::flow_store::access::AccessTarget,
+        BTreeSet<crate::flow_store::access::FlowAction>,
+    ) {
+        use crate::flow_store::access::{AccessTarget, FlowAction};
+        let target = match &self.target {
+            AccessTarget::Flow(flow) => AccessTarget::Session(flow.session_id.0),
+            AccessTarget::Session(id) => AccessTarget::Session(*id),
+            AccessTarget::AllSessions => AccessTarget::AllSessions,
+        };
+        let mut actions = self.actions.clone();
+        if target != AccessTarget::AllSessions {
+            // Remembering read/observe covers discovery + output on that target session;
+            // remembering send/watch enables practical two-way collaboration without opening
+            // destructive Control unless explicitly requested.
+            if actions.contains(&FlowAction::Send) || actions.contains(&FlowAction::Watch) {
+                actions.insert(FlowAction::Discover);
+                actions.insert(FlowAction::ReadOutput);
+                actions.insert(FlowAction::Send);
+                actions.insert(FlowAction::Watch);
+            } else if actions.contains(&FlowAction::Discover)
+                || actions.contains(&FlowAction::ReadOutput)
+            {
+                actions.insert(FlowAction::Discover);
+                actions.insert(FlowAction::ReadOutput);
+            }
+        }
+        (target, actions)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceProvenance {
     pub cwd: Option<std::path::PathBuf>,
@@ -71,6 +122,8 @@ pub struct ResourceProvenance {
     pub repository_root: Option<std::path::PathBuf>,
     pub network: bool,
     pub risks: BTreeSet<RiskKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_access: Option<FlowAccessIntent>,
     extra_targets: Vec<std::path::PathBuf>,
 }
 
@@ -117,6 +170,11 @@ impl ResourceProvenance {
 
     pub fn with_risk(mut self, risk: RiskKind) -> Self {
         self.risks.insert(risk);
+        self
+    }
+
+    pub fn with_flow_access(mut self, intent: FlowAccessIntent) -> Self {
+        self.flow_access = Some(intent);
         self
     }
 
@@ -283,6 +341,9 @@ pub enum GrantScope {
         tool_name: String,
         workspace_relative_path: String,
     },
+    /// User-only durable grant committing the request's `flow_access` target/actions into
+    /// the caller's `SessionAccess` journal.
+    SessionFlowAccess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,6 +472,7 @@ pub struct InvocationAuthorization {
     tool_name: String,
     provenance: ResourceProvenance,
     execution_boundary: ExecutionBoundary,
+    transient_flow_permit: Option<Arc<crate::flow_runtime::access::TransientFlowPermit>>,
 }
 
 impl InvocationAuthorization {
@@ -427,7 +489,16 @@ impl InvocationAuthorization {
             tool_name: tool_name.into(),
             provenance,
             execution_boundary,
+            transient_flow_permit: None,
         }
+    }
+
+    pub(crate) fn with_transient_flow_permit(
+        mut self,
+        permit: Arc<crate::flow_runtime::access::TransientFlowPermit>,
+    ) -> Self {
+        self.transient_flow_permit = Some(permit);
+        self
     }
 
     pub fn request_id(&self) -> &PermissionRequestId {
@@ -543,6 +614,7 @@ pub struct UserApprovalOperation {
     pub id: Uuid,
     pub selection: UserApprovalSelection,
     pub action: PermissionAction,
+    pub scope: Option<GrantScope>,
 }
 
 struct UserApprovalReceipt {
@@ -1161,7 +1233,20 @@ impl PermissionBroker {
         let mut state = self.state.lock().unwrap();
         let request_id = PermissionRequestId::now();
         let now = Utc::now();
-        let immediate = if execution_policy == ExecutionPolicy::Unrestricted {
+        let requires_flow_access_approval = intent.provenance.flow_access.is_some();
+        let immediate = if requires_flow_access_approval {
+            // Ungranted cross-session / cross-project flow access never auto-approves under
+            // Unrestricted or Eager+Allow, while still respecting explicit PolicyAction::Deny.
+            if execution_policy != ExecutionPolicy::Unrestricted
+                && resolution.action == PolicyAction::Deny
+            {
+                Some(ImmediateAuthorization::Denied {
+                    reason: "permission policy denied the invocation".into(),
+                })
+            } else {
+                None
+            }
+        } else if execution_policy == ExecutionPolicy::Unrestricted {
             Some(ImmediateAuthorization::Unrestricted)
         } else {
             match resolution.action {
@@ -1187,7 +1272,9 @@ impl PermissionBroker {
             }
         };
         let target = explicit_target.unwrap_or_else(|| {
-            if immediate.is_none() {
+            if requires_flow_access_approval {
+                ApprovalTarget::User
+            } else if immediate.is_none() {
                 self.next_eligible_target(&identity, &requirement, &intent.provenance, None)
             } else {
                 ApprovalTarget::User
@@ -1484,7 +1571,12 @@ impl PermissionBroker {
         let persistent_grant = if action == PermissionAction::Approve {
             grant_scope
                 .clone()
-                .filter(|scope| !matches!(scope, GrantScope::CurrentCall))
+                .filter(|scope| {
+                    !matches!(
+                        scope,
+                        GrantScope::CurrentCall | GrantScope::SessionFlowAccess
+                    )
+                })
                 .map(|scope| PermissionGrant {
                     grant_id: PermissionGrantId::now(),
                     request_id: request_id.clone(),
@@ -2099,6 +2191,16 @@ impl PermissionBroker {
             }
         };
         let action = operation.action;
+        let grant_scope = match (action, operation.scope.clone()) {
+            (PermissionAction::Approve, None) => Some(GrantScope::CurrentCall),
+            (
+                PermissionAction::Approve,
+                Some(scope @ (GrantScope::CurrentCall | GrantScope::SessionFlowAccess)),
+            ) => Some(scope),
+            (PermissionAction::Approve, Some(_)) => return Err(PermissionError::ActorNotAuthorized),
+            (_, Some(_)) => return Err(PermissionError::ActorNotAuthorized),
+            (_, None) => None,
+        };
         self.resolve_user_batch(
             UserResolution {
                 session_id,
@@ -2107,8 +2209,7 @@ impl PermissionBroker {
                 expected_revisions: &revisions,
                 group_id,
                 action,
-                grant_scope: (action == PermissionAction::Approve)
-                    .then_some(GrantScope::CurrentCall),
+                grant_scope,
                 reason: None,
             },
             Some(operation),
@@ -2836,6 +2937,12 @@ impl PermissionBroker {
         if let Some(GrantScope::ChildRunSamePathRule { .. }) = scope {
             validate_same_path_scope(request, scope)?;
         }
+        if matches!(scope, Some(GrantScope::SessionFlowAccess))
+            && (request.intent.provenance.flow_access.is_none()
+                || !matches!(authority, DecisionAuthority::User(_)))
+        {
+            return Err(PermissionError::ActorNotAuthorized);
+        }
         match authority {
             DecisionAuthority::Peer(authority) => {
                 use crate::peer_authority::{AuthorityKey, AuthorityMode};
@@ -3208,7 +3315,7 @@ fn matching_grant(
                                     path.to_str() == Some(workspace_relative_path.as_str())
                                 })
                     }
-                    GrantScope::CurrentCall => false,
+                    GrantScope::CurrentCall | GrantScope::SessionFlowAccess => false,
                 }
         })
         .max_by_key(|grant| grant.execution_boundary)
@@ -3442,9 +3549,11 @@ mod tests {
                 RiskKind::FilesystemWrite,
                 RiskKind::ProcessSpawn,
                 RiskKind::RepositoryMutation,
+                RiskKind::CrossSession,
+                RiskKind::CrossProject,
             ]),
             tier_ceiling: [PolicyAction::Auto; 5],
-            risk_ceiling: [PolicyAction::Auto; 6],
+            risk_ceiling: [PolicyAction::Auto; 8],
             shell: true,
             permission_management,
             workspace_root: None,
@@ -7040,6 +7149,7 @@ mod tests {
             id: Uuid::new_v4(),
             selection: UserApprovalSelection::Group(group.group_id, group.revision),
             action: PermissionAction::Approve,
+            scope: None,
         };
         assert_eq!(
             broker.resolve_user_approval(session, operation.clone(), |request| {

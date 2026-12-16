@@ -210,6 +210,11 @@ pub(super) async fn reconcile(sender: FlowWorker, directory: super::host::WeakRu
             let result = attempt(&host, &sender, record, move |request| {
                 let session = authorizer.session(source.session_id.0)?;
                 if authorizer.allows_access(&session, &source, &request.recipient, FlowAction::Send)
+                    || session.access.read().unwrap().allows_pending_send(
+                        request.request_id,
+                        &source,
+                        &request.recipient,
+                    )
                 {
                     Ok(())
                 } else {
@@ -220,6 +225,15 @@ pub(super) async fn reconcile(sender: FlowWorker, directory: super::host::WeakRu
                 }
             })
             .await;
+            if result.pending_reason.is_none()
+                && let Ok(session) = host.session(sender.address().session_id.0)
+            {
+                session
+                    .access
+                    .write()
+                    .unwrap()
+                    .clear_pending_send(request_id);
+            }
             if let Some(error) = result.pending_reason {
                 issues.push(DeliveryIssue {
                     request_id: Some(request_id),

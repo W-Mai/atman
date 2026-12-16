@@ -45,17 +45,76 @@ pub enum FilesystemScope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "RawEffectiveAuthority")]
 pub struct EffectiveAuthority {
     pub execution_policy: ExecutionPolicy,
     pub allowed_tiers: [bool; 5],
     pub allowed_risks: BTreeSet<RiskKind>,
     pub tier_ceiling: [PolicyAction; 5],
-    pub risk_ceiling: [PolicyAction; 6],
+    pub risk_ceiling: [PolicyAction; 8],
     pub shell: bool,
     pub permission_management: bool,
     pub workspace_root: Option<PathBuf>,
     #[serde(default)]
     pub filesystem_scope: FilesystemScope,
+}
+
+#[derive(serde::Deserialize)]
+struct RawEffectiveAuthority {
+    execution_policy: ExecutionPolicy,
+    allowed_tiers: [bool; 5],
+    allowed_risks: BTreeSet<RiskKind>,
+    tier_ceiling: [PolicyAction; 5],
+    risk_ceiling: Vec<PolicyAction>,
+    shell: bool,
+    permission_management: bool,
+    workspace_root: Option<PathBuf>,
+    #[serde(default)]
+    filesystem_scope: FilesystemScope,
+}
+
+impl From<RawEffectiveAuthority> for EffectiveAuthority {
+    fn from(raw: RawEffectiveAuthority) -> Self {
+        let mut allowed_risks = raw.allowed_risks;
+        let risk_ceiling = match raw.risk_ceiling.len() {
+            8 => raw.risk_ceiling.try_into().unwrap(),
+            6 => {
+                // Upgrade legacy 6-slot records while preserving read-only denial ceilings.
+                let is_read_only = raw.risk_ceiling[1..6]
+                    .iter()
+                    .all(|action| *action == PolicyAction::Deny);
+                let extra = if is_read_only {
+                    PolicyAction::Deny
+                } else {
+                    allowed_risks.insert(RiskKind::CrossSession);
+                    allowed_risks.insert(RiskKind::CrossProject);
+                    PolicyAction::Auto
+                };
+                [
+                    raw.risk_ceiling[0],
+                    raw.risk_ceiling[1],
+                    raw.risk_ceiling[2],
+                    raw.risk_ceiling[3],
+                    raw.risk_ceiling[4],
+                    raw.risk_ceiling[5],
+                    extra,
+                    extra,
+                ]
+            }
+            _ => [PolicyAction::Deny; 8],
+        };
+        Self {
+            execution_policy: raw.execution_policy,
+            allowed_tiers: raw.allowed_tiers,
+            allowed_risks,
+            tier_ceiling: raw.tier_ceiling,
+            risk_ceiling,
+            shell: raw.shell,
+            permission_management: raw.permission_management,
+            workspace_root: raw.workspace_root,
+            filesystem_scope: raw.filesystem_scope,
+        }
+    }
 }
 
 impl EffectiveAuthority {
@@ -69,7 +128,7 @@ impl EffectiveAuthority {
             allowed_tiers: [true; 5],
             allowed_risks: risks.into_iter().collect(),
             tier_ceiling: [PolicyAction::Auto; 5],
-            risk_ceiling: [PolicyAction::Auto; 6],
+            risk_ceiling: [PolicyAction::Auto; 8],
             shell,
             // The session root is the trust boundary for permission decisions.
             // Child authorities can only retain this bit through intersection.
@@ -340,10 +399,12 @@ fn risk_index(risk: RiskKind) -> usize {
         RiskKind::FilesystemWrite => 3,
         RiskKind::ProcessSpawn => 4,
         RiskKind::RepositoryMutation => 5,
+        RiskKind::CrossSession => 6,
+        RiskKind::CrossProject => 7,
     }
 }
 
-fn all_risks() -> [RiskKind; 6] {
+fn all_risks() -> [RiskKind; 8] {
     [
         RiskKind::WorkspaceExternal,
         RiskKind::Network,
@@ -351,6 +412,8 @@ fn all_risks() -> [RiskKind; 6] {
         RiskKind::FilesystemWrite,
         RiskKind::ProcessSpawn,
         RiskKind::RepositoryMutation,
+        RiskKind::CrossSession,
+        RiskKind::CrossProject,
     ]
 }
 
@@ -362,7 +425,7 @@ mod tests {
     fn read_only_authority_is_a_monotonic_idempotent_ceiling() {
         let root = EffectiveAuthority::root(&TrustConfig::default(), true, None);
         for tier_mask in 0..32 {
-            for risk_mask in 0..64 {
+            for risk_mask in 0..256 {
                 let source = EffectiveAuthority {
                     allowed_tiers: std::array::from_fn(|index| tier_mask & (1 << index) != 0),
                     allowed_risks: all_risks()
@@ -470,7 +533,7 @@ mod tests {
             allowed_tiers: [true, false, true, false, true],
             allowed_risks: BTreeSet::from([RiskKind::Network, RiskKind::FilesystemWrite]),
             tier_ceiling: [PolicyAction::Auto; 5],
-            risk_ceiling: [PolicyAction::Auto; 6],
+            risk_ceiling: [PolicyAction::Auto; 8],
             shell: true,
             permission_management: false,
             workspace_root: None,
@@ -481,7 +544,7 @@ mod tests {
             allowed_tiers: [false, true, true, true, false],
             allowed_risks: BTreeSet::from([RiskKind::Network, RiskKind::ProcessSpawn]),
             tier_ceiling: [PolicyAction::Auto; 5],
-            risk_ceiling: [PolicyAction::Auto; 6],
+            risk_ceiling: [PolicyAction::Auto; 8],
             shell: false,
             permission_management: true,
             workspace_root: None,
@@ -704,5 +767,39 @@ mod tests {
         assert_eq!(child.allowed_tiers, parent.allowed_tiers);
         assert_eq!(child.allowed_risks, parent.allowed_risks);
         assert_eq!(child.shell, parent.shell);
+    }
+
+    #[test]
+    fn legacy_six_slot_effective_authority_deserializes_with_cross_session_defaults() {
+        let mut root_json =
+            serde_json::to_value(EffectiveAuthority::root(&TrustConfig::default(), true, None))
+                .unwrap();
+        root_json["risk_ceiling"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(6);
+        root_json["allowed_risks"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v != "cross_session" && v != "cross_project");
+        let upgraded: EffectiveAuthority = serde_json::from_value(root_json).unwrap();
+        assert!(upgraded.allowed_risks.contains(&RiskKind::CrossSession));
+        assert!(upgraded.allowed_risks.contains(&RiskKind::CrossProject));
+        assert_eq!(upgraded.risk_ceiling[6], PolicyAction::Auto);
+        assert_eq!(upgraded.risk_ceiling[7], PolicyAction::Auto);
+
+        let mut readonly_json = serde_json::to_value(
+            EffectiveAuthority::root(&TrustConfig::default(), true, None).read_only(),
+        )
+        .unwrap();
+        readonly_json["risk_ceiling"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(6);
+        let readonly: EffectiveAuthority = serde_json::from_value(readonly_json).unwrap();
+        assert!(!readonly.allowed_risks.contains(&RiskKind::CrossSession));
+        assert!(!readonly.allowed_risks.contains(&RiskKind::CrossProject));
+        assert_eq!(readonly.risk_ceiling[6], PolicyAction::Deny);
+        assert_eq!(readonly.risk_ceiling[7], PolicyAction::Deny);
     }
 }

@@ -373,6 +373,8 @@ impl Tool for PermissionBatch {
                         Some("filesystem_write") => RiskKind::FilesystemWrite,
                         Some("process_spawn") => RiskKind::ProcessSpawn,
                         Some("repository_mutation") => RiskKind::RepositoryMutation,
+                        Some("cross_session") => RiskKind::CrossSession,
+                        Some("cross_project") => RiskKind::CrossProject,
                         _ => return Err(failed(self.name(), "unknown risk selector_value")),
                     }),
                     "path" => {

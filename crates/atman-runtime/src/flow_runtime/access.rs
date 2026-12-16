@@ -716,6 +716,147 @@ impl FlowClient {
         }
         self.authorize_delivery(target, action)
     }
+}
+
+/// RAII drop guard holding an "Allow once" transient permit on the caller's `SessionAccess`.
+pub struct TransientFlowPermit {
+    id: Uuid,
+    access: Arc<std::sync::RwLock<crate::flow_store::access::SessionAccess>>,
+}
+
+impl std::fmt::Debug for TransientFlowPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransientFlowPermit")
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+impl PartialEq for TransientFlowPermit {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for TransientFlowPermit {}
+
+impl Drop for TransientFlowPermit {
+    fn drop(&mut self) {
+        if let Ok(mut access) = self.access.write() {
+            access.remove_transient(self.id);
+        }
+    }
+}
+
+impl FlowClient {
+    pub(crate) fn allows_scope(&self, target: &AccessTarget, action: FlowAction) -> bool {
+        let Ok(session) = self.source_session() else {
+            return false;
+        };
+        self.host
+            .allows_scope(&session, self.source(), target, action)
+    }
+
+    pub(crate) fn allows_durable_scope(&self, target: &AccessTarget, action: FlowAction) -> bool {
+        let Ok(session) = self.source_session() else {
+            return false;
+        };
+        self.host
+            .allows_durable_scope(&session, self.source(), target, action)
+    }
+
+    pub(crate) fn issue_transient_flow_permit(
+        &self,
+        target: AccessTarget,
+        actions: std::collections::BTreeSet<FlowAction>,
+    ) -> io::Result<TransientFlowPermit> {
+        self.authenticate()?;
+        let session = self.source_session()?;
+        let id = Uuid::now_v7();
+        let grant = crate::flow_store::access::FlowGrant {
+            id,
+            grantee: self.source().clone(),
+            target,
+            actions,
+        };
+        session.access.write().unwrap().insert_transient(id, grant);
+        Ok(TransientFlowPermit {
+            id,
+            access: session.access.clone(),
+        })
+    }
+
+    pub(crate) async fn commit_user_flow_grant(
+        &self,
+        target: AccessTarget,
+        actions: std::collections::BTreeSet<FlowAction>,
+    ) -> io::Result<Uuid> {
+        self.authenticate()?;
+        let session = self.source_session()?;
+        let id = Uuid::now_v7();
+        let grant = crate::flow_store::access::FlowGrant {
+            id,
+            grantee: self.source().clone(),
+            target,
+            actions,
+        };
+        for attempt in 0..3 {
+            let expected = session.snapshot().await?.cursor;
+            match session.grant_access(expected, grant.clone()).await {
+                Ok(_) => return Ok(id),
+                Err(error)
+                    if attempt < 2
+                        && error.kind() == io::ErrorKind::InvalidInput
+                        && error.to_string().contains("cursor") =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::other("could not commit session flow access grant"))
+    }
+
+    /// Best-effort synchronous peek of a Session's display title and project root for approval cards.
+    pub(crate) fn peek_session_metadata(
+        &self,
+        session_id: Uuid,
+        data_dir_hint: Option<&std::path::Path>,
+    ) -> (Option<String>, Option<String>) {
+        let live_title = self
+            .host
+            .session(session_id)
+            .ok()
+            .and_then(|session| session.subscribe_title().borrow().clone());
+        let data_dir = self
+            .host
+            .storage_root(session_id)
+            .or_else(|| self.host.storage_root(self.source().session_id.0))
+            .or_else(|| {
+                self.host
+                    .session_catalog()
+                    .data_dir()
+                    .map(std::path::Path::to_path_buf)
+            })
+            .or_else(|| data_dir_hint.map(std::path::Path::to_path_buf))
+            .or_else(|| crate::storage::data_dir().ok());
+        let Some(data_dir) = data_dir else {
+            return (live_title, None);
+        };
+        let Ok(recorded) = crate::flow_store::RuntimeStore::inspect_session(&data_dir, session_id)
+        else {
+            return (live_title, None);
+        };
+        let title = live_title
+            .or(Some(recorded.projection.descriptor.title))
+            .filter(|t| !t.trim().is_empty());
+        let root = recorded
+            .projection
+            .descriptor
+            .project
+            .map(|p| p.root().to_string_lossy().into_owned());
+        (title, root)
+    }
 
     /// Owned cleanup may settle its conversation and planning without admitting peer work.
     pub(super) fn authenticate_context(&self) -> io::Result<()> {
@@ -1273,6 +1414,16 @@ impl FlowClient {
         delivery: DeliveryMode,
         scope: Option<crate::flow_store::task_scope::TaskScopeRef>,
     ) -> io::Result<SendAttempt> {
+        if self.allows_scope(&AccessTarget::Flow(target.clone()), FlowAction::Send)
+            && !self.allows_durable_scope(&AccessTarget::Flow(target.clone()), FlowAction::Send)
+            && let Ok(session) = self.source_session()
+        {
+            session.access.write().unwrap().allow_pending_send(
+                request_id,
+                self.source().clone(),
+                target.clone(),
+            );
+        }
         if let Some(attempt) = self
             .peer_send(DeliveryRequest {
                 expected_head: None,

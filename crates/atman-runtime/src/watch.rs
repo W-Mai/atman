@@ -587,6 +587,19 @@ impl Tool for Watch {
             "required": ["handle"]
         })
     }
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        crate::tools::flow_access_gate::provenance_for_handle(
+            args,
+            ctx,
+            "handle",
+            Some(0),
+            &[crate::flow_store::access::FlowAction::Watch],
+        )
+    }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let handle = extract_string(&args, "handle", 0)?;

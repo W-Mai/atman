@@ -10,6 +10,7 @@ pub(crate) mod capability;
 pub mod context;
 pub mod dispatch;
 pub mod final_answer;
+pub mod flow_access_gate;
 pub mod flow_check;
 pub mod flow_control;
 pub mod flow_list;
