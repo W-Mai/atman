@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import {
     downloadDiagramSvg,
     inlineStageHeight,
@@ -45,8 +45,8 @@
   $effect(() => {
     if (!host) return;
     const handle = mountMermaidStage(host, {
-      source,
-      dark,
+      source: untrack(() => source),
+      dark: untrack(() => dark),
       mode,
       onState(next) { stageState = next; },
     });

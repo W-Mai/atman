@@ -130,16 +130,19 @@
       <section class="topic-detail" aria-label={topic.title}>
         <header class="topic-header">
           <strong>{topic.title}</strong>
-          <small>{projectName ?? topic.project_id} · {topic.id} · {topic.blocks.length} blocks</small>
+          <small>{projectName ?? topic.project_id} · {topic.id} · {topic.blocks.length} {topic.blocks.length === 1 ? "block" : "blocks"}</small>
         </header>
         <div class="topic-blocks">
           {#each topic.blocks as block, idx (block.id)}
+            {@const blockTitle = typeof (block.payload as Record<string, unknown> | undefined)?.title === "string" && String((block.payload as Record<string, unknown>).title).trim()
+              ? String((block.payload as Record<string, unknown>).title).trim()
+              : `${topic.title} #${idx + 1}`}
             <article class="topic-block">
               <div class="block-meta">
                 <span class="block-kind">▣ {block.kind}</span>
                 <span>#{idx + 1} · {block.id}</span>
               </div>
-              <PreviewBlockView {block} title={`${topic.title} #${idx + 1}`} />
+              <PreviewBlockView {block} title={blockTitle} />
             </article>
           {/each}
         </div>
@@ -155,8 +158,8 @@
   .browser-muted { margin: 0; color: var(--muted); font-size: var(--fs-xs); }
   .browser-error { margin: 0; color: var(--danger); font-size: var(--fs-xs); }
   .topic-list { display: grid; gap: 2px; max-height: 14lh; overflow: auto; border: 1px solid var(--line); background: var(--surface); }
-  .topic-row { display: flex; align-items: center; justify-content: space-between; gap: 1ch; width: 100%; padding: .35lh 1ch; border: 0; background: transparent; text-align: start; }
-  .topic-row[aria-current="true"] { background: var(--tab-on); color: var(--accent); border-inline-start: 2px solid var(--accent); }
+  .preview-browser .topic-row { display: flex; align-items: center; justify-content: space-between; gap: 1ch; width: 100%; padding: .35lh 1ch; border: 0; background: transparent; text-align: start; }
+  .preview-browser .topic-row[aria-current="true"] { background: var(--tab-on); color: var(--accent); border-inline-start: 2px solid var(--accent); }
   .topic-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .topic-meta { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
   .topic-detail { display: grid; gap: 10px; min-width: 0; }

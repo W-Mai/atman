@@ -69,7 +69,11 @@
     return () => controller.abort();
   });
 
-  const heading = $derived(loaded?.topic_title ?? ref.title ?? ref.topicId);
+  const payloadTitle = $derived.by(() => {
+    const raw = (loaded?.block.payload as Record<string, unknown> | undefined)?.title;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+  });
+  const heading = $derived(payloadTitle ?? ref.title ?? loaded?.topic_title ?? ref.topicId);
   const kind = $derived(loaded?.block.kind ?? ref.kind ?? "preview");
 </script>
 

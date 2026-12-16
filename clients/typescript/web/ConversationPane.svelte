@@ -14,9 +14,10 @@
   import OperatorPanels, { type OperatorPanelsTarget } from "./OperatorPanels.svelte";
   import WorkFold from "./WorkFold.svelte";
   import WorkLog from "./WorkLog.svelte";
+  import PreviewCard from "./PreviewCard.svelte";
   import type { ArtifactTargets, ReadArtifact } from "./tool-output.ts";
   import type { ReadMedia } from "./media-files.ts";
-  import type { ReadPreviewBlock } from "./preview-blocks.ts";
+  import { previewBlockRef, type PreviewBlockRef, type ReadPreviewBlock } from "./preview-blocks.ts";
   import type { ImageObservation } from "./conversation-image.ts";
   import type { DiffTargets, ReadDiff } from "./work-diff.ts";
   import type { LogObservation, LogTargets, ReadLog } from "./work-log.ts";
@@ -366,6 +367,26 @@
     return row.units.flatMap(({ parts }) => parts.flatMap(part => part.kind === "text" ? [part.text] : [])).join("\n\n");
   }
 
+  /** Extract verified `preview.push` block references inside a Work row so pushed artifacts stay visible even when Work folds. */
+  function workPreviewRefs(row: Extract<Row, { kind: "work" }>): PreviewBlockRef[] {
+    if (!view.previewBlock) return [];
+    const seen = new Set<string>();
+    const refs: PreviewBlockRef[] = [];
+    for (const unit of row.units) {
+      for (const part of unit.parts) {
+        if (part.kind !== "tool_result" || !part.preview) continue;
+        const tool = resultTools.get(part)?.name ?? part.tool ?? undefined;
+        const ref = previewBlockRef(tool, part.preview);
+        if (!ref) continue;
+        const key = `${ref.projectId}/${ref.topicId}/${ref.blockId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        refs.push(ref);
+      }
+    }
+    return refs;
+  }
+
 </script>
 
 {#snippet problemBar(rowKey?: string)}
@@ -571,12 +592,21 @@
           </article>
         {:else if row.kind === "work"}
           {@const lease = leaseKey(row.lease)}
-          <WorkFold {row} hideSummary={sayingAnswer(row, view.rows[index + 1])} open={isOpen(row)} active={artifactActive} failed={problems.filter(problem => problem.row === row.key).length}
+          {@const expanded = isOpen(row)}
+          {@const pushedPreviews = !expanded && filter === "all" ? workPreviewRefs(row) : []}
+          <WorkFold {row} hideSummary={sayingAnswer(row, view.rows[index + 1])} open={expanded} active={artifactActive} failed={problems.filter(problem => problem.row === row.key).length}
             patches={view.diffs?.targets.get(lease) ?? []} readDiff={view.diffs?.read}
             logs={view.logs?.targets.get(lease) ?? []} readLog={view.logs?.read} usage={view.usage?.(row.lease)} workflow={view.workflow?.(row.lease)}
             {anchor} {workflowReview} toggle={(node) => toggle(row, node)}>
             {#snippet children(visible)}{#if problemRows.has(row.key)}{@render problemBar(row.key)}{/if}{@render units(row.units, visible, undefined, row.running, row.results)}{/snippet}
           </WorkFold>
+          {#if pushedPreviews.length > 0 && view.previewBlock}
+            <div class="work-preview-shelf" data-conversation-item>
+              {#each pushedPreviews as ref (`${ref.projectId}/${ref.topicId}/${ref.blockId}`)}
+                <PreviewCard {ref} read={view.previewBlock} active={artifactActive} visible={true} />
+              {/each}
+            </div>
+          {/if}
         {:else if row.kind === "final"}
           {@const answer = view.bring ? completeAnswer(row) : ""}
           <article data-conversation-item data-reading-key={row.key} class="entry final">
@@ -627,6 +657,7 @@
 
 <style>
   .read-part { display: contents; }
+  .work-preview-shelf { display: grid; gap: .5rem; min-width: 0; }
   .turn-picker { background: var(--bg); color: var(--fg); border: 1px solid var(--console-border); width: min(68ch,95vw); max-height: 75dvh; overflow: auto; }
   .turn-picker header { display: flex; justify-content: space-between; align-items: center; }
   .turn { display: block; width: 100%; text-align: start; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; border: 0; }

@@ -1,12 +1,17 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { Dtos } from "../src/index.ts";
   import AnswerText from "./AnswerText.svelte";
   import DiagramReader from "./DiagramReader.svelte";
   import ImageZoom from "./ImageZoom.svelte";
   import MermaidViewer from "./MermaidViewer.svelte";
   import { readDiagramPalette } from "./diagram-renderer.ts";
-  import { decodePreviewImageBlob, splitUnifiedDiff, wrapSandboxedHtml } from "./preview-blocks.ts";
+  import {
+    decodePreviewImageBlob,
+    mountHtmlPreviewStage,
+    splitUnifiedDiff,
+    type HtmlPreviewStageHandle,
+  } from "./preview-blocks.ts";
   import { observeTheme } from "./theme.ts";
 
   let {
@@ -24,6 +29,11 @@
   let htmlShowSource = $state(false);
   let htmlTall = $state(false);
   let htmlCopied = $state(false);
+  let htmlInlineHost = $state<HTMLDivElement>();
+  let htmlModalHost = $state<HTMLDivElement>();
+  let htmlMeasuredHeight = $state<number>();
+  let htmlInlineStage: HtmlPreviewStageHandle | undefined;
+  let htmlModalStage: HtmlPreviewStageHandle | undefined;
   let diffMode = $state<"unified" | "split">("unified");
   let diffFileIndex = $state(0);
   let imageActual = $state(false);
@@ -39,8 +49,12 @@
   const markdownText = $derived(block.kind === "markdown" && typeof payload.content === "string" ? payload.content : "");
   const mermaidSource = $derived(block.kind === "mermaid" && typeof payload.source === "string" ? payload.source : "");
   const htmlFragment = $derived(block.kind === "html" && typeof payload.fragment === "string" ? payload.fragment : "");
-  const sandboxedHtml = $derived(
-    block.kind === "html" && htmlFragment ? wrapSandboxedHtml(htmlFragment, dark, readDiagramPalette(dark)) : "",
+  const htmlInlineHeight = $derived(
+    htmlTall
+      ? "min(68vh, 44rem)"
+      : htmlMeasuredHeight
+        ? `${Math.max(140, Math.min(380, htmlMeasuredHeight + 8))}px`
+        : "16rem",
   );
   const diffPatch = $derived(block.kind === "diff" && typeof payload.patch_text === "string" ? payload.patch_text : "");
   const diffFiles = $derived(diffPatch ? splitUnifiedDiff(diffPatch) : []);
@@ -70,6 +84,46 @@
     } catch {
       imageError = "Image data could not be decoded.";
     }
+  });
+
+  $effect(() => {
+    if (block.kind !== "html" || htmlShowSource || !htmlFragment || !htmlInlineHost) return;
+    const initialDark = untrack(() => dark);
+    const handle = mountHtmlPreviewStage(htmlInlineHost, {
+      fragment: htmlFragment,
+      dark: initialDark,
+      palette: readDiagramPalette(initialDark),
+      title: untrack(() => title),
+      onHeight(h) { htmlMeasuredHeight = h; },
+    });
+    htmlInlineStage = handle;
+    return () => {
+      if (htmlInlineStage === handle) htmlInlineStage = undefined;
+      handle.destroy();
+    };
+  });
+
+  $effect(() => {
+    if (block.kind === "html" && htmlFragment) {
+      htmlInlineStage?.update(htmlFragment, dark, readDiagramPalette(dark));
+      htmlModalStage?.update(htmlFragment, dark, readDiagramPalette(dark));
+    }
+  });
+
+  $effect(() => {
+    if (!openHtmlModal || block.kind !== "html" || !htmlFragment || !htmlModalHost) return;
+    const initialDark = untrack(() => dark);
+    const handle = mountHtmlPreviewStage(htmlModalHost, {
+      fragment: htmlFragment,
+      dark: initialDark,
+      palette: readDiagramPalette(initialDark),
+      title: untrack(() => title),
+    });
+    htmlModalStage = handle;
+    return () => {
+      if (htmlModalStage === handle) htmlModalStage = undefined;
+      handle.destroy();
+    };
   });
 
   $effect(() => {
@@ -212,13 +266,7 @@
       {#if htmlShowSource}
         <pre class="preview-raw">{htmlFragment}</pre>
       {:else}
-        <iframe
-          class="preview-html-frame"
-          class:tall={htmlTall}
-          sandbox="allow-scripts"
-          srcdoc={sandboxedHtml}
-          title={title}
-        ></iframe>
+        <div class="preview-html-host" class:tall={htmlTall} style:height={htmlInlineHeight} bind:this={htmlInlineHost}></div>
       {/if}
     </div>
     {#if openHtmlModal}
@@ -227,7 +275,7 @@
           <strong>▣　{title}</strong>
           <button type="button" aria-label="Close HTML preview" onclick={() => htmlDialog?.close()}>×</button>
         </header>
-        <iframe class="preview-html-frame full" sandbox="allow-scripts" srcdoc={sandboxedHtml} {title}></iframe>
+        <div class="preview-html-host full" bind:this={htmlModalHost}></div>
       </dialog>
     {/if}
   {:else}
@@ -264,9 +312,10 @@
   .image-stage img { display: block; max-width: 100%; max-height: 28lh; height: auto; }
   .image-stage.actual img { max-width: none; max-height: none; }
 
-  .preview-html-frame { display: block; width: 100%; height: 22rem; border: 0; background: var(--bg); }
-  .preview-html-frame.tall { height: min(68vh, 44rem); }
-  .preview-html-frame.full { height: calc(min(84vh, 56rem) - 2.6rem); }
+  .preview-html-host { width: 100%; height: 16rem; background: var(--bg); }
+  .preview-html-host.tall { height: min(68vh, 44rem); }
+  .preview-html-host.full { height: calc(min(84vh, 56rem) - 2.6rem); }
+  .preview-html-host :global(iframe.preview-html-frame) { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); }
   dialog.html-fullscreen { width: min(86rem, 96vw); max-width: 96vw; padding: 0; color: var(--fg); background: var(--bg); border: 1px solid var(--console-border); }
   dialog.html-fullscreen > header { display: flex; align-items: center; justify-content: space-between; padding: .5lh 1ch .5lh 2ch; border-bottom: 1px solid var(--line); background: var(--band); }
   dialog.html-fullscreen > header strong { color: var(--heading); }

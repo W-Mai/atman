@@ -13,6 +13,7 @@
 
 /* Approval review: a block at reading width in its own row between the conversation and the composer (the terminal draws its approval bar there). */
 .approval-dock { grid-row: 2; position: relative; z-index: 3; max-block-size: 50dvh; overflow: auto; display: grid; justify-items: center; gap: 12px; padding: 12px clamp(1rem, 3vw, 2rem) 0; }
+.workspace:has(.approval-dock) .jump-latest-anchor { display: none; }
 
 /* Panel window (OperatorPanels): floats over the right of the conversation when wide, over everything when narrow.
    The conversation is not narrowed (terminal windows float over the document, render_window_layers); the window ends

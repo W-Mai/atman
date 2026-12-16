@@ -241,6 +241,43 @@ window.addEventListener("message", function connect(event) {
     return { width: Math.ceil(w), height: Math.ceil(h) };
   }
 
+  function waitForRenderableStage(seq) {
+    return new Promise((resolve) => {
+      function readyNow() {
+        if (seq !== renderSeq) return true;
+        const rect = stage.getBoundingClientRect();
+        return rect.width > 1 && rect.height > 1;
+      }
+      if (readyNow()) {
+        requestAnimationFrame(() => resolve(seq === renderSeq));
+        return;
+      }
+      let settled = false;
+      let timer = null;
+      let ro = null;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        if (ro) ro.disconnect();
+        resolve(ok && seq === renderSeq);
+      };
+      if (typeof ResizeObserver === "function") {
+        ro = new ResizeObserver(() => {
+          if (readyNow()) requestAnimationFrame(() => finish(true));
+        });
+        ro.observe(stage);
+      }
+      const poll = () => {
+        if (settled) return;
+        if (readyNow()) requestAnimationFrame(() => finish(true));
+        else requestAnimationFrame(poll);
+      };
+      requestAnimationFrame(poll);
+      timer = setTimeout(() => finish(false), 10000);
+    });
+  }
+
   port.onmessage = async ({ data }) => {
     if (!data || typeof data !== "object") return;
     if (data.type === "zoom") {
@@ -267,6 +304,7 @@ window.addEventListener("message", function connect(event) {
     }
 
     if (data.type !== "render") return;
+    const seq = ++renderSeq;
     try {
       const { source, dark, palette } = data;
       mode = data.mode === "fullscreen" ? "fullscreen" : "inline";
@@ -276,6 +314,9 @@ window.addEventListener("message", function connect(event) {
       }
       document.documentElement.style.colorScheme = dark ? "dark" : "light";
       document.body.style.background = (palette && (palette.codeBg || palette.bg)) || "transparent";
+
+      const canRender = await waitForRenderableStage(seq);
+      if (!canRender || seq !== renderSeq) return;
 
       mermaid.initialize({
         startOnLoad: false,
@@ -290,8 +331,9 @@ window.addEventListener("message", function connect(event) {
         secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges"],
       });
 
-      const id = "atman-graph-" + (++renderSeq);
+      const id = "atman-graph-" + seq;
       const result = await mermaid.render(id, source);
+      if (seq !== renderSeq) return;
       const svgText = result.svg;
       if (!svgText || svgText.length > 4000000) {
         throw new Error("Rendered SVG exceeded size limit.");
@@ -317,8 +359,11 @@ window.addEventListener("message", function connect(event) {
       userMoved = false;
       // Notify parent first so inline container can size to naturalHeight, then fit cleanly.
       port.postMessage({ type: "rendered", width: naturalWidth, height: naturalHeight, scale: 1 });
-      requestAnimationFrame(() => fitToStage(false));
+      requestAnimationFrame(() => {
+        if (seq === renderSeq) fitToStage(false);
+      });
     } catch (err) {
+      if (seq !== renderSeq) return;
       canvas.replaceChildren();
       lastSvgMarkup = "";
       naturalWidth = 0;

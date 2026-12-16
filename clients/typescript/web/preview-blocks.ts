@@ -242,3 +242,85 @@ export function setCachedPreviewBlock(
     if (oldest !== undefined) blockCache.delete(oldest);
   }
 }
+
+export type HtmlPreviewStageHandle = {
+  update(fragment: string, dark: boolean, palette: DiagramPalette): void;
+  destroy(): void;
+};
+
+/**
+ * Mount a sandboxed HTML preview inside `<iframe sandbox="allow-scripts" src="./assets/preview-sandbox.html">`.
+ * Loading a dedicated asset URL gives the sandbox its own locked-down HTTP CSP header instead of
+ * inheriting the parent app's strict `script-src 'self'; style-src 'self'` policy.
+ */
+export function mountHtmlPreviewStage(
+  container: HTMLElement,
+  options: {
+    fragment: string;
+    dark: boolean;
+    palette: DiagramPalette;
+    title: string;
+    onHeight?: (height: number) => void;
+  },
+): HtmlPreviewStageHandle {
+  let destroyed = false;
+  let ready = false;
+  let currentFragment = options.fragment;
+  let currentDark = options.dark;
+  let currentPalette = options.palette;
+
+  const iframe = document.createElement("iframe");
+  iframe.className = "preview-html-frame";
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.title = options.title;
+  iframe.setAttribute("loading", "eager");
+
+  const { port1, port2 } = new MessageChannel();
+
+  const sendRender = () => {
+    if (destroyed || !ready) return;
+    port1.postMessage({
+      type: "render",
+      fragment: currentFragment,
+      dark: currentDark,
+      palette: currentPalette,
+    });
+  };
+
+  port1.onmessage = ({ data }) => {
+    if (destroyed || !data || typeof data !== "object") return;
+    if (data.type === "ready") {
+      ready = true;
+      sendRender();
+      return;
+    }
+    if (data.type === "rendered" && typeof data.height === "number" && data.height > 0) {
+      options.onHeight?.(data.height);
+    }
+  };
+
+  iframe.addEventListener("load", () => {
+    if (!destroyed) {
+      iframe.contentWindow?.postMessage("atman-preview-html", "*", [port2]);
+    }
+  }, { once: true });
+
+  iframe.src = new URL("./assets/preview-sandbox.html", location.href).href;
+  container.replaceChildren(iframe);
+
+  return {
+    update(fragment: string, dark: boolean, palette: DiagramPalette) {
+      if (destroyed) return;
+      currentFragment = fragment;
+      currentDark = dark;
+      currentPalette = palette;
+      sendRender();
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      port1.close();
+      iframe.remove();
+    },
+  };
+}

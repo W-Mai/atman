@@ -114,6 +114,19 @@ fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
             asset("text/javascript; charset=utf-8", include_str!("web_diagram.js"))
         }))
         .route(
+            "/assets/preview-sandbox.html",
+            get(|| async {
+                protected_asset(
+                    "text/html; charset=utf-8",
+                    "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
+                    r#"<!doctype html><html><head><meta charset="utf-8"><title>HTML preview</title><script defer src="./preview-sandbox.js"></script></head><body></body></html>"#,
+                )
+            }),
+        )
+        .route("/assets/preview-sandbox.js", get(|| async {
+            asset("text/javascript; charset=utf-8", include_str!("web_preview_sandbox.js"))
+        }))
+        .route(
             "/assets/katex.js",
             get(|| async {
                 asset(
@@ -211,5 +224,41 @@ mod tests {
             .unwrap();
         assert_eq!(font.status(), StatusCode::OK);
         assert_eq!(font.headers().get(header::CONTENT_TYPE).unwrap(), "font/woff2");
+    }
+
+    #[tokio::test]
+    async fn preview_sandbox_assets_ship_with_isolated_sandbox_csp() {
+        let app = router();
+        let html = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/preview-sandbox.html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(html.status(), StatusCode::OK);
+        let csp = html
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("sandbox allow-scripts"));
+        assert!(csp.contains("connect-src 'none'"));
+        assert!(csp.contains("frame-ancestors 'self'"));
+
+        let js = app
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/preview-sandbox.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(js.status(), StatusCode::OK);
     }
 }
