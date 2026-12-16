@@ -350,6 +350,20 @@ pub(crate) fn handle_approval_key(
                 let has_flow_access_grant = canonical.iter().any(|request| {
                     request.payload.provenance.flow_access.is_some() && request.session_flow_grant
                 });
+                let all_sessions_only = has_flow_access_grant
+                    && canonical.iter().all(|request| {
+                        request
+                            .payload
+                            .provenance
+                            .flow_access
+                            .as_ref()
+                            .is_some_and(|fa| {
+                                matches!(
+                                    fa.target,
+                                    atman_runtime::flow_store::access::AccessTarget::AllSessions
+                                )
+                            })
+                    });
                 let available = if has_flow_access_grant {
                     2
                 } else if canonical.iter().any(|request| request.one_time_only) {
@@ -362,6 +376,7 @@ pub(crate) fn handle_approval_key(
                 app.approval_scope_index = (app.approval_scope_index + 1) % available;
                 let label = match app.approval_scope_index {
                     0 => "call",
+                    1 if all_sessions_only => "this session",
                     1 if has_flow_access_grant => "target session",
                     1 => "tool",
                     2 if has_path_scope => "path",

@@ -72,8 +72,10 @@ impl ComposerLayout {
         bounds: Rect,
         input_rect: Rect,
     ) -> Self {
+        let max_approval_rows = input_rect.y.saturating_sub(bounds.y.saturating_add(1));
         let approvals_rows =
-            approval_bar::height(app, layout::stacked_rect_width(input_rect.width));
+            approval_bar::height(app, layout::stacked_rect_width(input_rect.width))
+                .min(max_approval_rows);
         let injection_rows: u16 = if app.pending_injections.is_empty() {
             0
         } else {
