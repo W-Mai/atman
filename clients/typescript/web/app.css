@@ -63,7 +63,7 @@ h2 {
   position: relative;
   overflow: clip;
 }
-.shell .transcript dialog.panel-window {
+.shell dialog.panel-window {
   inset-block-start: calc(var(--bar-height) + var(--safe-top, 0px));
 }
 .shell button.icon {
@@ -720,5 +720,5 @@ dialog:has(.host-catalog-list) .dialog-form {
 
 /* Mermaid measures text in layout even though its isolated work surface is off screen. */
 .diagram-renderer { position: fixed; left: -200vw; top: 0; width: 960px; height: 600px; visibility: hidden; border: 0; pointer-events: none; }
-.theme-switch { background: transparent; color: var(--muted); padding: 0 1.2ch; min-block-size: var(--row-h); }
+.theme-switch { display: inline-flex; align-items: center; gap: 0.65ch; background: transparent; color: var(--muted); padding: 0 1.2ch; min-block-size: var(--row-h); }
 .theme-switch:not(:disabled):hover { color: var(--fg); }

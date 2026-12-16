@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { tick } from "svelte";
   import { createHostSettingsFlow, type HostSettingsTarget } from "./host-settings.ts";
   import ProviderManager from "./ProviderManager.svelte";
   import ModelDefinitions from "./ModelDefinitions.svelte";
@@ -24,23 +24,14 @@
   let mode = $state<Mode>("providers");
   let visible = $state(false);
   let origin: HTMLElement | undefined;
-  let shellRef: Element | null = null;
   let replaying = false;
 
   let flow = $derived(target ? createHostSettingsFlow(target.api) : undefined);
 
-  const dock = (on: boolean) => {
-    if (on) shellRef = dialog?.closest(".shell") ?? null;
-    shellRef?.classList.toggle("has-panel-window", on);
-    if (!on) shellRef = null;
-  };
-  onDestroy(() => dock(false));
-
   $effect(() => {
-    if ((!target || hasFlowCommands) && dialog?.open) {
+    if (!target && dialog?.open) {
       visible = false;
       dialog.close();
-      dock(false);
     }
   });
 
@@ -112,7 +103,6 @@
     mode = next;
     visible = true;
     if (!dialog.open) dialog.show();
-    dock(true);
     await tick();
     dialog.querySelector<HTMLElement>("input, textarea, select, button:not([aria-label=Close])")?.focus();
   }
@@ -134,7 +124,6 @@
   onclose={() => {
     if (dialog.open) return;
     visible = false;
-    dock(false);
     if (origin?.isConnected && !document.querySelector("dialog[open]")) origin.focus({ preventScroll: true });
   }}>
   <header>
@@ -173,7 +162,7 @@
     border: 0;
     border-inline-start: 3px solid var(--accent);
     font: inherit;
-    z-index: 4;
+    z-index: 5;
   }
   dialog.panel-window[open] { display: flex; flex-direction: column; }
   .window-body {

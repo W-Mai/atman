@@ -119,6 +119,7 @@
   let hubConnection = $state.raw<FlowHubConnection>();
   let hub: FlowHub | undefined = $state();
   let mapOpen = $state(false);
+  let flowCommandsUsable = $derived(hasFlowPanels && !mapOpen && !projectsDrawer && !(overviewOpen && compactFocus));
   let mapBlocked = $state(false);
   let mapToggle = $state<HTMLButtonElement>();
 
@@ -351,7 +352,7 @@
     <div class="connection" inert={projectsDrawer}>
       <button type="button" class="icon palette-toggle" aria-label="Command palette" title="Command palette (Ctrl P)" onclick={() => menu.open()}>⌘</button>
       <button type="button" class="theme-switch" aria-label={"Theme: " + themeChoice + ". Activate to change."} title={"Theme: " + themeChoice}
-        onclick={() => chooseTheme(nextChoice(themeChoice))}><span aria-hidden="true">◐</span><span class="theme-word"> {themeChoice}</span></button>
+        onclick={() => chooseTheme(nextChoice(themeChoice))}><span aria-hidden="true">◐</span><span class="theme-word">{themeChoice}</span></button>
       <FormulaSettings/>
       <button type="button" class="command-action" data-command="keybindings" onclick={() => menu.open(true)}>Keybindings</button>
       {#if interactions?.manual && !mapOpen}
@@ -480,7 +481,7 @@
     {/if}
   {/snippet}
   <CommandMenu bind:this={menu} {shell} />
-  <HostSettingsWindow target={hostSettings} hasFlowCommands={hasFlowPanels} />
+  <HostSettingsWindow target={hostSettings} hasFlowCommands={flowCommandsUsable} />
   <FocusRail bind:this={focusRail} open={overviewOpen} compact={compactFocus} blocked={projectsDrawer} availableTarget={!!(map || overview || activity || terminalFlow)}
     primaryLabel={mapOpen ? "Flow Hub" : "Transcript"} setOpen={setFocusPanelOpen} {overviewContent} {showOverview}
     activity={activity || approvals || interactions || usage || logs || terminalFlow ? {

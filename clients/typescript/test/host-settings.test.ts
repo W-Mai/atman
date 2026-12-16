@@ -73,3 +73,9 @@ test("ComposerSettings guides users to Manage providers when no models exist on 
   expect(source).toContain("Manage providers");
   expect(source).toContain("openProviders");
 });
+
+test("HostSettingsWindow floats above the workspace without triggering .has-panel-window", () => {
+  const source = readFileSync(new URL("../web/HostSettingsWindow.svelte", import.meta.url), "utf8");
+  expect(source).not.toContain("has-panel-window");
+  expect(source).toContain("z-index: 5");
+});

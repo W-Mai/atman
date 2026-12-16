@@ -104,7 +104,7 @@
   .brand { padding-inline: 0.25ch 0.4ch; }
   .brand-chip { display: none; }
   .target-title { flex: 1 1 auto; max-inline-size: 100%; }
-  .header-goal, .target-project, .path-separator, .theme-word, .palette-toggle { display: none; }
+  .header-goal, .target-project, .path-separator, .theme-word, .shell button.icon.palette-toggle { display: none; }
   .shell[data-operator="true"] .disconnect-toggle { display: none; }
   .connection { gap: 0.2ch; padding-inline-end: 0.25ch; }
   .connection-state { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

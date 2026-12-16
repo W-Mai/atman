@@ -2261,13 +2261,6 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         activityTargets.set(read, { flow, label, pane, draft: draftView, ...(view === undefined ? {} : { view }) });
         verified?.();
         syncActivity();
-        if (pendingInitialPrompts.delete(flow.address.session_id)) {
-          queueMicrotask(() => {
-            if (!read.signal.aborted && !openingSession && activeWindow === undefined && conversationRead === read) {
-              input.sendCurrent();
-            }
-          });
-        }
       },
       linkDown: (down) => link.mark(read, down),
       executionChanged: () => {
@@ -2337,10 +2330,18 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       draftFor: (page) => {
         const draft = drafts.get(draftScope, flow.address, page);
         const initial = pendingInitialPrompts.get(flow.address.session_id);
-        if (initial !== undefined && draft.text === "" && !draft.pending && !draft.busy) {
-          draft.text = initial;
-          draft.edit++;
-          draft.persist?.();
+        if (initial !== undefined) {
+          pendingInitialPrompts.delete(flow.address.session_id);
+          if (draft.text === "" && !draft.pending && !draft.busy) {
+            draft.text = initial;
+            draft.edit++;
+            draft.persist?.();
+            queueMicrotask(() => {
+              if (!read.signal.aborted && !openingSession && activeWindow === undefined && conversationRead === read) {
+                input.sendCurrent();
+              }
+            });
+          }
         }
         return draft;
       },

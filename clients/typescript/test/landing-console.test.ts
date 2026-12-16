@@ -16,4 +16,9 @@ test("LandingConsole exposes immediate chat-first workspace selection, setup gui
   expect(landing).toContain("Manage providers");
   expect(landing).toContain("Browse folders…");
   expect(landing).toContain("Start Session and send");
+
+  const workspace = readFileSync(new URL("../web/workspace.ts", import.meta.url), "utf8");
+  const draftForSlice = workspace.slice(workspace.indexOf("draftFor:"), workspace.indexOf("console:"));
+  expect(draftForSlice).toContain("pendingInitialPrompts.delete");
+  expect(draftForSlice).toContain("input.sendCurrent()");
 });
