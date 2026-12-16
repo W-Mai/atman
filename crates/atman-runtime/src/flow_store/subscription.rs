@@ -6,7 +6,7 @@ use std::{
     num::NonZeroUsize,
 };
 
-use atman_rt::InstanceState;
+use atman_rt::{InstanceActivity, InstanceState, TurnPhase};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,6 +29,8 @@ pub struct ObservationAnchor {
     source: FlowRef,
     cursor: FlowPosition,
     closed: bool,
+    active_turn: Option<crate::event::TurnId>,
+    active_turn_finishing: bool,
 }
 
 /// Transport data becomes an owner anchor only inside authenticated runtime coordination.
@@ -37,6 +39,10 @@ pub struct PeerObservationAnchor {
     source: FlowRef,
     cursor: FlowPosition,
     closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_turn: Option<crate::event::TurnId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    active_turn_finishing: bool,
 }
 
 impl From<ObservationAnchor> for PeerObservationAnchor {
@@ -45,6 +51,8 @@ impl From<ObservationAnchor> for PeerObservationAnchor {
             source: anchor.source,
             cursor: anchor.cursor,
             closed: anchor.closed,
+            active_turn: anchor.active_turn,
+            active_turn_finishing: anchor.active_turn_finishing,
         }
     }
 }
@@ -55,6 +63,8 @@ impl PeerObservationAnchor {
             source: self.source,
             cursor: self.cursor,
             closed: self.closed,
+            active_turn: self.active_turn,
+            active_turn_finishing: self.active_turn_finishing,
         }
     }
 }
@@ -68,6 +78,24 @@ impl ObservationAnchor {
     }
     pub fn cursor(&self) -> &FlowPosition {
         &self.cursor
+    }
+    /// Choose the final-answer filter for an interjection reply watcher anchored here.
+    /// When the target is currently in an active turn that cannot consume `delivery`
+    /// (`NextTurn` during any active turn, or `AtBoundary` once the active turn is already
+    /// finishing/cancelling), exclude that in-flight turn so the watcher waits for the turn
+    /// that actually processes the interjection.
+    pub fn reply_filter(&self, delivery: DeliveryMode) -> FlowEventFilter {
+        match (
+            delivery,
+            self.active_turn.as_ref(),
+            self.active_turn_finishing,
+        ) {
+            (DeliveryMode::NextTurn, Some(turn), _)
+            | (DeliveryMode::AtBoundary, Some(turn), true) => {
+                FlowEventFilter::AnswersExceptTurn(turn.clone())
+            }
+            _ => FlowEventFilter::FinalAnswers,
+        }
     }
 }
 
@@ -992,10 +1020,19 @@ impl FlowStore {
         }))
     }
     pub fn observation_anchor(&self) -> ObservationAnchor {
+        let (active_turn, active_turn_finishing) = match self.state.state() {
+            InstanceState::Open(InstanceActivity::Active(active)) => (
+                Some(active.lease.turn.clone()),
+                matches!(active.phase, TurnPhase::Finishing | TurnPhase::Cancelling),
+            ),
+            _ => (None, false),
+        };
         ObservationAnchor {
             source: self.descriptor.address.clone(),
             cursor: self.cursor.clone(),
             closed: matches!(self.state.state(), InstanceState::Closed),
+            active_turn,
+            active_turn_finishing,
         }
     }
 

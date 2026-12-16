@@ -592,6 +592,6 @@ pub fn decode_error(error: PeerFailure) -> io::Error {
 
 pub(crate) use durable::deliver_outbox;
 pub(crate) use observation::scan_subscription;
-pub(in crate::flow_runtime) use observation::{replace_native, watch_native};
+pub(in crate::flow_runtime) use observation::{replace_native, watch_native_with_spec};
 
 pub use dispatch::handle_peer_call;

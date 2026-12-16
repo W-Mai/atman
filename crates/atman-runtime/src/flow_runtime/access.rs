@@ -1412,6 +1412,57 @@ impl FlowClient {
         result
     }
 
+    /// Register a one-shot final-answer reply watcher for an interjection.
+    /// Automatically excludes the target's currently active turn when `delivery` cannot be
+    /// consumed by that turn (`NextTurn`, or `AtBoundary` during a finishing/cancelling turn),
+    /// and remains idempotent across retries with the same `id` even after that turn ends.
+    pub async fn watch_interject_reply(
+        &self,
+        id: Uuid,
+        source: FlowRef,
+        delivery: DeliveryMode,
+    ) -> io::Result<SubscriptionRecord> {
+        let mut registered_pending = false;
+        if self.allows_scope(&AccessTarget::Flow(source.clone()), FlowAction::Watch) {
+            if !self.allows_durable_scope(&AccessTarget::Flow(source.clone()), FlowAction::Watch)
+                && let Ok(session) = self.source_session()
+            {
+                session.access.write().unwrap().allow_pending_watch(
+                    id,
+                    self.source().clone(),
+                    source.clone(),
+                );
+                registered_pending = true;
+            }
+            self.host.ensure_local_target_awake(&source).await;
+        }
+        let result = async {
+            if let Some(record) = self
+                .peer_watch_interject_reply(id, source.clone(), delivery)
+                .await?
+            {
+                return Ok(record);
+            }
+            self.authenticate()?;
+            let client = self.clone();
+            self.host
+                .watch_interject_reply(self.source().clone(), id, source.clone(), delivery, move |_| {
+                    client.authenticate()?;
+                    client.source_session()?;
+                    Ok(())
+                })
+                .await
+        }
+        .await;
+        if result.is_err()
+            && registered_pending
+            && let Ok(session) = self.source_session()
+        {
+            session.access.write().unwrap().clear_pending_watch(id);
+        }
+        result
+    }
+
     /// Cancel owned observation even if access to its source has since been revoked.
     pub async fn unwatch_events(&self, id: Uuid) -> io::Result<FlowPosition> {
         self.authenticate()?;

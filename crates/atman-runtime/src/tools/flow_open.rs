@@ -19,7 +19,6 @@ use crate::{
         access::{AccessTarget, FlowAction, FlowGrant},
         inbox::{DeliveryMode, SenderIdentity},
         launch::{EntryBinding, EntryRequest, EntryStart, LaunchInput},
-        subscription::{FlowEventFilter, FlowSubscription, SubscriptionPurpose},
     },
     remote_host::{
         RemoteHostClient, load_host_entry_at, resolve_hosts_path, spawn_remote_reply_watcher,
@@ -525,15 +524,7 @@ impl Tool for FlowOpen {
                 if should_watch {
                     let watch_id = derived_reply_watch_id(request_id);
                     client
-                        .watch_events(FlowSubscription {
-                            id: watch_id,
-                            source: target_ref.clone(),
-                            filter: FlowEventFilter::FinalAnswers,
-                            once: true,
-                            expires_at: None,
-                            purpose: SubscriptionPurpose::Watcher,
-                            reply: None,
-                        })
+                        .watch_interject_reply(watch_id, target_ref.clone(), delivery)
                         .await
                         .map_err(|e| failed(e.to_string()))?;
                     reply_watcher_id = Some(format!("w_{}", watch_id.simple()));

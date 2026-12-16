@@ -24,6 +24,25 @@ impl FlowClient {
             .map(Some)
     }
 
+    pub(in crate::flow_runtime) async fn peer_watch_interject_reply(
+        &self,
+        id: Uuid,
+        source: FlowRef,
+        delivery: crate::flow_store::inbox::DeliveryMode,
+    ) -> io::Result<Option<SubscriptionRecord>> {
+        if self.host.peer_port().is_none() {
+            return Ok(None);
+        }
+        self.authenticate()?;
+        let client = self.clone();
+        self.host
+            .watch_interject_reply(self.source().clone(), id, source, delivery, move |_| {
+                client.authenticate()
+            })
+            .await
+            .map(Some)
+    }
+
     pub(in crate::flow_runtime) async fn peer_prepare_reply(
         &self,
         source: FlowRef,
@@ -204,10 +223,11 @@ async fn native_anchor(
     }
 }
 
-pub(in crate::flow_runtime) async fn watch_native(
+pub(in crate::flow_runtime) async fn watch_native_with_spec(
     host: &RuntimeHost,
     owner: FlowRef,
-    subscription: FlowSubscription,
+    mut subscription: FlowSubscription,
+    spec: super::super::observation::WatchFilterSpec,
     authorize: OwnerAuthorization,
 ) -> io::Result<SubscriptionRecord> {
     authorize(&owner)?;
@@ -217,20 +237,23 @@ pub(in crate::flow_runtime) async fn watch_native(
     if let Some(record) = recipient
         .request(move |store| {
             check(store.state().address())?;
-            super::super::observation::existing_subscription(store, &requested)
+            super::super::observation::existing_subscription_for_spec(store, &requested, spec)
         })
         .await?
     {
         return Ok(record);
     }
     let anchor = native_anchor(host, &recipient, &subscription.source, authorize.clone()).await?;
+    if let super::super::observation::WatchFilterSpec::InterjectReply(delivery) = spec {
+        subscription.filter = anchor.reply_filter(delivery);
+    }
     let guard = owner_guard(host, &owner).await?;
     let requested = subscription.clone();
     let check = authorize.clone();
     if let Some(record) = recipient
         .request_with_authority(guard.clone(), move |store| {
             check(store.state().address())?;
-            super::super::observation::existing_subscription(store, &requested)
+            super::super::observation::existing_subscription_for_spec(store, &requested, spec)
         })
         .await?
     {
@@ -241,7 +264,7 @@ pub(in crate::flow_runtime) async fn watch_native(
         .request_with_authority(guard, move |store| {
             authorize(store.state().address())?;
             store.subscribe_events(subscription.clone(), &anchor)?;
-            super::super::observation::existing_subscription(store, &subscription)?
+            super::super::observation::existing_subscription_for_spec(store, &subscription, spec)?
                 .ok_or_else(|| protocol("registered native watcher disappeared"))
         })
         .await

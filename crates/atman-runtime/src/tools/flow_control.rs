@@ -95,7 +95,7 @@ impl Tool for FlowControlBatch {
             let Ok(target) = client.resolve_address(&command.handle) else {
                 continue;
             };
-            if !client.allows_scope(
+            if !client.allows_durable_scope(
                 &crate::flow_store::access::AccessTarget::Flow(target.clone()),
                 crate::flow_store::access::FlowAction::Control,
             ) {

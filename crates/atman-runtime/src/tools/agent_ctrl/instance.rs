@@ -177,15 +177,7 @@ impl Target<'_> {
             bytes[8] = (bytes[8] & 0x3f) | 0x80;
             let watch_id = Uuid::from_bytes(bytes);
             self.client
-                .watch_events(crate::flow_store::subscription::FlowSubscription {
-                    id: watch_id,
-                    source: self.address.clone(),
-                    filter: crate::flow_store::subscription::FlowEventFilter::FinalAnswers,
-                    once: true,
-                    expires_at: None,
-                    purpose: crate::flow_store::subscription::SubscriptionPurpose::Watcher,
-                    reply: None,
-                })
+                .watch_interject_reply(watch_id, self.address.clone(), delivery)
                 .await
                 .map_err(failed)?;
             Some(format!("w_{}", watch_id.simple()))

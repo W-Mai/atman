@@ -12,10 +12,24 @@ use super::{
 };
 use crate::flow_store::access::FlowAction;
 use crate::flow_store::{
-    FlowRef, FlowStore, invalid,
-    subscription::{FlowSubscription, ObservationAnchor, SubscriptionRecord, SubscriptionStatus},
+    FlowRef, FlowStore,
+    inbox::DeliveryMode,
+    invalid,
+    subscription::{
+        FlowEventFilter, FlowSubscription, ObservationAnchor, SubscriptionPurpose,
+        SubscriptionRecord, SubscriptionStatus,
+    },
     watch_edit::WatchDefinition,
 };
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum WatchFilterSpec {
+    Exact,
+    /// Auto-reply watcher for an interjection: resolves the filter against the source's
+    /// `ObservationAnchor` so an in-flight turn that cannot consume `delivery` is excluded,
+    /// while remaining idempotent on retries even after that turn finishes.
+    InterjectReply(DeliveryMode),
+}
 
 /// A retained subscription that could not advance. Retrying never resets its durable cursor.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,9 +94,52 @@ impl RuntimeHost {
         subscription: FlowSubscription,
         authorize_owner: impl Fn(&FlowRef) -> io::Result<()> + Send + Sync + 'static,
     ) -> io::Result<SubscriptionRecord> {
+        self.watch_events_with_spec(owner, subscription, WatchFilterSpec::Exact, authorize_owner)
+            .await
+    }
+
+    pub(super) async fn watch_interject_reply(
+        &self,
+        owner: FlowRef,
+        id: uuid::Uuid,
+        source: FlowRef,
+        delivery: DeliveryMode,
+        authorize_owner: impl Fn(&FlowRef) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<SubscriptionRecord> {
+        let base = FlowSubscription {
+            id,
+            source,
+            filter: FlowEventFilter::FinalAnswers,
+            once: true,
+            expires_at: None,
+            purpose: SubscriptionPurpose::Watcher,
+            reply: None,
+        };
+        self.watch_events_with_spec(
+            owner,
+            base,
+            WatchFilterSpec::InterjectReply(delivery),
+            authorize_owner,
+        )
+        .await
+    }
+
+    async fn watch_events_with_spec(
+        &self,
+        owner: FlowRef,
+        mut subscription: FlowSubscription,
+        spec: WatchFilterSpec,
+        authorize_owner: impl Fn(&FlowRef) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<SubscriptionRecord> {
         if self.peer_port().is_some() {
-            return super::peer::watch_native(self, owner, subscription, Arc::new(authorize_owner))
-                .await;
+            return super::peer::watch_native_with_spec(
+                self,
+                owner,
+                subscription,
+                spec,
+                Arc::new(authorize_owner),
+            )
+            .await;
         }
         authorize_owner(&owner)?;
         let authorize_owner = Arc::new(authorize_owner);
@@ -92,7 +149,7 @@ impl RuntimeHost {
         if let Some(record) = recipient
             .request(move |store| {
                 authorize(store.state().address())?;
-                existing_subscription(store, &requested)
+                existing_subscription_for_spec(store, &requested, spec)
             })
             .await?
         {
@@ -101,17 +158,20 @@ impl RuntimeHost {
         let anchor = self
             .watch_anchor(&owner, &subscription.source, authorize_owner.clone())
             .await?;
+        if let WatchFilterSpec::InterjectReply(delivery) = spec {
+            subscription.filter = anchor.reply_filter(delivery);
+        }
         let host = self.clone();
         recipient
             .request(move |store| {
                 authorize_owner(store.state().address())?;
                 // An identical concurrent request may already have committed an earlier anchor.
-                if let Some(record) = existing_subscription(store, &subscription)? {
+                if let Some(record) = existing_subscription_for_spec(store, &subscription, spec)? {
                     return Ok(record);
                 }
                 host.authorize_observation(store.state().address(), &subscription.source)?;
                 store.subscribe_events(subscription.clone(), &anchor)?;
-                existing_subscription(store, &subscription)?
+                existing_subscription_for_spec(store, &subscription, spec)?
                     .ok_or_else(|| invalid("subscription was not committed"))
             })
             .await
@@ -225,18 +285,39 @@ impl RuntimeHost {
     }
 }
 
-pub(super) fn existing_subscription(
+pub(super) fn existing_subscription_for_spec(
     store: &FlowStore,
     requested: &FlowSubscription,
+    spec: WatchFilterSpec,
 ) -> io::Result<Option<SubscriptionRecord>> {
     let existing = store
         .flow_subscriptions()
         .find(|record| record.subscription.id == requested.id);
     match existing {
-        Some(record) if record.subscription != *requested => Err(invalid(
-            "subscription identity conflicts with recorded registration",
-        )),
-        other => Ok(other.cloned()),
+        Some(record) => {
+            let compatible = match spec {
+                WatchFilterSpec::Exact => record.subscription == *requested,
+                WatchFilterSpec::InterjectReply(_) => {
+                    record.subscription.id == requested.id
+                        && record.subscription.source == requested.source
+                        && record.subscription.once == requested.once
+                        && record.subscription.purpose == requested.purpose
+                        && record.subscription.expires_at == requested.expires_at
+                        && record.subscription.reply == requested.reply
+                        && matches!(
+                            record.subscription.filter,
+                            FlowEventFilter::FinalAnswers | FlowEventFilter::AnswersExceptTurn(_)
+                        )
+                }
+            };
+            if !compatible {
+                return Err(invalid(
+                    "subscription identity conflicts with recorded registration",
+                ));
+            }
+            Ok(Some(record.clone()))
+        }
+        None => Ok(None),
     }
 }
 

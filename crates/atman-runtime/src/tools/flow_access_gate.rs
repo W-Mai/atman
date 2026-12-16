@@ -38,10 +38,15 @@ pub(crate) fn provenance_for_target(
     let Some(client) = ctx.instance_client()? else {
         return Ok(ResourceProvenance::none());
     };
+    // Check durable grants only — NEVER transient single-call permits held by sibling
+    // concurrent tool calls in the same batch. Otherwise Call 1/2 in a parallel `dispatch_all`
+    // batch observe Call 0's live `TransientFlowPermit`, skip acquiring their own permit, and
+    // fail with `send target is outside current access grants` once Call 0 finishes and drops
+    // its permit (or bypass human approval under Ask modes).
     let missing: BTreeSet<FlowAction> = actions
         .iter()
         .copied()
-        .filter(|action| !client.allows_scope(&target, *action))
+        .filter(|action| !client.allows_durable_scope(&target, *action))
         .collect();
     if missing.is_empty() {
         return Ok(ResourceProvenance::none());
@@ -1915,5 +1920,449 @@ mod tests {
         );
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_dispatch_all_flow_interject_batch_all_three_succeed_under_eager_allow() {
+        use crate::flow_store::inbox_view::InboxSide;
+        use crate::message::MessagePart;
+        use crate::tool::ToolRegistry;
+        use crate::tools::dispatch::DispatchAll;
+        use crate::value::AtmanPayload;
+
+        // Exact scenario from live concurrency test: same-project target, Eager+Allow,
+        // NO durable SessionAccess grant for target B, 3 parallel flow.interject calls
+        // dispatched in a single DispatchAll batch.
+        let eager_allow = TrustConfig {
+            mode: TrustMode::Eager,
+            escalation: crate::trust::EscalationPolicy::Allow,
+            ..Default::default()
+        };
+        let (_dir, _host, sess_a, _worker_a, worker_b, _broker, _client_guard, mut ctx, _guard, _, _) =
+            build_two_session_fixture(true, eager_allow).await;
+
+        let tool_registry = ToolRegistry::new();
+        tool_registry.register(Arc::new(FlowInterject));
+        ctx.registry = Some(Arc::new(tool_registry));
+
+        let handle_b = flow_handle(worker_b.address());
+        let req_ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+        let uses = Value::List(
+            req_ids
+                .iter()
+                .enumerate()
+                .map(|(i, req_id)| {
+                    Value::Struct(vec![
+                        ("id".into(), Value::Str(format!("call_batch_{i}"))),
+                        ("name".into(), Value::Str("flow.interject".into())),
+                        ("intent".into(), Value::Str(format!("Send MSG-{}", i + 3))),
+                        (
+                            "input".into(),
+                            Value::Struct(vec![
+                                ("handle".into(), Value::Str(handle_b.clone())),
+                                ("text".into(), Value::Str(format!("MSG-{}", i + 3))),
+                                ("delivery".into(), Value::Str("next_turn".into())),
+                                ("request_id".into(), Value::Str(req_id.to_string())),
+                            ]),
+                        ),
+                    ])
+                })
+                .collect(),
+        );
+
+        let Value::List(results) = DispatchAll
+            .call(
+                ToolArgs {
+                    positional: vec![uses],
+                    named: Vec::new(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected DispatchAll result list");
+        };
+        assert_eq!(results.len(), 3);
+        for (i, item) in results.iter().enumerate() {
+            let Value::Host(AtmanPayload::Message(msg)) = item else {
+                panic!("expected tool_result message at {i}");
+            };
+            let MessagePart::ToolResult {
+                content, is_error, ..
+            } = &msg.parts[0]
+            else {
+                panic!("expected ToolResult part at {i}");
+            };
+            assert!(
+                !*is_error,
+                "concurrent flow.interject #{i} must not be rejected: {content}"
+            );
+            assert!(
+                content.contains(&req_ids[i].to_string()),
+                "result #{i} should echo request_id: {content}"
+            );
+        }
+
+        // Verify all 3 messages landed once each in target B's durable inbox, and NO durable
+        // grant was persisted or transient permit leaked.
+        let data_dir = ctx.runtime_data_dir.as_ref().unwrap();
+        let page = RuntimeStore::inspect_session(data_dir, worker_b.address().session_id.0)
+            .unwrap()
+            .inspect_inbox(&worker_b.address().instance_id, InboxSide::Received, None, 20)
+            .unwrap();
+        assert_eq!(page.items.len(), 3, "all 3 concurrent messages must be accepted");
+        for req_id in &req_ids {
+            assert!(
+                page.items
+                    .iter()
+                    .any(|item| format!("{item:?}").contains(&req_id.to_string())),
+                "missing accepted envelope for {req_id}"
+            );
+        }
+        assert!(
+            sess_a
+                .snapshot()
+                .await
+                .unwrap()
+                .catalog
+                .access
+                .grants()
+                .next()
+                .is_none(),
+            "Eager+Allow single-call permits must not create durable grants"
+        );
+        let client = ctx.instance_client().unwrap().unwrap();
+        assert!(
+            !client.allows_scope(&AccessTarget::Flow(worker_b.address().clone()), FlowAction::Send),
+            "all transient permits must drop once DispatchAll finishes"
+        );
+
+        // Also verify under Ask mode that holding a live TransientFlowPermit for Call 0
+        // NEVER suppresses `invocation_provenance` for a sibling Call 1.
+        let permit0 = client
+            .issue_transient_flow_permit(
+                AccessTarget::Flow(worker_b.address().clone()),
+                [FlowAction::Send, FlowAction::Watch].into(),
+            )
+            .unwrap();
+        let sibling_args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("handle".into(), Value::Str(handle_b)),
+                ("text".into(), Value::Str("sibling call".into())),
+            ]
+            .into(),
+        };
+        let sibling_prov = FlowInterject
+            .invocation_provenance(&sibling_args, &ctx)
+            .unwrap();
+        assert!(
+            sibling_prov.flow_access.is_some(),
+            "sibling call must still report FlowAccessIntent while another call holds a transient permit"
+        );
+        assert!(sibling_prov.risks.contains(&RiskKind::CrossSession));
+        drop(permit0);
+    }
+
+    #[tokio::test]
+    async fn busy_target_next_turn_reply_watcher_skips_active_turn_and_delivers_next_turn_answer() {
+        use crate::flow_store::inbox_view::InboxSide;
+        use crate::flow_store::publication::MessagePublication;
+        use crate::flow_store::subscription::{FlowEventFilter, SubscriptionStatus};
+        use crate::message::{Message, MessageOrigin, MessagePart};
+        use crate::tool::ToolRegistry;
+        use crate::tools::dispatch::DispatchAll;
+        use crate::value::AtmanPayload;
+
+        let eager_allow = TrustConfig {
+            mode: TrustMode::Eager,
+            escalation: crate::trust::EscalationPolicy::Allow,
+            ..Default::default()
+        };
+        let (_dir, _host, _sess_a, worker_a, worker_b, _broker, _client_guard, mut ctx, _guard, _, _) =
+            build_two_session_fixture(true, eager_allow).await;
+
+        let tool_registry = ToolRegistry::new();
+        tool_registry.register(Arc::new(FlowInterject));
+        ctx.registry = Some(Arc::new(tool_registry));
+        let handle_b = flow_handle(worker_b.address());
+
+        // Start from target B Idle (finish initial fixture turn cleanly).
+        let init_lease = match worker_b.state().await.unwrap().state() {
+            atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active)) => {
+                active.lease.clone()
+            }
+            other => panic!("expected active initial state, got {other:?}"),
+        };
+        worker_b
+            .transition(
+                worker_b.state().await.unwrap().revision(),
+                FlowTransition::TurnFinished {
+                    lease: init_lease,
+                    outcome: atman_rt::TurnOutcome::Completed,
+                },
+            )
+            .await
+            .unwrap();
+
+        // 1. Send MSG-1 while target B is Idle -> registers FinalAnswers watcher.
+        let req1 = Uuid::now_v7();
+        let dispatch_one = |id: &str, text: &str, req: Uuid| {
+            Value::List(vec![Value::Struct(vec![
+                ("id".into(), Value::Str(id.into())),
+                ("name".into(), Value::Str("flow.interject".into())),
+                ("intent".into(), Value::Str(text.into())),
+                (
+                    "input".into(),
+                    Value::Struct(vec![
+                        ("handle".into(), Value::Str(handle_b.clone())),
+                        ("text".into(), Value::Str(text.into())),
+                        ("delivery".into(), Value::Str("next_turn".into())),
+                        ("request_id".into(), Value::Str(req.to_string())),
+                    ]),
+                ),
+            ])])
+        };
+        let _ = DispatchAll
+            .call(
+                ToolArgs {
+                    positional: vec![dispatch_one("call_msg1", "MSG-1", req1)],
+                    named: Vec::new(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+
+        // 2. Target B starts Turn 1 (simulating `sleep 8s` processing MSG-1).
+        let lease_t1 = start_worker(&worker_b).await;
+
+        // 3. While Turn 1 is busy, concurrently send MSG-2 & MSG-3 with `delivery: next_turn`.
+        let req2 = Uuid::now_v7();
+        let req3 = Uuid::now_v7();
+        let batch_23 = Value::List(vec![
+            Value::Struct(vec![
+                ("id".into(), Value::Str("call_msg2".into())),
+                ("name".into(), Value::Str("flow.interject".into())),
+                ("intent".into(), Value::Str("MSG-2".into())),
+                (
+                    "input".into(),
+                    Value::Struct(vec![
+                        ("handle".into(), Value::Str(handle_b.clone())),
+                        ("text".into(), Value::Str("MSG-2".into())),
+                        ("delivery".into(), Value::Str("next_turn".into())),
+                        ("request_id".into(), Value::Str(req2.to_string())),
+                    ]),
+                ),
+            ]),
+            Value::Struct(vec![
+                ("id".into(), Value::Str("call_msg3".into())),
+                ("name".into(), Value::Str("flow.interject".into())),
+                ("intent".into(), Value::Str("MSG-3".into())),
+                (
+                    "input".into(),
+                    Value::Struct(vec![
+                        ("handle".into(), Value::Str(handle_b.clone())),
+                        ("text".into(), Value::Str("MSG-3".into())),
+                        ("delivery".into(), Value::Str("next_turn".into())),
+                        ("request_id".into(), Value::Str(req3.to_string())),
+                    ]),
+                ),
+            ]),
+        ]);
+        let Value::List(res_23) = DispatchAll
+            .call(
+                ToolArgs {
+                    positional: vec![batch_23],
+                    named: Vec::new(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected results");
+        };
+        for item in &res_23 {
+            let Value::Host(AtmanPayload::Message(msg)) = item else {
+                panic!("expected tool message");
+            };
+            let MessagePart::ToolResult {
+                is_error, content, ..
+            } = &msg.parts[0]
+            else {
+                panic!("expected tool result");
+            };
+            assert!(!*is_error, "busy concurrent send failed: {content}");
+        }
+
+        // Verify MSG-1 watcher uses FinalAnswers while MSG-2 & MSG-3 exclude Turn 1!
+        let subs = worker_a.flow_subscriptions().await.unwrap();
+        assert_eq!(subs.len(), 3);
+        let final_count = subs
+            .iter()
+            .filter(|s| s.subscription.filter == FlowEventFilter::FinalAnswers)
+            .count();
+        let except_t1_count = subs
+            .iter()
+            .filter(|s| {
+                s.subscription.filter == FlowEventFilter::AnswersExceptTurn(lease_t1.turn.clone())
+            })
+            .count();
+        assert_eq!(final_count, 1, "MSG-1 should use FinalAnswers: {subs:?}");
+        assert_eq!(
+            except_t1_count, 2,
+            "MSG-2 & MSG-3 sent next_turn while T1 is busy must exclude T1: {subs:?}"
+        );
+
+        // 4. Turn 1 publishes `ACK MSG-1` and finishes!
+        let mut ack1 = Message::assistant_text(lease_t1.turn.clone(), "ACK MSG-1");
+        ack1.origin = MessageOrigin::FinalAnswer;
+        let ctx_b = ToolCtx::default()
+            .with_session_messages_handle(Arc::new(std::sync::Mutex::new(Vec::new())));
+        worker_b
+            .publish_final(
+                MessagePublication {
+                    id: Uuid::now_v7(),
+                    lease: lease_t1.clone(),
+                    run: lease_t1.run.clone(),
+                    context_run: None,
+                    message: ack1,
+                    tool_artifacts: Vec::new(),
+                },
+                ctx_b.clone(),
+                None,
+            )
+            .await
+            .unwrap();
+        worker_b
+            .transition(
+                worker_b.state().await.unwrap().revision(),
+                FlowTransition::TurnFinished {
+                    lease: lease_t1.clone(),
+                    outcome: atman_rt::TurnOutcome::Completed,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Wait until MSG-1's watcher matches; MSG-2 & MSG-3 MUST remain Active!
+        let mut msg1_matched = false;
+        for _ in 0..80 {
+            let subs = worker_a.flow_subscriptions().await.unwrap();
+            let matched = subs
+                .iter()
+                .filter(|s| s.status == SubscriptionStatus::Matched)
+                .count();
+            if matched >= 1 {
+                msg1_matched = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(msg1_matched, "MSG-1 watcher must match ACK MSG-1");
+        let subs_after_t1 = worker_a.flow_subscriptions().await.unwrap();
+        assert_eq!(
+            subs_after_t1
+                .iter()
+                .filter(|s| s.status == SubscriptionStatus::Matched)
+                .count(),
+            1,
+            "only MSG-1 should match T1; MSG-2 & MSG-3 must NOT prematurely match ACK MSG-1"
+        );
+        assert_eq!(
+            subs_after_t1
+                .iter()
+                .filter(|s| s.status == SubscriptionStatus::Active)
+                .count(),
+            2,
+            "MSG-2 & MSG-3 watchers must remain Active awaiting Turn 2"
+        );
+
+        // 5. Idempotent retry of MSG-2 with the SAME request_id now that T1 is finished (B is Idle)
+        //    must succeed without conflicting on the recorded AnswersExceptTurn(T1) filter!
+        let Value::List(retry_res) = DispatchAll
+            .call(
+                ToolArgs {
+                    positional: vec![dispatch_one("call_msg2_retry", "MSG-2", req2)],
+                    named: Vec::new(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected retry result");
+        };
+        let Value::Host(AtmanPayload::Message(retry_msg)) = &retry_res[0] else {
+            panic!("expected tool message");
+        };
+        let MessagePart::ToolResult {
+            is_error, content, ..
+        } = &retry_msg.parts[0]
+        else {
+            panic!("expected tool result");
+        };
+        assert!(!*is_error, "idempotent retry of MSG-2 must succeed: {content}");
+
+        // 6. Target B runs Turn 2 (processing [MSG-2, MSG-3]) and publishes `ACK MSG-2\nACK MSG-3`!
+        let lease_t2 = start_worker(&worker_b).await;
+        let mut ack23 = Message::assistant_text(lease_t2.turn.clone(), "ACK MSG-2\nACK MSG-3");
+        ack23.origin = MessageOrigin::FinalAnswer;
+        worker_b
+            .publish_final(
+                MessagePublication {
+                    id: Uuid::now_v7(),
+                    lease: lease_t2.clone(),
+                    run: lease_t2.run.clone(),
+                    context_run: None,
+                    message: ack23,
+                    tool_artifacts: Vec::new(),
+                },
+                ctx_b,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Wait until all 3 watchers are Matched and BOTH ACK MSG-1 and ACK MSG-2\nACK MSG-3
+        // have been delivered to caller A's durable inbox!
+        let mut all_matched = false;
+        for _ in 0..80 {
+            let subs = worker_a.flow_subscriptions().await.unwrap();
+            if subs
+                .iter()
+                .all(|s| s.status == SubscriptionStatus::Matched)
+            {
+                all_matched = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            all_matched,
+            "MSG-2 & MSG-3 watchers must match Turn 2's ACK MSG-2\\nACK MSG-3"
+        );
+
+        let data_dir = ctx.runtime_data_dir.as_ref().unwrap();
+        let inbox = RuntimeStore::inspect_session(data_dir, worker_a.address().session_id.0)
+            .unwrap()
+            .inspect_inbox(&worker_a.address().instance_id, InboxSide::Received, None, 20)
+            .unwrap();
+        assert!(
+            inbox
+                .items
+                .iter()
+                .any(|item| format!("{item:?}").contains("ACK MSG-1")),
+            "caller inbox must contain ACK MSG-1 notification"
+        );
+        assert!(
+            inbox
+                .items
+                .iter()
+                .any(|item| format!("{item:?}").contains("ACK MSG-2")),
+            "caller inbox must contain ACK MSG-2/MSG-3 notification from Turn 2"
+        );
     }
 }

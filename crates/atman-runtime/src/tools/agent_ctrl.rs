@@ -2326,7 +2326,7 @@ impl Tool for FlowInterject {
                 });
             match handle.and_then(|h| client.resolve_address(h).ok()) {
                 Some(target) if target != *client.source() => {
-                    !client.allows_scope(&AccessTarget::Flow(target), FlowAction::Send)
+                    !client.allows_durable_scope(&AccessTarget::Flow(target), FlowAction::Send)
                 }
                 _ => false,
             }
