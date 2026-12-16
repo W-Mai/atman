@@ -270,15 +270,15 @@ pub async fn request_approval_with_additional_risks(
             use crate::permission::ImmediateAuthorization;
             let request_id = immediate.request.request_id.clone();
             match immediate.authorization {
-                ImmediateAuthorization::Unrestricted => {
-                    return ApprovalOutcome::Approve {
-                        authorization: Box::new(permit(
-                            request_id.clone(),
-                            crate::permission::ExecutionBoundary::Direct,
-                        )),
+                ImmediateAuthorization::Unrestricted
+                | ImmediateAuthorization::Auto { .. } => {
+                    let execution_boundary = match immediate.authorization {
+                        ImmediateAuthorization::Unrestricted => {
+                            crate::permission::ExecutionBoundary::Direct
+                        }
+                        ImmediateAuthorization::Auto { execution_boundary } => execution_boundary,
+                        _ => unreachable!(),
                     };
-                }
-                ImmediateAuthorization::Auto { execution_boundary } => {
                     let mut auth = permit(request_id.clone(), execution_boundary);
                     if let Some(flow_access) = permit_provenance.flow_access.as_ref()
                         && let Ok(Some(client)) = ctx.instance_client()

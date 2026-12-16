@@ -433,14 +433,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cross_project_prompts_even_under_reckless_and_remembers_target_session_until_revoked()
-    {
-        let reckless = TrustConfig {
-            mode: TrustMode::Reckless,
+    async fn cross_project_prompts_under_eager_ask_and_remembers_target_session_until_revoked() {
+        let eager_ask = TrustConfig {
+            mode: TrustMode::Eager,
+            escalation: crate::trust::EscalationPolicy::Ask,
             ..TrustConfig::default()
         };
         let (_dir, _host, sess_a, _worker_a, worker_b, broker, _client_guard, ctx, _guard, _pa, pb) =
-            build_two_session_fixture(false, reckless).await;
+            build_two_session_fixture(false, eager_ask).await;
 
         let interject = FlowInterject;
         let mut args = ToolArgs::default();
@@ -1086,44 +1086,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_eager_cross_session_auto_override_bypasses_prompt_while_default_still_asks() {
-        let trust = TrustConfig {
+    async fn eager_allow_and_reckless_auto_approve_cross_project_without_prompt_while_explicit_deny_blocks() {
+        // 1. Eager + Allow auto-approves cross-project flow.interject with a scoped single-call
+        //    transient permit (no prompt, no durable SessionAccess mutation).
+        for trust in [
+            TrustConfig {
+                mode: TrustMode::Eager,
+                escalation: crate::trust::EscalationPolicy::Allow,
+                ..Default::default()
+            },
+            TrustConfig {
+                mode: TrustMode::Reckless,
+                ..Default::default()
+            },
+        ] {
+            let (_dir, _host, sess_a, _worker_a, worker_b, broker, _client_guard, ctx, _guard, _, _) =
+                build_two_session_fixture(false, trust).await;
+            let handle_b = flow_handle(worker_b.address());
+            let interject = FlowInterject;
+            let args = ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle_b)),
+                    ("text".into(), Value::Str("auto allowed cross-project".into())),
+                ]
+                .into(),
+            };
+            let outcome = request_approval(
+                &ctx,
+                "call_auto_cp",
+                "flow.interject",
+                &args,
+                interject.approval_level(&args, &ctx),
+                Some(&interject),
+            )
+            .await;
+            let ApprovalOutcome::Approve { authorization } = outcome else {
+                panic!("eager+allow / reckless should approve immediately without prompting");
+            };
+            assert!(pending_for_user(&broker, ctx.session_id.as_deref().unwrap()).is_empty());
+            let auth_ctx = ctx.authorized_for(*authorization);
+            let res = interject.call(args, &auth_ctx).await.unwrap();
+            assert!(res.to_json().unwrap()["reply_watcher_id"].as_str().is_some());
+            assert_eq!(
+                sess_a.snapshot().await.unwrap().catalog.access.grants().count(),
+                0,
+                "auto approval must stay transient and not mutate durable SessionAccess"
+            );
+        }
+
+        // 2. Explicit cross_project = Deny still blocks even under Eager + Allow.
+        let eager_allow_deny_cp = TrustConfig {
             mode: TrustMode::Eager,
             escalation: crate::trust::EscalationPolicy::Allow,
             risks: RiskPolicyConfig {
                 eager: RiskPolicyOverrides {
-                    cross_session: Some(PolicyAction::Auto),
+                    cross_project: Some(PolicyAction::Deny),
                     ..Default::default()
                 },
             },
             ..Default::default()
         };
-        let (_dir, _host, _sess_a, _worker_a, worker_b, _broker, _client_guard, ctx, _guard, _, _) =
-            build_two_session_fixture(true, trust).await;
-        let handle_b = flow_handle(worker_b.address());
+        let (_dir, _host, _sess_a, _worker_a, worker_b, broker, _client_guard, ctx, _guard, _, _) =
+            build_two_session_fixture(false, eager_allow_deny_cp).await;
         let interject = FlowInterject;
         let args = ToolArgs {
             positional: vec![],
             named: [
-                ("handle".into(), Value::Str(handle_b)),
-                ("text".into(), Value::Str("auto allowed same-project".into())),
+                ("handle".into(), Value::Str(flow_handle(worker_b.address()))),
+                ("text".into(), Value::Str("blocked by explicit deny".into())),
             ]
             .into(),
         };
-        let outcome = request_approval(
+        let denied = request_approval(
             &ctx,
-            "call_auto_cs",
+            "call_deny_cp",
             "flow.interject",
             &args,
             interject.approval_level(&args, &ctx),
             Some(&interject),
         )
         .await;
-        let ApprovalOutcome::Approve { authorization } = outcome else {
-            panic!("explicit cross_session=auto override should approve immediately");
-        };
-        let auth_ctx = ctx.authorized_for(*authorization);
-        let res = interject.call(args, &auth_ctx).await.unwrap();
-        assert!(res.to_json().unwrap()["reply_watcher_id"].as_str().is_some());
+        assert!(matches!(denied, ApprovalOutcome::Deny { .. }));
+        assert!(pending_for_user(&broker, ctx.session_id.as_deref().unwrap()).is_empty());
     }
 }

@@ -1228,43 +1228,7 @@ impl PermissionBroker {
         let request_id = PermissionRequestId::now();
         let now = Utc::now();
         let requires_flow_access_approval = intent.provenance.flow_access.is_some();
-        let immediate = if requires_flow_access_approval {
-            // Ungranted cross-session / cross-project flow access never auto-approves under
-            // Unrestricted (Reckless) or default Eager+Allow escalation, while honoring explicit
-            // user RiskPolicyOverrides (`cross_session = "auto"` / `cross_project = "auto"` /
-            // `"deny"`).
-            let flow_risks: Vec<RiskKind> = intent
-                .risks
-                .iter()
-                .copied()
-                .filter(|risk| matches!(risk, RiskKind::CrossSession | RiskKind::CrossProject))
-                .collect();
-            let (_, flow_risk_resolution) = identity
-                .effective_authority
-                .constrain_policy_resolution(
-                    policy,
-                    crate::tool::Tier::Zero,
-                    flow_risks.iter().copied(),
-                );
-            if execution_policy != ExecutionPolicy::Unrestricted
-                && resolution.action == PolicyAction::Deny
-            {
-                Some(ImmediateAuthorization::Denied {
-                    reason: "permission policy denied the invocation".into(),
-                })
-            } else if execution_policy != ExecutionPolicy::Unrestricted
-                && resolution.action == PolicyAction::Auto
-                && !flow_risks.is_empty()
-                && flow_risk_resolution.action == PolicyAction::Auto
-                && flow_risk_resolution.escalation == crate::trust::PolicyEscalation::None
-            {
-                Some(ImmediateAuthorization::Auto {
-                    execution_boundary: ExecutionBoundary::Sandboxed,
-                })
-            } else {
-                None
-            }
-        } else if execution_policy == ExecutionPolicy::Unrestricted {
+        let immediate = if execution_policy == ExecutionPolicy::Unrestricted {
             Some(ImmediateAuthorization::Unrestricted)
         } else {
             match resolution.action {
@@ -1281,11 +1245,17 @@ impl PermissionBroker {
                     reason: "permission policy denied the invocation".into(),
                 }),
                 PolicyAction::Ask => {
-                    matching_grant(&state.grants, &identity, &intent, &requirement).map(|grant| {
-                        ImmediateAuthorization::Granted {
-                            grant: Box::new(grant),
-                        }
-                    })
+                    if requires_flow_access_approval {
+                        // Durable cross-session / cross-project grants live in `SessionAccess`
+                        // (checked before submission), not non-flow tool grants.
+                        None
+                    } else {
+                        matching_grant(&state.grants, &identity, &intent, &requirement).map(
+                            |grant| ImmediateAuthorization::Granted {
+                                grant: Box::new(grant),
+                            },
+                        )
+                    }
                 }
             }
         };
