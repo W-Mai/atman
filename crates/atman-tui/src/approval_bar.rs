@@ -8,8 +8,10 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, Paragraph},
 };
+
+pub(crate) const HEADER_ROWS: u16 = crate::submission_queue::HEADER_ROWS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalClick {
@@ -194,12 +196,35 @@ impl Review {
                 .collect(),
         ));
     }
+
+    pub fn selected_flow_access_request(&self) -> Option<PendingPermission> {
+        if !self.open {
+            return None;
+        }
+        match self.reviewed.as_ref() {
+            Some(Reviewed::Request(request))
+                if request.payload.provenance.flow_access.is_some() =>
+            {
+                Some((**request).clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+fn is_rememberable_flow_access(request: &PendingPermission) -> bool {
+    request.payload.provenance.flow_access.is_some() && request.session_flow_grant
+}
+
+fn needs_scope_row(request: &PendingPermission) -> bool {
+    !is_rememberable_flow_access(request) && scope_options(request).len() > 1
 }
 
 pub(crate) fn height(app: &AppState, width: u16) -> u16 {
     if app.approval_review.open {
         let inner_width = width.saturating_sub(2).max(1);
-        let mut details = Rows::new(inner_width);
+        let content_width = inner_width.saturating_sub(2).max(1);
+        let mut details = Rows::new(content_width);
         let selected = app.approval_review.reviewed.as_ref();
         let has_scope_row = match selected {
             Some(Reviewed::Request(request)) => {
@@ -209,7 +234,7 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
                     app.approval_scope_index,
                     app.approval_review.audit,
                 );
-                true
+                needs_scope_row(request)
             }
             Some(Reviewed::Group(group, members)) => {
                 details.heading(
@@ -239,7 +264,7 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
                         app.approval_scope_index,
                         app.approval_review.audit,
                     );
-                    true
+                    needs_scope_row(request)
                 } else {
                     false
                 }
@@ -252,7 +277,7 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
                 .filter(|id| !app.grouped_permission_request_ids.contains(*id))
                 .count();
         let queue_rows = if entries > 1 {
-            entries.min(5) + 1
+            entries.min(4) + 1
         } else {
             0
         };
@@ -261,18 +286,17 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
                 .feedback_for(&reviewed.ids())
                 .is_some()
         });
-        // Header(1) + top pad(1 if single) + queue + details + mid spacer(1) + scope(0/1)
-        // + actions(1) + feedback(0/1) + bottom pad(1) + air gap above composer(1).
-        let top_pad = usize::from(queue_rows == 0);
-        let total = 1
-            + top_pad
+        // Header(3) + queue(0 or N+1) + detail card(lines + 2 pad) + scope(0/1)
+        // + feedback(0/1) + button gutter(1) + 3-row buttons(3) + bottom pad(1).
+        let total = usize::from(HEADER_ROWS)
             + queue_rows
             + details.lines.len()
-            + 1
+            + 2
             + usize::from(has_scope_row)
-            + 1
             + usize::from(feedback)
-            + 2;
+            + 1
+            + 3
+            + 1;
         total.clamp(10, 22) as u16
     } else if !app.pending_permissions.is_empty() || app.approval_decisions.is_waiting() {
         1
@@ -514,7 +538,9 @@ fn request_details(
         if !actions.is_empty() {
             rows.detail("Actions", &actions);
         }
-        if scope_index == 1 && request.session_flow_grant {
+        if (audit || (scope_index == 1 && !is_rememberable_flow_access(request)))
+            && request.session_flow_grant
+        {
             let (_, remembered) = flow_access.remembered_grant();
             let remembered_text = remembered
                 .iter()
@@ -795,20 +821,17 @@ fn scope_options(request: &PendingPermission) -> Vec<(u8, &'static str)> {
         .collect()
 }
 
-fn approve_button_label(reviewed: &Reviewed, scope_index: u8, narrow: bool) -> &'static str {
-    if narrow {
-        return "[a] Allow";
-    }
+fn approve_button_label(reviewed: &Reviewed, scope_index: u8) -> (&'static str, &'static str) {
     match reviewed {
-        Reviewed::Group(..) => "[a] Allow group",
+        Reviewed::Group(..) => ("Allow group", "Group"),
         Reviewed::Request(request) => match crate::approval::grant_scope(request, scope_index) {
             Some(GrantScope::SessionFlowAccess) if is_all_sessions_access(request) => {
-                "[a] Allow session"
+                ("Allow session", "Session")
             }
-            Some(GrantScope::SessionFlowAccess) => "[a] Allow target",
-            Some(GrantScope::ChildRunSameTool { .. }) => "[a] Allow tool",
-            Some(GrantScope::ChildRunSamePathRule { .. }) => "[a] Allow path",
-            _ => "[a] Allow once",
+            Some(GrantScope::SessionFlowAccess) => ("Allow target", "Target"),
+            Some(GrantScope::ChildRunSameTool { .. }) => ("Allow tool", "Tool"),
+            Some(GrantScope::ChildRunSamePathRule { .. }) => ("Allow path", "Path"),
+            _ => ("Allow once", "Once"),
         },
     }
 }
@@ -816,16 +839,13 @@ fn approve_button_label(reviewed: &Reviewed, scope_index: u8, narrow: bool) -> &
 fn reviewed_accent(
     reviewed: Option<&Reviewed>,
     t: &crate::theme::Theme,
-) -> (
-    crate::theme::ThemeColor,
-    Option<(&'static str, crate::theme::ThemeColor, crate::theme::ThemeColor)>,
-) {
+) -> (crate::theme::ThemeColor, Option<&'static str>) {
     if let Some(Reviewed::Request(request)) = reviewed {
         if let Some(fa) = &request.payload.provenance.flow_access {
             return if fa.cross_project {
-                (t.warn, Some(("Cross Project", t.warn, t.note_warn_bg)))
+                (t.warn, Some("Cross Project"))
             } else {
-                (t.accent, Some(("Same Project", t.accent, t.note_info_bg)))
+                (t.accent, Some("Same Project"))
             };
         }
         let elevated = request.payload.provenance.risks.iter().any(|risk| {
@@ -839,6 +859,25 @@ fn reviewed_accent(
         }
     }
     (t.accent, None)
+}
+
+fn reviewed_position(reviewed: Option<&Reviewed>, app: &AppState) -> usize {
+    match reviewed {
+        Some(Reviewed::Group(group, _)) => app
+            .approval_review
+            .groups
+            .iter()
+            .position(|candidate| candidate.group_id == group.group_id)
+            .unwrap_or(0),
+        Some(Reviewed::Request(request)) => app
+            .approval_review
+            .requests
+            .iter()
+            .position(|candidate| candidate.request_id == request.request_id)
+            .map(|idx| idx + app.approval_review.groups.len())
+            .unwrap_or(0),
+        None => 0,
+    }
 }
 
 fn is_reviewed_entry(reviewed: Option<&Reviewed>, app: &AppState, index: usize) -> bool {
@@ -856,65 +895,84 @@ fn is_reviewed_entry(reviewed: Option<&Reviewed>, app: &AppState, index: usize) 
     }
 }
 
-/// Fill a line's spans with `row_bg` (preserving explicit pill backgrounds) and pad right to `width`.
-fn finalize_card_line(
-    mut spans: Vec<Span<'static>>,
-    width: u16,
-    stripe: crate::theme::ThemeColor,
-    row_bg: ratatui::style::Color,
-) -> Line<'static> {
-    let mut full = Vec::with_capacity(spans.len() + 2);
-    full.push(Span::styled(
-        "▎",
-        Style::default().fg(stripe.into()).bg(row_bg),
-    ));
-    for span in spans.drain(..) {
-        let style = if span.style.bg.is_none() {
-            span.style.bg(row_bg)
-        } else {
-            span.style
-        };
-        full.push(Span::styled(span.content, style));
-    }
-    let mut truncated = crate::width::truncate_spans(full, width as usize, None);
-    let used = crate::width::spans_width(truncated.iter());
-    if used < width as usize {
-        truncated.push(Span::styled(
-            " ".repeat(width as usize - used),
-            Style::default().bg(row_bg),
-        ));
-    }
-    Line::from(truncated)
+fn pointer_in(rect: Rect, pointer: Option<(u16, u16)>) -> bool {
+    pointer.is_some_and(|(x, y)| rect.contains((x, y).into()))
 }
 
-fn push_styled_button(
-    spans: &mut Vec<Span<'static>>,
-    hits: &mut Vec<(usize, u16, u16, ApprovalClick)>,
-    row_index: usize,
-    x_offset: u16,
-    max_width: u16,
-    label: &str,
+struct ActionButton {
+    label: &'static str,
+    compact: &'static str,
+    key: &'static str,
     style: Style,
-    action: ApprovalClick,
+    click: ApprovalClick,
+}
+
+fn render_button_block(
+    frame: &mut ratatui::Frame,
+    rect: Rect,
+    button: &ActionButton,
+    hovered: bool,
+    t: &crate::theme::Theme,
 ) {
-    let x = x_offset.saturating_add(crate::width::spans_width(spans.iter()) as u16);
-    let end = x
-        .saturating_add(crate::width::width(label) as u16)
-        .min(max_width);
-    if x < end {
-        hits.push((row_index, x, end, action));
+    if rect.width == 0 || rect.height == 0 {
+        return;
     }
-    spans.push(Span::styled(label.to_owned(), style));
+    let bg = if hovered {
+        t.work_hover_bg
+    } else {
+        t.work_detail_bg
+    };
+    frame.render_widget(Block::default().style(Style::default().bg(bg.into())), rect);
+    let max_w = rect.width as usize;
+    let label_style = button.style.bg(bg.into());
+    let key_style = Style::default().fg(t.subtle_fg.into()).bg(bg.into());
+    let full_w = crate::width::width(button.label)
+        + if button.key.is_empty() {
+            0
+        } else {
+            2 + crate::width::width(button.key)
+        };
+    let compact_w = crate::width::width(button.compact)
+        + if button.key.is_empty() {
+            0
+        } else {
+            1 + crate::width::width(button.key)
+        };
+    let line = if full_w <= max_w {
+        let mut spans = vec![Span::styled(button.label, label_style)];
+        if !button.key.is_empty() {
+            spans.push(Span::styled(format!("  {}", button.key), key_style));
+        }
+        Line::from(spans)
+    } else if compact_w <= max_w {
+        let mut spans = vec![Span::styled(button.compact, label_style)];
+        if !button.key.is_empty() {
+            spans.push(Span::styled(format!(" {}", button.key), key_style));
+        }
+        Line::from(spans)
+    } else {
+        Line::from(Span::styled(
+            crate::width::truncate(button.compact, max_w),
+            label_style,
+        ))
+    };
+    frame.render_widget(
+        Paragraph::new(line)
+            .centered()
+            .style(Style::default().bg(bg.into())),
+        Rect::new(rect.x, rect.y + rect.height / 2, rect.width, 1),
+    );
 }
 
 pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> ApprovalHitMap {
+    let mut hits = Vec::new();
     if area.width == 0 || area.height == 0 {
         app.approval_review.actions_visible = false;
         return ApprovalHitMap::default();
     }
     app.approval_review.actions_visible = area.width >= 32 && area.height >= 10;
     app.approval_review.page_size = if app.approval_review.open {
-        (area.height as usize).saturating_sub(11).clamp(1, 5)
+        (area.height as usize).saturating_sub(12).clamp(1, 4)
     } else {
         9
     };
@@ -926,602 +984,745 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
     );
 
     let t = crate::theme::theme();
-    let header_bg: ratatui::style::Color = t.work_detail_bg.into();
-    let card_bg: ratatui::style::Color = t.work_bg.into();
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut hits: Vec<(usize, u16, u16, ApprovalClick)> = Vec::new();
+    let pointer = app.approval_review.pointer;
+
+    // Outer slab matches `submission_queue.rs` directly: calm flat `t.work_bg` across full area.
+    frame.render_widget(
+        Block::default().style(Style::default().bg(t.work_bg.into())),
+        area,
+    );
 
     if !app.approval_review.open {
+        let inner = Rect::new(
+            area.x + 1,
+            area.y,
+            area.width.saturating_sub(2),
+            area.height,
+        );
+        if inner.width == 0 {
+            return ApprovalHitMap::default();
+        }
         let count = app.pending_permissions.len();
-        let mut left = vec![Span::styled(
-            format!(
-                " ⚑ {count} pending {}",
-                if count == 1 { "approval" } else { "approvals" }
-            ),
-            Style::default()
-                .fg(t.warn.into())
-                .add_modifier(Modifier::BOLD),
-        )];
-        let review_label = if area.width >= 36 {
-            " Review ↗ "
+        let review_label = if inner.width >= 34 {
+            " Review  ↗ "
         } else {
             " ↗ "
         };
+        let review_w = (crate::width::width(review_label) as u16).min(inner.width);
+        let review_rect = Rect::new(inner.right() - review_w, inner.y, review_w, 1);
         let waiting_suffix = if app.approval_decisions.is_waiting() {
             " … "
         } else {
             ""
         };
-        let right_w = crate::width::width(review_label) + crate::width::width(waiting_suffix) + 1;
-        let inner_w = area.width.saturating_sub(1) as usize;
-        let left_w = crate::width::spans_width(left.iter());
+        let waiting_w = crate::width::width(waiting_suffix) as u16;
+        let left_avail = inner
+            .width
+            .saturating_sub(review_w.saturating_add(waiting_w).saturating_add(1))
+            as usize;
+        let mut left_spans = vec![Span::styled(
+            format!(
+                " Approval · {count} {} ",
+                if count == 1 { "waiting" } else { "waiting" }
+            ),
+            Style::default()
+                .fg(t.warn.into())
+                .bg(t.work_bg.into()),
+        )];
         if let Some(first) = app.pending_permissions.values().next() {
-            let avail = inner_w.saturating_sub(left_w + right_w + 3);
-            if avail >= 8 {
-                let (title, _) = approval_labels(&first.payload.tool, first.payload.call_intent.as_ref());
-                left.push(Span::styled(
-                    format!("  ·  {}", crate::width::truncate(&title, avail)),
-                    Style::default().fg(t.work_meta_fg.into()),
+            let used = crate::width::spans_width(left_spans.iter());
+            let title_avail = left_avail.saturating_sub(used + 3);
+            if title_avail >= 8 {
+                let (title, _) =
+                    approval_labels(&first.payload.tool, first.payload.call_intent.as_ref());
+                left_spans.push(Span::styled(
+                    format!("·  {}", crate::width::truncate(&title, title_avail)),
+                    Style::default()
+                        .fg(t.subtle_fg.into())
+                        .bg(t.work_bg.into()),
                 ));
             }
         }
-        let used = crate::width::spans_width(left.iter());
-        let gap = inner_w.saturating_sub(used + right_w);
-        if gap > 0 {
-            left.push(Span::raw(" ".repeat(gap)));
-        }
-        if !waiting_suffix.is_empty() {
-            left.push(Span::styled(
-                waiting_suffix,
-                Style::default().fg(t.work_meta_fg.into()),
-            ));
-        }
-        push_styled_button(
-            &mut left,
-            &mut hits,
-            0,
-            1,
-            area.width,
-            review_label,
-            Style::default()
-                .fg(t.accent.into())
-                .bg(t.note_info_bg.into())
-                .add_modifier(Modifier::BOLD),
-            ApprovalClick::Open,
+        frame.render_widget(
+            Paragraph::new(Line::from(crate::width::truncate_spans(
+                left_spans,
+                left_avail,
+                None,
+            )))
+            .style(Style::default().bg(t.work_bg.into())),
+            Rect::new(inner.x, inner.y, left_avail as u16, 1),
         );
-        lines.push(finalize_card_line(left, area.width, t.warn, header_bg));
-    } else {
-        let total = app.approval_review.len();
-        let multi = total > 1;
-        let pages = total.saturating_sub(1) / page_size + 1;
-        if app.approval_review.reviewed.is_none() {
-            app.approval_review.reviewed = app.approval_review.entry(
-                app.approval_review.page * page_size,
-                &app.pending_permissions,
+        if waiting_w > 0 && review_rect.x >= inner.x + waiting_w {
+            frame.render_widget(
+                Paragraph::new(waiting_suffix).style(
+                    Style::default()
+                        .fg(t.subtle_fg.into())
+                        .bg(t.work_bg.into()),
+                ),
+                Rect::new(review_rect.x - waiting_w, inner.y, waiting_w, 1),
             );
         }
+        let btn_bg = if pointer_in(review_rect, pointer) {
+            t.work_hover_bg
+        } else {
+            t.work_detail_bg
+        };
+        frame.render_widget(
+            Paragraph::new(crate::width::truncate(review_label, review_w as usize))
+                .centered()
+                .style(Style::default().fg(t.tinted_fg.into()).bg(btn_bg.into())),
+            review_rect,
+        );
+        hits.push((review_rect, ApprovalClick::Open));
+        return ApprovalHitMap(hits);
+    }
 
-        let inner_width = area.width.saturating_sub(2).max(1);
-        let (stripe, badge) = reviewed_accent(app.approval_review.reviewed.as_ref(), &t);
+    // Expanded approval review — sibling geometry to `submission_queue.rs`.
+    let total = app.approval_review.len();
+    let multi = total > 1;
+    let pages = total.saturating_sub(1) / page_size + 1;
+    if app.approval_review.reviewed.is_none() {
+        app.approval_review.reviewed = app.approval_review.entry(
+            app.approval_review.page * page_size,
+            &app.pending_permissions,
+        );
+    }
 
-        // Pre-build details so we know exact overflow before assembling the header bar.
-        let mut details = Rows::new(inner_width);
-        let mut is_group = false;
-        let mut is_request = false;
-        if let Some(reviewed) = app.approval_review.reviewed.as_ref() {
-            match reviewed {
-                Reviewed::Request(request) => {
-                    is_request = true;
-                    request_details(
-                        &mut details,
-                        request,
-                        app.approval_scope_index,
-                        app.approval_review.audit,
-                    );
-                }
-                Reviewed::Group(group, members) => {
-                    is_group = true;
-                    details.heading(
-                        &group.payload.label,
-                        &format!(
-                            "{} requests · Current call",
-                            group.payload.request_ids.len()
-                        ),
-                    );
-                    if app.approval_review.members {
-                        for member in members {
-                            request_details(&mut details, member, 0, app.approval_review.audit);
-                        }
-                        if members.len() < group.payload.request_ids.len() {
-                            details.detail(
-                                "Members",
-                                "Some requests have already changed. Refresh before deciding.",
-                            );
-                        }
-                    } else {
-                        group_targets(&mut details, members);
+    let header_rows = if area.height >= 12 { HEADER_ROWS } else { 1 };
+    let bottom_pad = u16::from(area.height >= 10);
+    let inner = Rect::new(
+        area.x + 1,
+        area.y + header_rows,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(header_rows + bottom_pad),
+    );
+    if inner.width < 4 || area.width < 6 {
+        return ApprovalHitMap::default();
+    }
+
+    let (accent, boundary_label) = reviewed_accent(app.approval_review.reviewed.as_ref(), &t);
+    let content_width = inner.width.saturating_sub(2).max(1);
+    let mut details = Rows::new(content_width);
+    let mut is_group = false;
+    let mut show_scope_row = false;
+    if let Some(reviewed) = app.approval_review.reviewed.as_ref() {
+        match reviewed {
+            Reviewed::Request(request) => {
+                request_details(
+                    &mut details,
+                    request,
+                    app.approval_scope_index,
+                    app.approval_review.audit,
+                );
+                show_scope_row = needs_scope_row(request);
+            }
+            Reviewed::Group(group, members) => {
+                is_group = true;
+                details.heading(
+                    &group.payload.label,
+                    &format!(
+                        "{} requests · Current call",
+                        group.payload.request_ids.len()
+                    ),
+                );
+                if app.approval_review.members {
+                    for member in members {
+                        request_details(&mut details, member, 0, app.approval_review.audit);
                     }
-                    if app.approval_review.audit {
+                    if members.len() < group.payload.request_ids.len() {
                         details.detail(
-                            "Group",
-                            &format!("{} · rev {}", group.group_id, group.revision),
+                            "Members",
+                            "Some requests have already changed. Refresh before deciding.",
                         );
                     }
+                } else {
+                    group_targets(&mut details, members);
+                }
+                if app.approval_review.audit {
+                    details.detail(
+                        "Group",
+                        &format!("{} · rev {}", group.group_id, group.revision),
+                    );
                 }
             }
-            if app.approval_review.audit {
-                let members = reviewed.ids();
-                if let Some(result) = app.approval_decisions.result_for(&members) {
-                    match result {
-                        Ok(outcomes) => {
-                            for resolution in outcomes {
-                                let (verdict, facts) =
-                                    crate::approval::outcome_text(&resolution.outcome);
-                                let color = match verdict {
-                                    "Approved" => t.success,
-                                    "Denied" | "Rejected" => t.error,
-                                    _ => t.warn,
-                                };
-                                details.detail_with(
-                                    "Decision",
-                                    &format!("{verdict} · {} · {facts}", resolution.request_id),
-                                    Some((verdict, color)),
-                                );
-                            }
+        }
+        if app.approval_review.audit {
+            let members = reviewed.ids();
+            if let Some(result) = app.approval_decisions.result_for(&members) {
+                match result {
+                    Ok(outcomes) => {
+                        for resolution in outcomes {
+                            let (verdict, facts) =
+                                crate::approval::outcome_text(&resolution.outcome);
+                            let color = match verdict {
+                                "Approved" => t.success,
+                                "Denied" | "Rejected" => t.error,
+                                _ => t.warn,
+                            };
+                            details.detail_with(
+                                "Decision",
+                                &format!("{verdict} · {} · {facts}", resolution.request_id),
+                                Some((verdict, color)),
+                            );
                         }
-                        Err(error) => details.detail("Decision", error),
                     }
+                    Err(error) => details.detail("Decision", error),
                 }
             }
         }
+    }
 
-        let start = app.approval_review.page * page_size;
-        let queue_entries = if multi {
-            total.saturating_sub(start).min(page_size)
-        } else {
-            0
-        };
-        let feedback = app
-            .approval_review
-            .reviewed
-            .as_ref()
-            .and_then(|reviewed| app.approval_decisions.feedback_for(&reviewed.ids()));
-        let waiting = app
-            .approval_review
-            .reviewed
-            .as_ref()
-            .is_some_and(|reviewed| app.approval_decisions.blocks(&reviewed.ids()));
-        let show_actions = app
-            .approval_review
-            .reviewed
-            .as_ref()
-            .is_some_and(|reviewed| reviewed.current(app) && !waiting && app.approval_review.actions_visible);
-        let show_stale = app
-            .approval_review
-            .reviewed
-            .as_ref()
-            .is_some_and(|reviewed| !reviewed.current(app) && !waiting);
+    let start = app.approval_review.page * page_size;
+    let mut queue_entries = if multi {
+        total.saturating_sub(start).min(page_size)
+    } else {
+        0
+    };
+    let feedback = app
+        .approval_review
+        .reviewed
+        .as_ref()
+        .and_then(|reviewed| app.approval_decisions.feedback_for(&reviewed.ids()));
+    let waiting = app
+        .approval_review
+        .reviewed
+        .as_ref()
+        .is_some_and(|reviewed| app.approval_decisions.blocks(&reviewed.ids()));
+    let show_actions = app.approval_review.reviewed.as_ref().is_some_and(|reviewed| {
+        reviewed.current(app) && !waiting && app.approval_review.actions_visible
+    });
+    let show_stale = app
+        .approval_review
+        .reviewed
+        .as_ref()
+        .is_some_and(|reviewed| !reviewed.current(app) && !waiting);
 
-        // Compute vertical layout inside `area.height`.
-        let air_gap = usize::from(area.height >= 10);
-        let card_height = (area.height as usize).saturating_sub(air_gap).max(1);
-        let scope_rows = usize::from(is_request);
-        let action_rows = usize::from(show_actions || show_stale);
-        let feedback_rows = usize::from(feedback.is_some());
-        let queue_sep = usize::from(queue_entries > 0);
-        let mandatory = 1 + queue_entries + queue_sep + scope_rows + action_rows + feedback_rows;
-        let free_after_mandatory = card_height.saturating_sub(mandatory);
-        // Optional breathing rows (top pad, mid spacer, bottom pad) shrink gracefully on short screens.
-        let need_details = details.lines.len();
-        let extra = free_after_mandatory.saturating_sub(need_details);
-        let top_pad = usize::from(!multi && extra >= 1);
-        let mid_pad = usize::from(extra >= 1 + top_pad);
-        let bottom_pad = usize::from(extra >= 1 + top_pad + mid_pad);
-        let detail_budget = free_after_mandatory.saturating_sub(top_pad + mid_pad + bottom_pad);
-        let details_overflow = details.lines.len() > detail_budget;
-        app.approval_review.scroll = app
-            .approval_review
-            .scroll
-            .min(details.lines.len().saturating_sub(detail_budget));
+    // Budget vertical rows inside `inner` so buttons and details never clip on short terminals.
+    let inner_h = inner.height as usize;
+    let feedback_rows = usize::from(feedback.is_some());
+    let scope_rows = usize::from(show_scope_row && show_actions);
+    let desired_buttons = if show_actions {
+        if area.height >= 12 { 3 } else { 1 }
+    } else if show_stale {
+        1
+    } else {
+        0
+    };
+    let mut button_rows = desired_buttons.min(inner_h);
+    let mut button_gutter = usize::from(button_rows > 0 && inner_h > button_rows + 2);
+    let fixed_bottom = scope_rows + feedback_rows + button_gutter + button_rows;
+    if queue_entries > 0 {
+        let max_queue = inner_h.saturating_sub(fixed_bottom + 2).min(page_size);
+        queue_entries = queue_entries.min(max_queue);
+    }
+    let queue_gutter = usize::from(
+        queue_entries > 0
+            && inner_h > queue_entries + fixed_bottom + 2,
+    );
+    let mut card_height = inner_h
+        .saturating_sub(queue_entries + queue_gutter + fixed_bottom);
+    // If card is too tight while 3-row buttons are taking space, compress buttons to 1 row first.
+    if card_height < details.lines.len().min(3) && button_rows == 3 && show_actions {
+        button_rows = 1;
+        button_gutter = usize::from(inner_h > queue_entries + queue_gutter + scope_rows + feedback_rows + 3);
+        let revised_bottom = scope_rows + feedback_rows + button_gutter + button_rows;
+        card_height = inner_h.saturating_sub(queue_entries + queue_gutter + revised_bottom);
+    }
+    let need_details = details.lines.len();
+    let card_extra = card_height.saturating_sub(need_details);
+    let card_top_pad = usize::from(card_extra >= 2);
+    let card_bottom_pad = usize::from(card_extra >= 2);
+    let detail_budget = card_height.saturating_sub(card_top_pad + card_bottom_pad);
+    let details_overflow = need_details > detail_budget;
+    app.approval_review.scroll = app
+        .approval_review
+        .scroll
+        .min(need_details.saturating_sub(detail_budget));
 
-        // --- Row 0: Header band ---
-        let mut header_left = Vec::new();
-        let header_title = if multi {
-            format!(" ⚑ Approvals ({total})")
-        } else {
-            " ⚑ Approval".to_string()
-        };
-        header_left.push(Span::styled(
-            header_title,
-            Style::default()
-                .fg(stripe.into())
-                .add_modifier(Modifier::BOLD),
+    // --- 1. Header band (3 rows on `t.work_bg`, vertically centered, matching `submission_queue.rs`) ---
+    let header_y = area.y + header_rows / 2;
+    let pos = reviewed_position(app.approval_review.reviewed.as_ref(), app) + 1;
+    let full_title = match (multi, boundary_label) {
+        (true, Some(boundary)) => format!(" Approvals · {total} · {pos} / {total} · {boundary} "),
+        (true, None) => format!(" Approvals · {total} · {pos} / {total} "),
+        (false, Some(boundary)) => format!(" Approval · {boundary} "),
+        (false, None) => " Approval ".to_string(),
+    };
+    let short_title = if multi {
+        format!(" Approvals · {pos}/{total} ")
+    } else {
+        " Approval ".to_string()
+    };
+
+    // Build right-aligned quiet header controls (exact `submission_queue.rs` hover tint).
+    let header_hover_bg = t.work_bg.lerp(t.work_hover_bg, 0.5);
+    let mut right_items: Vec<(String, crate::theme::ThemeColor, Option<ApprovalClick>)> = Vec::new();
+    if multi && pages > 1 {
+        right_items.push((" ‹ ".into(), t.subtle_fg, Some(ApprovalClick::Page(false))));
+        right_items.push((
+            format!("{}/{}", app.approval_review.page + 1, pages),
+            t.subtle_fg,
+            None,
         ));
-        if let Some((badge_text, fg, bg)) = badge {
-            if area.width >= 42 {
-                header_left.push(Span::raw("  "));
-                header_left.push(Span::styled(
-                    format!(" {badge_text} "),
-                    Style::default()
-                        .fg(fg.into())
-                        .bg(bg.into())
-                        .add_modifier(Modifier::BOLD),
-                ));
-            }
-        }
-
-        // Right-aligned header controls.
-        let mut right_items: Vec<(String, Style, Option<ApprovalClick>)> = Vec::new();
-        let subtle_btn = Style::default().fg(t.work_title_fg.into());
-        let meta_style = Style::default().fg(t.work_meta_fg.into());
-        if multi && pages > 1 {
-            right_items.push((" ‹ ".into(), subtle_btn, Some(ApprovalClick::Page(false))));
-            right_items.push((
-                format!("{}/{}", app.approval_review.page + 1, pages),
-                meta_style,
-                None,
-            ));
-            right_items.push((" › ".into(), subtle_btn, Some(ApprovalClick::Page(true))));
-        }
-        if multi && area.width >= 68 && !app.approval_review.requests.is_empty() {
-            right_items.push((
-                " Allow all ".into(),
-                Style::default()
-                    .fg(t.accent.into())
-                    .bg(t.note_info_bg.into())
-                    .add_modifier(Modifier::BOLD),
-                Some(ApprovalClick::ApproveAll),
-            ));
-        }
-        if is_group && area.width >= 48 {
-            right_items.push((
-                if app.approval_review.members {
-                    " − Members ".into()
-                } else {
-                    " + Members ".into()
-                },
-                subtle_btn,
-                Some(ApprovalClick::Members),
-            ));
-        }
-        if details_overflow || app.approval_review.scroll > 0 {
-            right_items.push((" ↑ ".into(), subtle_btn, Some(ApprovalClick::Scroll(false))));
-            right_items.push((" ↓ ".into(), subtle_btn, Some(ApprovalClick::Scroll(true))));
-        }
-        if area.width >= 46 {
-            right_items.push((
-                if app.approval_review.audit {
-                    " − Audit ".into()
-                } else {
-                    " + Audit ".into()
-                },
-                if app.approval_review.audit {
-                    Style::default().fg(t.accent.into())
-                } else {
-                    subtle_btn
-                },
-                Some(ApprovalClick::Audit),
-            ));
-        } else if area.width >= 30 {
-            right_items.push((
-                if app.approval_review.audit {
-                    " −# ".into()
-                } else {
-                    " +# ".into()
-                },
-                subtle_btn,
-                Some(ApprovalClick::Audit),
-            ));
-        }
-        right_items.push((" ↻ ".into(), subtle_btn, Some(ApprovalClick::Refresh)));
-        right_items.push((" × ".into(), subtle_btn, Some(ApprovalClick::Close)));
-
-        let inner_total_w = area.width.saturating_sub(1) as usize;
-        let left_w = crate::width::spans_width(header_left.iter());
-        let right_w: usize = right_items
-            .iter()
-            .map(|(text, _, _)| crate::width::width(text))
-            .sum();
-        let avail_right = inner_total_w.saturating_sub(left_w + 1);
-        // Drop lowest-priority leading right items if narrow.
-        let mut kept_start = 0;
-        let mut kept_w = right_w;
-        while kept_w > avail_right && kept_start + 2 < right_items.len() {
-            kept_w -= crate::width::width(&right_items[kept_start].0);
-            kept_start += 1;
-        }
-        let gap = inner_total_w.saturating_sub(left_w + kept_w);
-        if gap > 0 {
-            header_left.push(Span::raw(" ".repeat(gap)));
-        }
-        for (text, style, click) in &right_items[kept_start..] {
-            if let Some(action) = click.clone() {
-                push_styled_button(
-                    &mut header_left,
-                    &mut hits,
-                    lines.len(),
-                    1,
-                    area.width,
-                    text,
-                    *style,
-                    action,
-                );
+        right_items.push((" › ".into(), t.subtle_fg, Some(ApprovalClick::Page(true))));
+    }
+    if multi && area.width >= 68 && !app.approval_review.requests.is_empty() {
+        right_items.push((" Allow all ".into(), t.accent, Some(ApprovalClick::ApproveAll)));
+    }
+    if is_group && area.width >= 48 {
+        right_items.push((
+            if app.approval_review.members {
+                " − Members ".into()
             } else {
-                header_left.push(Span::styled(text.clone(), *style));
+                " Members ".into()
+            },
+            if app.approval_review.members {
+                t.accent
+            } else {
+                t.subtle_fg
+            },
+            Some(ApprovalClick::Members),
+        ));
+    }
+    if details_overflow || app.approval_review.scroll > 0 {
+        right_items.push((" ↑ ".into(), t.subtle_fg, Some(ApprovalClick::Scroll(false))));
+        right_items.push((" ↓ ".into(), t.subtle_fg, Some(ApprovalClick::Scroll(true))));
+    }
+    if area.width >= 46 {
+        right_items.push((
+            if app.approval_review.audit {
+                " − Audit ".into()
+            } else {
+                " Audit ".into()
+            },
+            if app.approval_review.audit {
+                t.accent
+            } else {
+                t.subtle_fg
+            },
+            Some(ApprovalClick::Audit),
+        ));
+    } else if area.width >= 30 {
+        right_items.push((
+            if app.approval_review.audit {
+                " −# ".into()
+            } else {
+                " # ".into()
+            },
+            if app.approval_review.audit {
+                t.accent
+            } else {
+                t.subtle_fg
+            },
+            Some(ApprovalClick::Audit),
+        ));
+    }
+    right_items.push((" ↻ ".into(), t.subtle_fg, Some(ApprovalClick::Refresh)));
+    right_items.push((" × ".into(), t.subtle_fg, Some(ApprovalClick::Close)));
+
+    let title_text = if crate::width::width(&full_title) + 12 <= inner.width as usize {
+        full_title
+    } else {
+        short_title
+    };
+    let title_w = (crate::width::width(&title_text) as u16).min(inner.width);
+    let avail_right = inner.width.saturating_sub(title_w.saturating_add(1)) as usize;
+    let mut kept_start = 0;
+    let mut kept_w: usize = right_items
+        .iter()
+        .map(|(text, _, _)| crate::width::width(text))
+        .sum();
+    while kept_w > avail_right && kept_start + 2 < right_items.len() {
+        kept_w -= crate::width::width(&right_items[kept_start].0);
+        kept_start += 1;
+    }
+    // Render left header title.
+    frame.render_widget(
+        Paragraph::new(crate::width::truncate(&title_text, title_w as usize))
+            .style(Style::default().fg(accent.into()).bg(t.work_bg.into())),
+        Rect::new(inner.x, header_y, title_w, 1),
+    );
+    // Render quiet non-interactive `Esc stop` hint between title and controls when plenty of space.
+    let controls_start_x = inner.right().saturating_sub(kept_w as u16);
+    let hint_x = inner.x.saturating_add(title_w).saturating_add(1);
+    let hint_avail = controls_start_x.saturating_sub(hint_x) as usize;
+    if show_actions && hint_avail >= 12 {
+        let hint_text = if hint_avail >= 18 {
+            "Esc deny & stop ·"
+        } else {
+            "Esc stop ·"
+        };
+        let hw = crate::width::width(hint_text) as u16;
+        let hx = controls_start_x.saturating_sub(hw);
+        if hx >= hint_x {
+            frame.render_widget(
+                Paragraph::new(hint_text)
+                    .style(Style::default().fg(t.subtle_fg.into()).bg(t.work_bg.into())),
+                Rect::new(hx, header_y, hw, 1),
+            );
+        }
+    }
+    // Render clickable header controls right-aligned.
+    let mut cx = controls_start_x;
+    for (text, fg, click) in &right_items[kept_start..] {
+        let w = (crate::width::width(text) as u16).min(inner.right().saturating_sub(cx));
+        if w == 0 {
+            break;
+        }
+        let rect = Rect::new(cx, header_y, w, 1);
+        let is_hovered = click.is_some() && pointer_in(rect, pointer);
+        let bg = if is_hovered {
+            header_hover_bg
+        } else {
+            t.work_bg.into_inner()
+        };
+        frame.render_widget(
+            Paragraph::new(crate::width::truncate(text, w as usize))
+                .style(Style::default().fg((*fg).into()).bg(bg)),
+            rect,
+        );
+        if let Some(action) = click.clone() {
+            hits.push((rect, action));
+        }
+        cx = cx.saturating_add(w);
+    }
+
+    let mut cursor_y = inner.y;
+
+    // --- 2. Multi-request queue rows (only when > 1 pending) ---
+    if multi && queue_entries > 0 {
+        let mut number = 0;
+        for index in start..(start + queue_entries).min(total) {
+            if cursor_y >= inner.bottom() {
+                break;
             }
-        }
-        lines.push(finalize_card_line(header_left, area.width, stripe, header_bg));
-
-        // --- Optional top padding (single request) ---
-        if top_pad > 0 {
-            lines.push(finalize_card_line(Vec::new(), area.width, stripe, card_bg));
-        }
-
-        // --- Multi-request queue list ---
-        if multi {
-            let mut number = 0;
-            for index in start..(start + queue_entries).min(total) {
-                let selected = is_reviewed_entry(app.approval_review.reviewed.as_ref(), app, index);
-                let marker = if selected { "▸" } else { " " };
-                let label = if let Some(group) = app.approval_review.groups.get(index) {
-                    format!(
-                        " {marker} Ⓖ {}  {}",
-                        group.payload.request_ids.len(),
-                        group.payload.label
-                    )
-                } else {
-                    number += 1;
-                    let request =
-                        &app.approval_review.requests[index - app.approval_review.groups.len()];
-                    format!(
-                        " {marker} {number}  {}",
-                        approval_labels(
-                            &request.payload.tool,
-                            request.payload.call_intent.as_ref()
-                        )
-                        .0
-                    )
-                };
-                let row_bg = if selected { header_bg } else { card_bg };
-                let style = if selected {
-                    Style::default()
-                        .fg(t.work_action_fg.into())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(t.work_meta_fg.into())
-                };
-                let mut row_spans = Vec::new();
-                push_styled_button(
-                    &mut row_spans,
-                    &mut hits,
-                    lines.len(),
-                    1,
-                    area.width,
-                    &crate::width::truncate(&label, inner_width as usize),
-                    style,
-                    ApprovalClick::Select(index),
+            let selected = is_reviewed_entry(app.approval_review.reviewed.as_ref(), app, index);
+            let row_rect = Rect::new(inner.x, cursor_y, inner.width, 1);
+            let row_bg = if pointer_in(row_rect, pointer) {
+                t.work_hover_bg
+            } else if selected {
+                t.work_detail_bg
+            } else {
+                t.work_bg
+            };
+            frame.render_widget(
+                Block::default().style(Style::default().bg(row_bg.into())),
+                row_rect,
+            );
+            if selected {
+                frame.render_widget(
+                    Paragraph::new("▌")
+                        .style(Style::default().fg(accent.into()).bg(row_bg.into())),
+                    Rect::new(row_rect.x, row_rect.y, 1, 1),
                 );
-                lines.push(finalize_card_line(row_spans, area.width, stripe, row_bg));
             }
-            let sep = "─".repeat(inner_width.saturating_sub(2) as usize);
-            lines.push(finalize_card_line(
-                vec![Span::styled(
-                    format!(" {sep}"),
-                    Style::default().fg(t.work_boundary_fg.into()),
-                )],
-                area.width,
-                stripe,
-                card_bg,
-            ));
+            let (prefix, label) = if let Some(group) = app.approval_review.groups.get(index) {
+                (
+                    format!("G{}  ", group.payload.request_ids.len()),
+                    group.payload.label.clone(),
+                )
+            } else {
+                number += 1;
+                let request =
+                    &app.approval_review.requests[index - app.approval_review.groups.len()];
+                (
+                    format!("{number}  "),
+                    approval_labels(
+                        &request.payload.tool,
+                        request.payload.call_intent.as_ref(),
+                    )
+                    .0,
+                )
+            };
+            let text_w = row_rect.width.saturating_sub(3) as usize;
+            let prefix_w = crate::width::width(&prefix);
+            let body_w = text_w.saturating_sub(prefix_w);
+            let text_fg = if selected {
+                t.tinted_fg
+            } else {
+                t.subtle_fg
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        prefix,
+                        Style::default().fg(t.subtle_fg.into()).bg(row_bg.into()),
+                    ),
+                    Span::styled(
+                        crate::width::truncate(&label, body_w),
+                        Style::default().fg(text_fg.into()).bg(row_bg.into()),
+                    ),
+                ]))
+                .style(Style::default().bg(row_bg.into())),
+                Rect::new(row_rect.x + 2, row_rect.y, text_w as u16, 1),
+            );
+            hits.push((row_rect, ApprovalClick::Select(index)));
+            cursor_y += 1;
         }
+        cursor_y = cursor_y.saturating_add(queue_gutter as u16);
+    }
 
-        // --- Detail lines ---
-        for detail_line in details
+    // --- 3. Detail Card (`t.work_detail_bg` slab + left `▌` accent bar, exact `submission_queue.rs` active card) ---
+    if card_height > 0 && cursor_y < inner.bottom() {
+        let clamped_card_h = (card_height as u16).min(inner.bottom().saturating_sub(cursor_y));
+        let card_rect = Rect::new(inner.x, cursor_y, inner.width, clamped_card_h);
+        let card_bg: ratatui::style::Color = t.work_detail_bg.into();
+        frame.render_widget(Block::default().style(Style::default().bg(card_bg)), card_rect);
+        // Signature `▌` left accent bar across full card height (matching `submission_queue.rs:463`).
+        let bar_lines: Vec<Line<'static>> = (0..clamped_card_h)
+            .map(|_| Line::from(Span::styled("▌", Style::default().fg(accent.into()).bg(card_bg))))
+            .collect();
+        frame.render_widget(
+            Paragraph::new(bar_lines),
+            Rect::new(card_rect.x, card_rect.y, 1, clamped_card_h),
+        );
+        let text_x = card_rect.x.saturating_add(1);
+        let text_w = card_rect.width.saturating_sub(2);
+        let visible_lines: Vec<Line<'static>> = details
             .lines
             .into_iter()
             .skip(app.approval_review.scroll)
-            .take(detail_budget)
-        {
-            lines.push(finalize_card_line(
-                detail_line.spans,
-                area.width,
-                stripe,
-                card_bg,
-            ));
+            .take(detail_budget.min(clamped_card_h as usize))
+            .map(|line| {
+                let spans: Vec<Span<'static>> = line
+                    .spans
+                    .into_iter()
+                    .map(|span| {
+                        let style = if span.style.bg.is_none() {
+                            span.style.bg(card_bg)
+                        } else {
+                            span.style
+                        };
+                        Span::styled(span.content, style)
+                    })
+                    .collect();
+                Line::from(spans)
+            })
+            .collect();
+        if text_w > 0 && !visible_lines.is_empty() {
+            let content_y = card_rect.y.saturating_add(card_top_pad as u16);
+            let content_h = (visible_lines.len() as u16)
+                .min(card_rect.bottom().saturating_sub(content_y));
+            if content_h > 0 {
+                frame.render_widget(
+                    Paragraph::new(visible_lines).style(Style::default().bg(card_bg)),
+                    Rect::new(text_x, content_y, text_w, content_h),
+                );
+            }
         }
+        cursor_y = card_rect.bottom();
+    }
 
-        // --- Inline Scope selector row (aligned directly under metadata rows) ---
+    // --- 4. Non-flow Scope tabs (only for non-flow_access requests with > 1 scope) ---
+    if scope_rows > 0 && cursor_y < inner.bottom() {
         if let Some(Reviewed::Request(request)) = app.approval_review.reviewed.as_ref() {
             let options = scope_options(request);
-            let mut scope_spans = vec![Span::styled(
-                format!(" {} ", crate::width::pad_right("Scope", LABEL_COLUMN)),
-                Style::default().fg(t.work_meta_fg.into()),
-            )];
-            for (pos, (index, label)) in options.iter().enumerate() {
-                if pos > 0 {
-                    scope_spans.push(Span::raw("  "));
-                }
+            let mut sx = inner.x;
+            let scope_label = " Scope  ";
+            let sw = (crate::width::width(scope_label) as u16).min(inner.right().saturating_sub(sx));
+            frame.render_widget(
+                Paragraph::new(scope_label).style(
+                    Style::default()
+                        .fg(t.subtle_fg.into())
+                        .bg(t.work_bg.into()),
+                ),
+                Rect::new(sx, cursor_y, sw, 1),
+            );
+            sx = sx.saturating_add(sw);
+            for (index, label) in &options {
                 let active = *index == app.approval_scope_index;
-                let pill = if active {
-                    format!(" ● {label} ")
+                let text = format!(" {label} ");
+                let w = (crate::width::width(&text) as u16).min(inner.right().saturating_sub(sx));
+                if w == 0 {
+                    break;
+                }
+                let rect = Rect::new(sx, cursor_y, w, 1);
+                let bg = if pointer_in(rect, pointer) {
+                    t.work_hover_bg
+                } else if active {
+                    t.work_detail_bg
                 } else {
-                    format!(" ○ {label} ")
+                    t.work_bg
                 };
-                let style = if active {
-                    Style::default()
-                        .fg(t.accent.into())
-                        .bg(t.note_info_bg.into())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                        .fg(t.work_meta_fg.into())
-                        .bg(header_bg)
-                };
-                push_styled_button(
-                    &mut scope_spans,
-                    &mut hits,
-                    lines.len(),
-                    1,
-                    area.width,
-                    &pill,
-                    style,
-                    ApprovalClick::Scope(*index),
+                let fg = if active { t.accent } else { t.subtle_fg };
+                frame.render_widget(
+                    Paragraph::new(crate::width::truncate(&text, w as usize))
+                        .style(Style::default().fg(fg.into()).bg(bg.into())),
+                    rect,
                 );
+                hits.push((rect, ApprovalClick::Scope(*index)));
+                sx = sx.saturating_add(w).saturating_add(1);
             }
-            if options.len() > 1 && area.width >= 56 {
-                scope_spans.push(Span::styled(
-                    "  [s]",
-                    Style::default().fg(t.work_meta_fg.into()),
-                ));
-            }
-            lines.push(finalize_card_line(scope_spans, area.width, stripe, card_bg));
-        }
-
-        // --- Mid breathing spacer separating Request/Scope from Decision actions ---
-        if mid_pad > 0 {
-            lines.push(finalize_card_line(Vec::new(), area.width, stripe, card_bg));
-        }
-
-        // --- Feedback row (if submitting / settled error) ---
-        if let Some((message, failed, _)) = feedback {
-            lines.push(finalize_card_line(
-                vec![Span::styled(
-                    format!(" {message}"),
-                    Style::default().fg(if failed { t.error } else { t.work_meta_fg }.into()),
-                )],
-                area.width,
-                stripe,
-                card_bg,
-            ));
-        }
-
-        // --- Semantic Action bar ---
-        if let Some(reviewed) = app.approval_review.reviewed.as_ref() {
-            if show_actions {
-                let narrow = area.width < 52;
-                let allow_label = format!(
-                    " {} ",
-                    approve_button_label(reviewed, app.approval_scope_index, narrow)
-                );
-                let deny_label = " [d] Deny ";
-                let cancel_label = " Cancel ";
-                let mut action_spans = vec![Span::raw(" ")];
-                let mut first_btn = true;
-                for (label, style, action) in [
-                    (
-                        allow_label.as_str(),
+            if sx + 2 <= inner.right() {
+                frame.render_widget(
+                    Paragraph::new(" s").style(
                         Style::default()
+                            .fg(t.subtle_fg.into())
+                            .bg(t.work_bg.into()),
+                    ),
+                    Rect::new(sx, cursor_y, 2, 1),
+                );
+            }
+        }
+        cursor_y += 1;
+    }
+
+    // --- 5. Feedback row (if submitting or failed) ---
+    if let Some((message, failed, _)) = feedback {
+        if cursor_y < inner.bottom() {
+            frame.render_widget(
+                Paragraph::new(crate::width::truncate(
+                    &format!(" {message}"),
+                    inner.width as usize,
+                ))
+                .style(
+                    Style::default()
+                        .fg(if failed { t.error } else { t.subtle_fg }.into())
+                        .bg(t.work_bg.into()),
+                ),
+                Rect::new(inner.x, cursor_y, inner.width, 1),
+            );
+            cursor_y += 1;
+        }
+    }
+
+    // --- 6. Action Button Bar (3-row flat `t.work_detail_bg` blocks matching `submission_queue.rs`) ---
+    cursor_y = cursor_y.saturating_add(button_gutter as u16);
+    if let Some(reviewed) = app.approval_review.reviewed.as_ref() {
+        if show_actions && button_rows > 0 && cursor_y < inner.bottom() {
+            let btn_h = (button_rows as u16).min(inner.bottom().saturating_sub(cursor_y));
+            let mut buttons: Vec<ActionButton> = Vec::new();
+            let is_rememberable_flow = matches!(
+                reviewed,
+                Reviewed::Request(req) if is_rememberable_flow_access(req)
+            );
+            if is_rememberable_flow {
+                if let Some(req_once) = decision(reviewed, PermissionAction::Approve, 0) {
+                    buttons.push(ActionButton {
+                        label: "Allow once",
+                        compact: "Once",
+                        key: "a",
+                        style: Style::default().fg(t.tinted_fg.into()),
+                        click: ApprovalClick::Decide(req_once),
+                    });
+                }
+                if let Some(req_remember) = decision(reviewed, PermissionAction::Approve, 1) {
+                    let all_sessions = matches!(
+                        reviewed,
+                        Reviewed::Request(req) if is_all_sessions_access(req)
+                    );
+                    buttons.push(ActionButton {
+                        label: if all_sessions {
+                            "Allow session"
+                        } else {
+                            "Allow target"
+                        },
+                        compact: if all_sessions { "Session" } else { "Target" },
+                        key: "m",
+                        style: Style::default()
                             .fg(t.accent.into())
-                            .bg(t.note_info_bg.into())
                             .add_modifier(Modifier::BOLD),
-                        PermissionAction::Approve,
-                    ),
-                    (
-                        deny_label,
-                        Style::default()
-                            .fg(t.error.into())
-                            .bg(t.note_error_bg.into())
+                        click: ApprovalClick::Decide(req_remember),
+                    });
+                }
+                if let Some(req_deny) = decision(reviewed, PermissionAction::Deny, 0) {
+                    buttons.push(ActionButton {
+                        label: "Deny",
+                        compact: "Deny",
+                        key: "d",
+                        style: Style::default().fg(t.error.into()),
+                        click: ApprovalClick::Decide(req_deny),
+                    });
+                }
+                if let Some(req_defer) = decision(reviewed, PermissionAction::Defer, 0) {
+                    buttons.push(ActionButton {
+                        label: "Cancel",
+                        compact: "Cancel",
+                        key: "",
+                        style: Style::default().fg(t.subtle_fg.into()),
+                        click: ApprovalClick::Decide(req_defer),
+                    });
+                }
+            } else {
+                let (allow_label, allow_compact) =
+                    approve_button_label(reviewed, app.approval_scope_index);
+                if let Some(req_allow) =
+                    decision(reviewed, PermissionAction::Approve, app.approval_scope_index)
+                {
+                    buttons.push(ActionButton {
+                        label: allow_label,
+                        compact: allow_compact,
+                        key: "a",
+                        style: Style::default()
+                            .fg(t.accent.into())
                             .add_modifier(Modifier::BOLD),
-                        PermissionAction::Deny,
-                    ),
-                    (
-                        cancel_label,
-                        Style::default()
-                            .fg(t.work_title_fg.into())
-                            .bg(header_bg),
-                        PermissionAction::Defer,
-                    ),
-                ] {
-                    if let Some(request) = decision(reviewed, action, app.approval_scope_index) {
-                        if !first_btn {
-                            action_spans.push(Span::raw("  "));
-                        }
-                        first_btn = false;
-                        push_styled_button(
-                            &mut action_spans,
-                            &mut hits,
-                            lines.len(),
-                            1,
-                            area.width,
-                            label,
-                            style,
-                            ApprovalClick::Decide(request),
-                        );
-                    }
+                        click: ApprovalClick::Decide(req_allow),
+                    });
                 }
-                let esc_hint = if area.width >= 68 {
-                    "Esc: deny & stop"
-                } else if area.width >= 56 {
-                    "Esc stop"
-                } else {
-                    ""
-                };
-                if !esc_hint.is_empty() {
-                    let used = crate::width::spans_width(action_spans.iter());
-                    let hint_w = crate::width::width(esc_hint);
-                    let avail = inner_total_w.saturating_sub(used + 1);
-                    if avail >= hint_w + 2 {
-                        action_spans.push(Span::raw(" ".repeat(avail - hint_w)));
-                        action_spans.push(Span::styled(
-                            esc_hint,
-                            Style::default().fg(t.work_meta_fg.into()),
-                        ));
-                    }
+                if let Some(req_deny) =
+                    decision(reviewed, PermissionAction::Deny, app.approval_scope_index)
+                {
+                    buttons.push(ActionButton {
+                        label: "Deny",
+                        compact: "Deny",
+                        key: "d",
+                        style: Style::default().fg(t.error.into()),
+                        click: ApprovalClick::Decide(req_deny),
+                    });
                 }
-                lines.push(finalize_card_line(action_spans, area.width, stripe, card_bg));
-            } else if show_stale {
-                lines.push(finalize_card_line(
-                    vec![Span::styled(
-                        " Changed / handled elsewhere · press r or ↻ to refresh",
-                        Style::default().fg(t.warn.into()),
-                    )],
-                    area.width,
-                    stripe,
-                    card_bg,
-                ));
+                if let Some(req_defer) =
+                    decision(reviewed, PermissionAction::Defer, app.approval_scope_index)
+                {
+                    buttons.push(ActionButton {
+                        label: "Cancel",
+                        compact: "Cancel",
+                        key: "",
+                        style: Style::default().fg(t.subtle_fg.into()),
+                        click: ApprovalClick::Decide(req_defer),
+                    });
+                }
             }
-        }
 
-        // --- Bottom card padding + fill to `card_height` ---
-        if bottom_pad > 0 && lines.len() < card_height {
-            lines.push(finalize_card_line(Vec::new(), area.width, stripe, card_bg));
-        }
-        while lines.len() < card_height {
-            lines.push(finalize_card_line(Vec::new(), area.width, stripe, card_bg));
+            let count = buttons.len();
+            if count > 0 && btn_h > 0 {
+                let gutters = (count.saturating_sub(1)) as u16;
+                let usable = inner.width.saturating_sub(gutters);
+                let base_w = usable / count as u16;
+                let rem = (usable % count as u16) as usize;
+                let mut bx = inner.x;
+                for (i, button) in buttons.into_iter().enumerate() {
+                    let bw = base_w + u16::from(i < rem);
+                    let rect = Rect::new(bx, cursor_y, bw, btn_h);
+                    let hovered = pointer_in(rect, pointer);
+                    render_button_block(frame, rect, &button, hovered, &t);
+                    hits.push((rect, button.click));
+                    bx = bx.saturating_add(bw).saturating_add(1);
+                }
+            }
+        } else if show_stale && cursor_y < inner.bottom() {
+            frame.render_widget(
+                Paragraph::new(crate::width::truncate(
+                    " Changed / handled elsewhere · press r or ↻ to refresh",
+                    inner.width as usize,
+                ))
+                .style(Style::default().fg(t.warn.into()).bg(t.work_bg.into())),
+                Rect::new(inner.x, cursor_y, inner.width, 1),
+            );
         }
     }
 
-    let final_hits = hits
-        .into_iter()
-        .filter(|(row, x, end, _)| *row < area.height as usize && x < end && *end <= area.width)
-        .map(|(row, x, end, action)| {
-            (
-                Rect::new(area.x + x, area.y + row as u16, end - x, 1),
-                action,
-            )
-        })
-        .collect();
-    let hitmap = ApprovalHitMap(final_hits);
-    if let Some((x, y)) = app.approval_review.pointer {
-        if let Some((rect, _)) = hitmap
-            .0
-            .iter()
-            .find(|(rect, _)| rect.contains((x, y).into()))
-        {
-            if let Some(line) = lines.get_mut((rect.y - area.y) as usize) {
-                let mut column = area.x;
-                for span in &mut line.spans {
-                    let end = column.saturating_add(crate::width::width(&span.content) as u16);
-                    if end > rect.x && column < rect.right() {
-                        span.style = span.style.bg(t.work_hover_bg.into());
-                    }
-                    column = end;
-                }
-            }
-        }
-    }
-    frame.render_widget(Paragraph::new(lines), area);
-    hitmap
+    ApprovalHitMap(
+        hits.into_iter()
+            .filter(|(rect, _)| {
+                rect.width > 0
+                    && rect.height > 0
+                    && rect.x >= area.x
+                    && rect.y >= area.y
+                    && rect.right() <= area.right()
+                    && rect.bottom() <= area.bottom()
+            })
+            .collect(),
+    )
 }
 
 fn approval_labels(
@@ -1724,26 +1925,47 @@ mod tests {
                     })
                     .collect();
                 let joined = rendered_lines.join("\n");
-                // Header uses work_detail_bg, body uses work_bg, bottom air-gap row stays transparent.
-                assert_eq!(buf[(1, 0)].bg, t.work_detail_bg.into_inner());
-                assert_eq!(buf[(0, 0)].symbol(), "▎");
-                assert_eq!(buf[(1, 1)].bg, t.work_bg.into_inner());
-                assert_eq!(buf[(0, h - 1)].bg, ratatui::style::Color::Reset);
+                // Matches `submission_queue.rs` grammar: outer slab + 3-row header use `work_bg`,
+                // inner detail card & 3-row buttons use `work_detail_bg` with `▌` left bar,
+                // bottom padding row uses `work_bg` (no outer stripe, no neon pills).
+                assert_eq!(buf[(0, 0)].bg, t.work_bg.into_inner());
+                assert_eq!(buf[(0, 0)].symbol(), " ");
+                assert_eq!(buf[(1, 3)].symbol(), "▌");
+                assert_eq!(buf[(2, 3)].bg, t.work_detail_bg.into_inner());
+                assert_eq!(buf[(0, h - 1)].bg, t.work_bg.into_inner());
                 // Title appears only once (no redundant single-item queue row).
                 assert_eq!(joined.matches("检查当前可见的 session 列表").count(), 1, "{joined}");
-                // Human-readable words, never raw Rust Debug enum variants or cryptic "+ #".
-                assert!(joined.contains("Cross Project"), "{joined}");
+                // Human-readable words, quiet trailing keys (no `[a]` brackets, no raw enums).
+                assert!(joined.contains("Approval · Cross Project"), "{joined}");
                 assert!(joined.contains("discover"), "{joined}");
                 assert!(!joined.contains("Discover"), "{joined}");
                 assert!(!joined.contains("CrossProject"), "{joined}");
                 assert!(!joined.contains("+ #"), "{joined}");
-                assert!(joined.contains("This session"), "{joined}");
-                assert!(joined.contains("[a] Allow once"), "{joined}");
-                assert!(joined.contains("[d] Deny"), "{joined}");
-                // All hit rects stay within area and include Decide + Scope + Audit + Close.
+                assert!(!joined.contains("[a]"), "{joined}");
+                assert!(joined.contains("Allow once  a"), "{joined}");
+                assert!(joined.contains("Allow session  m"), "{joined}");
+                assert!(joined.contains("Deny  d"), "{joined}");
+                // All hit rects stay within area and include both CurrentCall and SessionFlowAccess
+                // 3-row button hits plus Audit.
                 assert!(hits.0.iter().all(|(r, _)| r.right() <= 86 && r.bottom() <= h));
-                assert!(hits.0.iter().any(|(_, a)| matches!(a, ApprovalClick::Decide(_))));
-                assert!(hits.0.iter().any(|(_, a)| matches!(a, ApprovalClick::Scope(1))));
+                assert!(hits.0.iter().any(|(r, a)| {
+                    r.height == 3
+                        && matches!(
+                            a,
+                            ApprovalClick::Decide(req)
+                                if req.action == PermissionAction::Approve
+                                    && req.grant_scope == Some(GrantScope::CurrentCall)
+                        )
+                }));
+                assert!(hits.0.iter().any(|(r, a)| {
+                    r.height == 3
+                        && matches!(
+                            a,
+                            ApprovalClick::Decide(req)
+                                if req.action == PermissionAction::Approve
+                                    && req.grant_scope == Some(GrantScope::SessionFlowAccess)
+                        )
+                }));
                 assert!(hits.0.iter().any(|(_, a)| matches!(a, ApprovalClick::Audit)));
             });
         }

@@ -237,6 +237,8 @@ pub(crate) fn is_approval_key(action: &KeyAction) -> bool {
         KeyAction::Char('1'..='9')
             | KeyAction::Char('a')
             | KeyAction::Char('A')
+            | KeyAction::Char('m')
+            | KeyAction::Char('M')
             | KeyAction::Char('d')
             | KeyAction::Char('D')
             | KeyAction::Char('s')
@@ -473,6 +475,65 @@ pub(crate) fn handle_approval_key(
                     );
                 }
 
+                app.deny_arm = None;
+                true
+            }
+            'm' | 'M' => {
+                if let Some(p) = app
+                    .approval_review
+                    .selected_flow_access_request()
+                    .filter(|req| req.session_flow_grant)
+                {
+                    app.submit_permission(
+                        tx,
+                        crate::approval::DecisionRequest {
+                            id: uuid::Uuid::now_v7(),
+                            selector: atman_runtime::permission::PermissionSelector::RequestIds(
+                                vec![p.request_id.clone()],
+                            ),
+                            expected_revision: p.revision,
+                            action: atman_runtime::permission::PermissionAction::Approve,
+                            grant_scope: Some(
+                                atman_runtime::permission::GrantScope::SessionFlowAccess,
+                            ),
+                            reason: None,
+                        },
+                    );
+                } else {
+                    let rememberable: Vec<_> = canonical
+                        .iter()
+                        .filter(|p| {
+                            p.payload.provenance.flow_access.is_some() && p.session_flow_grant
+                        })
+                        .collect();
+                    if rememberable.is_empty() {
+                        app.push_toast(
+                            "Remember (m) is available for cross-session flow access",
+                            app::NoteLevel::Info,
+                            std::time::Duration::from_secs(3),
+                            app::ToastPosition::TopRight,
+                        );
+                    } else {
+                        for p in rememberable {
+                            app.submit_permission(
+                                tx,
+                                crate::approval::DecisionRequest {
+                                    id: uuid::Uuid::now_v7(),
+                                    selector:
+                                        atman_runtime::permission::PermissionSelector::RequestIds(
+                                            vec![p.request_id.clone()],
+                                        ),
+                                    expected_revision: p.revision,
+                                    action: atman_runtime::permission::PermissionAction::Approve,
+                                    grant_scope: Some(
+                                        atman_runtime::permission::GrantScope::SessionFlowAccess,
+                                    ),
+                                    reason: None,
+                                },
+                            );
+                        }
+                    }
+                }
                 app.deny_arm = None;
                 true
             }
@@ -3454,5 +3515,47 @@ mod tests {
     fn extract_event_text_unknown_kind_returns_none() {
         let payload = r#"{"type":"flow_start"}"#;
         assert_eq!(extract_event_text("flow_start", payload), None);
+    }
+
+    #[test]
+    fn approval_key_m_commits_session_flow_access_in_one_keystroke() {
+        use atman_runtime::flow_store::access::{AccessTarget, FlowAction};
+        use atman_runtime::flow_store::{FlowInstanceId, FlowRef};
+        use atman_runtime::permission::{FlowAccessIntent, GrantScope, PermissionAction};
+        use std::collections::BTreeSet;
+
+        let mut app = AppState::new("session".into(), None);
+        let mut req = pending_permission(4);
+        let flow = FlowRef {
+            session_id: uuid::Uuid::now_v7().into(),
+            instance_id: FlowInstanceId::now(),
+        };
+        req.payload.provenance.flow_access = Some(FlowAccessIntent {
+            source: flow.clone(),
+            target: AccessTarget::Flow(flow),
+            actions: BTreeSet::from([FlowAction::Send, FlowAction::Watch]),
+            source_project_root: None,
+            target_session_title: Some("Target".into()),
+            target_project_root: None,
+            cross_project: true,
+        });
+        req.session_flow_grant = true;
+        app.pending_permissions
+            .insert(req.request_id.clone(), req.clone());
+        app.approval_review.select_request(&req);
+        app.approval_review.capture(
+            &app.pending_permissions,
+            &app.pending_permission_groups,
+            &app.grouped_permission_request_ids,
+        );
+        let (tx, mut rx) = crate::ControlSender::channel();
+        assert!(is_approval_key(&KeyAction::Char('m')));
+        assert!(handle_approval_key(&KeyAction::Char('m'), &mut app, Some(&tx)));
+        let TuiControl::ResolvePermission(decision) = rx.try_recv().unwrap() else {
+            panic!("expected ResolvePermission control");
+        };
+        assert_eq!(decision.action, PermissionAction::Approve);
+        assert_eq!(decision.grant_scope, Some(GrantScope::SessionFlowAccess));
+        assert_eq!(decision.expected_revision, 4);
     }
 }
