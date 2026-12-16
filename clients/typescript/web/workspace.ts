@@ -19,6 +19,8 @@ import HistoricalSessions from "./HistoricalSessions.svelte";
 import SessionEditor from "./SessionEditor.svelte";
 import SessionFork from "./SessionFork.svelte";
 import WorkspacePicker from "./WorkspacePicker.svelte";
+import LandingConsole, { type LandingConsoleState } from "./LandingConsole.svelte";
+import { deriveLandingSessionTitle } from "./landing-title.ts";
 import DeviceManager from "./DeviceManager.svelte";
 import { deviceAdmin } from "./device-admin.ts";
 import { hostCatalogApi } from "./host-catalog.ts";
@@ -174,7 +176,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   let api: AtmanClient | undefined;
   let hostSettingsTarget: HostSettingsTarget | undefined;
+  let hostSettingsProbe = false;
   const hostSettingsChanges = new EventTarget();
+  const pendingInitialPrompts = new Map<string, string>();
   let connectionRevision = 0;
   let revision = 0;
   let listingRead: AbortController | undefined;
@@ -479,6 +483,21 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   const hubProjects = new Map<string, boolean>();
   let hubSessions: { directory: HTMLElement; field: HTMLInputElement } | undefined;
   let landingUnmount: (() => void) | undefined;
+  let landingConsole: { update: (next: LandingConsoleState) => void } | undefined;
+  let landingStack: HTMLElement | undefined;
+  let landingHubHost: HTMLElement | undefined;
+
+  function clearLanding(): void {
+    landingUnmount?.();
+    landingUnmount = undefined;
+    landingHubHost = undefined;
+    if (landingConsole) {
+      void unmount(landingConsole);
+      landingConsole = undefined;
+    }
+    landingStack?.remove();
+    landingStack = undefined;
+  }
   const directoryLinkOwner = {};
   const transientDirectoryError = (error: unknown): boolean =>
     error instanceof ClientError &&
@@ -824,6 +843,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   function empty(title: string, copy: string, ...buttons: HTMLButtonElement[]): HTMLElement {
+    clearLanding();
     const block = element("section", "empty");
     block.append(element("h2", "", title));
     if (copy) block.append(element("p", "muted", copy));
@@ -837,6 +857,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   function closeConversation(sync = true): void {
+    clearLanding();
     conversationRead?.abort();
     conversationRead = undefined;
     activeFlow = undefined;
@@ -1290,8 +1311,59 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     }
   }
 
+  function landingConsoleState() {
+    const source = api;
+    const providerCmd = collectCommands(shell).find((command) => command.id === "providers")?.control;
+    return {
+      host: activeHost,
+      projects: groupProjects().map((project) => ({
+        root: project.root,
+        label: project.label,
+        pinned: project.record?.pinned === true,
+        ...(project.count === undefined ? {} : { count: project.count }),
+      })),
+      canCreate: !newSessionCommand.disabled,
+      canBrowseFolders: !newProjectButton.hidden,
+      providerCheck: source && hostSettingsProbe
+        ? async () => {
+            const page = await source.hostSettings({ section: "providers", query: "", offset: 0 },
+              connectionRead?.signal ? { signal: connectionRead.signal } : {});
+            if (page.section !== "providers") return { configured: true };
+            const availableStatuses = new Set(["Available", "Active", "Cached", "Environment key"]);
+            return { configured: page.catalog.rows.some((row) => availableStatuses.has(row.status)) };
+          }
+        : undefined,
+      subscribeSettings: (listener: () => void) => {
+        hostSettingsChanges.addEventListener("change", listener);
+        return () => hostSettingsChanges.removeEventListener("change", listener);
+      },
+      openProviders: providerCmd ? () => {
+        const control = collectCommands(shell).find((command) => command.id === "providers")?.control;
+        if (control && usable(shell, control)) control.click();
+      } : undefined,
+      browseFolders: (trigger: HTMLElement) => workspacePicker.show(trigger, activeHost),
+      submitPrompt: async (text: string, projectRoot: string, sessionId: string) => {
+        const client = api;
+        if (!client) throw new Error("Not connected to this host.");
+        const selection = revision;
+        await client.createSession({
+          session_id: sessionId,
+          title: deriveLandingSessionTitle(text),
+          ...(projectRoot ? { project_root: projectRoot } : {}),
+        }, connectionRead ? { signal: connectionRead.signal } : {});
+        if (api !== client) return;
+        pendingInitialPrompts.set(sessionId, text);
+        refreshDirectory();
+        if (selection === revision) {
+          setSidebar(false);
+          await selectSession(sessionId, true);
+        }
+      },
+    };
+  }
+
   function renderWorkspaceLanding(): void {
-    if (requestedSession !== undefined) return;
+    if (requestedSession !== undefined || !api) return;
     const restore = preserveDirectoryPosition(content, content);
 
     const create = button(
@@ -1303,6 +1375,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     const projects = groupProjects();
     const searching = Boolean(search.value.trim());
     const directory = directoryControls();
+    const loadingProjects = (directorySupported ? projectDirectory.groups.value === undefined : sessionRows === undefined) || projectRead !== undefined;
     if (catalogError !== undefined && !projects.length) {
       empty(
         "Couldn’t load Sessions",
@@ -1310,15 +1383,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         button("Retry", "Retry loading Sessions", () => void loadSessions()),
         create,
       );
-    } else if (projects.length || directory.length) {
-      const landing = element("section", "ph-landing");
-      content.replaceChildren(landing);
-      landingUnmount?.();
-      landingUnmount = landingHub.mount(landing);
-      landingHub.render(projects);
-    } else if ((directorySupported ? projectDirectory.groups.value === undefined : sessionRows === undefined) || projectRead !== undefined) {
+    } else if (loadingProjects && !projects.length) {
       empty("Loading Projects…", "");
-    } else if (searching) {
+    } else if (searching && !projects.length) {
       empty(
         "No matching Sessions",
         "Try a different search or start a new Session.",
@@ -1329,7 +1396,31 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         }),
       );
     } else {
-      empty("No Sessions yet", "Create a Session to start a conversation.", create);
+      const nextState = landingConsoleState();
+      if (!landingStack || !landingStack.isConnected || !landingConsole) {
+        clearLanding();
+        landingStack = element("div", "landing-stack");
+        const consoleSlot = element("div", "landing-console-slot");
+        landingStack.append(consoleSlot);
+        content.replaceChildren(landingStack);
+        landingConsole = mount(LandingConsole, { target: consoleSlot, props: nextState });
+      } else {
+        landingConsole.update(nextState);
+      }
+      if (projects.length || directory.length) {
+        if (!landingHubHost || !landingHubHost.isConnected) {
+          landingUnmount?.();
+          landingHubHost = element("section", "ph-landing");
+          landingStack.append(landingHubHost);
+          landingUnmount = landingHub.mount(landingHubHost);
+        }
+        landingHub.render(projects);
+      } else if (landingHubHost) {
+        landingUnmount?.();
+        landingUnmount = undefined;
+        landingHubHost.remove();
+        landingHubHost = undefined;
+      }
     }
     restore();
   }
@@ -2170,6 +2261,13 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         activityTargets.set(read, { flow, label, pane, draft: draftView, ...(view === undefined ? {} : { view }) });
         verified?.();
         syncActivity();
+        if (pendingInitialPrompts.delete(flow.address.session_id)) {
+          queueMicrotask(() => {
+            if (!read.signal.aborted && !openingSession && activeWindow === undefined && conversationRead === read) {
+              input.sendCurrent();
+            }
+          });
+        }
       },
       linkDown: (down) => link.mark(read, down),
       executionChanged: () => {
@@ -2236,7 +2334,16 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         (activeWindow === undefined ? conversationRead : windowReads.get(activeWindow)) === read,
       settingsFocus,
       ...(preferenceScope === undefined ? {} : { preferenceReceipt: { archive: preferenceArchive, scope: preferenceScope } }),
-      draftFor: (page) => drafts.get(draftScope, flow.address, page),
+      draftFor: (page) => {
+        const draft = drafts.get(draftScope, flow.address, page);
+        const initial = pendingInitialPrompts.get(flow.address.session_id);
+        if (initial !== undefined && draft.text === "" && !draft.pending && !draft.busy) {
+          draft.text = initial;
+          draft.edit++;
+          draft.persist?.();
+        }
+        return draft;
+      },
       console: (snapshot, actions) => input.publish(read, snapshot, actions),
       retain: (memory) => {
         views.delete(key);
@@ -2628,6 +2735,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         images: questionsSupported && available(questionImageMethod) };
       newSessionCommand.disabled = !available("session.create");
       const hasHostSettings = available("host.settings");
+      hostSettingsProbe = hasHostSettings;
       const hostProviders = hasHostSettings && available("host.provider.edit");
       const hostProviderAccount = hostProviders && available("host.provider.account");
       const hostDefinitions = hasHostSettings && available("host.model_definitions.edit");
@@ -2847,6 +2955,9 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
 
   function disconnect(reason = ""): void {
     connectionRevision++;
+    clearLanding();
+    pendingInitialPrompts.clear();
+    hostSettingsProbe = false;
     hostSettingsTarget = undefined;
     presentHostSettings?.(undefined, false);
     presentFlowHub(undefined);
@@ -3443,6 +3554,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   }
 
   return () => {
+    clearLanding();
+    pendingInitialPrompts.clear();
     delete shell.dataset.operator;
     hostSettingsTarget = undefined;
     presentHostSettings?.(undefined, false);

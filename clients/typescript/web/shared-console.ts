@@ -141,6 +141,9 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
       publications.set(owner, publication);
       if (active === owner) install(publication);
     },
+    sendCurrent(): void {
+      current?.actions.send();
+    },
     destroy(): void {
       current?.actions.pane.removeAttribute("data-active-pane");
       lifetime.abort();

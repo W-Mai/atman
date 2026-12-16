@@ -277,6 +277,24 @@
     view.history.review(item, trigger);
   }
   let toolNotice = $state("");
+  const emptyStarters = [
+    { label: "Explore codebase", prompt: "Explore this repository and summarize the architecture and key files." },
+    { label: "Trace a bug", prompt: "Help me trace the root cause of an issue and verify a clean fix." },
+    { label: "Run tests & review", prompt: "Check git status and test health, and point out anything broken." },
+  ] as const;
+
+  function fillComposer(prompt: string) {
+    const editor = root?.closest(".workspace")?.querySelector<HTMLTextAreaElement>("form.input-console textarea[aria-label='Message']");
+    if (!editor) return;
+    if (!editor.readOnly) {
+      const existing = editor.value.trim();
+      editor.value = existing ? `${editor.value.trimEnd()}\n\n${prompt}` : prompt;
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    editor.focus({ preventScroll: true });
+    const end = editor.value.length;
+    editor.setSelectionRange(end, end);
+  }
   function readUnit(event: MouseEvent) {
     if (!artifactActive || !event.shiftKey || event.button !== 0 || !(event.target instanceof Element)) return;
     if (event.target.closest("button, a, input, textarea")) return;
@@ -496,7 +514,16 @@
     {:else if view.loading}
       <ViewLoading title="Conversation" phase="Reading history" />
     {:else}
-      <p class="transcript-placeholder" role="status">{view.placeholder}</p>
+      <div class="transcript-empty">
+        <p class="transcript-placeholder" role="status">{view.placeholder}</p>
+        {#if view.placeholder === "No messages yet"}
+          <div class="empty-starters" role="group" aria-label="Suggested prompts">
+            {#each emptyStarters as item (item.label)}
+              <button type="button" onclick={() => fillComposer(item.prompt)}>{item.label}</button>
+            {/each}
+          </div>
+        {/if}
+      </div>
     {/if}
   {:else}
     {#if view.readProblem}<p class="entry-muted earlier-problem" role="alert">{view.readProblem}</p>{/if}
@@ -684,12 +711,43 @@
     margin-inline-end: 0.2ch;
   }
 
+  .transcript-empty {
+    margin: auto;
+    display: grid;
+    justify-items: center;
+    gap: 0.9rem;
+    padding: 1.5rem 1rem;
+    max-inline-size: min(46ch, 100%);
+  }
+
   .transcript-placeholder {
     align-self: center;
-    margin-block: auto;
+    margin-block: 0;
     color: var(--muted);
     text-align: center;
     font: var(--fs-xs)/1.6 var(--atman-mono);
+  }
+
+  .empty-starters {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.45rem;
+  }
+
+  .empty-starters button {
+    padding: 0.35rem 1ch;
+    border: 0;
+    border-inline-start: 2px solid var(--line);
+    background: var(--band);
+    color: var(--fg);
+    font: var(--fs-xs) var(--atman-mono);
+  }
+
+  .empty-starters button:hover,
+  .empty-starters button:focus-visible {
+    background: var(--hover);
+    border-inline-start-color: var(--accent);
   }
 
   .read-problem { display: grid; justify-items: center; gap: .75rem; padding-inline: 1rem; }
