@@ -44,7 +44,7 @@ export type ApprovalView = Readonly<{
 const keyOf = ({ address }: Flow) => `${address.session_id}/${address.instance_id}`;
 /** The most decisions one deny-all sends: the owner lists at most 64 requests, so more means the queue is not draining. */
 const maxDenials = 128;
-const actions = new Set<ApprovalAction>(["allow_once", "allow_tool", "allow_path", "deny", "cancel_request"]);
+const actions = new Set<ApprovalAction>(["allow_once", "allow_tool", "allow_path", "allow_session", "deny", "cancel_request"]);
 
 function seal(snapshot: ApprovalSnapshot, selection: ApprovalSelection): Seal | undefined {
   if (selection.kind === "group") {
@@ -67,7 +67,7 @@ function seal(snapshot: ApprovalSnapshot, selection: ApprovalSelection): Seal | 
   if (!member) return;
   return {
     selection: { kind: "requests", ids: [member.id] },
-    revisionKey: JSON.stringify([member.id, member.revision, member.requestingRun, member.toolUseId, member.sameToolGrant, member.samePathGrant]),
+    revisionKey: JSON.stringify([member.id, member.revision, member.requestingRun, member.toolUseId, member.sameToolGrant, member.samePathGrant, member.sessionFlowGrant]),
     requests: [member],
     label: member.review.intent || member.tool || "Tool call",
   };
@@ -191,7 +191,7 @@ export class ApprovalActivity {
     const key = keyOf(target.flow);
     const receipts = this.#receipts;
     if (receipts) {
-      if (action === "allow_path" || action === "allow_tool") return;
+      if (action === "allow_path" || action === "allow_tool" || action === "allow_session") return;
       try {
         const command = target.flow.approvals.prepareScoped(snapshot, review.selection, action, crypto.randomUUID());
         if (receipts.add(command)) {

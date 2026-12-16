@@ -1256,6 +1256,7 @@ mod tests {
                 network: false,
                 risks: BTreeSet::new(),
                 targets: Vec::new(),
+                flow_access: None,
             },
             target: crate::permission_audit::PermissionAuditTarget::User,
             group_ids: Vec::new(),

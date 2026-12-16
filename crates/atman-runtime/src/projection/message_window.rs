@@ -428,6 +428,7 @@ fn legacy_permission_payload(
             network: false,
             risks: Default::default(),
             targets: Vec::new(),
+            flow_access: None,
         },
         target: PermissionAuditTarget::User,
         group_ids: Vec::new(),

@@ -15,6 +15,9 @@
   let focused = $state(true);
   let kind = $state<Dtos["LinkKind"] | "all">("all");
   let rows = $state.raw<readonly Dtos["FlowLink"][]>([]);
+  let grants = $state.raw<readonly Dtos["SessionAccessGrantView"][]>([]);
+  let grantsLoaded = $state(false);
+  let revoking = $state<string>();
   let failures = $state.raw<readonly string[]>([]);
   let scanned = $state(0);
   let total = $state(0);
@@ -34,6 +37,32 @@
   const short = (address: Dtos["FlowAddress"]) => names.flowLabel(address);
   const full = (address: Dtos["FlowAddress"]) => address.session_id + " / " + address.instance_id;
 
+  async function loadGrants(signal?: AbortSignal) {
+    try {
+      const access = await flow.sessionAccess(signal ? { signal } : {});
+      if (!current()) return;
+      grants = access.grants;
+      grantsLoaded = true;
+    } catch {
+      // Older daemons or scoped devices may not advertise session.access.
+    }
+  }
+
+  async function revoke(grantId: string) {
+    if (revoking || !current()) return;
+    revoking = grantId;
+    problem = "";
+    try {
+      await flow.revokeSessionAccess(grantId);
+      if (!current()) return;
+      grants = grants.filter(g => g.grant_id !== grantId);
+    } catch (error) {
+      if (current()) problem = error instanceof Error ? error.message : "Could not revoke access grant.";
+    } finally {
+      if (revoking === grantId) revoking = undefined;
+    }
+  }
+
   async function load(before?: string) {
     if (!current()) return;
     active?.abort();
@@ -41,6 +70,7 @@
     busy = true;
     problem = "";
     try {
+      if (!before) void loadGrants(read.signal);
       const result = await flow.links(global, before, { signal: read.signal });
       if (read !== active || !current()) return;
       rows = before ? [...rows, ...result.links] : result.links;
@@ -80,6 +110,38 @@
   <button type="button" disabled={busy} onclick={() => load()}>Refresh</button>
 </div>
 
+{#if grantsLoaded && grants.length > 0}
+  <section class="grants" aria-label="Cross-session access grants">
+    <p class="section-head">Access Grants ({grants.length})</p>
+    <ul>
+      {#each grants as grant (grant.grant_id)}
+        {@const target = grant.target}
+        <li class="grant-row">
+          <span class={grant.cross_project ? "state-warn" : "grant-same"}>{grant.cross_project ? "[Cross Project]" : "[Same Project]"}</span>
+          {#if target.kind === "flow"}
+            {@const targetFlow = target.flow}
+            <button type="button" title={full(targetFlow)} onclick={() => navigateTo(targetFlow.session_id, targetFlow)}>
+              {grant.target_session_title || short(targetFlow)}
+            </button>
+          {:else if target.kind === "session"}
+            {@const targetSession = target.session_id}
+            <button type="button" title={targetSession} onclick={() => navigateTo(targetSession)}>
+              {grant.target_session_title || names.sessionLabel(targetSession)}
+            </button>
+          {:else}
+            <span>All sessions on host</span>
+          {/if}
+          <span class="grant-actions">{grant.actions.join(", ")}</span>
+          {#if grant.target_project_root}<code class="grant-root">{grant.target_project_root}</code>{/if}
+          <button type="button" class="danger revoke" disabled={revoking === grant.grant_id} onclick={() => revoke(grant.grant_id)}>
+            {revoking === grant.grant_id ? "Revoking…" : "Revoke"}
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/if}
+
 <ul aria-label="Relationships">
   {#each shown as row}
     {@const recipient = row.target}
@@ -111,5 +173,10 @@
   button[aria-pressed="true"] { color: var(--accent); }
   ul { padding: 0; margin: 0; list-style: none; }
   li { padding: .4lh 0; border-block-start: 1px solid var(--line); }
-  .inactive, .progress { color: var(--muted); overflow-wrap: anywhere; }
+  .inactive, .progress, .grant-actions, .grant-root { color: var(--muted); overflow-wrap: anywhere; }
+  .grants { margin-block-end: 1lh; padding-block-end: .4lh; border-block-end: 1px dashed var(--line); }
+  .section-head { margin: 0 0 .4lh; color: var(--muted); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.06em; }
+  .grant-same { color: var(--accent); font-weight: 600; }
+  .grant-root { font-family: var(--atman-mono); font-size: var(--fs-xs); }
+  .revoke { margin-inline-start: auto; }
 </style>

@@ -123,6 +123,7 @@ export function auditRows(audit: Readonly<Record<string, unknown>> | undefined):
 
 /** The label of the allow button: a group is allowed as a whole, with its size. */
 export function allowLabel(selected: { selection: ApprovalSelection; requests: readonly unknown[] } | undefined, action: ApprovalAction): string {
+  if (action === "allow_session") return "Allow for target session";
   if (action === "allow_tool") return "Allow same tool";
   if (action === "allow_path") return "Allow same path";
   return selected?.selection.kind === "group" ? `Allow all ${selected.requests.length}` : "Allow once";
@@ -152,11 +153,21 @@ export function nextSelection(items: readonly ApprovalSelection[], current: Appr
   return at < 0 ? undefined : items[(at + 1) % items.length];
 }
 
-export type ScopeTab = { action: "allow_once" | "allow_tool" | "allow_path"; label: string; title: string };
+export type ScopeTab = { action: "allow_once" | "allow_tool" | "allow_path" | "allow_session"; label: string; title: string };
 
-/** Scope choices for one request: the current call always, same tool and same path only when the owner grants them. */
+/** Scope choices for one request: the current call always, plus target-session flow access or same tool/path when granted. */
 export function scopeTabs(single: PendingApproval | undefined, widen: boolean): ScopeTab[] {
   const tabs: ScopeTab[] = [{ action: "allow_once", label: "Current call", title: "Only the pending selection" }];
+  if (single?.review?.flow_access) {
+    if (widen && single.sessionFlowGrant) {
+      tabs.push({
+        action: "allow_session",
+        label: "Target session",
+        title: "Allow and remember access to this target session (revocable anytime in :links)",
+      });
+    }
+    return tabs;
+  }
   if (widen && single?.sameToolGrant) tabs.push({ action: "allow_tool", label: "Same tool", title: "Same tool in this run, within this grant’s authority" });
   if (widen && single?.sameToolGrant && single.samePathGrant) tabs.push({ action: "allow_path", label: "Same path", title: "Same tool and workspace path in this run, within this grant’s authority" });
   return tabs;
@@ -167,6 +178,7 @@ export const tabText = (label: string, on: boolean) => (on ? "[x] " : "[ ] ") + 
 
 const receiptText: Readonly<Record<ApprovalAction, string>> = {
   allow_once: "Approval recorded · Call may now execute",
+  allow_session: "Session access granted · Revocable in :links",
   allow_tool: "Same-tool approval recorded · Current run only",
   allow_path: "Same-path approval recorded · Current run only",
   deny: "Denial recorded",

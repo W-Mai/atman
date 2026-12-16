@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::DaemonState;
 
+pub(crate) mod access;
 pub(crate) mod approvals;
 pub(crate) mod catalog;
 pub(crate) mod events;

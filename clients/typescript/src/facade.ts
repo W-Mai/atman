@@ -1873,6 +1873,24 @@ const readLinks = checked(methods["flow.links"], request => {
     if (link.target.kind === "session") canonicalUuid(link.target.target);
   }
 });
+const readSessionAccess = checked(methods["session.access"], request => {
+  canonicalUuid(request.session_id);
+}, (request, result) => {
+  source(sameId(request.session_id, result.session_id), "Session access belongs to another Session");
+});
+const grantSessionAccess = checked(methods["session.grant_access"], request => {
+  canonicalUuid(request.session_id);
+  flowSource(request.grantee);
+}, (request, result) => {
+  source(sameId(request.session_id, result.session_id), "Session access grant belongs to another Session");
+});
+const revokeSessionAccess = checked(methods["session.revoke_access"], request => {
+  canonicalUuid(request.session_id);
+  canonicalUuid(request.grant_id);
+}, (request, result) => {
+  source(sameId(request.session_id, result.session_id) && sameId(request.grant_id, result.grant_id),
+    "Session access revocation differs from its original target");
+});
 const watchDirectory = checked(methods["flow.watch_directory"], request => {
   flowSource(request.flow);
   if (request.after) checkWatchPosition(request.after);
@@ -2440,6 +2458,30 @@ export class FlowClient {
 
   async links(global: boolean, before?: string, options: RequestOptions = {}): Promise<Dtos["LinksPage"]> {
     return this.#transport.request(readLinks, { flow: this.#address, global, ...(before === undefined ? {} : { before }) }, options);
+  }
+
+  async sessionAccess(options: RequestOptions = {}): Promise<Dtos["ReadSessionAccessResponse"]> {
+    return this.#transport.request(readSessionAccess, { session_id: this.#address.session_id }, options);
+  }
+
+  async grantSessionAccess(
+    target: Dtos["SessionAccessTarget"],
+    actions: Dtos["FlowAccessAction"][],
+    options: RequestOptions = {},
+  ): Promise<Dtos["GrantSessionAccessResponse"]> {
+    return this.#transport.request(grantSessionAccess, {
+      session_id: this.#address.session_id,
+      grantee: this.#address,
+      target,
+      actions,
+    }, options);
+  }
+
+  async revokeSessionAccess(grantId: string, options: RequestOptions = {}): Promise<Dtos["RevokeSessionAccessResponse"]> {
+    return this.#transport.request(revokeSessionAccess, {
+      session_id: this.#address.session_id,
+      grant_id: grantId,
+    }, options);
   }
 
   async watchDirectory(after?: Dtos["WatchDirectoryPosition"], options: RequestOptions = {}): Promise<Dtos["WatchDirectoryPage"]> {

@@ -240,6 +240,7 @@ mod tests {
                 id: Uuid::now_v7(),
                 active: true,
             }],
+            access_grants: Vec::new(),
         };
         assert!(NeighborSnapshot::from_page(&page, &neighbor).is_none());
         // Placement changes geometry, never routing or execution ownership.

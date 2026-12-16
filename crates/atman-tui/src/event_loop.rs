@@ -5055,6 +5055,28 @@ fn dispatch_hub_action(
         crate::flow_hub::Action::CancelRemoteWatcher { owner, id } => {
             TuiControl::CancelRemoteWatcher { owner, id }
         }
+        crate::flow_hub::Action::RevokeSessionAccess {
+            session,
+            grant_id,
+            focus,
+            range,
+        } => TuiControl::RevokeSessionAccess {
+            session,
+            grant_id,
+            focus,
+            range,
+        },
+        crate::flow_hub::Action::RevokeRemoteSessionAccess {
+            source,
+            grant_id,
+            focus,
+            range,
+        } => TuiControl::RevokeRemoteSessionAccess {
+            source,
+            grant_id,
+            focus,
+            range,
+        },
         crate::flow_hub::Action::SaveRemoteWatcher { owner, request } => {
             TuiControl::SaveRemoteWatcher { owner, request }
         }

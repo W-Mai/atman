@@ -58,6 +58,13 @@ pub(crate) async fn read(
     } else {
         "Session links"
     };
+    let access_grants = client
+        .session_access(atman_proto::access::ReadSessionAccessRequest {
+            session_id: source.flow.session_id.0,
+        })
+        .await
+        .map(|response| response.grants)
+        .unwrap_or_default();
     let title = format!("{} / {scope}", source.host.alias);
     Ok(Box::new(FlowHubPage::Relations {
         session: source.flow.session_id.0,
@@ -65,9 +72,31 @@ pub(crate) async fn read(
         title,
         focus,
         relations: page.links.into_iter().map(project).collect(),
+        access_grants,
         range,
         progress,
     }))
+}
+
+pub(crate) async fn revoke(
+    source: RemoteLinksSource,
+    grant_id: Uuid,
+    focus: Option<FlowRef>,
+    range: RelationRange,
+) -> Result<Box<FlowHubPage>> {
+    let (client, _, _) = connect(
+        &HostCatalog::load()?,
+        &source.host.alias,
+        Some(source.host.profile),
+    )
+    .await?;
+    client
+        .revoke_session_access(atman_proto::access::RevokeSessionAccessRequest {
+            session_id: source.flow.session_id.0,
+            grant_id,
+        })
+        .await?;
+    read(source, focus, range).await
 }
 
 pub(crate) async fn read_selected(

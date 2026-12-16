@@ -596,6 +596,172 @@ impl Scopes {
         Ok(())
     }
 
+    /// Read durable `SessionAccess` grants for `:links` without cold-opening an execution owner.
+    pub(super) async fn read_session_access_grants(
+        &self,
+        session_id: Uuid,
+    ) -> Vec<atman_proto::access::SessionAccessGrantView> {
+        use atman_proto::access::{
+            FlowAccessAction, SessionAccessGrantView, SessionAccessTarget,
+        };
+        use atman_runtime::flow_store::access::{AccessTarget, FlowAction};
+
+        let to_wire_action = |action: FlowAction| match action {
+            FlowAction::Discover => FlowAccessAction::Discover,
+            FlowAction::ReadOutput => FlowAccessAction::ReadOutput,
+            FlowAction::ReadContext => FlowAccessAction::ReadContext,
+            FlowAction::Send => FlowAccessAction::Send,
+            FlowAction::Watch => FlowAccessAction::Watch,
+            FlowAction::Control => FlowAccessAction::Control,
+            FlowAction::ManageGoal => FlowAccessAction::ManageGoal,
+            FlowAction::Rename => FlowAccessAction::Rename,
+            FlowAction::ApprovePermission => FlowAccessAction::ApprovePermission,
+            FlowAction::Delegate => FlowAccessAction::Delegate,
+        };
+        let to_wire_address = |flow: &atman_runtime::flow_store::FlowRef| {
+            atman_proto::flows::FlowAddress {
+                session_id: atman_proto::SessionId(flow.session_id.0),
+                instance_id: flow.instance_id.0.0,
+            }
+        };
+        let normalize = |raw: &str| {
+            let path = std::path::Path::new(raw);
+            std::fs::canonicalize(path)
+                .unwrap_or_else(|_| path.to_path_buf())
+                .to_string_lossy()
+                .into_owned()
+        };
+        let root = self.root.clone();
+        let peek = |id: Uuid| -> (Option<String>, Option<String>) {
+            let live = self
+                .host
+                .session(id)
+                .ok()
+                .and_then(|s| s.subscribe_title().borrow().clone());
+            let Ok(recorded) = RuntimeStore::inspect_session(&root, id) else {
+                return (live, None);
+            };
+            let title = live
+                .or(recorded.projection.title)
+                .or(Some(recorded.projection.descriptor.title))
+                .filter(|v| !v.trim().is_empty());
+            let project = recorded
+                .projection
+                .project
+                .or(recorded.projection.descriptor.project)
+                .map(|p| p.root().to_string_lossy().into_owned());
+            (title, project)
+        };
+
+        let (_, source_project) = peek(session_id);
+        let raw_grants = if let Ok(handle) = self.host.session(session_id) {
+            handle
+                .snapshot()
+                .await
+                .map(|snap| {
+                    snap.catalog
+                        .access
+                        .grants()
+                        .filter(|r| !r.revoked)
+                        .map(|r| r.grant.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            let data = self.root.clone();
+            tokio::task::spawn_blocking(move || RuntimeStore::inspect_session(&data, session_id))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|rec| {
+                    rec.projection
+                        .access
+                        .grants()
+                        .filter(|r| !r.revoked)
+                        .map(|r| r.grant.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+
+        raw_grants
+            .into_iter()
+            .map(|grant| {
+                let (target_session_title, target_project_root, cross_project, target) =
+                    match &grant.target {
+                        AccessTarget::AllSessions => (
+                            Some("All sessions on host".into()),
+                            None,
+                            true,
+                            SessionAccessTarget::AllSessions,
+                        ),
+                        AccessTarget::Session(id) => {
+                            let (title, proj) = peek(*id);
+                            let same = *id == session_id
+                                || match (source_project.as_deref(), proj.as_deref()) {
+                                    (Some(l), Some(r)) => normalize(l) == normalize(r),
+                                    _ => false,
+                                };
+                            (
+                                title,
+                                proj,
+                                !same,
+                                SessionAccessTarget::Session { session_id: *id },
+                            )
+                        }
+                        AccessTarget::Flow(flow) => {
+                            let (title, proj) = peek(flow.session_id.0);
+                            let same = flow.session_id.0 == session_id
+                                || match (source_project.as_deref(), proj.as_deref()) {
+                                    (Some(l), Some(r)) => normalize(l) == normalize(r),
+                                    _ => false,
+                                };
+                            (
+                                title,
+                                proj,
+                                !same,
+                                SessionAccessTarget::Flow {
+                                    flow: to_wire_address(flow),
+                                },
+                            )
+                        }
+                    };
+                SessionAccessGrantView {
+                    grant_id: grant.id,
+                    grantee: to_wire_address(&grant.grantee),
+                    target,
+                    actions: grant.actions.into_iter().map(to_wire_action).collect(),
+                    target_session_title,
+                    target_project_root,
+                    cross_project,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) async fn revoke_session_access(
+        &self,
+        session_id: Uuid,
+        grant_id: Uuid,
+    ) -> Result<()> {
+        let session = self.execution_session(session_id).await?;
+        for attempt in 0..3 {
+            let expected = session.snapshot().await?.cursor;
+            match session.revoke_access(expected, grant_id).await {
+                Ok(_) => return Ok(()),
+                Err(error)
+                    if attempt < 2
+                        && error.kind() == std::io::ErrorKind::InvalidInput
+                        && error.to_string().contains("cursor") =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        anyhow::bail!("could not revoke session access grant")
+    }
+
     pub async fn startup_recent(
         &self,
         source: &Attachment,

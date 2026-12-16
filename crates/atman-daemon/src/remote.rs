@@ -956,6 +956,9 @@ mod tests {
             Method::ProjectDirectory,
             Method::ProjectPreviewTopics,
             Method::ProjectPreviewTopic,
+            Method::SessionAccess,
+            Method::SessionGrantAccess,
+            Method::SessionRevokeAccess,
         ] {
             assert!(!permits(scope, method), "{}", method.name());
             assert!(

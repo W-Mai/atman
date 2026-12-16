@@ -16,6 +16,7 @@ export type PendingApproval = Readonly<{
   toolCallKey?: string;
   sameToolGrant: boolean;
   samePathGrant?: string;
+  sessionFlowGrant: boolean;
   review: Dtos["FlowApprovalDetail"];
   /** Redacted audit record of the request. The owner sends it to operator tokens only. */
   audit?: Readonly<Record<string, JsonValue>>;
@@ -36,7 +37,7 @@ export type ApprovalSnapshot = Readonly<{
 export type ApprovalSelection =
   | Readonly<{ kind: "requests"; ids: readonly string[] }>
   | Readonly<{ kind: "group"; id: string }>;
-export type ApprovalAction = "allow_once" | "allow_tool" | "allow_path" | "deny" | "cancel_request";
+export type ApprovalAction = "allow_once" | "allow_tool" | "allow_path" | "allow_session" | "deny" | "cancel_request";
 export type ScopedApprovalAction = "allow_once" | "deny" | "cancel_request";
 export type ScopedApprovalCommand = Readonly<{
   request: Dtos["ApplyFlowApprovalRequest"];
@@ -51,8 +52,8 @@ export type ApprovalAcknowledgement = Readonly<{
   decisions: readonly Readonly<{ requestId: string; decisionId: string }>[];
 }>;
 
-const actions = { allow_once: "approve", allow_tool: "approve", allow_path: "approve", deny: "deny", cancel_request: "defer" } as const;
-const outcome = { allow_once: "approved", allow_tool: "approved", allow_path: "approved", deny: "denied", cancel_request: "cancelled" } as const;
+const actions = { allow_once: "approve", allow_tool: "approve", allow_path: "approve", allow_session: "approve", deny: "deny", cancel_request: "defer" } as const;
+const outcome = { allow_once: "approved", allow_tool: "approved", allow_path: "approved", allow_session: "approved", deny: "denied", cancel_request: "cancelled" } as const;
 
 function reject(reason: string): never {
   throw new ClientError("request", reason, "not_sent");
@@ -145,6 +146,7 @@ export class FlowApprovals {
         return Object.freeze({ id: canonicalUuid(row.request_id), revision: revision(row.revision),
           requestingRun: canonicalUuid(row.requesting_run_id), tool: row.tool, tier: row.tier, review,
           sameToolGrant: row.same_tool_grant === true && row.tool.length > 0,
+          sessionFlowGrant: row.session_flow_grant === true,
           ...(row.same_tool_grant === true && row.tool && row.workspace_relative_grant_path
             ? { samePathGrant: row.workspace_relative_grant_path } : {}),
           ...(row.native_audit == null ? {} : { audit: Object.freeze({ ...row.native_audit }) }),
@@ -229,6 +231,12 @@ export class FlowApprovals {
     const { selector, selected } = this.#decisionSelection(snapshot, selection, action);
     let scope: Dtos["PermissionRpcScope"] | undefined;
     if (action === "allow_once") scope = "current_call";
+    if (action === "allow_session") {
+      const row = selection.kind === "requests" && selected.length === 1
+        ? snapshot.requests.find(({ id }) => id === selected[0]) : undefined;
+      if (!row?.sessionFlowGrant) return reject("This review does not offer a target-session flow access grant");
+      scope = "session_flow_access";
+    }
     if (action === "allow_tool" || action === "allow_path") {
       const row = selection.kind === "requests" && selected.length === 1
         ? snapshot.requests.find(({ id }) => id === selected[0]) : undefined;

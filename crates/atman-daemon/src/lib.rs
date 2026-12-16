@@ -741,6 +741,24 @@ async fn dispatch_with_routing(
                 Err(error) => JsonRpcResponse::err(id, error),
             }
         }
+        Method::SessionAccess => {
+            match flow_service::access::read(&state, req.params.unwrap_or(json!({}))).await {
+                Ok(response) => typed_response(id, response),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
+        Method::SessionGrantAccess => {
+            match flow_service::access::grant(&state, req.params.unwrap_or(json!({}))).await {
+                Ok(response) => typed_response(id, response),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
+        Method::SessionRevokeAccess => {
+            match flow_service::access::revoke(&state, req.params.unwrap_or(json!({}))).await {
+                Ok(response) => typed_response(id, response),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
         Method::ProjectSetPinned => {
             match project_directory::set_pinned(
                 &state,

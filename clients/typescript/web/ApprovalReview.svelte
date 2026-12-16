@@ -18,10 +18,11 @@
   const risks: Readonly<Record<string, string>> = {
     workspace_external: "Outside workspace", network: "Network", irreversible: "Irreversible",
     filesystem_write: "File write", process_spawn: "Process", repository_mutation: "Repository change",
+    cross_session: "Cross-session access", cross_project: "Cross-project access",
   };
   let selected = $derived(view.review);
   let single = $derived(selected?.selection.kind === "requests" ? selected.requests[0] : undefined);
-  let scope = $state<{ key: string; action: "allow_tool" | "allow_path" }>();
+  let scope = $state<{ key: string; action: "allow_tool" | "allow_path" | "allow_session" }>();
   let incomplete = $derived(selected?.requests.some(({ review }) => review.incomplete) === true);
   let tabs = $derived(scopeTabs(single, !view.currentCallOnly && !incomplete && view.writable));
   let allowAction: ApprovalAction = $derived(scope && selected && scope.key === `${view.key}/${selected.revisionKey}` &&
@@ -105,6 +106,32 @@
       <div class="request">
         <dl>
           <dt>tool</dt><dd title={request.toolUseId ?? request.id}>{request.tool || "Tool call"}</dd>
+          {#if detail.flow_access}
+            {@const fa = detail.flow_access}
+            <dt>boundary</dt>
+            <dd class="flow-boundary">
+              <span class={fa.cross_project ? "state-warn" : "flow-same"}>{fa.cross_project ? "[Cross Project]" : "[Same Project]"}</span>
+              <span>{fa.target_session_title || (fa.target_kind === "all_sessions" ? "All sessions on host" : fa.target_session_id ?? "Target session")}</span>
+            </dd>
+            {#if fa.target_project}
+              <dt>project</dt>
+              <dd>
+                {#if fa.cross_project && fa.source_project}
+                  <code>{fa.source_project}</code> → <code>{fa.target_project}</code>
+                {:else}
+                  <code>{fa.target_project}</code>
+                {/if}
+              </dd>
+            {/if}
+            {#if fa.actions.length}
+              <dt>actions</dt>
+              <dd class="flow-actions">{#each fa.actions as action}<code>{action}</code>{/each}</dd>
+            {/if}
+            {#if allowAction === "allow_session" && fa.remembered_actions.length}
+              <dt>remembered</dt>
+              <dd class="flow-actions">{#each fa.remembered_actions as action}<code>{action}</code>{/each}</dd>
+            {/if}
+          {/if}
           {#if detail.execution_boundary === "direct"}<dt>boundary</dt><dd class="state-bad">runs directly on the host</dd>
           {:else if detail.execution_boundary === "sandboxed"}<dt>boundary</dt><dd>runs in the sandbox</dd>{/if}
           {#if detail.risks.length || detail.network}
@@ -160,6 +187,9 @@
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   .risks { display: flex; flex-wrap: wrap; gap: 0 2ch; }
+  .flow-boundary, .flow-actions { display: flex; flex-wrap: wrap; gap: 0 1ch; align-items: baseline; }
+  .flow-same { color: var(--accent); font-weight: 600; }
+  .flow-actions code { padding-inline: 1ch; background: var(--code-bg); }
   code, pre { font-family: var(--atman-mono); overflow-wrap: anywhere; }
   pre { margin: 0; padding: 10px 2ch; background: var(--code-bg); white-space: pre-wrap; font-size: var(--fs); max-block-size: 40dvh; overflow: auto; }
   .note { color: var(--warn); }

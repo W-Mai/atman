@@ -869,6 +869,7 @@ pub struct ToastNote {
 #[derive(Debug, Clone)]
 pub struct PendingPermission {
     pub one_time_only: bool,
+    pub session_flow_grant: bool,
     pub preview: Option<String>,
     pub request_id: atman_runtime::permission::PermissionRequestId,
     pub revision: u64,
@@ -3569,6 +3570,7 @@ impl AppState {
                         request_id.clone(),
                         PendingPermission {
                             one_time_only: false,
+                            session_flow_grant: payload.provenance.flow_access.is_some(),
                             preview: None,
                             request_id,
                             revision: payload.revision,

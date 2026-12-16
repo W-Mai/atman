@@ -500,6 +500,7 @@ pub enum FlowHubPage {
         title: String,
         focus: Option<atman_runtime::flow_store::FlowRef>,
         relations: Vec<FlowRelation>,
+        access_grants: Vec<atman_proto::access::SessionAccessGrantView>,
         range: RelationRange,
         progress: Option<RelationProgress>,
     },
@@ -682,6 +683,7 @@ pub(super) enum RowKey {
     ControlField(String),
     ManagementField(&'static str),
     ManagementGrant(Uuid),
+    AccessGrant(Uuid),
     RemoteManagementHost(crate::control::RemoteHost),
     Overview,
     OverviewFailure(Uuid),
@@ -1206,7 +1208,11 @@ impl FlowHubPage {
             Self::Flows { page, .. } => page.total,
             Self::RemoteFlows { page, .. } => page.total,
             Self::LegacyFlows { total, .. } => *total,
-            Self::Relations { relations, .. } => relations.len(),
+            Self::Relations {
+                relations,
+                access_grants,
+                ..
+            } => relations.len() + access_grants.len(),
         }
     }
     pub(super) fn rows(
@@ -1424,22 +1430,86 @@ impl FlowHubPage {
                 })
                 .collect(),
             Self::Relations {
+                session,
                 relations,
+                access_grants,
                 focus,
+                range,
                 progress,
                 remote,
                 ..
-            } => relations
+            } => access_grants
                 .iter()
-                .filter(|relation| focus.as_ref().is_none_or(|flow| incident(relation, flow)))
-                .map(|relation| {
-                    relation_row(
-                        relation,
-                        focus.as_ref(),
-                        endpoint,
-                        remote.as_ref().map(|source| &source.host),
-                    )
+                .map(|grant| {
+                    let badge = if grant.cross_project {
+                        "[Cross Project]"
+                    } else {
+                        "[Same Project]"
+                    };
+                    let target = match &grant.target {
+                        atman_proto::access::SessionAccessTarget::AllSessions => {
+                            "All sessions on host".to_string()
+                        }
+                        atman_proto::access::SessionAccessTarget::Session { session_id } => grant
+                            .target_session_title
+                            .as_deref()
+                            .map(|title| format!("{title} ({session_id})"))
+                            .unwrap_or_else(|| session_id.to_string()),
+                        atman_proto::access::SessionAccessTarget::Flow { flow } => grant
+                            .target_session_title
+                            .as_deref()
+                            .map(|title| format!("{title} ({})", flow.session_id.0))
+                            .unwrap_or_else(|| {
+                                format!("{}/{}", flow.session_id.0, flow.instance_id)
+                            }),
+                    };
+                    let actions = grant
+                        .actions
+                        .iter()
+                        .map(|action| format!("{action:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut detail_parts = vec![actions];
+                    if let Some(root) = grant.target_project_root.as_deref() {
+                        detail_parts.push(root.to_string());
+                    }
+                    detail_parts.push("[Enter] Revoke grant".to_string());
+                    let action = match remote {
+                        Some(source) => Action::RevokeRemoteSessionAccess {
+                            source: source.clone(),
+                            grant_id: grant.grant_id,
+                            focus: focus.clone(),
+                            range: range.clone(),
+                        },
+                        None => Action::RevokeSessionAccess {
+                            session: *session,
+                            grant_id: grant.grant_id,
+                            focus: focus.clone(),
+                            range: range.clone(),
+                        },
+                    };
+                    Row {
+                        key: RowKey::AccessGrant(grant.grant_id),
+                        title: format!("{badge} Grant → {target}"),
+                        detail: detail_parts.join(" · "),
+                        action,
+                    }
                 })
+                .chain(
+                    relations
+                        .iter()
+                        .filter(|relation| {
+                            focus.as_ref().is_none_or(|flow| incident(relation, flow))
+                        })
+                        .map(|relation| {
+                            relation_row(
+                                relation,
+                                focus.as_ref(),
+                                endpoint,
+                                remote.as_ref().map(|source| &source.host),
+                            )
+                        }),
+                )
                 .chain(progress.iter().flat_map(|progress| {
                     relation_errors(progress, remote.as_ref().map(|source| &source.host))
                 }))
@@ -1764,6 +1834,7 @@ mod tests {
             range: RelationRange::Session,
             progress: None,
             relations,
+            access_grants: Vec::new(),
         };
         let neighbors = page.rows(None, Endpoint::Neighbor);
         assert_eq!(neighbors.len(), 3);

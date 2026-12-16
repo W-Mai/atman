@@ -218,6 +218,21 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::SessionFlows => {
             parsed::<ListFlowsRequest>(params, |value| Some(value.session_id.0))
         }
+        Method::SessionAccess => {
+            parsed::<atman_proto::access::ReadSessionAccessRequest>(params, |value| {
+                Some(value.session_id)
+            })
+        }
+        Method::SessionGrantAccess => {
+            parsed::<atman_proto::access::GrantSessionAccessRequest>(params, |value| {
+                Some(value.session_id)
+            })
+        }
+        Method::SessionRevokeAccess => {
+            parsed::<atman_proto::access::RevokeSessionAccessRequest>(params, |value| {
+                Some(value.session_id)
+            })
+        }
         Method::SessionSelectFlow
         | Method::FlowProjectStorage
         | Method::FlowGet

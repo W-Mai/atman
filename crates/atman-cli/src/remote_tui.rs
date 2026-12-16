@@ -2073,6 +2073,22 @@ async fn control(
                     let _ = replies.send(TuiCommand::FlowCatalog { result });
                 });
             }
+            TuiControl::RevokeRemoteSessionAccess {
+                source,
+                grant_id,
+                focus,
+                range,
+            } => {
+                let Some(replies) = request.replies.begin_publication() else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let result = links::revoke(source, grant_id, focus, range)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = replies.send(TuiCommand::FlowCatalog { result });
+                });
+            }
             TuiControl::SaveRemoteWatcher {
                 owner,
                 request: save,

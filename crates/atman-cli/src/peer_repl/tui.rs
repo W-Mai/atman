@@ -1619,6 +1619,29 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::RevokeSessionAccess { session, grant_id, focus, range } => {
+                                let scopes = scopes.clone();
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = async {
+                                        scopes.revoke_session_access(session, grant_id).await?;
+                                        scopes.browse(atman_tui::flow_hub::HubRequest::Relations { session, focus, range }).await
+                                            .context("Access grant revoked, but refreshing links failed")
+                                            .map(Navigation::Catalog)
+                                    }.await;
+                                    (replies, result)
+                                });
+                                continue;
+                            }
+                            TuiControl::RevokeRemoteSessionAccess { source, grant_id, focus, range } => {
+                                let Some(replies) = replies.begin_publication() else { continue; };
+                                spawn_navigation(&mut navigation, async move {
+                                    let result = crate::remote_tui::links::revoke(source, grant_id, focus, range)
+                                        .await
+                                        .map(Navigation::Catalog);
+                                    (replies, result)
+                                });
+                                continue;
+                            }
                             TuiControl::ChangeRemoteWorktree(change) => {
                                 let Some(replies) = replies.begin_publication() else { continue; };
                                 spawn_navigation(&mut navigation, async move {
@@ -2698,12 +2721,14 @@ impl scopes::Scopes {
                     ),
                     None => format!("{title} / all links"),
                 };
+                let access_grants = self.read_session_access_grants(session).await;
                 FlowHubPage::Relations {
                     session,
                     remote: None,
                     focus,
                     title,
                     relations,
+                    access_grants,
                     range,
                     progress,
                 }

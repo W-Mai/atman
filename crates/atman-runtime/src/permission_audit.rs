@@ -129,6 +129,8 @@ pub struct PermissionProvenanceSummary {
     pub network: bool,
     pub risks: BTreeSet<String>,
     pub targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_access: Option<crate::permission::FlowAccessIntent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -356,6 +358,7 @@ impl PermissionRequestAudit {
                     .authorized_targets()
                     .map(|path| path.display().to_string())
                     .collect(),
+                flow_access: provenance.flow_access.clone(),
             },
             target: target.into(),
             group_ids,

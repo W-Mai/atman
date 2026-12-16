@@ -199,6 +199,18 @@ pub enum TuiControl {
         owner: flow_hub::RemoteWatchOwner,
         id: uuid::Uuid,
     },
+    RevokeSessionAccess {
+        session: uuid::Uuid,
+        grant_id: uuid::Uuid,
+        focus: Option<atman_runtime::flow_store::FlowRef>,
+        range: flow_hub::RelationRange,
+    },
+    RevokeRemoteSessionAccess {
+        source: flow_hub::RemoteLinksSource,
+        grant_id: uuid::Uuid,
+        focus: Option<atman_runtime::flow_store::FlowRef>,
+        range: flow_hub::RelationRange,
+    },
     /// Cancel one durable timer of the requesting flow. The final state is read from the next activity snapshot.
     CancelTimer {
         id: uuid::Uuid,

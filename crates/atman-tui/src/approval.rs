@@ -213,6 +213,13 @@ pub(crate) fn grant_scope(
     request: &crate::app::PendingPermission,
     index: u8,
 ) -> Option<GrantScope> {
+    if request.payload.provenance.flow_access.is_some() {
+        return match index {
+            0 => Some(GrantScope::CurrentCall),
+            1 if request.session_flow_grant => Some(GrantScope::SessionFlowAccess),
+            _ => None,
+        };
+    }
     if request.one_time_only && index != 0 {
         return None;
     }
@@ -499,5 +506,84 @@ mod tests {
                 .unwrap_err(),
             "stale revision"
         );
+    }
+
+    #[test]
+    fn cross_session_request_offers_current_call_and_target_session_scopes() {
+        use atman_runtime::flow_store::access::{AccessTarget, FlowAction};
+        use atman_runtime::flow_store::{FlowInstanceId, FlowRef};
+        use atman_runtime::permission::FlowAccessIntent;
+        use atman_runtime::permission_audit::{
+            PermissionAuditTarget, PermissionPolicyReference, PermissionProvenanceSummary,
+            PermissionRequestAudit,
+        };
+
+        let request_id = PermissionRequestId::now();
+        let run_id = atman_rt::RunId::<atman_runtime::event::AtmanUuid>::now();
+        let source = FlowRef {
+            session_id: Uuid::now_v7().into(),
+            instance_id: FlowInstanceId::now(),
+        };
+        let target_session = Uuid::now_v7();
+        let mut pending = crate::app::PendingPermission {
+            one_time_only: true,
+            session_flow_grant: true,
+            preview: Some("check tests".into()),
+            request_id: request_id.clone(),
+            revision: 1,
+            payload: PermissionRequestAudit {
+                request_id: Some(request_id),
+                revision: 1,
+                session_id: source.session_id.0.to_string(),
+                requesting_run_id: run_id.clone(),
+                parent_run_id: None,
+                root_run_id: run_id,
+                tool_use_id: "call-1".into(),
+                tool: "flow.interject".into(),
+                call_intent: None,
+                tier: Tier::Zero,
+                execution_boundary: None,
+                provenance: PermissionProvenanceSummary {
+                    flow_access: Some(FlowAccessIntent {
+                        source,
+                        target: AccessTarget::Session(target_session),
+                        actions: [FlowAction::Send].into(),
+                        source_project_root: Some("/workspace/a".into()),
+                        target_session_title: Some("Backend".into()),
+                        target_project_root: Some("/workspace/b".into()),
+                        cross_project: true,
+                    }),
+                    ..Default::default()
+                },
+                target: PermissionAuditTarget::User,
+                group_ids: Vec::new(),
+                policy: PermissionPolicyReference {
+                    snapshot_id: "snap".into(),
+                    rule_id: "rule".into(),
+                },
+                escalation_path: Vec::new(),
+                decision_id: None,
+                user_approval: None,
+                actor: None,
+                scope: None,
+                reason: None,
+                at: chrono::Utc::now(),
+            },
+        };
+
+        assert_eq!(grant_scope(&pending, 0), Some(GrantScope::CurrentCall));
+        assert_eq!(
+            grant_scope(&pending, 1),
+            Some(GrantScope::SessionFlowAccess)
+        );
+        assert_eq!(grant_scope(&pending, 2), None);
+        assert_eq!(
+            scope_text(&PermissionAuditScope::SessionFlowAccess),
+            "Target session flow access"
+        );
+
+        pending.session_flow_grant = false;
+        assert_eq!(grant_scope(&pending, 0), Some(GrantScope::CurrentCall));
+        assert_eq!(grant_scope(&pending, 1), None);
     }
 }

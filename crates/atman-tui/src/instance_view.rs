@@ -560,7 +560,8 @@ impl AppState {
                     request.request_id.clone(),
                     crate::app::PendingPermission {
                         one_time_only: false,
-                        preview: None,
+                        session_flow_grant: payload.provenance.flow_access.is_some(),
+                        preview: request.intent.preview,
                         request_id: request.request_id,
                         revision: request.revision,
                         payload,

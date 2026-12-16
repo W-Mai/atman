@@ -436,6 +436,58 @@ fn request_details(rows: &mut Rows, request: &PendingPermission, audit: bool) {
     let provenance = &payload.provenance;
     let (title, _) = approval_labels(&payload.tool, payload.call_intent.as_ref());
     rows.heading(&title, &payload.tool);
+    if let Some(flow_access) = &provenance.flow_access {
+        let t = crate::theme::theme();
+        let (badge, color) = if flow_access.cross_project {
+            ("[Cross Project]", t.warn)
+        } else {
+            ("[Same Project]", t.accent)
+        };
+        let target_label = match &flow_access.target {
+            atman_runtime::flow_store::access::AccessTarget::AllSessions => {
+                "All sessions on host".to_string()
+            }
+            atman_runtime::flow_store::access::AccessTarget::Session(id) => flow_access
+                .target_session_title
+                .as_deref()
+                .map(|title| format!("{title} ({id})"))
+                .unwrap_or_else(|| id.to_string()),
+            atman_runtime::flow_store::access::AccessTarget::Flow(flow) => flow_access
+                .target_session_title
+                .as_deref()
+                .map(|title| {
+                    format!(
+                        "{title} ({}/{})",
+                        flow.session_id.0,
+                        &flow.instance_id.to_string()[28..]
+                    )
+                })
+                .unwrap_or_else(|| format!("{}/{}", flow.session_id.0, flow.instance_id)),
+        };
+        rows.detail_with(
+            "Boundary",
+            &format!("{badge}  {target_label}"),
+            Some((badge, color)),
+        );
+        if let Some(target_root) = flow_access.target_project_root.as_deref() {
+            let project_line = match flow_access.source_project_root.as_deref() {
+                Some(source_root) if flow_access.cross_project => {
+                    format!("{source_root} → {target_root}")
+                }
+                _ => target_root.to_string(),
+            };
+            rows.detail("Project", &project_line);
+        }
+        let actions = flow_access
+            .actions
+            .iter()
+            .map(|action| format!("{action:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !actions.is_empty() {
+            rows.detail("Actions", &actions);
+        }
+    }
     if let Some(preview) = &request.preview {
         rows.detail("Preview", preview);
     }
@@ -746,7 +798,13 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
                 Reviewed::Request(request) => {
                     request_details(&mut details, request, app.approval_review.audit);
                     let mut scopes = Vec::new();
-                    for (index, label) in [(0, " 1× "), (1, " ↻ tool "), (2, " = path ")] {
+                    let scope_labels: &[(u8, &str)] =
+                        if request.payload.provenance.flow_access.is_some() {
+                            &[(0, " 1× "), (1, " ↻ target session ")]
+                        } else {
+                            &[(0, " 1× "), (1, " ↻ tool "), (2, " = path ")]
+                        };
+                    for &(index, label) in scope_labels {
                         if crate::approval::grant_scope(request, index).is_some() {
                             rows.button(&mut scopes, label, ApprovalClick::Scope(index));
                             if index != app.approval_scope_index {

@@ -111,6 +111,7 @@ async fn queue(client: &HttpClient, view: &RemoteConversation) -> Result<Option<
                 && matches!(payload.target, PermissionAuditTarget::User))
             .then_some(PendingPermission {
                 one_time_only: true,
+                session_flow_grant: row.session_flow_grant.unwrap_or(false),
                 preview: row.detail.preview,
                 request_id,
                 revision: row.revision,

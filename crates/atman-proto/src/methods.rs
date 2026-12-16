@@ -120,6 +120,9 @@ methods! {
     SessionNewFlow, SESSION_NEW_FLOW, "session.new_flow", Command, Some("NewSessionFlowRequest"), Some("LaunchFlowResponse");
     SessionFlows, SESSION_FLOWS, "session.flows", Query, Some("ListFlowsRequest"), Some("FlowListPage");
     SessionSelectFlow, SESSION_SELECT_FLOW, "session.select_flow", Command, Some("FlowRequest"), Some("SessionView");
+    SessionAccess, SESSION_ACCESS, "session.access", Query, Some("ReadSessionAccessRequest"), Some("ReadSessionAccessResponse");
+    SessionGrantAccess, SESSION_GRANT_ACCESS, "session.grant_access", Command, Some("GrantSessionAccessRequest"), Some("GrantSessionAccessResponse");
+    SessionRevokeAccess, SESSION_REVOKE_ACCESS, "session.revoke_access", Command, Some("RevokeSessionAccessRequest"), Some("RevokeSessionAccessResponse");
     FlowGet, FLOW_GET, "flow.get", Command, Some("FlowRequest"), None;
     FlowExecution, FLOW_EXECUTION, "flow.execution", Query, Some("FlowExecutionRequest"), Some("FlowExecutionResponse");
     FlowGoalPanel, FLOW_GOAL_PANEL, "flow.goal_panel", Query, Some("FlowGoalPanelRequest"), Some("FlowGoalPanel");

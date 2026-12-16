@@ -1455,6 +1455,53 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub async fn session_access(
+        &self,
+        request: atman_proto::access::ReadSessionAccessRequest,
+    ) -> Result<atman_proto::access::ReadSessionAccessResponse> {
+        if request.session_id.is_nil() {
+            return Err(ClientError::InvalidRequest("session_id must not be nil"));
+        }
+        let response: atman_proto::access::ReadSessionAccessResponse =
+            self.typed(Method::SessionAccess, &request).await?;
+        if response.session_id != request.session_id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn grant_session_access(
+        &self,
+        request: atman_proto::access::GrantSessionAccessRequest,
+    ) -> Result<atman_proto::access::GrantSessionAccessResponse> {
+        if request.session_id.is_nil() {
+            return Err(ClientError::InvalidRequest("session_id must not be nil"));
+        }
+        let response: atman_proto::access::GrantSessionAccessResponse =
+            self.typed(Method::SessionGrantAccess, &request).await?;
+        if response.session_id != request.session_id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn revoke_session_access(
+        &self,
+        request: atman_proto::access::RevokeSessionAccessRequest,
+    ) -> Result<atman_proto::access::RevokeSessionAccessResponse> {
+        if request.session_id.is_nil() || request.grant_id.is_nil() {
+            return Err(ClientError::InvalidRequest(
+                "session_id and grant_id must not be nil",
+            ));
+        }
+        let response: atman_proto::access::RevokeSessionAccessResponse =
+            self.typed(Method::SessionRevokeAccess, &request).await?;
+        if response.session_id != request.session_id || response.grant_id != request.grant_id {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
     pub async fn host_activity(
         &self,
         request: &atman_proto::activity::HostActivityRequest,

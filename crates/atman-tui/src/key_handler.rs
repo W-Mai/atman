@@ -347,7 +347,12 @@ pub(crate) fn handle_approval_key(
                                     std::path::Path::new(path).strip_prefix(root).is_ok()
                                 })
                     });
-                let available = if canonical.iter().any(|request| request.one_time_only) {
+                let has_flow_access_grant = canonical.iter().any(|request| {
+                    request.payload.provenance.flow_access.is_some() && request.session_flow_grant
+                });
+                let available = if has_flow_access_grant {
+                    2
+                } else if canonical.iter().any(|request| request.one_time_only) {
                     1
                 } else if has_path_scope {
                     3
@@ -357,6 +362,7 @@ pub(crate) fn handle_approval_key(
                 app.approval_scope_index = (app.approval_scope_index + 1) % available;
                 let label = match app.approval_scope_index {
                     0 => "call",
+                    1 if has_flow_access_grant => "target session",
                     1 => "tool",
                     2 if has_path_scope => "path",
                     _ => "call",
@@ -2906,6 +2912,7 @@ mod tests {
         let run_id = FlowRunId::now();
         crate::app::PendingPermission {
             one_time_only: false,
+            session_flow_grant: false,
             preview: None,
             request_id: request_id.clone(),
             revision,

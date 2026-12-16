@@ -132,3 +132,44 @@ test("Esc is named for what it does: deny all pending, then stop the turn; a pai
   expect(reviewKey(key("Escape", { shiftKey: true }), review)).toBeUndefined();
   expect(reviewKey(key("Escape", { isComposing: true }), review)).toBeUndefined();
 });
+
+test("cross-session and cross-project approvals offer Target session scope for operators and hide tool/path scopes", async () => {
+  const { allowLabel, scopeTabs } = await import("../web/approval-review.ts");
+  const single = {
+    id: "01960000-0000-7000-8000-000000000001",
+    revision: 1,
+    requestingRun: "01960000-0000-7000-8000-000000000002",
+    tool: "flow.interject",
+    tier: "zero" as const,
+    sameToolGrant: true,
+    samePathGrant: "src/main.rs",
+    sessionFlowGrant: true,
+    review: {
+      intent: "Send interjection to another session",
+      risks: ["cross_project" as const],
+      network: false,
+      targets: [],
+      incomplete: false,
+      flow_access: {
+        target_kind: "flow",
+        target_session_id: "01960000-0000-7000-8000-000000000020",
+        target_instance_id: "01960000-0000-7000-8000-000000000021",
+        target_session_title: "Backend API",
+        source_project: "/workspace/frontend",
+        target_project: "/workspace/backend",
+        actions: ["send"],
+        remembered_actions: ["discover", "read_output", "send", "watch"],
+        cross_project: true,
+      },
+    },
+  };
+
+  const operatorTabs = scopeTabs(single, true);
+  expect(operatorTabs.map(t => t.action)).toEqual(["allow_once", "allow_session"]);
+  expect(allowLabel({ selection: { kind: "requests", ids: [single.id] }, requests: [single] }, "allow_session"))
+    .toBe("Allow for target session");
+
+  // Paired devices (`widen = false`) only receive Current call.
+  const deviceTabs = scopeTabs(single, false);
+  expect(deviceTabs.map(t => t.action)).toEqual(["allow_once"]);
+});

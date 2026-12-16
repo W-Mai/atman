@@ -129,6 +129,18 @@ pub(crate) enum Action {
         owner: RemoteWatchOwner,
         id: uuid::Uuid,
     },
+    RevokeSessionAccess {
+        session: uuid::Uuid,
+        grant_id: uuid::Uuid,
+        focus: Option<atman_runtime::flow_store::FlowRef>,
+        range: RelationRange,
+    },
+    RevokeRemoteSessionAccess {
+        source: RemoteLinksSource,
+        grant_id: uuid::Uuid,
+        focus: Option<atman_runtime::flow_store::FlowRef>,
+        range: RelationRange,
+    },
     EditRemoteWatcher {
         owner: RemoteWatchOwner,
         expected: atman_proto::directories::WatcherDefinition,
@@ -3105,6 +3117,7 @@ mod tests {
                 focus: Some(flow.clone()),
                 range: RelationRange::Catalog { before },
                 relations: records,
+                access_grants: Vec::new(),
                 progress: Some(RelationProgress {
                     scanned: 1,
                     total: 2,
@@ -3282,6 +3295,7 @@ mod tests {
                     id: Uuid::now_v7(),
                     active: true,
                 }],
+                access_grants: Vec::new(),
             })
         };
         let mut hub = FlowHub {
@@ -3879,6 +3893,7 @@ mod tests {
                     id: Uuid::now_v7(),
                     active: true,
                 }],
+                access_grants: Vec::new(),
             })),
         );
         assert!(matches!(
