@@ -21,8 +21,8 @@ async fn public_static_assets_keep_credentials_outside_the_same_origin_applicati
         ("/", "text/html; charset=utf-8"),
         ("/assets/atman.js", "text/javascript; charset=utf-8"),
         ("/assets/atman.css", "text/css; charset=utf-8"),
-        ("/assets/temml.js", "text/javascript; charset=utf-8"),
-        ("/assets/Temml.woff2", "font/woff2"),
+        ("/assets/katex.js", "text/javascript; charset=utf-8"),
+        ("/assets/KaTeX_Main-Regular.woff2", "font/woff2"),
         ("/assets/ATMAN-LOGO.png", "image/png"),
     ] {
         let response = app

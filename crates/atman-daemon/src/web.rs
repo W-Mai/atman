@@ -5,7 +5,7 @@ use axum::{Router, http::header, response::IntoResponse, routing::get};
 macro_rules! web_policy {
     ($extra:literal) => {
         concat!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
             $extra
         )
     };
@@ -113,12 +113,15 @@ fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/assets/diagram.js", get(|| async {
             asset("text/javascript; charset=utf-8", include_str!("web_diagram.js"))
         }))
-        .route("/assets/temml.js", get(|| async {
-            asset("text/javascript; charset=utf-8", include_str!("../assets/web/temml.js"))
-        }))
-        .route("/assets/Temml.woff2", get(|| async {
-            asset("font/woff2", include_bytes!("../assets/web/Temml.woff2").as_slice())
-        }))
+        .route(
+            "/assets/katex.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../assets/web/katex.js"),
+                )
+            }),
+        )
         .route(
             "/assets/ATMAN-LOGO.png",
             get(|| async {
@@ -128,4 +131,85 @@ fn assets<S: Clone + Send + Sync + 'static>() -> Router<S> {
                 )
             }),
         )
+        .merge(katex_fonts())
+}
+
+macro_rules! katex_font_routes {
+    ($($file:literal),+ $(,)?) => {
+        fn katex_fonts<S: Clone + Send + Sync + 'static>() -> Router<S> {
+            Router::new()
+                $(.route(
+                    concat!("/assets/", $file),
+                    get(|| async {
+                        asset(
+                            "font/woff2",
+                            include_bytes!(concat!("../assets/web/", $file)).as_slice(),
+                        )
+                    }),
+                ))+
+        }
+    };
+}
+
+katex_font_routes!(
+    "KaTeX_AMS-Regular.woff2",
+    "KaTeX_Caligraphic-Bold.woff2",
+    "KaTeX_Caligraphic-Regular.woff2",
+    "KaTeX_Fraktur-Bold.woff2",
+    "KaTeX_Fraktur-Regular.woff2",
+    "KaTeX_Main-Bold.woff2",
+    "KaTeX_Main-BoldItalic.woff2",
+    "KaTeX_Main-Italic.woff2",
+    "KaTeX_Main-Regular.woff2",
+    "KaTeX_Math-BoldItalic.woff2",
+    "KaTeX_Math-Italic.woff2",
+    "KaTeX_SansSerif-Bold.woff2",
+    "KaTeX_SansSerif-Italic.woff2",
+    "KaTeX_SansSerif-Regular.woff2",
+    "KaTeX_Script-Regular.woff2",
+    "KaTeX_Size1-Regular.woff2",
+    "KaTeX_Size2-Regular.woff2",
+    "KaTeX_Size3-Regular.woff2",
+    "KaTeX_Size4-Regular.woff2",
+    "KaTeX_Typewriter-Regular.woff2",
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn web_csp_permits_inline_style_attrs_for_katex_while_locking_scripts_and_serving_fonts() {
+        assert!(POLICY.contains("style-src 'self'; style-src-attr 'unsafe-inline'"));
+        assert!(POLICY.contains("script-src 'self'"));
+        assert!(PAIRED_POLICY.contains("style-src 'self'; style-src-attr 'unsafe-inline'"));
+
+        let app = router();
+        let js = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/katex.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(js.status(), StatusCode::OK);
+
+        let font = app
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/KaTeX_Main-Regular.woff2")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(font.status(), StatusCode::OK);
+        assert_eq!(font.headers().get(header::CONTENT_TYPE).unwrap(), "font/woff2");
+    }
 }

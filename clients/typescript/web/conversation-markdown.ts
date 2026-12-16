@@ -1,4 +1,5 @@
 import { tex } from "@mdit/plugin-tex";
+import type { KatexOptions } from "katex";
 import MarkdownIt from "markdown-it";
 
 // Conversation images have their own authorized loader. Markdown stays passive.
@@ -12,13 +13,59 @@ markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => 
   return renderer.renderToken(tokens, index, options);
 };
 
+export type FormulaRenderer = (tex: string, options?: KatexOptions) => string;
+type MathContext = { renderFormula: FormulaRenderer | undefined; source: string; lines?: string[]; count: number };
+
+const MAX_FORMULA_CHARS = 8192;
+const MAX_FORMULAS_PER_MESSAGE = 256;
+const MATH_FENCE_LANGUAGES = new Set(["math", "latex", "tex"]);
+
+/** Fast pre-check so KaTeX is lazy-loaded only when a message contains math delimiters or fences. */
+export function hasMathSyntax(text: string): boolean {
+  return text.includes("$")
+    || text.includes("\\(")
+    || text.includes("\\[")
+    || /```[ \t]*(?:math|latex|tex)(?:\s|$)/i.test(text);
+}
+
+function renderFormulaHtml(content: string, display: boolean, env: MathContext): string | undefined {
+  const trimmed = content.trim();
+  if (!trimmed || !env.renderFormula || trimmed.length > MAX_FORMULA_CHARS || env.count >= MAX_FORMULAS_PER_MESSAGE) {
+    return undefined;
+  }
+  env.count += 1;
+  try {
+    const math = env.renderFormula(trimmed, {
+      displayMode: display,
+      trust: false,
+      strict: false,
+      throwOnError: true,
+      output: "htmlAndMathml",
+      maxExpand: 500,
+      maxSize: 16,
+    });
+    const escapedTex = markdown.utils.escapeHtml(trimmed);
+    if (display) {
+      return `<div class="answer-math" data-tex="${escapedTex}">${math}<button type="button" class="math-copy" data-copy-tex aria-label="Copy LaTeX" title="Copy LaTeX">LaTeX</button></div>\n`;
+    }
+    return `<span class="answer-math-inline" data-tex="${escapedTex}" title="Click to copy LaTeX">${math}</span>`;
+  } catch {
+    /* Keep incomplete and unsupported expressions readable. */
+    return undefined;
+  }
+}
+
 // Keep code in one text node so selecting or copying it excludes the gutter.
-const codeBlock: NonNullable<typeof markdown.renderer.rules.fence> = (tokens, index) => {
+const codeBlock: NonNullable<typeof markdown.renderer.rules.fence> = (tokens, index, _options, context) => {
   const { content, info } = tokens[index]!;
   const escape = markdown.utils.escapeHtml;
   const language = info.trim().split(/\s+/, 1)[0] || "code";
+  if (MATH_FENCE_LANGUAGES.has(language.toLowerCase())) {
+    const rendered = renderFormulaHtml(content, true, context as MathContext);
+    if (rendered) return rendered;
+  }
   const lines = content.split("\n").length - Number(content.endsWith("\n"));
-  const numbers = Array.from({length: lines}, (_, i) => i + 1).join("\n");
+  const numbers = Array.from({ length: lines }, (_, i) => i + 1).join("\n");
   if (language === "mermaid") {
     return `<figure class="answer-code answer-diagram"><figcaption><span>◇　mermaid</span><button type="button" data-open-diagram aria-label="Expand Mermaid diagram" title="Expand diagram">⤢</button></figcaption><div class="diagram-preview"></div><pre><code>${escape(content)}</code></pre></figure>\n`;
   }
@@ -27,19 +74,22 @@ const codeBlock: NonNullable<typeof markdown.renderer.rules.fence> = (tokens, in
 markdown.renderer.rules.fence = codeBlock;
 markdown.renderer.rules.code_block = codeBlock;
 
-export type FormulaRenderer = typeof import("temml").default.renderToString;
-type MathContext = { renderFormula: FormulaRenderer | undefined; source: string; lines?: string[]; count: number };
+markdown.use(tex, {
+  delimiters: "all",
+  render(content, display, context) {
+    return renderFormulaHtml(content, display, context as MathContext) ?? "";
+  },
+});
 
-markdown.use(tex, { render(content, display, context) {
-  const env = context as MathContext;
-  if (env.renderFormula && content.length <= 2048 && env.count++ < 64) {
-    try {
-      const math = env.renderFormula(content.trim(), { displayMode:display, trust:false, throwOnError:true, maxExpand:200, maxSize:[16,16] });
-      return display ? '<div class="answer-math">' + math + '</div>\n' : math;
-    } catch { /* Keep incomplete and unsupported expressions readable. */ }
-  }
-  return display ? "" : markdown.utils.escapeHtml("$" + content + "$");
-} });
+const mathInline = markdown.renderer.rules.math_inline!;
+markdown.renderer.rules.math_inline = (tokens, index, options, context, renderer) => {
+  const rendered = mathInline(tokens, index, options, context, renderer);
+  if (rendered) return rendered;
+  const token = tokens[index]!;
+  const raw = token.markup === "\\(" ? `\\(${token.content}\\)` : `$${token.content}$`;
+  return markdown.utils.escapeHtml(raw);
+};
+
 const mathBlock = markdown.renderer.rules.math_block!;
 markdown.renderer.rules.math_block = (tokens, index, options, context, renderer) => {
   const env = context as MathContext;
@@ -47,10 +97,13 @@ markdown.renderer.rules.math_block = (tokens, index, options, context, renderer)
   if (rendered) return rendered;
   const block = tokens[index]!;
   env.lines ??= env.source.split("\n");
-  const source = block.map && block.level === 0 ? env.lines.slice(...block.map).join("\n") : "$$\n" + block.content.trimEnd() + "\n$$";
+  const fallback = block.markup === "\\["
+    ? `\\[\n${block.content.trimEnd()}\n\\]`
+    : `$$\n${block.content.trimEnd()}\n$$`;
+  const source = block.map && block.level === 0 ? env.lines.slice(...block.map).join("\n") : fallback;
   return '<div class="answer-math math-source">' + markdown.utils.escapeHtml(source) + '</div>\n';
 };
 
 export function renderAnswer(text: string, renderFormula?: FormulaRenderer): string {
-  return markdown.render(text, {renderFormula, source:text, count:0} satisfies MathContext);
+  return markdown.render(text, { renderFormula, source: text, count: 0 } satisfies MathContext);
 }

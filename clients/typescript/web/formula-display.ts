@@ -5,10 +5,11 @@ import type { FormulaRenderer } from "./conversation-markdown.ts";
 export const formulaRenderer = writable<FormulaRenderer>();
 let loading: Promise<FormulaRenderer | undefined> | undefined;
 export function loadFormulaRenderer() {
-  // Only load the engine when a message can actually use it.
-  loading ??= import("temml").then(({default:engine}) => {
-    formulaRenderer.set(engine.renderToString);
-    return engine.renderToString;
+  // Only load the KaTeX engine when a message actually contains math syntax.
+  loading ??= import("katex").then(({ default: engine }) => {
+    const render: FormulaRenderer = (tex, options) => engine.renderToString(tex, options);
+    formulaRenderer.set(render);
+    return render;
   })
     .catch(() => { loading = undefined; return undefined; });
   return loading;

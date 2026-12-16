@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { renderFormulas, formulaRenderer, loadFormulaRenderer } from "./formula-display.ts";
-  import "temml/dist/Temml-Local.css";
+  import "katex/dist/katex.min.css";
   import DiagramReader from "./DiagramReader.svelte";
   import { DiagramPreviews } from "./diagram-previews.ts";
-  import { renderAnswer } from "./conversation-markdown.ts";
+  import { hasMathSyntax, renderAnswer } from "./conversation-markdown.ts";
   import { observeTheme } from "./theme.ts";
   let { text, streaming = false }: { text: string; streaming?: boolean } = $props();
-  const formulas = $derived(text.includes("$") && $renderFormulas);
+  const formulas = $derived(hasMathSyntax(text) && $renderFormulas);
   $effect(() => { if (formulas) void loadFormulaRenderer(); });
   const html = $derived(renderAnswer(text, formulas ? $formulaRenderer : undefined));
 
@@ -27,17 +27,17 @@
     let remainder: Text | undefined;
     if (last && !last.matches("hr, .answer-diagram")) {
       const walker = document.createTreeWalker(last, NodeFilter.SHOW_TEXT, node =>
-        node.textContent?.trim().length && !node.parentElement?.closest("figcaption, .code-gutter")
+        node.textContent?.trim().length && !node.parentElement?.closest("figcaption, .code-gutter, .math-copy, .katex-mathml")
           ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
       tailText = walker.lastChild() as Text | null;
     }
-    const math = tailText?.parentElement?.closest("math");
-    if (math) (math.closest(".answer-math") ?? math).after(cursor);
+    const math = tailText?.parentElement?.closest(".answer-math, .answer-math-inline, .katex, math");
+    if (math) (math.closest(".answer-math") ?? math.closest(".answer-math-inline") ?? math).after(cursor);
     else if (tailText) {
       const offset = tailText.data.replace(/\n+$/, "").length;
       if (offset < tailText.length) remainder = tailText.splitText(offset);
       tailText.after(cursor);
-    } else if (last?.lastElementChild?.localName === "math" || last?.matches(".answer-math")) last.after(cursor);
+    } else if (last?.lastElementChild?.matches(".answer-math-inline, .katex, math") || last?.matches(".answer-math")) last.after(cursor);
     else root.append(cursor);
     return () => {
       cursor.remove();
@@ -56,7 +56,7 @@
     if (selected && ![...root.querySelectorAll(".answer-diagram pre code")].some(code => code.textContent === selected.source)) opened = undefined;
     return stop;
   });
-  const copyTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+  const copyTimers = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
   onDestroy(() => {
     previews?.retain(new Set(), dark);
     for (const timer of copyTimers.values()) clearTimeout(timer);
@@ -68,11 +68,48 @@
     if (trigger?.isConnected) trigger.focus({preventScroll:true});
   }
 
+  async function copyFormula(tex: string, indicator: HTMLElement, defaultLabel?: string) {
+    try {
+      await navigator.clipboard.writeText(tex);
+      if (defaultLabel) {
+        indicator.textContent = "Copied";
+        indicator.setAttribute("aria-label", "LaTeX copied");
+      } else {
+        indicator.dataset.copied = "true";
+      }
+      clearTimeout(copyTimers.get(indicator));
+      copyTimers.set(indicator, setTimeout(() => {
+        copyTimers.delete(indicator);
+        if (!indicator.isConnected) return;
+        if (defaultLabel) {
+          indicator.textContent = defaultLabel;
+          indicator.setAttribute("aria-label", "Copy LaTeX");
+        } else {
+          delete indicator.dataset.copied;
+        }
+      }, 1500));
+    } catch {
+      /* Clipboard may be unavailable in restricted contexts. */
+    }
+  }
+
   async function blockAction(event: MouseEvent) {
     const trigger = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-open-diagram]");
     if (trigger) {
       const source = trigger.closest("figure")?.querySelector("pre code")?.textContent;
       if (source != null) opened = {source, trigger};
+      return;
+    }
+    const copyTex = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-copy-tex]");
+    if (copyTex) {
+      const tex = copyTex.closest<HTMLElement>("[data-tex]")?.dataset.tex;
+      if (tex) void copyFormula(tex, copyTex, "LaTeX");
+      return;
+    }
+    const inlineMath = event.target instanceof Element && event.target.closest<HTMLElement>(".answer-math-inline[data-tex]");
+    if (inlineMath && !window.getSelection()?.toString()) {
+      const tex = inlineMath.dataset.tex;
+      if (tex) void copyFormula(tex, inlineMath);
       return;
     }
     const button = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-copy-code]");
@@ -138,8 +175,16 @@
   .answer-text :global(.diagram-ready pre) { display: none; }
   .answer-text :global(.diagram-preview img) { display: block; max-width: 100%; height: auto; }
   .answer-text :global(blockquote) { border-inline-start: 2px solid var(--line); padding-inline-start: 1.5ch; color: var(--muted); }
-  .answer-text :global(.answer-math) { overflow-x:auto; overscroll-behavior-x:contain; margin:.65lh 0; text-align:center; }
-  .answer-text :global(.math-source) { text-align:start; white-space:pre-wrap; }
+  .answer-text :global(.answer-math) { position: relative; overflow-x: auto; overscroll-behavior-x: contain; margin: .65lh 0; padding: .35lh 2ch; text-align: center; }
+  .answer-text :global(.answer-math .katex-display) { margin: 0; }
+  .answer-text :global(.answer-math .math-copy) { position: absolute; inset-block-start: 0; inset-inline-end: 0; padding: .1lh .8ch; font-size: var(--fs-xs); color: var(--muted); background: var(--code-bg); border: 1px solid var(--line); opacity: 0; cursor: pointer; }
+  .answer-text :global(.answer-math:is(:hover, :focus-within) .math-copy),
+  .answer-text :global(.answer-math .math-copy:focus-visible) { opacity: 1; }
+  .answer-text :global(.answer-math .math-copy:is(:hover, :focus-visible)) { color: var(--accent); border-color: var(--accent); }
+  .answer-text :global(.answer-math-inline) { cursor: pointer; }
+  .answer-text :global(.answer-math-inline:hover) { background: var(--work-hover); }
+  .answer-text :global(.answer-math-inline[data-copied="true"]) { outline: 1px solid var(--accent); }
+  .answer-text :global(.math-source) { text-align: start; white-space: pre-wrap; padding: 0; }
   .answer-text :global(hr) { border: 0; border-block-start: 1px solid var(--line); }
   .answer-text :global(table) { display: block; max-inline-size: 100%; overflow-x: auto; overscroll-behavior-x: contain; border-collapse: collapse; }
   .answer-text :global(:is(th, td)) { text-align: start; border-bottom: 1px solid var(--line); padding: .3lh 1.5ch; }

@@ -28,6 +28,15 @@ export default defineConfig({
         return `${palette}\n\n${code}`;
       },
     },
+    {
+      name: "atman-katex-woff2-only",
+      enforce: "pre",
+      transform(code, id) {
+        if (!id.endsWith("katex.min.css") && !id.endsWith("katex.css")) return;
+        // All supported browsers and WebViews support WOFF2; drop legacy .woff/.ttf duplicates.
+        return code.replace(/,url\(fonts\/[^)]+\.(?:woff|ttf)\) format\("(?:woff|truetype)"\)/g, "");
+      },
+    },
   ],
   server: {
     host: "127.0.0.1",

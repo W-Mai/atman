@@ -6,12 +6,35 @@ import { build } from "vite";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const destination = resolve(root, "../../../crates/atman-daemon/assets/web");
-const files = new Map([
+const katexFonts = [
+  "KaTeX_AMS-Regular.woff2",
+  "KaTeX_Caligraphic-Bold.woff2",
+  "KaTeX_Caligraphic-Regular.woff2",
+  "KaTeX_Fraktur-Bold.woff2",
+  "KaTeX_Fraktur-Regular.woff2",
+  "KaTeX_Main-Bold.woff2",
+  "KaTeX_Main-BoldItalic.woff2",
+  "KaTeX_Main-Italic.woff2",
+  "KaTeX_Main-Regular.woff2",
+  "KaTeX_Math-BoldItalic.woff2",
+  "KaTeX_Math-Italic.woff2",
+  "KaTeX_SansSerif-Bold.woff2",
+  "KaTeX_SansSerif-Italic.woff2",
+  "KaTeX_SansSerif-Regular.woff2",
+  "KaTeX_Script-Regular.woff2",
+  "KaTeX_Size1-Regular.woff2",
+  "KaTeX_Size2-Regular.woff2",
+  "KaTeX_Size3-Regular.woff2",
+  "KaTeX_Size4-Regular.woff2",
+  "KaTeX_Typewriter-Regular.woff2",
+] as const;
+
+const files = new Map<string, string>([
   ["index.html", "index.html"],
   ["assets/atman.js", "atman.js"],
   ["assets/atman.css", "atman.css"],
-  ["assets/temml.js", "temml.js"],
-  ["assets/Temml.woff2", "Temml.woff2"],
+  ["assets/katex.js", "katex.js"],
+  ...katexFonts.map((font): [string, string] => [`assets/${font}`, font]),
   ["assets/ATMAN-LOGO.png", "ATMAN-LOGO.png"],
   ["manifest.webmanifest", "manifest.webmanifest"],
   ["notification-worker.js", "notification-worker.js"],
@@ -36,10 +59,10 @@ try {
   const generated = await Promise.all(
     Array.from(files, async ([path, name]) => {
       const contents = await readFile(resolve(staging, path));
-      const pkg = name === "temml.js" ? "temml" : name === "atman.js" ? "@mdit/plugin-tex" : undefined;
-      if (!pkg) return {name, expected:contents};
+      const pkg = name === "katex.js" ? "katex" : name === "atman.js" ? "@mdit/plugin-tex" : undefined;
+      if (!pkg) return { name, expected: contents };
       const license = await readFile(resolve(root, "node_modules", pkg, "LICENSE"), "utf8");
-      return {name, expected:Buffer.concat([Buffer.from("/*!\n" + license + "\n*/\n"), contents])};
+      return { name, expected: Buffer.concat([Buffer.from("/*!\n" + license + "\n*/\n"), contents]) };
     }),
   );
   if (!check) await mkdir(destination, { recursive: true });
