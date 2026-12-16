@@ -375,6 +375,7 @@ impl Tool for PermissionBatch {
                         Some("repository_mutation") => RiskKind::RepositoryMutation,
                         Some("cross_session") => RiskKind::CrossSession,
                         Some("cross_project") => RiskKind::CrossProject,
+                        Some("cross_host") => RiskKind::CrossHost,
                         _ => return Err(failed(self.name(), "unknown risk selector_value")),
                     }),
                     "path" => {

@@ -51,7 +51,7 @@ pub struct EffectiveAuthority {
     pub allowed_tiers: [bool; 5],
     pub allowed_risks: BTreeSet<RiskKind>,
     pub tier_ceiling: [PolicyAction; 5],
-    pub risk_ceiling: [PolicyAction; 8],
+    pub risk_ceiling: [PolicyAction; 9],
     pub shell: bool,
     pub permission_management: bool,
     pub workspace_root: Option<PathBuf>,
@@ -77,7 +77,29 @@ impl From<RawEffectiveAuthority> for EffectiveAuthority {
     fn from(raw: RawEffectiveAuthority) -> Self {
         let mut allowed_risks = raw.allowed_risks;
         let risk_ceiling = match raw.risk_ceiling.len() {
-            8 => raw.risk_ceiling.try_into().unwrap(),
+            9 => raw.risk_ceiling.try_into().unwrap(),
+            8 => {
+                let is_read_only = raw.risk_ceiling[1..8]
+                    .iter()
+                    .all(|action| *action == PolicyAction::Deny);
+                let extra = if is_read_only {
+                    PolicyAction::Deny
+                } else {
+                    allowed_risks.insert(RiskKind::CrossHost);
+                    PolicyAction::Auto
+                };
+                [
+                    raw.risk_ceiling[0],
+                    raw.risk_ceiling[1],
+                    raw.risk_ceiling[2],
+                    raw.risk_ceiling[3],
+                    raw.risk_ceiling[4],
+                    raw.risk_ceiling[5],
+                    raw.risk_ceiling[6],
+                    raw.risk_ceiling[7],
+                    extra,
+                ]
+            }
             6 => {
                 // Upgrade legacy 6-slot records while preserving read-only denial ceilings.
                 let is_read_only = raw.risk_ceiling[1..6]
@@ -88,6 +110,7 @@ impl From<RawEffectiveAuthority> for EffectiveAuthority {
                 } else {
                     allowed_risks.insert(RiskKind::CrossSession);
                     allowed_risks.insert(RiskKind::CrossProject);
+                    allowed_risks.insert(RiskKind::CrossHost);
                     PolicyAction::Auto
                 };
                 [
@@ -99,9 +122,10 @@ impl From<RawEffectiveAuthority> for EffectiveAuthority {
                     raw.risk_ceiling[5],
                     extra,
                     extra,
+                    extra,
                 ]
             }
-            _ => [PolicyAction::Deny; 8],
+            _ => [PolicyAction::Deny; 9],
         };
         Self {
             execution_policy: raw.execution_policy,
@@ -128,7 +152,7 @@ impl EffectiveAuthority {
             allowed_tiers: [true; 5],
             allowed_risks: risks.into_iter().collect(),
             tier_ceiling: [PolicyAction::Auto; 5],
-            risk_ceiling: [PolicyAction::Auto; 8],
+            risk_ceiling: [PolicyAction::Auto; 9],
             shell,
             // The session root is the trust boundary for permission decisions.
             // Child authorities can only retain this bit through intersection.
@@ -401,10 +425,11 @@ fn risk_index(risk: RiskKind) -> usize {
         RiskKind::RepositoryMutation => 5,
         RiskKind::CrossSession => 6,
         RiskKind::CrossProject => 7,
+        RiskKind::CrossHost => 8,
     }
 }
 
-fn all_risks() -> [RiskKind; 8] {
+fn all_risks() -> [RiskKind; 9] {
     [
         RiskKind::WorkspaceExternal,
         RiskKind::Network,
@@ -414,6 +439,7 @@ fn all_risks() -> [RiskKind; 8] {
         RiskKind::RepositoryMutation,
         RiskKind::CrossSession,
         RiskKind::CrossProject,
+        RiskKind::CrossHost,
     ]
 }
 
@@ -425,7 +451,7 @@ mod tests {
     fn read_only_authority_is_a_monotonic_idempotent_ceiling() {
         let root = EffectiveAuthority::root(&TrustConfig::default(), true, None);
         for tier_mask in 0..32 {
-            for risk_mask in 0..256 {
+            for risk_mask in 0..512 {
                 let source = EffectiveAuthority {
                     allowed_tiers: std::array::from_fn(|index| tier_mask & (1 << index) != 0),
                     allowed_risks: all_risks()
@@ -533,7 +559,7 @@ mod tests {
             allowed_tiers: [true, false, true, false, true],
             allowed_risks: BTreeSet::from([RiskKind::Network, RiskKind::FilesystemWrite]),
             tier_ceiling: [PolicyAction::Auto; 5],
-            risk_ceiling: [PolicyAction::Auto; 8],
+            risk_ceiling: [PolicyAction::Auto; 9],
             shell: true,
             permission_management: false,
             workspace_root: None,
@@ -544,7 +570,7 @@ mod tests {
             allowed_tiers: [false, true, true, true, false],
             allowed_risks: BTreeSet::from([RiskKind::Network, RiskKind::ProcessSpawn]),
             tier_ceiling: [PolicyAction::Auto; 5],
-            risk_ceiling: [PolicyAction::Auto; 8],
+            risk_ceiling: [PolicyAction::Auto; 9],
             shell: false,
             permission_management: true,
             workspace_root: None,

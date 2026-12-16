@@ -68,6 +68,7 @@ fn to_wire_target(target: &AccessTarget) -> SessionAccessTarget {
             session_id: *session_id,
         },
         AccessTarget::AllSessions => SessionAccessTarget::AllSessions,
+        AccessTarget::RemoteHost(host) => SessionAccessTarget::RemoteHost { host: host.clone() },
     }
 }
 
@@ -90,6 +91,14 @@ fn from_wire_target(target: SessionAccessTarget) -> Result<AccessTarget, JsonRpc
             Ok(AccessTarget::Session(session_id))
         }
         SessionAccessTarget::AllSessions => Ok(AccessTarget::AllSessions),
+        SessionAccessTarget::RemoteHost { host } => {
+            if host.trim().is_empty() {
+                return Err(JsonRpcError::invalid_params(
+                    "remote host alias must not be empty",
+                ));
+            }
+            Ok(AccessTarget::RemoteHost(host))
+        }
     }
 }
 
@@ -122,6 +131,7 @@ fn project_grant(
 ) -> SessionAccessGrantView {
     let (target_session_title, target_project_root, cross_project) = match &grant.target {
         AccessTarget::AllSessions => (Some("All sessions on host".into()), None, true),
+        AccessTarget::RemoteHost(host) => (Some(format!("Remote host {host}")), None, true),
         AccessTarget::Session(target_id) => {
             let (title, root) = session_metadata(state, *target_id);
             let same = if *target_id == source_session_id {

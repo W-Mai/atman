@@ -375,7 +375,9 @@ pub(super) fn encode_grant(grant: &FlowGrant) -> ManagementGrant {
             AccessTarget::Session(session) => {
                 ManagementTarget::Session(atman_proto::SessionId(*session))
             }
-            AccessTarget::AllSessions => ManagementTarget::AllSessions,
+            AccessTarget::AllSessions | AccessTarget::RemoteHost(_) => {
+                ManagementTarget::AllSessions
+            }
         },
         actions: ACTIONS
             .into_iter()

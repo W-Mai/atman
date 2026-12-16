@@ -25,6 +25,7 @@ pub enum SessionAccessTarget {
     Flow { flow: FlowAddress },
     Session { session_id: Uuid },
     AllSessions,
+    RemoteHost { host: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

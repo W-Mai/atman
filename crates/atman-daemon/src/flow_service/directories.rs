@@ -102,6 +102,7 @@ fn link(relation: FlowRelation) -> FlowLink {
             AccessTarget::Flow(flow) => LinkTarget::Flow(address(&flow)),
             AccessTarget::Session(id) => LinkTarget::Session(id),
             AccessTarget::AllSessions => LinkTarget::AllSessions,
+            AccessTarget::RemoteHost(host) => LinkTarget::RemoteHost(host),
         },
         kind: match relation.kind {
             RelationKind::Created => LinkKind::Created,

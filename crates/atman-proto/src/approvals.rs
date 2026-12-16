@@ -124,6 +124,7 @@ pub enum ApprovalRisk {
     RepositoryMutation,
     CrossSession,
     CrossProject,
+    CrossHost,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]

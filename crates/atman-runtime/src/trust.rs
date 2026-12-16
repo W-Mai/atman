@@ -164,6 +164,7 @@ pub enum RiskKind {
     RepositoryMutation,
     CrossSession,
     CrossProject,
+    CrossHost,
 }
 
 /// Optional Eager-mode overrides for each tool Tier.
@@ -221,6 +222,8 @@ pub struct RiskPolicyOverrides {
     pub cross_session: Option<PolicyAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_project: Option<PolicyAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_host: Option<PolicyAction>,
 }
 
 impl RiskPolicyOverrides {
@@ -234,6 +237,7 @@ impl RiskPolicyOverrides {
             RiskKind::RepositoryMutation => self.repository_mutation,
             RiskKind::CrossSession => self.cross_session,
             RiskKind::CrossProject => self.cross_project,
+            RiskKind::CrossHost => self.cross_host,
         }
         .unwrap_or(PolicyAction::Ask)
     }

@@ -184,6 +184,12 @@ impl FlowClient {
                     }
                 }
                 AccessTarget::AllSessions => port.locate(PeerTarget::Profile).await?,
+                AccessTarget::RemoteHost(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "remote host operations use the remote Host RPC transport, not local peer IPC",
+                    ));
+                }
             }
         };
         let mut binding = operation.binding(owner.runtime_generation)?;

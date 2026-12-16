@@ -287,8 +287,8 @@ async fn execute(
     let target_session = match &binding.target {
         AccessTarget::Flow(flow) => flow.session_id.0,
         AccessTarget::Session(session) => *session,
-        AccessTarget::AllSessions => {
-            return Err(protocol("peer effect requires one target Session"));
+        AccessTarget::AllSessions | AccessTarget::RemoteHost(_) => {
+            return Err(protocol("peer effect requires one local target Session"));
         }
     };
     let session = host.session(target_session)?;

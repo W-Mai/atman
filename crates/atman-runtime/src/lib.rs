@@ -91,6 +91,7 @@ pub mod provider;
 pub mod provider_lifecycle;
 pub mod providers;
 pub mod redact;
+pub mod remote_host;
 pub mod rendezvous;
 pub mod routing;
 pub mod safety;

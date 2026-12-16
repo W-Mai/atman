@@ -695,6 +695,12 @@ impl Scopes {
                             true,
                             SessionAccessTarget::AllSessions,
                         ),
+                        AccessTarget::RemoteHost(host) => (
+                            Some(format!("Remote host {host}")),
+                            None,
+                            true,
+                            SessionAccessTarget::RemoteHost { host: host.clone() },
+                        ),
                         AccessTarget::Session(id) => {
                             let (title, proj) = peek(*id);
                             let same = *id == session_id

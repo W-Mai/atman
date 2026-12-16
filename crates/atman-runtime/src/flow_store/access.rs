@@ -34,15 +34,19 @@ pub enum AccessTarget {
     Session(Uuid),
     /// Only sessions managed by the same trusted host; no cross-user or network authority.
     AllSessions,
+    /// Configured remote Atman Host alias from `hosts.toml`; never covered by `AllSessions`.
+    RemoteHost(String),
 }
 
 impl AccessTarget {
     fn covers(&self, target: &Self) -> bool {
         match (self, target) {
+            (Self::AllSessions, Self::RemoteHost(_)) => false,
             (Self::AllSessions, _) => true,
             (Self::Session(left), Self::Session(right)) => left == right,
             (Self::Session(session), Self::Flow(flow)) => *session == flow.session_id.0,
             (Self::Flow(left), Self::Flow(right)) => left == right,
+            (Self::RemoteHost(left), Self::RemoteHost(right)) => left == right,
             _ => false,
         }
     }

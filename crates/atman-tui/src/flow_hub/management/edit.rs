@@ -189,7 +189,7 @@ impl Draft {
             scope: original.as_ref().map_or(0, |grant| match grant.target {
                 AccessTarget::Flow(_) => 0,
                 AccessTarget::Session(_) => 1,
-                AccessTarget::AllSessions => 2,
+                AccessTarget::AllSessions | AccessTarget::RemoteHost(_) => 2,
             }),
             actions: original
                 .as_ref()

@@ -54,6 +54,7 @@ pub enum LinkTarget {
     Flow(FlowAddress),
     Session(Uuid),
     AllSessions,
+    RemoteHost(String),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]

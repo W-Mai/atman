@@ -215,6 +215,7 @@ pub(super) fn project(link: FlowLink) -> FlowRelation {
             LinkTarget::Flow(flow) => AccessTarget::Flow(core(flow)),
             LinkTarget::Session(session) => AccessTarget::Session(session),
             LinkTarget::AllSessions => AccessTarget::AllSessions,
+            LinkTarget::RemoteHost(host) => AccessTarget::RemoteHost(host),
         },
         kind: match link.kind {
             LinkKind::Created => RelationKind::Created,

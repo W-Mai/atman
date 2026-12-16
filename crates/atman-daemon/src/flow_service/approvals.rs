@@ -528,6 +528,7 @@ fn row(request: &PermissionRequest) -> FlowApprovalRow {
         .to_string();
         let (target_kind, target_session_id, target_instance_id) = match &fa.target {
             AccessTarget::AllSessions => ("all_sessions".to_string(), None, None),
+            AccessTarget::RemoteHost(_) => ("remote_host".to_string(), None, None),
             AccessTarget::Session(id) => ("session".to_string(), Some(*id), None),
             AccessTarget::Flow(flow) => (
                 "flow".to_string(),
@@ -604,6 +605,7 @@ fn risk(value: RiskKind) -> ApprovalRisk {
         RiskKind::RepositoryMutation => ApprovalRisk::RepositoryMutation,
         RiskKind::CrossSession => ApprovalRisk::CrossSession,
         RiskKind::CrossProject => ApprovalRisk::CrossProject,
+        RiskKind::CrossHost => ApprovalRisk::CrossHost,
     }
 }
 

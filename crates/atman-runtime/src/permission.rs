@@ -90,6 +90,7 @@ impl FlowAccessIntent {
             AccessTarget::Flow(flow) => AccessTarget::Session(flow.session_id.0),
             AccessTarget::Session(id) => AccessTarget::Session(*id),
             AccessTarget::AllSessions => AccessTarget::AllSessions,
+            AccessTarget::RemoteHost(host) => AccessTarget::RemoteHost(host.clone()),
         };
         let mut actions = self.actions.clone();
         if target != AccessTarget::AllSessions {
@@ -1228,7 +1229,37 @@ impl PermissionBroker {
         let request_id = PermissionRequestId::now();
         let now = Utc::now();
         let requires_flow_access_approval = intent.provenance.flow_access.is_some();
-        let immediate = if execution_policy == ExecutionPolicy::Unrestricted {
+        let is_cross_host = intent.risks.contains(&RiskKind::CrossHost);
+        let immediate = if is_cross_host {
+            // Cross-host operations default to asking the human once (even under Eager+Allow
+            // or Reckless), while honoring explicit `trust.risks.eager.cross_host` overrides
+            // (`"auto"` or `"deny"`). Remembering via `Allow host` persists a durable
+            // `SessionAccess` grant so subsequent calls to that remote host require no prompt.
+            let (_, cross_host_resolution) = identity
+                .effective_authority
+                .constrain_policy_resolution(
+                    policy,
+                    crate::tool::Tier::Zero,
+                    std::iter::once(RiskKind::CrossHost),
+                );
+            if execution_policy != ExecutionPolicy::Unrestricted
+                && resolution.action == PolicyAction::Deny
+            {
+                Some(ImmediateAuthorization::Denied {
+                    reason: "permission policy denied the invocation".into(),
+                })
+            } else if execution_policy != ExecutionPolicy::Unrestricted
+                && resolution.action == PolicyAction::Auto
+                && cross_host_resolution.action == PolicyAction::Auto
+                && cross_host_resolution.escalation == crate::trust::PolicyEscalation::None
+            {
+                Some(ImmediateAuthorization::Auto {
+                    execution_boundary: ExecutionBoundary::Sandboxed,
+                })
+            } else {
+                None
+            }
+        } else if execution_policy == ExecutionPolicy::Unrestricted {
             Some(ImmediateAuthorization::Unrestricted)
         } else {
             match resolution.action {
@@ -1260,7 +1291,7 @@ impl PermissionBroker {
             }
         };
         let target = explicit_target.unwrap_or_else(|| {
-            if requires_flow_access_approval {
+            if requires_flow_access_approval || is_cross_host {
                 ApprovalTarget::User
             } else if immediate.is_none() {
                 self.next_eligible_target(&identity, &requirement, &intent.provenance, None)
@@ -3539,9 +3570,10 @@ mod tests {
                 RiskKind::RepositoryMutation,
                 RiskKind::CrossSession,
                 RiskKind::CrossProject,
+                RiskKind::CrossHost,
             ]),
             tier_ceiling: [PolicyAction::Auto; 5],
-            risk_ceiling: [PolicyAction::Auto; 8],
+            risk_ceiling: [PolicyAction::Auto; 9],
             shell: true,
             permission_management,
             workspace_root: None,

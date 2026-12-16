@@ -201,6 +201,7 @@ impl PreferenceEdit {
                     RiskKind::RepositoryMutation => "repository_mutation",
                     RiskKind::CrossSession => "cross_session",
                     RiskKind::CrossProject => "cross_project",
+                    RiskKind::CrossHost => "cross_host",
                 },
             ),
             Self::Model(_) | Self::Reasoning(_) => unreachable!("requires a trust preference"),
@@ -240,6 +241,7 @@ fn set_risk(trust: &mut TrustConfig, risk: RiskKind, action: Option<PolicyAction
         RiskKind::RepositoryMutation => &mut risks.repository_mutation,
         RiskKind::CrossSession => &mut risks.cross_session,
         RiskKind::CrossProject => &mut risks.cross_project,
+        RiskKind::CrossHost => &mut risks.cross_host,
     } = action;
 }
 

@@ -152,6 +152,8 @@ pub struct ToolCtx {
     pub data_root: Option<std::path::PathBuf>,
     /// Daemon/runtime data root (`~/.local/share/atman` or `--data-dir`) for host-level stores such as previews.
     pub runtime_data_dir: Option<std::path::PathBuf>,
+    /// Optional override path for `hosts.toml` (used by tests and isolated environments).
+    pub remote_hosts_path: Option<std::path::PathBuf>,
     pub project_index: Option<std::sync::Arc<crate::index::AnchorIndex>>,
     project_binding: ProjectBinding,
     pub fs_access: crate::fs_access::FsAccessPolicy,

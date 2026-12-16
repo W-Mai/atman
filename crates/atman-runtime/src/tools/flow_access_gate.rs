@@ -62,15 +62,36 @@ pub(crate) fn provenance_for_target(
                 .map(|p| p.to_string_lossy().into_owned())
         });
 
-    let (target_session_title, target_project_root, cross_project) = match &target {
-        AccessTarget::AllSessions => (Some("All sessions on host".into()), None, true),
+    let (target_session_title, target_project_root, cross_project, risk) = match &target {
+        AccessTarget::AllSessions => (
+            Some("All sessions on host".into()),
+            None,
+            true,
+            RiskKind::CrossProject,
+        ),
+        AccessTarget::RemoteHost(host) => (
+            Some(format!("Remote host {host}")),
+            None,
+            true,
+            RiskKind::CrossHost,
+        ),
         AccessTarget::Session(id) => {
             let (title, root) = client.peek_session_metadata(*id, data_hint);
             let same_project = match (&source_project_root, &root) {
                 (Some(left), Some(right)) => normalize_root(left) == normalize_root(right),
                 _ => false,
             };
-            (title, root, !same_project)
+            let cross = !same_project;
+            (
+                title,
+                root,
+                cross,
+                if cross {
+                    RiskKind::CrossProject
+                } else {
+                    RiskKind::CrossSession
+                },
+            )
         }
         AccessTarget::Flow(flow) => {
             let (title, root) = client.peek_session_metadata(flow.session_id.0, data_hint);
@@ -82,14 +103,18 @@ pub(crate) fn provenance_for_target(
                     _ => false,
                 }
             };
-            (title, root, !same_project)
+            let cross = !same_project;
+            (
+                title,
+                root,
+                cross,
+                if cross {
+                    RiskKind::CrossProject
+                } else {
+                    RiskKind::CrossSession
+                },
+            )
         }
-    };
-
-    let risk = if cross_project {
-        RiskKind::CrossProject
-    } else {
-        RiskKind::CrossSession
     };
 
     let intent = FlowAccessIntent {
@@ -105,6 +130,35 @@ pub(crate) fn provenance_for_target(
     Ok(ResourceProvenance::for_ctx(ctx)
         .with_risk(risk)
         .with_flow_access(intent))
+}
+
+/// Build `RiskKind::CrossHost` provenance for accessing a configured remote Host alias.
+/// Returns `ResourceProvenance::none()` if a durable `SessionAccess` grant already covers
+/// `(AccessTarget::RemoteHost(host), actions)`.
+pub(crate) fn provenance_for_remote_host(
+    ctx: &ToolCtx,
+    host_alias: &str,
+    target_detail: Option<String>,
+    target_project_root: Option<String>,
+    actions: &[FlowAction],
+) -> Result<ResourceProvenance, RuntimeError> {
+    let mut prov = provenance_for_target(
+        ctx,
+        AccessTarget::RemoteHost(host_alias.to_owned()),
+        actions,
+    )?;
+    if let Some(intent) = prov.flow_access.as_mut() {
+        if let Some(detail) = target_detail {
+            intent.target_session_title = Some(detail);
+        }
+        if let Some(root) = target_project_root {
+            intent.target_project_root = Some(root);
+        }
+    } else if ctx.instance_client()?.is_none() {
+        // Legacy / non-persistent contexts still enforce CrossHost ask-once approval.
+        prov = ResourceProvenance::for_ctx(ctx).with_risk(RiskKind::CrossHost);
+    }
+    Ok(prov)
 }
 
 /// Convenience helper for tools accepting a `handle` argument (named `"handle"` or positional 0).
@@ -1309,5 +1363,131 @@ mod tests {
         assert_eq!(page["total"], 1, "{page}");
         let body = serde_json::to_string(&page["items"]).unwrap();
         assert!(body.contains("unique_project_needle_42"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn cross_host_asks_once_even_under_eager_allow_and_host_add_registers_entry() {
+        use crate::tools::hosts::HostAdd;
+
+        let eager_allow = TrustConfig {
+            mode: TrustMode::Eager,
+            escalation: crate::trust::EscalationPolicy::Allow,
+            ..Default::default()
+        };
+        let (dir, _host, sess_a, _worker_a, _worker_b, broker, _client_guard, mut ctx, _guard, _, _) =
+            build_two_session_fixture(true, eager_allow).await;
+        let hosts_path = dir.path().join("hosts.toml");
+        ctx.remote_hosts_path = Some(hosts_path.clone());
+
+        // 1. `host.add` MUST prompt once even under Eager + Allow (CrossHost default ask-once).
+        let add_tool = HostAdd;
+        let add_args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("alias".into(), Value::Str("comp".into())),
+                ("endpoint".into(), Value::Str("ssh://comp.example".into())),
+                ("test_connection".into(), Value::Bool(false)),
+            ]
+            .into(),
+        };
+        let broker_task = {
+            let broker = broker.clone();
+            let sid = ctx.session_id.clone().unwrap();
+            tokio::spawn(async move {
+                for _ in 0..60 {
+                    let pending = pending_for_user(&broker, &sid);
+                    if let Some(req) = pending.first() {
+                        assert!(req.intent.risks.contains(&RiskKind::CrossHost));
+                        let op = UserApprovalOperation {
+                            id: Uuid::now_v7(),
+                            principal: Uuid::now_v7(),
+                            selection: UserApprovalSelection::Requests(
+                                [(req.request_id.clone(), req.revision)].into(),
+                            ),
+                            action: PermissionAction::Approve,
+                            scope: Some(GrantScope::CurrentCall),
+                        };
+                        broker.resolve_user_approval(&sid, op, |_| Ok(())).unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                panic!("host.add should prompt even under eager+allow");
+            })
+        };
+        let outcome = request_approval(
+            &ctx,
+            "call_host_add",
+            add_tool.name(),
+            &add_args,
+            add_tool.approval_level(&add_args, &ctx),
+            Some(&add_tool),
+        )
+        .await;
+        broker_task.await.unwrap();
+        assert!(matches!(outcome, ApprovalOutcome::Approve { .. }));
+        let res = add_tool.call(add_args, &ctx).await.unwrap().to_json().unwrap();
+        assert_eq!(res["alias"], "comp");
+        assert_eq!(res["created"], true);
+
+        // 2. Durable `AllSessions` NEVER covers `RemoteHost("comp")`.
+        let client = ctx.instance_client().unwrap().unwrap();
+        assert!(!client.allows_scope(
+            &AccessTarget::RemoteHost("comp".into()),
+            FlowAction::Discover
+        ));
+        let grant_id = Uuid::now_v7();
+        sess_a
+            .grant_access(
+                sess_a.snapshot().await.unwrap().cursor,
+                crate::flow_store::access::FlowGrant {
+                    id: grant_id,
+                    grantee: client.source().clone(),
+                    target: AccessTarget::AllSessions,
+                    actions: [FlowAction::Discover, FlowAction::Send, FlowAction::Watch]
+                        .into_iter()
+                        .collect(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !client.allows_scope(&AccessTarget::RemoteHost("comp".into()), FlowAction::Discover),
+            "local AllSessions must never cover RemoteHost"
+        );
+
+        // 3. Granting `AccessTarget::RemoteHost("comp")` satisfies subsequent checks with zero prompt.
+        let remote_grant = Uuid::now_v7();
+        sess_a
+            .grant_access(
+                sess_a.snapshot().await.unwrap().cursor,
+                crate::flow_store::access::FlowGrant {
+                    id: remote_grant,
+                    grantee: client.source().clone(),
+                    target: AccessTarget::RemoteHost("comp".into()),
+                    actions: [
+                        FlowAction::Discover,
+                        FlowAction::ReadOutput,
+                        FlowAction::Send,
+                        FlowAction::Watch,
+                    ]
+                    .into_iter()
+                    .collect(),
+                },
+            )
+            .await
+            .unwrap();
+        let prov = provenance_for_remote_host(
+            &ctx,
+            "comp",
+            None,
+            None,
+            &[FlowAction::Send, FlowAction::Watch],
+        )
+        .unwrap();
+        assert!(
+            prov.flow_access.is_none(),
+            "remembered RemoteHost grant must clear subsequent prompts"
+        );
     }
 }

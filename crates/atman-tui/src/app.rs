@@ -1435,7 +1435,9 @@ impl AppState {
                             RiskKind::FilesystemWrite => ComposerRisk::FilesystemWrite,
                             RiskKind::ProcessSpawn => ComposerRisk::ProcessSpawn,
                             RiskKind::RepositoryMutation => ComposerRisk::RepositoryMutation,
-                            RiskKind::CrossSession | RiskKind::CrossProject => {
+                            RiskKind::CrossSession
+                            | RiskKind::CrossProject
+                            | RiskKind::CrossHost => {
                                 return Err(unavailable.into());
                             }
                         },
@@ -1523,6 +1525,7 @@ impl AppState {
                 repository_mutation: action(eager.repository_mutation),
                 cross_session: None,
                 cross_project: None,
+                cross_host: None,
             };
         }
     }

@@ -276,6 +276,7 @@ fn target(target: &AccessTarget) -> String {
         }
         AccessTarget::Session(id) => format!("Session {id} · all flows"),
         AccessTarget::AllSessions => "All sessions on this host".into(),
+        AccessTarget::RemoteHost(host) => format!("Remote host {host}"),
     }
 }
 

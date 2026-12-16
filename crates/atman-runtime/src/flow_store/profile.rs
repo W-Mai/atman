@@ -53,6 +53,7 @@ impl ManagementBinding {
                 }
                 AccessTarget::Session(id) => !id.is_nil(),
                 AccessTarget::AllSessions => true,
+                AccessTarget::RemoteHost(host) => !host.trim().is_empty(),
             };
             if grant.grantee.session_id.0 != self.session.id
                 || grant.grantee.instance_id.0.0.is_nil()

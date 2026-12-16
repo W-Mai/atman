@@ -482,6 +482,7 @@ fn flow_action_label(action: &atman_runtime::flow_store::access::FlowAction) -> 
 
 fn risk_label(risk: &str) -> &str {
     match risk {
+        "CrossHost" => "Cross-host access",
         "CrossProject" => "Cross-project access",
         "CrossSession" => "Cross-session access",
         "WorkspaceExternal" => "Outside workspace",
@@ -509,6 +510,11 @@ fn request_details(
             atman_runtime::flow_store::access::AccessTarget::AllSessions => {
                 "All sessions on host".to_string()
             }
+            atman_runtime::flow_store::access::AccessTarget::RemoteHost(host) => flow_access
+                .target_session_title
+                .as_deref()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Remote host {host}")),
             atman_runtime::flow_store::access::AccessTarget::Session(id) => flow_access
                 .target_session_title
                 .as_deref()
@@ -584,7 +590,7 @@ fn request_details(
         .iter()
         .filter(|risk| {
             !(provenance.flow_access.is_some()
-                && matches!(risk.as_str(), "CrossProject" | "CrossSession"))
+                && matches!(risk.as_str(), "CrossHost" | "CrossProject" | "CrossSession"))
         })
         .map(|risk| risk_label(risk))
         .collect();
@@ -607,6 +613,9 @@ fn request_details(
                     rows.detail("Target ID", &format!("{}/{}", flow.session_id.0, flow.instance_id));
                 }
                 atman_runtime::flow_store::access::AccessTarget::AllSessions => {}
+                atman_runtime::flow_store::access::AccessTarget::RemoteHost(host) => {
+                    rows.detail("Remote Host", host);
+                }
             }
         }
         rows.detail(
@@ -805,9 +814,25 @@ fn is_all_sessions_access(request: &PendingPermission) -> bool {
         })
 }
 
+fn is_remote_host_access(request: &PendingPermission) -> bool {
+    request
+        .payload
+        .provenance
+        .flow_access
+        .as_ref()
+        .is_some_and(|fa| {
+            matches!(
+                fa.target,
+                atman_runtime::flow_store::access::AccessTarget::RemoteHost(_)
+            )
+        })
+}
+
 fn scope_options(request: &PendingPermission) -> Vec<(u8, &'static str)> {
     let candidates: &[(u8, &str)] = if request.payload.provenance.flow_access.is_some() {
-        if is_all_sessions_access(request) {
+        if is_remote_host_access(request) {
+            &[(0, "Once (1×)"), (1, "Remote host")]
+        } else if is_all_sessions_access(request) {
             &[(0, "Once (1×)"), (1, "This session")]
         } else {
             &[(0, "Once (1×)"), (1, "Target session")]
@@ -826,6 +851,9 @@ fn approve_button_label(reviewed: &Reviewed, scope_index: u8) -> (&'static str, 
     match reviewed {
         Reviewed::Group(..) => ("Allow group", "Group"),
         Reviewed::Request(request) => match crate::approval::grant_scope(request, scope_index) {
+            Some(GrantScope::SessionFlowAccess) if is_remote_host_access(request) => {
+                ("Allow host", "Host")
+            }
             Some(GrantScope::SessionFlowAccess) if is_all_sessions_access(request) => {
                 ("Allow session", "Session")
             }
@@ -843,16 +871,35 @@ fn reviewed_accent(
 ) -> (crate::theme::ThemeColor, Option<&'static str>) {
     if let Some(Reviewed::Request(request)) = reviewed {
         if let Some(fa) = &request.payload.provenance.flow_access {
+            if matches!(
+                fa.target,
+                atman_runtime::flow_store::access::AccessTarget::RemoteHost(_)
+            ) {
+                return (t.warn, Some("Cross Host"));
+            }
             return if fa.cross_project {
                 (t.warn, Some("Cross Project"))
             } else {
                 (t.accent, Some("Same Project"))
             };
         }
+        if request
+            .payload
+            .provenance
+            .risks
+            .iter()
+            .any(|risk| risk == "CrossHost")
+        {
+            return (t.warn, Some("Cross Host"));
+        }
         let elevated = request.payload.provenance.risks.iter().any(|risk| {
             matches!(
                 risk.as_str(),
-                "CrossProject" | "DestructiveWrite" | "WorkspaceExternal" | "PrivilegeEscalation"
+                "CrossHost"
+                    | "CrossProject"
+                    | "DestructiveWrite"
+                    | "WorkspaceExternal"
+                    | "PrivilegeEscalation"
             )
         });
         if elevated {
@@ -1636,17 +1683,24 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
                     });
                 }
                 if let Some(req_remember) = decision(reviewed, PermissionAction::Approve, 1) {
+                    let remote_host = matches!(
+                        reviewed,
+                        Reviewed::Request(req) if is_remote_host_access(req)
+                    );
                     let all_sessions = matches!(
                         reviewed,
                         Reviewed::Request(req) if is_all_sessions_access(req)
                     );
+                    let (label, compact) = if remote_host {
+                        ("Allow host", "Host")
+                    } else if all_sessions {
+                        ("Allow session", "Session")
+                    } else {
+                        ("Allow target", "Target")
+                    };
                     buttons.push(ActionButton {
-                        label: if all_sessions {
-                            "Allow session"
-                        } else {
-                            "Allow target"
-                        },
-                        compact: if all_sessions { "Session" } else { "Target" },
+                        label,
+                        compact,
                         key: "m",
                         style: Style::default()
                             .fg(t.accent.into())

@@ -840,6 +840,14 @@ impl FlowClient {
             .or_else(|| crate::storage::data_dir().ok())
     }
 
+    pub(crate) fn weak_host(&self) -> crate::flow_runtime::host::WeakRuntimeHost {
+        self.host.downgrade()
+    }
+
+    pub(crate) fn runtime_host(&self) -> &crate::flow_runtime::host::RuntimeHost {
+        &self.host
+    }
+
     /// Best-effort synchronous peek of a Session's display title and project root for approval cards.
     pub(crate) fn peek_session_metadata(
         &self,

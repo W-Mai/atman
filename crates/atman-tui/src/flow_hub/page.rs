@@ -1450,6 +1450,9 @@ impl FlowHubPage {
                         atman_proto::access::SessionAccessTarget::AllSessions => {
                             "All sessions on host".to_string()
                         }
+                        atman_proto::access::SessionAccessTarget::RemoteHost { host } => {
+                            format!("Remote host {host}")
+                        }
                         atman_proto::access::SessionAccessTarget::Session { session_id } => grant
                             .target_session_title
                             .as_deref()
@@ -1574,6 +1577,10 @@ pub(super) fn relation_row(
                 Action::None
             }),
         ),
+        AccessTarget::RemoteHost(remote_alias) => (
+            format!("remote host {remote_alias}"),
+            Action::None,
+        ),
     };
     let open_source = matches!(endpoint, Endpoint::Source)
         || matches!(endpoint, Endpoint::Neighbor)
@@ -1592,6 +1599,7 @@ pub(super) fn relation_row(
                 format!("session {}", &session.to_string()[28..])
             }
             AccessTarget::AllSessions => "all sessions".into(),
+            AccessTarget::RemoteHost(remote_alias) => format!("host {remote_alias}"),
         }
     };
     Row {
@@ -1668,6 +1676,7 @@ pub(super) fn incident(relation: &FlowRelation, flow: &atman_runtime::flow_store
             AccessTarget::Flow(target) => target == flow,
             AccessTarget::Session(session) => *session == flow.session_id.0,
             AccessTarget::AllSessions => true,
+            AccessTarget::RemoteHost(_) => false,
         }
 }
 
