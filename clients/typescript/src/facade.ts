@@ -2650,6 +2650,23 @@ export class FlowClient {
     return chunk;
   }
 
+  /** Read one pushed `preview.push` block referenced in this Flow's conversation. */
+  async previewBlock(projectId: string, topicId: string, blockId: string, options: RequestOptions = {}) {
+    const valid = /^[A-Za-z0-9_-]{1,128}$/;
+    source(valid.test(projectId) && valid.test(topicId) && valid.test(blockId), "Invalid preview artifact reference");
+    const response = await this.#transport.request(
+      methods["flow.preview_block"],
+      { flow: this.#address, project_id: projectId, topic_id: topicId, block_id: blockId },
+      options,
+    );
+    sameFlow(this.#address, response.flow);
+    source(
+      response.project_id === projectId && response.topic_id === topicId && response.block.id === blockId,
+      "Preview block belongs to another artifact",
+    );
+    return response;
+  }
+
   /** Operator tokens only. */
   async cancelTimer(id: string, options: RequestOptions = {}) {
     const timer = canonicalUuid(id);
@@ -3123,6 +3140,29 @@ export class AtmanClient {
 
   editProject(request: Dtos["EditProjectRequest"], options: RequestOptions = {}): Promise<Dtos["EditProjectResponse"]> {
     return this.#transport.request(projectEdit, request, options);
+  }
+
+  /** List all preview topics saved for a project directory. Operator tokens only. */
+  async listProjectPreviews(projectRoot: string, options: RequestOptions = {}): Promise<Dtos["ProjectPreviewsResponse"]> {
+    source(projectRoot.length > 0 && projectRoot.length <= 4096, "Invalid project root");
+    return this.#transport.request(methods["project.preview_topics"], { project_root: projectRoot }, options);
+  }
+
+  /** Read all blocks of one preview topic. Operator tokens only. */
+  async readProjectPreviewTopic(
+    projectId: string,
+    topicId: string,
+    options: RequestOptions = {},
+  ): Promise<Dtos["ProjectPreviewTopicResponse"]> {
+    const valid = /^[A-Za-z0-9_-]{1,128}$/;
+    source(valid.test(projectId) && valid.test(topicId), "Invalid preview topic reference");
+    const response = await this.#transport.request(
+      methods["project.preview_topic"],
+      { project_id: projectId, topic_id: topicId },
+      options,
+    );
+    source(response.project_id === projectId && response.id === topicId, "Preview topic belongs to another artifact");
+    return response;
   }
 
   listWorkspaceRoots(options: RequestOptions = {}): Promise<Dtos["WorkspaceRootsResponse"]> {

@@ -599,6 +599,7 @@ fn permits(scope: Scope, method: Method) -> bool {
             | Method::SessionFlows
             | Method::FlowConversation
             | Method::FlowConversationImage
+            | Method::FlowPreviewBlock
             | Method::FlowEvents
     ) || device_rpc::required_scope(method).is_some_and(|required| scope.allows(required))
 }
@@ -674,7 +675,7 @@ async fn rpc(
         || method.is_some_and(is_work_detail)
         || matches!(
             method,
-            Some(Method::FlowConversationImage | Method::FlowDrafts)
+            Some(Method::FlowConversationImage | Method::FlowPreviewBlock | Method::FlowDrafts)
         );
     let grant = authorized(state.clone(), &headers, &HttpMethod::POST, bound).await?;
     let id = request.id.clone();
@@ -741,6 +742,34 @@ async fn rpc(
                 scope_verification(&mut params, grant.device.id);
                 request.params = Some(params);
             }
+        }
+        Method::FlowPreviewBlock => {
+            let Ok(target) =
+                serde_json::from_value::<atman_proto::preview_artifact::ReadFlowPreviewBlock>(
+                    params,
+                )
+            else {
+                return Ok(Json(reject()));
+            };
+            if target.flow.session_id.0 != grant.device.scope.session_id
+                || target.flow.instance_id.is_nil()
+            {
+                return Ok(Json(reject()));
+            }
+            let _permit = state
+                .requests
+                .try_acquire()
+                .map_err(|_| DeviceError::Capacity)?;
+            return tokio::select! {
+                biased;
+                _ = grant.retired() => Err(DeviceError::Unauthorized),
+                result = crate::flow_service::preview_artifact::read_block_for_device(&state.daemon, target) => {
+                    Ok(Json(match result {
+                        Ok(value) => JsonRpcResponse::ok(id, value),
+                        Err(error) => JsonRpcResponse::err(id, error),
+                    }))
+                }
+            };
         }
         Method::FlowDrafts => {
             let target = serde_json::from_value::<ReadFlowDraftsRequest>(params).ok();
@@ -925,6 +954,8 @@ mod tests {
             Method::FlowTerminals,
             Method::FlowMcpBrowse,
             Method::ProjectDirectory,
+            Method::ProjectPreviewTopics,
+            Method::ProjectPreviewTopic,
         ] {
             assert!(!permits(scope, method), "{}", method.name());
             assert!(

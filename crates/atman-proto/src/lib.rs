@@ -25,6 +25,7 @@ pub mod methods;
 pub mod model_definitions;
 pub mod overview;
 pub mod preview;
+pub mod preview_artifact;
 pub mod projects;
 pub mod providers;
 pub mod questions;

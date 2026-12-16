@@ -522,6 +522,7 @@ async fn dispatch_with_routing(
         | Method::FlowTimers
         | Method::FlowCancelTimer
         | Method::FlowMedia
+        | Method::FlowPreviewBlock
         | Method::FlowMediaSettings
         | Method::FlowMediaSettingsEdit
         | Method::FlowProviderLogin
@@ -710,6 +711,30 @@ async fn dispatch_with_routing(
             .await
             {
                 Ok(page) => typed_response(id, page),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
+        Method::ProjectPreviewTopics => {
+            match flow_service::preview_artifact::list_project_topics(
+                &state,
+                req.params.unwrap_or(json!({})),
+                principal_id,
+            )
+            .await
+            {
+                Ok(page) => typed_response(id, page),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
+        Method::ProjectPreviewTopic => {
+            match flow_service::preview_artifact::read_project_topic(
+                &state,
+                req.params.unwrap_or(json!({})),
+                principal_id,
+            )
+            .await
+            {
+                Ok(topic) => typed_response(id, topic),
                 Err(error) => JsonRpcResponse::err(id, error),
             }
         }

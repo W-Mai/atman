@@ -494,6 +494,24 @@ impl SessionCatalog {
         .map_err(io::Error::other)?
     }
 
+    /// Verify without opening an execution owner that a Flow's committed journal actually emitted
+    /// a `preview.push` result for `(project_id, topic_id, block_id)`.
+    pub async fn flow_references_preview_block(
+        &self,
+        flow: &FlowRef,
+        project_id: String,
+        topic_id: String,
+        block_id: String,
+    ) -> io::Result<bool> {
+        let read = self.recorded(flow.session_id.0).await?;
+        let flow = flow.clone();
+        crate::read_work::capture(move || {
+            read.flow_references_preview_block(&flow, &project_id, &topic_id, &block_id)
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+
     /// Recover the original scoped FormReply receipt without opening an execution owner.
     pub async fn observe_form_reply(
         &self,

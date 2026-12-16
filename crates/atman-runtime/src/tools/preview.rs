@@ -50,14 +50,38 @@ impl PreviewPush {
         }
     }
 
-    async fn ensure_project(&self) -> ResolveOutcome<String> {
+    fn is_default_local_url(&self) -> bool {
+        self.config.base_url == "http://127.0.0.1:65097"
+            || self.config.base_url == "http://localhost:65097"
+    }
+
+    fn resolve_project_path(&self, ctx: &ToolCtx) -> std::path::PathBuf {
+        if let Some(project) = ctx.project() {
+            return project.root().to_path_buf();
+        }
+        if let Some(workspace) = &ctx.fs_access.workspace {
+            return workspace.clone();
+        }
+        std::path::PathBuf::from(&self.config.project_abs_path)
+    }
+
+    fn resolve_store(&self, ctx: &ToolCtx) -> Result<crate::preview_store::PreviewStore, RuntimeError> {
+        let data_dir = match ctx.runtime_data_dir.as_ref().or(ctx.data_root.as_ref()) {
+            Some(root) => root.clone(),
+            None => crate::storage::data_dir()
+                .map_err(|e| RuntimeError::ToolFailed(format!("preview.push data_dir: {e}")))?,
+        };
+        Ok(crate::preview_store::PreviewStore::from_data_dir(data_dir))
+    }
+
+    async fn ensure_project(&self, project_path: &str) -> ResolveOutcome<String> {
         if let Some(pid) = self.project_id.lock().unwrap().clone() {
             return ResolveOutcome::Ok(pid);
         }
         let mut body = serde_json::Map::new();
         body.insert(
             "abs_path".into(),
-            serde_json::Value::String(self.config.project_abs_path.clone()),
+            serde_json::Value::String(project_path.to_string()),
         );
         if let Some(slug) = &self.config.project_hint_slug {
             body.insert("hint_slug".into(), serde_json::Value::String(slug.clone()));
@@ -213,7 +237,7 @@ impl Tool for PreviewPush {
         })
     }
 
-    fn call<'a>(&'a self, args: ToolArgs, _ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
+    fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
             let topic = extract_string(&args, "topic", 0)?;
             let title = extract_string(&args, "title", 1)?;
@@ -231,7 +255,38 @@ impl Tool for PreviewPush {
                 )));
             }
 
-            let pid = match self.ensure_project().await {
+            let block = build_block(&kind, &content, &args, self.config.max_body_bytes)?;
+            let project_path = self.resolve_project_path(ctx);
+
+            // For the default local preview endpoint, write directly to the shared on-disk
+            // PreviewStore so artifacts render immediately in Web UI / Mobile / standalone
+            // preview serve without requiring a localhost HTTP sidecar to be up first.
+            if self.is_default_local_url() {
+                let store = self.resolve_store(ctx)?;
+                let hint_slug = self.config.project_hint_slug.as_deref();
+                let (project, saved_topic, saved_block, _pos) = store
+                    .push_local_artifact(&project_path, hint_slug, &topic, &title, block)
+                    .map_err(|error| RuntimeError::ToolFailed(format!("preview.push: {error}")))?;
+                let preview_url = format!(
+                    "{}/p/{}/t/{}#{}",
+                    self.config.base_url.trim_end_matches('/'),
+                    project.id,
+                    saved_topic.id,
+                    saved_block.id
+                );
+                return Ok(Value::Struct(vec![
+                    ("status".into(), Value::Str("ok".into())),
+                    ("project_id".into(), Value::Str(project.id)),
+                    ("topic_id".into(), Value::Str(saved_topic.id)),
+                    ("block_id".into(), Value::Str(saved_block.id)),
+                    ("title".into(), Value::Str(saved_topic.title)),
+                    ("kind".into(), Value::Str(saved_block.kind)),
+                    ("url".into(), Value::Str(preview_url)),
+                ]));
+            }
+
+            let project_path_str = project_path.display().to_string();
+            let pid = match self.ensure_project(&project_path_str).await {
                 ResolveOutcome::Ok(id) => id,
                 ResolveOutcome::Unavailable => return Ok(unavailable()),
                 ResolveOutcome::Fail(msg) => {
@@ -243,7 +298,6 @@ impl Tool for PreviewPush {
                 .await
                 .map_err(|e| RuntimeError::ToolFailed(format!("preview.push: {e}")))?;
 
-            let block = build_block(&kind, &content, &args, self.config.max_body_bytes)?;
             let url = format!(
                 "{}/api/projects/{pid}/topics/{topic}/blocks",
                 self.config.base_url
@@ -269,6 +323,8 @@ impl Tool for PreviewPush {
                         ("project_id".into(), Value::Str(pid)),
                         ("topic_id".into(), Value::Str(topic)),
                         ("block_id".into(), Value::Str(block_id)),
+                        ("title".into(), Value::Str(title)),
+                        ("kind".into(), Value::Str(kind)),
                         ("url".into(), Value::Str(preview_url)),
                     ]))
                 }
@@ -906,5 +962,45 @@ mod tests {
             ping("http://127.0.0.1:1", 200).await,
             PingResult::Unavailable
         ));
+    }
+
+    #[tokio::test]
+    async fn default_local_push_writes_directly_to_preview_store_without_http_server() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tool = PreviewPush::new(PreviewConfig::default());
+        let mut ctx = ToolCtx::new();
+        ctx.runtime_data_dir = Some(data_dir.path().to_path_buf());
+        ctx.fs_access.workspace = Some(workspace.path().to_path_buf());
+
+        let args = ToolArgs {
+            positional: vec![
+                Value::Str("inline-arch".into()),
+                Value::Str("Architecture Overview".into()),
+                Value::Str("graph TD; A-->B".into()),
+            ],
+            named: vec![("kind".into(), Value::Str("mermaid".into()))],
+        };
+        let result = tool.call(args, &ctx).await.unwrap();
+        let Value::Struct(fields) = result else {
+            panic!("expected struct");
+        };
+        let get = |name: &str| match &fields.iter().find(|(k, _)| k == name).unwrap().1 {
+            Value::Str(s) => s.clone(),
+            other => panic!("expected string for {name}, got {other:?}"),
+        };
+        assert_eq!(get("status"), "ok");
+        assert_eq!(get("topic_id"), "inline-arch");
+        assert_eq!(get("title"), "Architecture Overview");
+        assert_eq!(get("kind"), "mermaid");
+
+        let store = crate::preview_store::PreviewStore::from_data_dir(data_dir.path());
+        let (topic, block) = store
+            .read_block(&get("project_id"), "inline-arch", &get("block_id"))
+            .unwrap()
+            .expect("block written directly to PreviewStore");
+        assert_eq!(topic.title, "Architecture Overview");
+        assert_eq!(block.kind, "mermaid");
+        assert_eq!(block.payload["source"], "graph TD; A-->B");
     }
 }

@@ -84,6 +84,7 @@ pub mod permission;
 pub mod permission_audit;
 pub mod platform;
 pub mod presentation;
+pub mod preview_store;
 pub mod project_catalog;
 pub mod projection;
 pub mod provider;

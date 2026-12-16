@@ -109,6 +109,36 @@ fn inspect_flow_prefix(
     Ok(journal)
 }
 
+fn message_references_preview_block(
+    message: &Message,
+    project_id: &str,
+    topic_id: &str,
+    block_id: &str,
+) -> bool {
+    use crate::message::{MessagePart, MessageRole};
+    if message.role != MessageRole::Tool {
+        return false;
+    }
+    message.parts.iter().any(|part| {
+        let MessagePart::ToolResult {
+            content, is_error, ..
+        } = part
+        else {
+            return false;
+        };
+        if *is_error {
+            return false;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
+            return false;
+        };
+        value.get("status").and_then(serde_json::Value::as_str) == Some("ok")
+            && value.get("project_id").and_then(serde_json::Value::as_str) == Some(project_id)
+            && value.get("topic_id").and_then(serde_json::Value::as_str) == Some(topic_id)
+            && value.get("block_id").and_then(serde_json::Value::as_str) == Some(block_id)
+    })
+}
+
 impl super::SessionInspection {
     pub(crate) fn observe_approval_receipt(
         &self,
@@ -131,6 +161,60 @@ impl super::SessionInspection {
             },
         )?;
         Ok(query.decisions)
+    }
+
+    /// Return whether a Flow's committed journal contains a `preview.push` tool result referencing
+    /// the exact `(project_id, topic_id, block_id)` triple.
+    pub(crate) fn flow_references_preview_block(
+        &self,
+        flow: &FlowRef,
+        project_id: &str,
+        topic_id: &str,
+        block_id: &str,
+    ) -> io::Result<bool> {
+        let mut matched = false;
+        inspect_flow_journal(
+            &self.dir,
+            &self.projection,
+            &flow.instance_id,
+            |_, facts| {
+                if matched {
+                    return Ok(());
+                }
+                for fact in facts {
+                    match fact {
+                        FlowFact::MessagePublished(publication) => {
+                            if message_references_preview_block(
+                                &publication.message,
+                                project_id,
+                                topic_id,
+                                block_id,
+                            ) {
+                                matched = true;
+                                break;
+                            }
+                        }
+                        FlowFact::LegacyRecords(records) => {
+                            for record in records {
+                                if let Some(crate::event::Event::ToolResultMsg {
+                                    message, ..
+                                }) = record.project_event()?
+                                    && message_references_preview_block(
+                                        &message, project_id, topic_id, block_id,
+                                    )
+                                {
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        Ok(matched)
     }
 
     /// Read shared final-answer publications without opening an execution owner. Journal

@@ -150,6 +150,8 @@ pub struct ToolCtx {
     pub session_dir: Option<std::path::PathBuf>,
     pub output_store: Option<std::sync::Arc<crate::tools::tool_output::OutputStore>>,
     pub data_root: Option<std::path::PathBuf>,
+    /// Daemon/runtime data root (`~/.local/share/atman` or `--data-dir`) for host-level stores such as previews.
+    pub runtime_data_dir: Option<std::path::PathBuf>,
     pub project_index: Option<std::sync::Arc<crate::index::AnchorIndex>>,
     project_binding: ProjectBinding,
     pub fs_access: crate::fs_access::FsAccessPolicy,

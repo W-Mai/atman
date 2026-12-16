@@ -59,6 +59,7 @@ mod model_definitions;
 pub(crate) mod operator_session;
 pub(crate) mod overview;
 mod preview;
+pub(crate) mod preview_artifact;
 pub(crate) mod project_storage;
 pub(crate) mod provider_login;
 mod providers;
@@ -500,6 +501,9 @@ pub(crate) async fn dispatch(
     if let Request::ConversationWorkflowGraph(request) = request {
         return Box::pin(conversation::workflow_graph(&state, request)).await;
     }
+    if let Request::PreviewBlock(request) = request {
+        return preview_artifact::read_block(&state, request).await;
+    }
     if let Request::ApprovalQueue(request) = request {
         return approvals::snapshot(&state, request);
     }
@@ -712,6 +716,7 @@ enum Request {
     Timers(atman_proto::timers::ReadFlowTimers),
     CancelTimer(atman_proto::timers::CancelTimerRequest),
     Media(atman_proto::media::ReadFlowMedia),
+    PreviewBlock(atman_proto::preview_artifact::ReadFlowPreviewBlock),
     MediaSettings(atman_proto::media_settings::MediaSettingsQuery),
     MediaSettingsEdit(atman_proto::media_settings::MediaSettingsEdit),
     ProviderLogin(atman_proto::providers::StartProviderLogin),
@@ -910,6 +915,7 @@ impl Request {
             Method::FlowTimers => Self::Timers(decode(params)?),
             Method::FlowCancelTimer => Self::CancelTimer(decode(params)?),
             Method::FlowMedia => Self::Media(decode(params)?),
+            Method::FlowPreviewBlock => Self::PreviewBlock(decode(params)?),
             Method::FlowMediaSettings => Self::MediaSettings(decode(params)?),
             Method::FlowMediaSettingsEdit => Self::MediaSettingsEdit(decode(params)?),
             Method::FlowProviderLogin => Self::ProviderLogin(decode(params)?),
@@ -1227,6 +1233,10 @@ impl Request {
             }
             Self::Media(r) => {
                 media::validate(r)?;
+                (r.flow.session_id.0, Some(r.flow.instance_id))
+            }
+            Self::PreviewBlock(r) => {
+                preview_artifact::validate_block(r)?;
                 (r.flow.session_id.0, Some(r.flow.instance_id))
             }
             Self::MediaSettings(r) => (r.flow.session_id.0, Some(r.flow.instance_id)),
@@ -1906,6 +1916,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
             unreachable!("conversation is dispatched without ownership")
         }
         Request::Preview(_) => unreachable!("preview is dispatched without ownership"),
+        Request::PreviewBlock(_) => unreachable!("preview block is dispatched without ownership"),
         Request::Drafts(_) => unreachable!("drafts are dispatched without ownership"),
         Request::ApprovalQueue(_) | Request::ApprovalApply(_) | Request::ApprovalStatus(_) => {
             unreachable!("approval requests are dispatched against the loaded owner")

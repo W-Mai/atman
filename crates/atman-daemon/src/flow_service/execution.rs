@@ -106,6 +106,7 @@ impl SessionService {
                 })
                 .await?;
                 let mut executor = runtime.executor;
+                executor.tool_ctx.runtime_data_dir = Some(state.data_dir().to_path_buf());
                 executor.tool_ctx.prompt_resolver = Some(self.prompts.as_ref().map_or_else(
                     || {
                         Arc::new(DaemonPromptResolver::new(state))

@@ -282,6 +282,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::FlowMedia => {
             parsed::<atman_proto::media::ReadFlowMedia>(params, |v| Some(v.flow.session_id.0))
         }
+        Method::FlowPreviewBlock => {
+            parsed::<atman_proto::preview_artifact::ReadFlowPreviewBlock>(params, |v| {
+                Some(v.flow.session_id.0)
+            })
+        }
         Method::FlowMediaSettings => {
             parsed::<atman_proto::media_settings::MediaSettingsQuery>(params, |v| {
                 Some(v.flow.session_id.0)

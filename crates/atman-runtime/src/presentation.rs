@@ -483,7 +483,7 @@ pub fn presented_tool_use<'a>(
 /// secret (`token`, `env`) or anything else is not listed, so it never leaves, whatever its tool.
 const INPUT_FIELDS: &[&str] = &[
     "path", "paths", "file", "target", "cmd", "command", "cwd", "url", "query", "pattern", "name",
-    "server", "tool", "handle",
+    "server", "tool", "handle", "topic", "title", "kind",
 ];
 /// A `paths` list shows at most this many entries.
 const INPUT_LIST_ENTRIES: usize = 8;
