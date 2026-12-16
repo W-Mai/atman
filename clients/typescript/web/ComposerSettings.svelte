@@ -386,8 +386,8 @@
   input { min-inline-size: 0; inline-size: 100%; }
   .results { block-size: min(13rem, 27dvh); overflow: auto; scrollbar-gutter: stable; }
   .model-option[aria-selected="true"] { color: var(--heading); background: var(--hover); box-shadow: inset 2px 0 var(--accent); }
-  .model-option { inline-size: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; padding: 0.36rem 0.45rem; border: 0; border-block-end: 1px solid var(--line); text-align: start; font: inherit; }
-  .model-source { text-align: end; }
+  .model-option { inline-size: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; align-items: baseline; padding: 0.36rem 0.45rem; border: 0; border-block-end: 1px solid var(--line); text-align: start; font: inherit; }
+  .model-source { text-align: end; max-inline-size: 20ch; }
   .model-check { color: var(--accent); font-weight: 700; }
   .result-status { margin: 0; padding: 0.4rem 0.45rem; }
   .choices, .preference-state { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
