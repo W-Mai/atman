@@ -299,7 +299,8 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
             + 1;
         total.clamp(10, 22) as u16
     } else if !app.pending_permissions.is_empty() || app.approval_decisions.is_waiting() {
-        1
+        // 1-row top pad + 3-row elevated clickable card + 1-row bottom pad (matches `submission_queue.rs`).
+        5
     } else {
         0
     }
@@ -993,87 +994,115 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
     );
 
     if !app.approval_review.open {
-        let inner = Rect::new(
-            area.x + 1,
-            area.y,
-            area.width.saturating_sub(2),
-            area.height,
-        );
-        if inner.width == 0 {
+        let card = if area.height >= 5 {
+            Rect::new(
+                area.x + 1,
+                area.y + 1,
+                area.width.saturating_sub(2),
+                area.height.saturating_sub(2),
+            )
+        } else {
+            Rect::new(
+                area.x + 1,
+                area.y,
+                area.width.saturating_sub(2),
+                area.height,
+            )
+        };
+        if card.width < 4 || card.height == 0 {
             return ApprovalHitMap::default();
         }
-        let count = app.pending_permissions.len();
-        let review_label = if inner.width >= 34 {
-            " Review  ↗ "
+        let hovered = pointer_in(area, pointer);
+        let card_bg: ratatui::style::Color = if hovered {
+            t.work_hover_bg.into()
         } else {
-            " ↗ "
+            t.work_detail_bg.into()
         };
-        let review_w = (crate::width::width(review_label) as u16).min(inner.width);
-        let review_rect = Rect::new(inner.right() - review_w, inner.y, review_w, 1);
+        frame.render_widget(Block::default().style(Style::default().bg(card_bg)), card);
+        // Signature `▌` accent bar across full card height (matching `submission_queue.rs:463`).
+        let bar_lines: Vec<Line<'static>> = (0..card.height)
+            .map(|_| Line::from(Span::styled("▌", Style::default().fg(t.warn.into()).bg(card_bg))))
+            .collect();
+        frame.render_widget(
+            Paragraph::new(bar_lines),
+            Rect::new(card.x, card.y, 1, card.height),
+        );
+
+        let mid_y = card.y + card.height / 2;
+        let count = app.pending_permissions.len();
+        let review_label = if card.width >= 38 {
+            " Review  ↗ "
+        } else if card.width >= 20 {
+            " ↗ "
+        } else {
+            ""
+        };
+        let review_w = (crate::width::width(review_label) as u16).min(card.width.saturating_sub(3));
         let waiting_suffix = if app.approval_decisions.is_waiting() {
             " … "
         } else {
             ""
         };
         let waiting_w = crate::width::width(waiting_suffix) as u16;
-        let left_avail = inner
-            .width
-            .saturating_sub(review_w.saturating_add(waiting_w).saturating_add(1))
-            as usize;
+        let content_x = card.x.saturating_add(2);
+        let right_edge = card.right().saturating_sub(1);
+        let review_x = right_edge.saturating_sub(review_w);
+        let left_avail = review_x
+            .saturating_sub(waiting_w)
+            .saturating_sub(content_x)
+            .saturating_sub(1) as usize;
         let mut left_spans = vec![Span::styled(
-            format!(
-                " Approval · {count} {} ",
-                if count == 1 { "waiting" } else { "waiting" }
-            ),
+            format!("Approval · {count} waiting"),
             Style::default()
                 .fg(t.warn.into())
-                .bg(t.work_bg.into()),
+                .bg(card_bg)
+                .add_modifier(Modifier::BOLD),
         )];
         if let Some(first) = app.pending_permissions.values().next() {
             let used = crate::width::spans_width(left_spans.iter());
-            let title_avail = left_avail.saturating_sub(used + 3);
+            let title_avail = left_avail.saturating_sub(used + 5);
             if title_avail >= 8 {
                 let (title, _) =
                     approval_labels(&first.payload.tool, first.payload.call_intent.as_ref());
                 left_spans.push(Span::styled(
-                    format!("·  {}", crate::width::truncate(&title, title_avail)),
-                    Style::default()
-                        .fg(t.subtle_fg.into())
-                        .bg(t.work_bg.into()),
+                    format!("  ·  {}", crate::width::truncate(&title, title_avail)),
+                    Style::default().fg(t.tinted_fg.into()).bg(card_bg),
                 ));
             }
         }
-        frame.render_widget(
-            Paragraph::new(Line::from(crate::width::truncate_spans(
-                left_spans,
-                left_avail,
-                None,
-            )))
-            .style(Style::default().bg(t.work_bg.into())),
-            Rect::new(inner.x, inner.y, left_avail as u16, 1),
-        );
-        if waiting_w > 0 && review_rect.x >= inner.x + waiting_w {
+        if left_avail > 0 {
             frame.render_widget(
-                Paragraph::new(waiting_suffix).style(
-                    Style::default()
-                        .fg(t.subtle_fg.into())
-                        .bg(t.work_bg.into()),
-                ),
-                Rect::new(review_rect.x - waiting_w, inner.y, waiting_w, 1),
+                Paragraph::new(Line::from(crate::width::truncate_spans(
+                    left_spans,
+                    left_avail,
+                    None,
+                )))
+                .style(Style::default().bg(card_bg)),
+                Rect::new(content_x, mid_y, left_avail as u16, 1),
             );
         }
-        let btn_bg = if pointer_in(review_rect, pointer) {
-            t.work_hover_bg
-        } else {
-            t.work_detail_bg
-        };
-        frame.render_widget(
-            Paragraph::new(crate::width::truncate(review_label, review_w as usize))
-                .centered()
-                .style(Style::default().fg(t.tinted_fg.into()).bg(btn_bg.into())),
-            review_rect,
-        );
-        hits.push((review_rect, ApprovalClick::Open));
+        if waiting_w > 0 && review_x >= content_x + waiting_w {
+            frame.render_widget(
+                Paragraph::new(waiting_suffix)
+                    .style(Style::default().fg(t.subtle_fg.into()).bg(card_bg)),
+                Rect::new(review_x - waiting_w, mid_y, waiting_w, 1),
+            );
+        }
+        if review_w > 0 {
+            frame.render_widget(
+                Paragraph::new(crate::width::truncate(review_label, review_w as usize))
+                    .right_aligned()
+                    .style(
+                        Style::default()
+                            .fg(t.accent.into())
+                            .bg(card_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                Rect::new(review_x, mid_y, review_w, 1),
+            );
+        }
+        // Entire collapsed banner is clickable to open the approval review.
+        hits.push((area, ApprovalClick::Open));
         return ApprovalHitMap(hits);
     }
 
@@ -1982,5 +2011,28 @@ mod tests {
             !ui.app.approval_hitmap.0.is_empty(),
             "approval card must remain visible on short terminals"
         );
+
+        // Collapsed banner uses generous 5-row padded card with full-area click target + hover.
+        ui.app.approval_review.open = false;
+        let collapsed_h = height(&ui.app, 86);
+        assert_eq!(collapsed_h, 5);
+        let mut collapsed =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(86, collapsed_h)).unwrap();
+        let mut collapsed_hits = ApprovalHitMap::default();
+        ui.app.approval_review.pointer = Some((4, 2));
+        collapsed
+            .draw(|f| {
+                collapsed_hits = render(f, f.area(), &mut ui.app);
+            })
+            .unwrap();
+        assert_eq!(collapsed_hits.at(2, 0), Some(ApprovalClick::Open));
+        assert_eq!(collapsed_hits.at(12, 2), Some(ApprovalClick::Open));
+        assert_eq!(collapsed_hits.at(80, 4), Some(ApprovalClick::Open));
+        let t = crate::theme::theme();
+        let cbuf = collapsed.backend().buffer();
+        assert_eq!(cbuf[(0, 0)].bg, t.work_bg.into_inner());
+        assert_eq!(cbuf[(1, 2)].symbol(), "▌");
+        assert_eq!(cbuf[(4, 2)].bg, t.work_hover_bg.into_inner());
+        assert_eq!(cbuf[(0, 4)].bg, t.work_bg.into_inner());
     }
 }

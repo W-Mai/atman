@@ -1812,6 +1812,67 @@ impl Tool for MemoryHistorySearch {
                 Some(Value::Int(n)) if *n > 0 => (*n as usize).min(50),
                 _ => 10,
             };
+
+            // Persistent FlowStore instances use the authoritative `history_search` engine, which
+            // searches committed Flow transcripts across the current session or all sessions in the
+            // same project (plus any retained legacy project SQLite indexes).
+            if let Ok(Some(client)) = ctx.instance_client() {
+                let data_hint = ctx.runtime_data_dir.as_deref().or(ctx.data_root.as_deref());
+                if let Some(data_dir) = client.resolve_data_dir(data_hint) {
+                    let source_flow = client.source().clone();
+                    let query_owned = query.clone();
+                    let hs_scope = match scope {
+                        HistoryScope::Project => crate::history_search::SearchScope::Project,
+                        HistoryScope::Session => crate::history_search::SearchScope::Session,
+                    };
+                    let persistent = tokio::task::spawn_blocking(move || {
+                        if crate::flow_store::RuntimeStore::inspect_session(
+                            &data_dir,
+                            source_flow.session_id.0,
+                        )
+                        .is_err()
+                        {
+                            return Ok(None);
+                        }
+                        crate::history_search::search(
+                            &data_dir,
+                            &crate::history_search::SearchSource::Instance(source_flow),
+                            &crate::history_search::SearchRequest {
+                                query: query_owned,
+                                scope: hs_scope,
+                            },
+                            &tokio_util::sync::CancellationToken::new(),
+                        )
+                        .map(Some)
+                    })
+                    .await
+                    .map_err(|e| RuntimeError::ToolFailed(format!("history.search: {e}")))?
+                    .map_err(|e| RuntimeError::ToolFailed(format!("history.search: {e}")))?;
+
+                    if let Some(results) = persistent {
+                        let total = results.hits.len();
+                        let hits: Vec<Value> = results
+                            .hits
+                            .into_iter()
+                            .take(limit)
+                            .map(|hit| {
+                                Value::Struct(vec![
+                                    ("session_id".into(), Value::Str(hit.session_id)),
+                                    ("seq".into(), Value::Int(hit.seq as i64)),
+                                    ("ts".into(), Value::Str(hit.ts)),
+                                    ("kind".into(), Value::Str(hit.kind)),
+                                    ("snippet".into(), Value::Str(hit.snippet)),
+                                ])
+                            })
+                            .collect();
+                        return Ok(Value::Struct(vec![
+                            ("total".into(), Value::Int(total as i64)),
+                            ("hits".into(), Value::List(hits)),
+                        ]));
+                    }
+                }
+            }
+
             let Some(store) = ctx.history_store.clone() else {
                 return Err(RuntimeError::ToolFailed(
                     "memory.history.search: no history store on context".into(),
@@ -1846,6 +1907,126 @@ impl Tool for MemoryHistorySearch {
     }
 }
 
+fn history_session_provenance(
+    args: &ToolArgs,
+    ctx: &ToolCtx,
+) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+    let Some(Value::Str(sid)) = args.named("session_id") else {
+        return Ok(crate::permission::ResourceProvenance::none());
+    };
+    let sid = sid.trim();
+    if sid.is_empty() {
+        return Ok(crate::permission::ResourceProvenance::none());
+    }
+    let Ok(Some(client)) = ctx.instance_client() else {
+        return Ok(crate::permission::ResourceProvenance::none());
+    };
+    let Ok(target_uuid) = uuid::Uuid::parse_str(sid) else {
+        return Ok(crate::permission::ResourceProvenance::none());
+    };
+    if target_uuid == client.source().session_id.0 {
+        return Ok(crate::permission::ResourceProvenance::none());
+    }
+    super::flow_access_gate::provenance_for_target(
+        ctx,
+        crate::flow_store::access::AccessTarget::Session(target_uuid),
+        &[crate::flow_store::access::FlowAction::ReadContext],
+    )
+}
+
+fn resolve_history_session_id(
+    args: &ToolArgs,
+    ctx: &ToolCtx,
+    tool_name: &str,
+) -> Result<String, RuntimeError> {
+    if let Some(Value::Str(sid)) = args.named("session_id")
+        && !sid.trim().is_empty()
+    {
+        return Ok(sid.trim().to_owned());
+    }
+    if let Ok(Some(client)) = ctx.instance_client() {
+        return Ok(client.source().session_id.0.to_string());
+    }
+    if let Some(sid) = ctx.session_id.as_deref()
+        && !sid.trim().is_empty()
+    {
+        return Ok(sid.trim().to_owned());
+    }
+    if let Some(current_dir) = ctx.session_dir.as_ref() {
+        return Ok(current_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default());
+    }
+    Err(RuntimeError::ToolFailed(format!(
+        "{tool_name}: no session dir or session id on context"
+    )))
+}
+
+fn load_persistent_session_messages(
+    data_dir: &std::path::Path,
+    target_session: uuid::Uuid,
+    preferred_flow: Option<crate::flow_store::FlowInstanceId>,
+    role_filter: Option<&[String]>,
+) -> Result<Option<Vec<crate::message::Message>>, RuntimeError> {
+    let read = match crate::flow_store::RuntimeStore::inspect_session(data_dir, target_session) {
+        Ok(read) => read,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(RuntimeError::ToolFailed(format!(
+                "history: inspect session {target_session}: {err}"
+            )));
+        }
+    };
+    let flow_id = preferred_flow
+        .filter(|id| read.projection.flows.iter().any(|entry| entry.id == *id))
+        .or_else(|| read.projection.default_flow.clone())
+        .or_else(|| read.projection.flows.first().map(|entry| entry.id.clone()));
+    let Some(flow_id) = flow_id else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut messages = Vec::new();
+    read.inspect_flow_updates(&flow_id, |_, facts| {
+        for update in facts {
+            for msg in update.shared_messages() {
+                if msg.origin != crate::message::MessageOrigin::Internal {
+                    messages.push(msg.clone());
+                }
+            }
+            if let crate::flow_store::view::FlowUpdate::LegacyRecords(records) = update {
+                for record in records {
+                    if let Some(event) = record.project_event()? {
+                        match event {
+                            crate::event::Event::UserMsg { message, .. }
+                            | crate::event::Event::AssistantMsg { message, .. }
+                            | crate::event::Event::ToolResultMsg { message, .. }
+                            | crate::event::Event::SystemMsg { message, .. }
+                            | crate::event::Event::DeferredFormApplied { message, .. } => {
+                                if message.origin != crate::message::MessageOrigin::Internal {
+                                    messages.push(message);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+    .map_err(|err| {
+        RuntimeError::ToolFailed(format!(
+            "history: inspect flow {target_session}/{flow_id}: {err}"
+        ))
+    })?;
+    if let Some(roles) = role_filter
+        && !roles.is_empty()
+    {
+        messages.retain(|msg| roles.iter().any(|role| role == msg.role.as_str()));
+    }
+    Ok(Some(messages))
+}
+
 pub struct MemoryHistoryRead;
 
 impl Tool for MemoryHistoryRead {
@@ -1861,9 +2042,10 @@ impl Tool for MemoryHistoryRead {
         Some(
             "Paginate through past messages of a session by turn index. Prefer \
              memory.history.search first to find a hit, then call this for surrounding context. \
-             Params: session_id (string, default current session's directory name), offset \
+             Params: session_id (string, default current session), offset \
              (1-based turn index, default 1), limit (int, default 20, max 100), role_filter \
-             (comma-separated: user,assistant,tool,system; default all).",
+             (comma-separated: user,assistant,tool,system; default all). Reading another \
+             session requires read_context authorization.",
         )
     }
 
@@ -1879,20 +2061,17 @@ impl Tool for MemoryHistoryRead {
         })
     }
 
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        history_session_provenance(args, ctx)
+    }
+
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
-            let Some(current_dir) = ctx.session_dir.as_ref() else {
-                return Err(RuntimeError::ToolFailed(
-                    "memory.history.read: no session dir on context".into(),
-                ));
-            };
-            let session_id = match args.named("session_id") {
-                Some(Value::Str(sid)) if !sid.is_empty() => sid.clone(),
-                _ => current_dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            };
+            let session_id = resolve_history_session_id(&args, ctx, "memory.history.read")?;
             let offset = match args.named("offset") {
                 Some(Value::Int(n)) if *n >= 1 => *n as usize,
                 _ => 1,
@@ -1910,6 +2089,68 @@ impl Tool for MemoryHistoryRead {
                 ),
                 _ => None,
             };
+
+            if let Ok(Some(client)) = ctx.instance_client()
+                && let Ok(target_uuid) = uuid::Uuid::parse_str(&session_id)
+            {
+                let is_self = target_uuid == client.source().session_id.0;
+                if !is_self
+                    && !client.allows_scope(
+                        &crate::flow_store::access::AccessTarget::Session(target_uuid),
+                        crate::flow_store::access::FlowAction::ReadContext,
+                    )
+                {
+                    return Err(RuntimeError::ToolFailed(format!(
+                        "permission denied: read_context on session {target_uuid} is not authorized"
+                    )));
+                }
+                let data_hint = ctx.runtime_data_dir.as_deref().or(ctx.data_root.as_deref());
+                if let Some(data_dir) = client.resolve_data_dir(data_hint) {
+                    let preferred_flow = is_self.then(|| client.source().instance_id.clone());
+                    let roles = role_filter.clone();
+                    let persistent = tokio::task::spawn_blocking(move || {
+                        load_persistent_session_messages(
+                            &data_dir,
+                            target_uuid,
+                            preferred_flow,
+                            roles.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(|e| RuntimeError::ToolFailed(format!("history.read: {e}")))??;
+
+                    if let Some(messages) = persistent {
+                        let total = messages.len() as u64;
+                        let offset0 = offset.saturating_sub(1);
+                        let end = (offset0 + limit).min(messages.len());
+                        let page_items = if offset0 >= messages.len() {
+                            Vec::new()
+                        } else {
+                            messages[offset0..end].to_vec()
+                        };
+                        let item_count = page_items.len();
+                        let items: Vec<Value> = page_items
+                            .into_iter()
+                            .map(|message| Value::Host(AtmanPayload::Message(message)))
+                            .collect();
+                        let start = offset;
+                        let end_idx = if item_count == 0 {
+                            start
+                        } else {
+                            start + item_count - 1
+                        };
+                        let header = format!("[history: turns {start}-{end_idx} of {total}]");
+                        return Ok(Value::Struct(vec![
+                            ("total".into(), Value::Int(total as i64)),
+                            ("offset".into(), Value::Int(offset as i64)),
+                            ("limit".into(), Value::Int(limit as i64)),
+                            ("header".into(), Value::Str(header)),
+                            ("items".into(), Value::List(items)),
+                        ]));
+                    }
+                }
+            }
+
             let Some(store) = ctx.history_store.clone() else {
                 return Err(RuntimeError::ToolFailed(
                     "memory.history.read: no history store on context".into(),
@@ -1964,7 +2205,8 @@ impl Tool for MemoryHistoryCount {
             "Return the total message count for a session. Lightweight — use this to check \
              how many messages exist before paginating with memory.history.read. \
              Params: session_id (string, default current session), role_filter \
-             (comma-separated: user,assistant,tool,system; default all).",
+             (comma-separated: user,assistant,tool,system; default all). Counting another \
+             session requires read_context authorization.",
         )
     }
 
@@ -1978,20 +2220,17 @@ impl Tool for MemoryHistoryCount {
         })
     }
 
+    fn invocation_provenance(
+        &self,
+        args: &ToolArgs,
+        ctx: &ToolCtx,
+    ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
+        history_session_provenance(args, ctx)
+    }
+
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
-            let Some(current_dir) = ctx.session_dir.as_ref() else {
-                return Err(RuntimeError::ToolFailed(
-                    "memory.history.count: no session dir on context".into(),
-                ));
-            };
-            let session_id = match args.named("session_id") {
-                Some(Value::Str(sid)) if !sid.is_empty() => sid.clone(),
-                _ => current_dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            };
+            let session_id = resolve_history_session_id(&args, ctx, "memory.history.count")?;
             let role_filter: Option<Vec<String>> = match args.named("role_filter") {
                 Some(Value::Str(s)) if !s.is_empty() => Some(
                     s.split(',')
@@ -2001,6 +2240,42 @@ impl Tool for MemoryHistoryCount {
                 ),
                 _ => None,
             };
+
+            if let Ok(Some(client)) = ctx.instance_client()
+                && let Ok(target_uuid) = uuid::Uuid::parse_str(&session_id)
+            {
+                let is_self = target_uuid == client.source().session_id.0;
+                if !is_self
+                    && !client.allows_scope(
+                        &crate::flow_store::access::AccessTarget::Session(target_uuid),
+                        crate::flow_store::access::FlowAction::ReadContext,
+                    )
+                {
+                    return Err(RuntimeError::ToolFailed(format!(
+                        "permission denied: read_context on session {target_uuid} is not authorized"
+                    )));
+                }
+                let data_hint = ctx.runtime_data_dir.as_deref().or(ctx.data_root.as_deref());
+                if let Some(data_dir) = client.resolve_data_dir(data_hint) {
+                    let preferred_flow = is_self.then(|| client.source().instance_id.clone());
+                    let roles = role_filter.clone();
+                    let persistent = tokio::task::spawn_blocking(move || {
+                        load_persistent_session_messages(
+                            &data_dir,
+                            target_uuid,
+                            preferred_flow,
+                            roles.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(|e| RuntimeError::ToolFailed(format!("history.count: {e}")))??;
+
+                    if let Some(messages) = persistent {
+                        return Ok(Value::Int(messages.len() as i64));
+                    }
+                }
+            }
+
             let Some(store) = ctx.history_store.clone() else {
                 return Err(RuntimeError::ToolFailed(
                     "memory.history.count: no history store on context".into(),

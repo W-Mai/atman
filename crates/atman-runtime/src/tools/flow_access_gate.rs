@@ -1170,4 +1170,144 @@ mod tests {
         assert!(matches!(denied, ApprovalOutcome::Deny { .. }));
         assert!(pending_for_user(&broker, ctx.session_id.as_deref().unwrap()).is_empty());
     }
+
+    #[tokio::test]
+    async fn persistent_memory_history_search_project_and_cross_session_read_count_work() {
+        use crate::flow_store::publication::MessagePublication;
+        use crate::message::{Message, MessageOrigin};
+        use crate::tools::memory::{MemoryHistoryCount, MemoryHistoryRead, MemoryHistorySearch};
+
+        // Two persistent sessions in the SAME project under Eager + Allow.
+        let eager_allow = TrustConfig {
+            mode: TrustMode::Eager,
+            escalation: crate::trust::EscalationPolicy::Allow,
+            ..Default::default()
+        };
+        let (_dir, _host, _sess_a, _worker_a, worker_b, _broker, _client_guard, ctx, _guard, _, _) =
+            build_two_session_fixture(true, eager_allow).await;
+
+        // Publish a committed message in session B's persistent FlowStore.
+        let state_b = worker_b.state().await.unwrap();
+        let atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active_b)) =
+            state_b.state()
+        else {
+            panic!("worker_b must be active");
+        };
+        let lease_b = active_b.lease.clone();
+        let mut msg_b = Message::assistant_text(
+            lease_b.turn.clone(),
+            "unique_project_needle_42 confirmed in sibling session",
+        );
+        msg_b.origin = MessageOrigin::FinalAnswer;
+        let ctx_b = ToolCtx::default()
+            .with_session_messages_handle(Arc::new(std::sync::Mutex::new(Vec::new())));
+        worker_b
+            .publish_final(
+                MessagePublication {
+                    id: Uuid::now_v7(),
+                    lease: lease_b.clone(),
+                    run: lease_b.run.clone(),
+                    context_run: None,
+                    message: msg_b,
+                    tool_artifacts: Vec::new(),
+                },
+                ctx_b,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // 1. memory.history.search(scope: "project") MUST succeed without legacy SQLite index
+        //    and find session B's committed message!
+        let search = MemoryHistorySearch;
+        let search_args = ToolArgs {
+            positional: vec![],
+            named: [
+                ("query".into(), Value::Str("unique_project_needle_42".into())),
+                ("scope".into(), Value::Str("project".into())),
+            ]
+            .into(),
+        };
+        let search_res = search
+            .call(search_args, &ctx)
+            .await
+            .expect("project scope search must work on persistent FlowStore")
+            .to_json()
+            .unwrap();
+        assert_eq!(search_res["total"], 1, "{search_res}");
+        assert_eq!(
+            search_res["hits"][0]["session_id"],
+            worker_b.address().session_id.0.to_string()
+        );
+
+        // 2. Direct unauthorized memory.history.count(session_id: B) fails closed.
+        let count_tool = MemoryHistoryCount;
+        let count_args = ToolArgs {
+            positional: vec![],
+            named: [(
+                "session_id".into(),
+                Value::Str(worker_b.address().session_id.0.to_string()),
+            )]
+            .into(),
+        };
+        assert!(
+            count_tool.call(count_args.clone(), &ctx).await.is_err(),
+            "reading another session without authorization must fail closed"
+        );
+
+        // 3. Through request_approval (Eager + Allow auto-issues transient ReadContext permit),
+        //    memory.history.count and memory.history.read return session B's real messages!
+        let outcome = request_approval(
+            &ctx,
+            "call_hist_count",
+            count_tool.name(),
+            &count_args,
+            count_tool.approval_level(&count_args, &ctx),
+            Some(&count_tool),
+        )
+        .await;
+        let ApprovalOutcome::Approve { authorization } = outcome else {
+            panic!("eager+allow should issue ReadContext transient permit");
+        };
+        let auth_ctx = ctx.authorized_for(*authorization);
+        let count_val = count_tool
+            .call(count_args, &auth_ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(count_val, 1);
+
+        let read_tool = MemoryHistoryRead;
+        let read_args = ToolArgs {
+            positional: vec![],
+            named: [(
+                "session_id".into(),
+                Value::Str(worker_b.address().session_id.0.to_string()),
+            )]
+            .into(),
+        };
+        let read_outcome = request_approval(
+            &ctx,
+            "call_hist_read",
+            read_tool.name(),
+            &read_args,
+            read_tool.approval_level(&read_args, &ctx),
+            Some(&read_tool),
+        )
+        .await;
+        let ApprovalOutcome::Approve { authorization } = read_outcome else {
+            panic!("eager+allow should authorize memory.history.read");
+        };
+        let read_ctx = ctx.authorized_for(*authorization);
+        let page = read_tool
+            .call(read_args, &read_ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(page["total"], 1, "{page}");
+        let body = serde_json::to_string(&page["items"]).unwrap();
+        assert!(body.contains("unique_project_needle_42"), "{body}");
+    }
 }

@@ -102,7 +102,7 @@ impl SessionAccess {
             return self.allows(source, flow, action);
         }
         if matches!(target, AccessTarget::Session(id) if *id == source.session_id.0)
-            && action == FlowAction::Discover
+            && matches!(action, FlowAction::Discover | FlowAction::ReadContext)
         {
             return true;
         }
@@ -126,7 +126,7 @@ impl SessionAccess {
             return self.allows_durable(source, flow, action);
         }
         if matches!(target, AccessTarget::Session(id) if *id == source.session_id.0)
-            && action == FlowAction::Discover
+            && matches!(action, FlowAction::Discover | FlowAction::ReadContext)
         {
             return true;
         }

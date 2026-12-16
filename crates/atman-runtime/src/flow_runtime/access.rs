@@ -823,6 +823,23 @@ impl FlowClient {
         Err(io::Error::other("could not commit session flow access grant"))
     }
 
+    /// Resolve the host data directory for inspecting persisted session stores on disk.
+    pub(crate) fn resolve_data_dir(
+        &self,
+        data_dir_hint: Option<&std::path::Path>,
+    ) -> Option<std::path::PathBuf> {
+        self.host
+            .storage_root(self.source().session_id.0)
+            .or_else(|| {
+                self.host
+                    .session_catalog()
+                    .data_dir()
+                    .map(std::path::Path::to_path_buf)
+            })
+            .or_else(|| data_dir_hint.map(std::path::Path::to_path_buf))
+            .or_else(|| crate::storage::data_dir().ok())
+    }
+
     /// Best-effort synchronous peek of a Session's display title and project root for approval cards.
     pub(crate) fn peek_session_metadata(
         &self,
@@ -837,15 +854,7 @@ impl FlowClient {
         let data_dir = self
             .host
             .storage_root(session_id)
-            .or_else(|| self.host.storage_root(self.source().session_id.0))
-            .or_else(|| {
-                self.host
-                    .session_catalog()
-                    .data_dir()
-                    .map(std::path::Path::to_path_buf)
-            })
-            .or_else(|| data_dir_hint.map(std::path::Path::to_path_buf))
-            .or_else(|| crate::storage::data_dir().ok());
+            .or_else(|| self.resolve_data_dir(data_dir_hint));
         let Some(data_dir) = data_dir else {
             return (live_title, None);
         };
