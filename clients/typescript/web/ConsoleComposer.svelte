@@ -919,38 +919,38 @@
     pointer-events: none;
     z-index: 3;
   }
-  .latest {
+  .console-button.latest {
     position: absolute;
-    inset-block-end: 0.65rem;
+    inset-block-end: 0.7rem;
     inset-inline-start: 50%;
     translate: -50% 0;
     pointer-events: auto;
     display: inline-flex;
     align-items: center;
-    gap: 0.35ch;
+    gap: 0.4ch;
     min-block-size: var(--row-h);
-    padding: 0.25rem 1.3ch;
+    padding: 0.3rem 1.4ch;
     border: 1px solid var(--line);
     border-inline-start: 2px solid var(--accent);
     border-radius: 0;
-    background: var(--surface);
+    background: var(--panel);
     color: var(--fg);
     font-family: var(--atman-mono);
     font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .latest[data-unread="true"] {
+  .console-button.latest[data-unread="true"] {
     border-color: var(--accent);
     color: var(--accent);
   }
-  .latest:not(:disabled):is(:hover, :focus-visible) {
+  .console-button.latest:not(:disabled):is(:hover, :focus-visible) {
     background: var(--work-hover);
     border-color: var(--accent);
     color: var(--accent);
   }
   @media (pointer: coarse) {
-    .latest {
+    .console-button.latest {
       min-block-size: 44px;
       padding-inline: 1.6ch;
     }
