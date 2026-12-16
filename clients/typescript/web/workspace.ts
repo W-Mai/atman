@@ -1337,7 +1337,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
         hostSettingsChanges.addEventListener("change", listener);
         return () => hostSettingsChanges.removeEventListener("change", listener);
       },
-      openProviders: providerCmd ? () => {
+      openProviders: (hostSettingsTarget?.providers || providerCmd) ? () => {
         const control = collectCommands(shell).find((command) => command.id === "providers")?.control;
         if (control && usable(shell, control)) control.click();
       } : undefined,
