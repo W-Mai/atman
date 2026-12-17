@@ -41,6 +41,7 @@ flow agent_loop(tools_called: bool, empty_wait_ms: int = 0) -> string {
             "host.list"
         ],
         deferred_tools: [
+            "host.add", "flow.open", "workspace.offload", "flow.crystallize",
             "flow.sessions", "flow.instances", "flow.status", "flow.result", "flow.output",
             "flow.interject", "flow.kill", "flow.close", "flow.control_batch", "flow.control_status",
             "watch", "watcher.list", "watcher.unwatch"
