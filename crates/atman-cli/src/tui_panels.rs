@@ -95,6 +95,15 @@ pub(crate) fn mutate_settings(
             atman_runtime::config_hub::ConfigHub::global()?.set_git_co_author_enabled(*enabled)?;
             Ok("Commit co-author setting saved".into())
         }
+        SettingsMutation::PromptSuggestion { enabled } => {
+            atman_runtime::config_hub::ConfigHub::global()?
+                .set_prompt_suggestion_enabled(*enabled)?;
+            Ok(if *enabled {
+                "Prompt suggestions enabled".into()
+            } else {
+                "Prompt suggestions disabled".into()
+            })
+        }
         SettingsMutation::CreateAlias { name, model } => {
             config.add_alias(name, model)?;
             Ok(format!("Alias {name} saved"))

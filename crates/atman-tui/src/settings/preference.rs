@@ -54,14 +54,21 @@ impl PreferenceRead {
         self.cancellation = CancellationToken::new();
         let runtime = tokio::runtime::Handle::try_current().map_err(|error| error.to_string())?;
         let mut source = self.source.clone();
-        if self.preference != Preference::GitCoAuthor && (refresh || source.failure().is_some()) {
+        if !matches!(
+            self.preference,
+            Preference::GitCoAuthor | Preference::PromptSuggestion
+        ) && (refresh || source.failure().is_some())
+        {
             source.invalidate();
         }
         let project = self.project.clone();
         let preference = self.preference;
         let cancelled = self.cancellation.clone();
         self.worker = Some(runtime.spawn(async move {
-            if preference == Preference::GitCoAuthor {
+            if matches!(
+                preference,
+                Preference::GitCoAuthor | Preference::PromptSuggestion
+            ) {
                 return super::projection::blocking(&cancelled, move || {
                     let config = atman_runtime::config_hub::ConfigHub::global()
                         .map_err(|error| error.to_string())?;

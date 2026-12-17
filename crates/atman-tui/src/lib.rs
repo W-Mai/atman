@@ -264,6 +264,10 @@ pub enum TuiControl {
     },
     SetInputPreference(atman_runtime::user_input::preferences::PreferenceEdit),
     RefreshInputPreferences,
+    RequestPromptSuggestion {
+        freshness: atman_runtime::prompt_suggestion::FreshnessKey,
+        cancellation: tokio_util::sync::CancellationToken,
+    },
     CancelFlow,
     GoalControl {
         request_id: Option<u64>,
@@ -579,6 +583,10 @@ pub enum TuiCommand {
     RemoteQuestionModels {
         question: uuid::Uuid,
         models: std::sync::Arc<atman_proto::questions::QuestionModelOptionsResponse>,
+    },
+    PromptSuggestion {
+        freshness: atman_runtime::prompt_suggestion::FreshnessKey,
+        suggestion: Option<String>,
     },
     OpenThemePicker,
     OpenModelPicker,

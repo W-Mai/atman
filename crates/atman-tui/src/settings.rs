@@ -15,6 +15,9 @@ pub enum SettingsMutation {
     GitCoAuthor {
         enabled: bool,
     },
+    PromptSuggestion {
+        enabled: bool,
+    },
     CreateAlias {
         name: String,
         model: String,
@@ -47,6 +50,7 @@ pub(crate) enum Preference {
     ProjectStorage,
     MathRendering,
     GitCoAuthor,
+    PromptSuggestion,
 }
 
 impl Preference {
@@ -88,6 +92,15 @@ impl Preference {
                         .map_err(|error| error.to_string())?,
                 ),
             ),
+            Self::PromptSuggestion => (
+                "Show next-turn prompt suggestions in the focused composer? Accept with →.".into(),
+                vec!["On".into(), "Off".into()],
+                usize::from(
+                    !config
+                        .prompt_suggestion_enabled()
+                        .map_err(|error| error.to_string())?,
+                ),
+            ),
         };
         Ok((FormKind::SingleSelect { prompt, options }, selected))
     }
@@ -105,6 +118,9 @@ impl Preference {
                 enabled: index == 0,
             }),
             (Self::GitCoAuthor, 0..=1) => Ok(SettingsMutation::GitCoAuthor {
+                enabled: index == 0,
+            }),
+            (Self::PromptSuggestion, 0..=1) => Ok(SettingsMutation::PromptSuggestion {
                 enabled: index == 0,
             }),
             _ => Err("Invalid setting selection".into()),

@@ -909,6 +909,9 @@ pub(crate) async fn run_frames(
         }
         refresh_navigation_progress(&mut app.app, hub.as_ref(), app.navigation_reply.is_some());
         app.app.tick_toasts();
+        let composer_focused = composer_is_focused(&views, hub.as_ref(), &app);
+        app.app
+            .sync_prompt_suggestion(&editor, composer_focused, handle.control_tx.as_ref());
         // Never wait for an OSC write; its completion wakes this loop for the next frame.
         if let Some(_output) = crate::clipboard::try_output() {
             if mouse_captured != app.app.mouse_captured {
@@ -1115,6 +1118,13 @@ pub(crate) async fn run_frames(
                 }
                 if persistent && !hub.as_ref().is_some_and(|hub| hub.visible()) {
                     let shortcuts = app.wm.focused_id().is_none() && !app.wm.modals.any_open() && app.selection_menu.is_none() && app.app.modal_notification.is_none() && !app.app.submission_focus;
+                    if shortcuts
+                        && matches!(&key, Some(Ok(CtEvent::Key(k))) if map_key(*k) == KeyAction::Escape)
+                        && app.app.dismiss_prompt_suggestion(&editor)
+                    {
+                        interrupt_prompt = None;
+                        continue;
+                    }
                     if let Some(Ok(event)) = &key {
                         let action = if app.wm.has_navigation_page() && matches!(event, CtEvent::Mouse(_)) {
                             views::Action::Pass
@@ -2756,6 +2766,13 @@ fn apply_view_command(
                 app.app.mark_visual_dirty();
             }
         }
+        TuiCommand::PromptSuggestion {
+            freshness,
+            suggestion,
+        } => {
+            app.app
+                .apply_prompt_suggestion(ticket, freshness, suggestion);
+        }
         TuiCommand::InputPreferenceResult(result) => {
             let Some(ticket) = ticket else {
                 return;
@@ -3600,6 +3617,27 @@ fn apply_view_command(
             app.app.replace_mcp_prompts(name, prompts);
         }
     }
+}
+
+fn composer_is_focused(
+    views: &views::Workspace,
+    hub: Option<&crate::flow_hub::FlowHub>,
+    app: &UiState,
+) -> bool {
+    !views.navigation_only()
+        && !hub.is_some_and(crate::flow_hub::FlowHub::visible)
+        && !views.editing_geometry()
+        && !app.app.project_sidebar.lock().unwrap().focused
+        && app.composer_visible()
+        && crate::key_handler::input_has_focus(app)
+        && app.selection_menu.is_none()
+        && !app.app.yank_mode
+        && app.app.startup_intro.is_none()
+        && (app.app.startup_card.is_none()
+            || app.app.startup_focus == crate::app::StartupFocus::Input)
+        && !(app.app.focus_rail.activity && app.app.flow_activity.keyboard_focus)
+        && !app.app.popup.is_open()
+        && !(app.app.approval_review.open && app.app.approval_review.focused)
 }
 
 fn approval_feedback(app: &mut AppState, id: uuid::Uuid) {

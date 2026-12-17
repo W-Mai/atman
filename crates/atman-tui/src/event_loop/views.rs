@@ -925,6 +925,7 @@ impl Workspace {
         ui.app.transcript_selection_pointer = None;
         ui.app.question_pointer = None;
         ui.app.thinking_click_origin = None;
+        ui.app.cancel_prompt_suggestion();
         ui.selection_menu = None;
         ui.wm.interaction.drag_target = None;
         ui.wm.interaction.resize_target = None;
@@ -978,7 +979,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn navigation_only(&self) -> bool {
+    pub(super) fn navigation_only(&self) -> bool {
         self.main.is_none() && self.windows.is_empty() && self.active.is_some()
     }
 
@@ -993,6 +994,7 @@ impl Workspace {
 
     fn show_navigation(&mut self, ui: &mut UiState, handle: &TuiHandle) {
         ui.app.conversation_closed = true;
+        ui.app.cancel_prompt_suggestion();
         ui.app.flow_loading = None;
         ui.app.flow_refreshing = false;
         ui.app.status_notes.remove("view-read");

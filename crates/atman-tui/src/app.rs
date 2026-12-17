@@ -936,6 +936,8 @@ pub struct AppState {
     pub(crate) input_preference_refresh: Option<ControlTicket>,
     pub(crate) input_controls: Vec<(crate::input::InputAction, ratatui::layout::Rect)>,
     pub(crate) input_hover: Option<crate::input::InputAction>,
+    pub(crate) composer_focused: bool,
+    pub(crate) prompt_suggestion: crate::composer::PromptSuggestionState,
     pub(crate) reasoning_meter: crate::input_reasoning::Meter,
     pub scroll_offset: u32,
     pub follow_tail: bool,
@@ -1768,6 +1770,7 @@ impl AppState {
         self.sub_agent_run_ids.clear();
         self.activity_nodes.clear();
         self.expanded_tools.clear();
+        self.clear_prompt_suggestion();
     }
 
     pub fn with_initial_items(mut self, items: Vec<OutputItem>) -> Self {

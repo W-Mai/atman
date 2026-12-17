@@ -47,6 +47,30 @@ impl Services {
     pub(super) fn discarded(&self) -> bool {
         self.discarded.load(std::sync::atomic::Ordering::Acquire)
     }
+
+    pub(super) async fn prompt_suggestion(
+        &self,
+        freshness: atman_runtime::prompt_suggestion::FreshnessKey,
+        forms: Arc<atman_runtime::session::FormRegistry>,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> Option<String> {
+        if self.discarded() || cancellation.is_cancelled() {
+            return None;
+        }
+        let worker = {
+            let service = self.state.lock().await;
+            service.worker.clone()
+        }?;
+        atman_runtime::prompt_suggestion::generate_for_worker(
+            &worker,
+            &self.scope.executor,
+            &self.scope.config,
+            freshness,
+            vec![forms],
+            cancellation,
+        )
+        .await
+    }
 }
 
 pub(super) fn handles(command: &TuiControl) -> bool {

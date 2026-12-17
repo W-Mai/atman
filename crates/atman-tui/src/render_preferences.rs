@@ -9,6 +9,7 @@ pub struct RenderPreferences {
     pub math: bool,
     pub diff_layout: DiffLayout,
     pub metrics_animation: bool,
+    pub prompt_suggestion: bool,
 }
 
 impl Default for RenderPreferences {
@@ -17,13 +18,14 @@ impl Default for RenderPreferences {
             math: true,
             diff_layout: DiffLayout::Split,
             metrics_animation: true,
+            prompt_suggestion: true,
         }
     }
 }
 
 thread_local! {
     static CURRENT: Cell<RenderPreferences> = const { Cell::new(RenderPreferences {
-        math: true, diff_layout: DiffLayout::Split, metrics_animation: true,
+        math: true, diff_layout: DiffLayout::Split, metrics_animation: true, prompt_suggestion: true,
     }) };
     static PASS: Cell<RenderPass> = const { Cell::new(RenderPass::Paint) };
 }
@@ -98,6 +100,7 @@ mod tests {
             math: false,
             diff_layout: DiffLayout::Unified,
             metrics_animation: false,
+            prompt_suggestion: false,
         };
         outer.with(|| {
             assert_eq!(RenderPreferences::current(), outer);

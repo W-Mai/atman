@@ -36,6 +36,7 @@ pub enum PaletteEntryId {
     SetProjectStorageScope,
     SetFormulaRendering,
     SetGitCoAuthor,
+    SetPromptSuggestion,
     OpenSettings,
     YankMode,
     CopyLastMessage,
@@ -291,6 +292,13 @@ pub const PALETTE_ENTRIES: &[PaletteEntry] = &[
         hint: "Add the Atman co-author trailer to the commit prompt",
         keyword: "git commit trailer attribution co-author setting",
     },
+    PaletteEntry {
+        id: PaletteEntryId::SetPromptSuggestion,
+        group: "Settings",
+        label: "Prompt Suggestions",
+        hint: "Toggle next-turn ghost prompt suggestions in the focused composer",
+        keyword: "prompt suggestion ghost autocomplete next turn composer setting",
+    },
     // ── Providers ──
     PaletteEntry {
         id: PaletteEntryId::ManageProviders,
@@ -387,6 +395,7 @@ impl PaletteEntryId {
             Self::SetProjectStorageScope => "storage",
             Self::SetFormulaRendering => "formula",
             Self::SetGitCoAuthor => "co-author",
+            Self::SetPromptSuggestion => "prompt-suggestion",
             Self::YankMode => "yank",
             Self::CopyLastMessage => "copy last-message",
             Self::CopyLastTool => "copy last-tool",

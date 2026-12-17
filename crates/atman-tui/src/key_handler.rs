@@ -1445,8 +1445,14 @@ pub(crate) fn handle_key(
             *interrupt_prompt = None;
         }
         KeyAction::CursorRight => {
-            editor.move_right();
-            *interrupt_prompt = None;
+            if let Some(suggestion) = app.accept_prompt_suggestion(editor) {
+                editor.replace_with(&suggestion);
+                *interrupt_prompt = None;
+                edited = true;
+            } else {
+                editor.move_right();
+                *interrupt_prompt = None;
+            }
         }
         KeyAction::CursorHome => {
             editor.move_home();
@@ -1555,6 +1561,10 @@ pub(crate) fn handle_key(
             *interrupt_prompt = None;
         }
         KeyAction::Escape => {
+            if app.dismiss_prompt_suggestion(editor) {
+                *interrupt_prompt = None;
+                return;
+            }
             if let Some(id) = app.wm.focused_id() {
                 if app.wm.panels.iter().any(|p| p.id == id) {
                     app.wm.request_close(id, &mut app.app);

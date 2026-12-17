@@ -1407,6 +1407,11 @@ impl WindowManager {
                     .form_modal
                     .open_preference(crate::settings::Preference::GitCoAuthor, app);
             }
+            PaletteEntryId::SetPromptSuggestion => {
+                self.modals
+                    .form_modal
+                    .open_preference(crate::settings::Preference::PromptSuggestion, app);
+            }
             PaletteEntryId::SearchHistory => {
                 self.modals.history_search.open_for(app, control_tx);
             }

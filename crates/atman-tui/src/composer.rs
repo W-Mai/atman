@@ -1,6 +1,8 @@
 //! Submission ownership retained by the originating view until host acknowledgement.
 
 pub(crate) mod branches;
+pub(crate) mod prompt_suggestion;
+pub(crate) use prompt_suggestion::PromptSuggestionState;
 
 use std::{sync::Arc, time::Duration};
 

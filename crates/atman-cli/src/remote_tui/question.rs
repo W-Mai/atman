@@ -213,6 +213,15 @@ async fn draft(
                     result: result.map_err(|error| error.to_string()),
                 });
             }
+            TuiControl::RequestPromptSuggestion { freshness, .. } => {
+                let _ = request.replies.send(TuiCommand::PromptSuggestion {
+                    freshness,
+                    suggestion: None,
+                });
+            }
+            TuiControl::MutateSettings(mutation) => {
+                super::mutate_local_settings(mutation, request.replies);
+            }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
                     message: "This action is unavailable for the Question draft".into(),
@@ -836,6 +845,47 @@ async fn live(
                         let _ = discarded.send(true);
                     }
                 });
+            }
+            TuiControl::RequestPromptSuggestion {
+                freshness,
+                cancellation,
+            } => {
+                let target = target.clone();
+                let replies = request.replies;
+                tokio::spawn(async move {
+                    let suggestion = match &freshness {
+                        atman_runtime::prompt_suggestion::FreshnessKey::Transient(
+                            atman_runtime::flow_store::position::FlowPosition::Transient {
+                                transient,
+                            },
+                        ) => {
+                            let req = atman_proto::questions::QuestionPromptSuggestionRequest {
+                                question: target,
+                                observed: QuestionPosition {
+                                    host_generation: transient.host_generation,
+                                    flow_id: transient.flow_id,
+                                    sequence: transient.sequence,
+                                    digest: transient.digest.clone(),
+                                },
+                            };
+                            tokio::select! {
+                                biased;
+                                _ = cancellation.cancelled() => return,
+                                result = client.question_prompt_suggestion(&req) => {
+                                    result.ok().and_then(|resp| resp.suggestion)
+                                }
+                            }
+                        }
+                        _ => None,
+                    };
+                    let _ = replies.send(TuiCommand::PromptSuggestion {
+                        freshness,
+                        suggestion,
+                    });
+                });
+            }
+            TuiControl::MutateSettings(mutation) => {
+                super::mutate_local_settings(mutation, request.replies);
             }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {

@@ -1204,6 +1204,49 @@ impl Workspace {
                             });
                             continue;
                         }
+                        if let TuiControl::RequestPromptSuggestion {
+                            freshness,
+                            cancellation,
+                        } = command
+                        {
+                            let forms = forms.clone();
+                            if let Some(question) = view.question.clone() {
+                                tokio::spawn(async move {
+                                    let suggestion = question
+                                        .prompt_suggestion(freshness.clone(), forms, cancellation)
+                                        .await;
+                                    let _ = replies.send(TuiCommand::PromptSuggestion {
+                                        freshness,
+                                        suggestion,
+                                    });
+                                });
+                            } else if let Some(execution) = view.execution.as_ref() {
+                                let scope = execution.scope.clone();
+                                let worker = execution.worker.clone();
+                                tokio::spawn(async move {
+                                    let suggestion =
+                                        atman_runtime::prompt_suggestion::generate_for_worker(
+                                            &worker,
+                                            &scope.executor,
+                                            &scope.config,
+                                            freshness.clone(),
+                                            vec![forms],
+                                            cancellation,
+                                        )
+                                        .await;
+                                    let _ = replies.send(TuiCommand::PromptSuggestion {
+                                        freshness,
+                                        suggestion,
+                                    });
+                                });
+                            } else {
+                                let _ = replies.send(TuiCommand::PromptSuggestion {
+                                    freshness,
+                                    suggestion: None,
+                                });
+                            }
+                            continue;
+                        }
                         if let Some(question) = view.question.clone()
                             && (question::handles(&command) || (view.execution.is_none() && matches!(command, TuiControl::CancelFlow | TuiControl::HardStop)))
                         {
@@ -1742,6 +1785,34 @@ impl Workspace {
                                 continue;
                             }
                             command => {
+                                if let TuiControl::MutateSettings(mutation) = &command
+                                    && view.execution.is_none()
+                                    && matches!(
+                                        mutation.action,
+                                        atman_tui::settings::SettingsMutation::MathRendering { .. }
+                                            | atman_tui::settings::SettingsMutation::GitCoAuthor { .. }
+                                            | atman_tui::settings::SettingsMutation::PromptSuggestion { .. }
+                                    )
+                                {
+                                    let TuiControl::MutateSettings(mutation) = command else { unreachable!() };
+                                    if let Some(replies) = replies.begin_publication() {
+                                        tokio::spawn(async move {
+                                            let action = mutation.action.clone();
+                                            let result = tokio::task::spawn_blocking(move || {
+                                                let config = ConfigHub::global()?;
+                                                crate::tui_panels::mutate_settings(&config, None, &action)
+                                            })
+                                            .await
+                                            .map_err(|error| error.to_string())
+                                            .and_then(|res| res.map_err(|error| error.to_string()));
+                                            let _ = replies.send(TuiCommand::SettingsMutationResult {
+                                                request: mutation,
+                                                result,
+                                            });
+                                        });
+                                    }
+                                    continue;
+                                }
                                 let Some(execution) = view.execution.as_mut() else {
                                     reject_archive_control(command, &replies);
                                     continue;

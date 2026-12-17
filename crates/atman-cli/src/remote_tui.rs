@@ -2309,35 +2309,41 @@ async fn control(
                     let _ = replies.send(TuiCommand::SessionChoiceRenamed { result });
                 });
             }
+            TuiControl::RequestPromptSuggestion {
+                freshness,
+                cancellation,
+            } => {
+                let client = clients.borrow().clone();
+                let flow = flow.clone();
+                let replies = request.replies;
+                tokio::spawn(async move {
+                    let suggestion = match &freshness {
+                        atman_runtime::prompt_suggestion::FreshnessKey::Durable(head) => {
+                            let req = atman_proto::composer::FlowPromptSuggestionRequest {
+                                flow,
+                                head: atman_proto::history::HistoryHead {
+                                    branch: *head.branch.as_uuid(),
+                                    version: head.version.get(),
+                                },
+                            };
+                            tokio::select! {
+                                biased;
+                                _ = cancellation.cancelled() => return,
+                                result = client.flow_prompt_suggestion(req) => {
+                                    result.ok().and_then(|resp| resp.suggestion)
+                                }
+                            }
+                        }
+                        atman_runtime::prompt_suggestion::FreshnessKey::Transient(_) => None,
+                    };
+                    let _ = replies.send(TuiCommand::PromptSuggestion {
+                        freshness,
+                        suggestion,
+                    });
+                });
+            }
             TuiControl::MutateSettings(mutation) => {
-                let Some(replies) = request.replies.begin_publication() else {
-                    continue;
-                };
-                if matches!(
-                    mutation.action,
-                    atman_tui::settings::SettingsMutation::MathRendering { .. }
-                        | atman_tui::settings::SettingsMutation::GitCoAuthor { .. }
-                ) {
-                    tokio::spawn(async move {
-                        let action = mutation.action.clone();
-                        let result = tokio::task::spawn_blocking(move || {
-                            let config = atman_runtime::config_hub::ConfigHub::global()?;
-                            crate::tui_panels::mutate_settings(&config, None, &action)
-                        })
-                        .await
-                        .map_err(|error| error.to_string())
-                        .and_then(|res| res.map_err(|error| error.to_string()));
-                        let _ = replies.send(TuiCommand::SettingsMutationResult {
-                            request: mutation,
-                            result,
-                        });
-                    });
-                } else {
-                    let _ = replies.send(TuiCommand::SettingsMutationResult {
-                        request: mutation,
-                        result: Err("This setting is unavailable on the connected Host".into()),
-                    });
-                }
+                mutate_local_settings(mutation, request.replies);
             }
             _ => {
                 let _ = request.replies.send(TuiCommand::Toast {
@@ -2346,6 +2352,41 @@ async fn control(
                 });
             }
         }
+    }
+}
+
+pub(super) fn mutate_local_settings(
+    mutation: atman_tui::settings::SettingsMutationRequest,
+    replies: ControlReplies,
+) {
+    let Some(replies) = replies.begin_publication() else {
+        return;
+    };
+    if matches!(
+        mutation.action,
+        atman_tui::settings::SettingsMutation::MathRendering { .. }
+            | atman_tui::settings::SettingsMutation::GitCoAuthor { .. }
+            | atman_tui::settings::SettingsMutation::PromptSuggestion { .. }
+    ) {
+        tokio::spawn(async move {
+            let action = mutation.action.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let config = atman_runtime::config_hub::ConfigHub::global()?;
+                crate::tui_panels::mutate_settings(&config, None, &action)
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|res| res.map_err(|error| error.to_string()));
+            let _ = replies.send(TuiCommand::SettingsMutationResult {
+                request: mutation,
+                result,
+            });
+        });
+    } else {
+        let _ = replies.send(TuiCommand::SettingsMutationResult {
+            request: mutation,
+            result: Err("This setting is unavailable on the connected Host".into()),
+        });
     }
 }
 

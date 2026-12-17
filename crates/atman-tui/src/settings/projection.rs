@@ -339,6 +339,10 @@ fn prepare(config: Option<ConfigHub>, registry: Arc<ModelRegistry>) -> Data {
             .as_ref()
             .and_then(|config| config.diff_layout().ok())
             .unwrap_or_default(),
+        prompt_suggestion: config
+            .as_ref()
+            .and_then(|config| config.prompt_suggestion_enabled().ok())
+            .unwrap_or(true),
     };
     let auth = config
         .as_ref()
@@ -422,6 +426,7 @@ mod tests {
                 math: false,
                 diff_layout: DiffLayout::Unified,
                 metrics_animation: false,
+                prompt_suggestion: true,
             }
         );
         std::fs::write(
@@ -437,6 +442,7 @@ mod tests {
                 math: false,
                 diff_layout: DiffLayout::Split,
                 metrics_animation: true,
+                prompt_suggestion: true,
             }
         );
         std::fs::remove_file(&path).unwrap();

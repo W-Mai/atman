@@ -435,6 +435,34 @@ pub(crate) fn render_composer(
         ),
         input_rect,
     );
+    if let Some(ghost) = app.visible_prompt_suggestion(editor) {
+        let editing = layout::input_editor_rect(input_rect);
+        if editing.width > 0 && editing.height > 0 && editor.buf().is_empty() {
+            let theme = crate::theme::theme();
+            let width = editing.width as usize;
+            let hint = " →";
+            let hint_w = crate::width::width(hint);
+            let ghost_style = ratatui::style::Style::default()
+                .fg(theme.subtle_fg.into())
+                .add_modifier(ratatui::style::Modifier::DIM);
+            let line = if width > hint_w + 4 {
+                let clipped = crate::width::truncate(ghost, width - hint_w);
+                ratatui::text::Line::from(vec![
+                    ratatui::text::Span::styled(clipped, ghost_style),
+                    ratatui::text::Span::styled(hint, ghost_style),
+                ])
+            } else {
+                ratatui::text::Line::from(ratatui::text::Span::styled(
+                    crate::width::truncate(ghost, width),
+                    ghost_style,
+                ))
+            };
+            f.render_widget(
+                ratatui::widgets::Paragraph::new(line),
+                Rect::new(editing.x, editing.y, editing.width, 1),
+            );
+        }
+    }
     if app.pending_quote.is_some()
         && let Some(close) =
             crate::selection_menu::quote_close_rect(quote_rect.unwrap_or(input_rect))
