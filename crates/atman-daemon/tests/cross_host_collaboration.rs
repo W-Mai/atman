@@ -1546,3 +1546,513 @@ async fn real_daemon_error_and_edge_cases() {
 
     remote.shutdown().await;
 }
+
+/// When a remote delegated session pauses on an operator permission approval (`flow.approval_queue`),
+/// the local reply watcher delivers a deduplicated `remote_interaction_waiting` notification into
+/// the caller's durable inbox, stays alive without spamming duplicates across poll ticks, and then
+/// delivers `remote_final_answer` (cleaning up `remote_reply_watchers.json`) once approved.
+#[tokio::test]
+async fn real_daemon_remote_interaction_waiting_notifies_local_caller_then_delivers_final_answer() {
+    let remote = RealRemoteDaemon::start("interaction_waiting").await;
+    let local = build_local_caller(eager_allow_trust()).await;
+
+    let remote_sid = Uuid::now_v7();
+    let remote_fid = FlowInstanceId(remote_sid.into());
+    let hub = ConfigHub::from_config_dir(&remote.config_dir);
+    let root = RuntimeStore::open(&remote.data_dir).unwrap();
+    let remote_sess = remote
+        .daemon
+        .runtime_host()
+        .attach_session(
+            root.create_session(SessionDescriptor {
+                id: remote_sid,
+                title: "Approval Gated Remote Target".into(),
+                project: None,
+                configuration: SessionConfiguration::Atman(hub.source()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+    let mut desc = flow_descriptor(remote_sid, Some(remote_fid.clone()));
+    desc.content = EntrySnapshot {
+        name: "main".into(),
+        path: "main.at".into(),
+        bundle: RevisionBundle {
+            entry: "entry:main.at".into(),
+            sources: [(
+                "entry:main.at".into(),
+                "flow main(user_message: string) -> string {\n    contract { invocation { user_message: user_message } }\n    flow.sessions()\n    return final.answer(message: \"APPROVED \" + user_message)\n}\n".into(),
+            )]
+            .into(),
+            edges: Default::default(),
+        },
+    }
+    .into();
+    let launch_id = desc.creation_request;
+    let launched = remote
+        .daemon
+        .runtime_host()
+        .launch_flow(
+            desc,
+            LaunchInput {
+                name: None,
+                display_label: None,
+                scope: None,
+                workspace: None,
+                initial_goal: None,
+                execution: Some(EntryBinding {
+                    user_routes: false,
+                    session_start: false,
+                    first_turn: TurnId(launch_id.into()),
+                    first_run: RunId(launch_id.into()),
+                    authority: EffectiveAuthority::root(&TrustConfig::default(), true, None),
+                }),
+                request: EntryRequest {
+                    request_id: launch_id,
+                    sender: SenderIdentity::Host(Uuid::now_v7()),
+                    recipient: FlowRef {
+                        session_id: remote_sid.into(),
+                        instance_id: remote_fid.clone(),
+                    },
+                    arguments: Default::default(),
+                    invocation: Default::default(),
+                    start: EntryStart::Waiting,
+                },
+                inherited_outputs: vec![],
+                continued_from: None,
+                inherited_context: vec![],
+                result_route: None,
+            },
+            |_, _| Ok(()),
+        )
+        .await
+        .unwrap();
+    let remote_worker = launched.worker;
+    let remote_broker = remote_worker.context().permission_broker().clone();
+    let _remote_operator_client = remote_broker.register_client();
+    let snap = remote_sess.snapshot().await.unwrap();
+    remote_sess
+        .select_default(snap.cursor, remote_fid.clone())
+        .await
+        .unwrap();
+    drop(remote_worker);
+    drop(remote_sess);
+
+    register_and_remember_peer(&local, &remote, "peer").await;
+
+    let handle = format!("peer:{remote_sid}/{}", remote_fid.0.0);
+    let local_sid = local.worker_a.address().session_id.0;
+    let persisted_file = local
+        .data_dir
+        .join("runtime-v1")
+        .join("sessions")
+        .join(local_sid.to_string())
+        .join("remote_reply_watchers.json");
+
+    FlowInterject
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("text".into(), Value::Str("DEPLOY-42".into())),
+                    ("delivery".into(), Value::Str("next_turn".into())),
+                    ("request_id".into(), Value::Str(Uuid::now_v7().to_string())),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        persisted_file.exists(),
+        "active cross-host reply watcher must be persisted at {}",
+        persisted_file.display()
+    );
+
+    // Step 1: Remote `.at` VM blocks on `bash` approval; local caller's durable inbox receives
+    // `remote_interaction_waiting` within ~1.2s.
+    let mut got_waiting = false;
+    for _ in 0..80 {
+        let page = RuntimeStore::inspect_session(&local.data_dir, local_sid)
+            .unwrap()
+            .inspect_inbox(
+                &local.worker_a.address().instance_id,
+                InboxSide::Received,
+                None,
+                20,
+            )
+            .unwrap();
+        if let Some(atman_runtime::flow_store::inbox_view::InboxHistoryItem::Received(item)) =
+            page.items.first()
+            && let atman_runtime::flow_store::inbox::InboxPayload::Watcher { content, .. } =
+                &item.envelope.request.payload
+            && content["kind"] == "remote_interaction_waiting"
+        {
+            assert_eq!(content["host"], "peer");
+            assert_eq!(content["handle"], handle);
+            assert_eq!(
+                content["approvals"][0]["tool"], "flow.sessions",
+                "expected pending `flow.sessions` approval detail in notification: {content}"
+            );
+            got_waiting = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        got_waiting,
+        "local caller must receive `remote_interaction_waiting` when remote flow blocks on approval"
+    );
+
+    // Step 2: Wait across another full interaction probe cycle (~1.2s) and verify zero duplicate spam.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let page_after_wait = RuntimeStore::inspect_session(&local.data_dir, local_sid)
+        .unwrap()
+        .inspect_inbox(
+            &local.worker_a.address().instance_id,
+            InboxSide::Received,
+            None,
+            20,
+        )
+        .unwrap();
+    assert_eq!(
+        page_after_wait.items.len(),
+        1,
+        "unchanged remote approval fingerprint must not emit duplicate notifications"
+    );
+
+    // Step 3: Remote operator approves the pending `bash` call on the remote host.
+    let remote_sid_str = remote_sid.to_string();
+    let pending = remote_broker
+        .inspect_user_queue(&remote_sid_str, 16, |reqs, _| {
+            reqs.into_iter().cloned().collect::<Vec<_>>()
+        })
+        .unwrap();
+    let req = pending
+        .first()
+        .expect("remote permission broker must hold pending bash request");
+    remote_broker
+        .resolve_user_approval(
+            &remote_sid_str,
+            UserApprovalOperation {
+                id: Uuid::now_v7(),
+                principal: Uuid::now_v7(),
+                selection: UserApprovalSelection::Requests(
+                    [(req.request_id.clone(), req.revision)].into(),
+                ),
+                action: PermissionAction::Approve,
+                scope: Some(GrantScope::CurrentCall),
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+
+    // Step 4: Remote flow finishes and publishes `APPROVED DEPLOY-42`; local watcher delivers
+    // `remote_final_answer` and cleans up `remote_reply_watchers.json`.
+    let mut got_final = false;
+    for _ in 0..80 {
+        let page = RuntimeStore::inspect_session(&local.data_dir, local_sid)
+            .unwrap()
+            .inspect_inbox(
+                &local.worker_a.address().instance_id,
+                InboxSide::Received,
+                None,
+                20,
+            )
+            .unwrap();
+        if page.items.len() == 2 {
+            let has_final = page.items.iter().any(|entry| {
+                matches!(
+                    entry,
+                    atman_runtime::flow_store::inbox_view::InboxHistoryItem::Received(item)
+                    if matches!(
+                        &item.envelope.request.payload,
+                        atman_runtime::flow_store::inbox::InboxPayload::Watcher { content, .. }
+                        if content["kind"] == "remote_final_answer"
+                            && content["answer"] == "APPROVED DEPLOY-42"
+                    )
+                )
+            });
+            assert!(
+                has_final,
+                "expected second inbox delivery to be `remote_final_answer`: {:?}",
+                page.items
+            );
+            got_final = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        got_final,
+        "local caller must receive `remote_final_answer` after remote operator resolves approval"
+    );
+
+    for _ in 0..20 {
+        if !persisted_file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !persisted_file.exists(),
+        "completed reply watcher must clean up {}",
+        persisted_file.display()
+    );
+
+    remote.shutdown().await;
+}
+
+/// When both the network transport drops (remote HTTP server unreachable) AND the local
+/// `RuntimeHost` restarts while a remote delegated turn finishes, re-attaching the local session
+/// automatically resumes `remote_reply_watchers.json`, reconnects once the network recovers,
+/// delivers `remote_final_answer` exactly once, and cleans up the persisted watcher file.
+#[tokio::test]
+async fn real_daemon_reply_watcher_survives_network_outage_and_local_host_restart() {
+    let remote_dir = tempfile::tempdir().unwrap();
+    let remote_data_dir = remote_dir.path().join("data");
+    let remote_config_dir = remote_dir.path().join("config");
+    std::fs::create_dir_all(&remote_data_dir).unwrap();
+    std::fs::create_dir_all(&remote_config_dir).unwrap();
+
+    let remote_daemon = Arc::new(DaemonState::new(remote_data_dir.clone()));
+    remote_daemon.set_launcher(Arc::new(
+        RunLauncher::new(
+            remote_dir.path().to_path_buf(),
+            Some(remote_config_dir.clone()),
+            None,
+        )
+        .unwrap(),
+    ));
+    let auth_token = format!("test-token-{}", Uuid::now_v7().simple());
+    let token_env = "ATMAN_TEST_REMOTE_TOKEN_outage_restart".to_owned();
+    // SAFETY: unique env var name per test.
+    unsafe {
+        std::env::set_var(&token_env, &auth_token);
+    }
+
+    let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener1.local_addr().unwrap();
+    let endpoint = format!("http://{addr}");
+    let http_shutdown1 = CancellationToken::new();
+    let http_shutdown1_srv = http_shutdown1.clone();
+    let app1 = router(Arc::new(HttpState {
+        daemon: remote_daemon.clone(),
+        auth_token: auth_token.clone(),
+    }));
+    let server1 = tokio::spawn(async move {
+        let _ = serve(listener1, app1, http_shutdown1_srv).await;
+    });
+
+    let remote_stub = RealRemoteDaemon {
+        _dir: remote_dir,
+        data_dir: remote_data_dir.clone(),
+        config_dir: remote_config_dir.clone(),
+        daemon: remote_daemon.clone(),
+        endpoint: endpoint.clone(),
+        token_env: token_env.clone(),
+        shutdown: http_shutdown1.clone(),
+        server: server1,
+    };
+
+    let local = build_local_caller(eager_allow_trust()).await;
+
+    // Launch a live remote flow where `MSG-1` sleeps 1500ms before publishing `ACK MSG-1`.
+    let remote_sid = Uuid::now_v7();
+    let remote_fid = FlowInstanceId(remote_sid.into());
+    let hub = ConfigHub::from_config_dir(&remote_config_dir);
+    let root = RuntimeStore::open(&remote_data_dir).unwrap();
+    let remote_sess = remote_daemon
+        .runtime_host()
+        .attach_session(
+            root.create_session(SessionDescriptor {
+                id: remote_sid,
+                title: "Outage Target".into(),
+                project: None,
+                configuration: SessionConfiguration::Atman(hub.source()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let desc = flow_descriptor(remote_sid, Some(remote_fid.clone()));
+    let launch_id = desc.creation_request;
+    let launched = remote_daemon
+        .runtime_host()
+        .launch_flow(
+            desc,
+            LaunchInput {
+                name: None,
+                display_label: None,
+                scope: None,
+                workspace: None,
+                initial_goal: None,
+                execution: Some(EntryBinding {
+                    user_routes: false,
+                    session_start: false,
+                    first_turn: TurnId(launch_id.into()),
+                    first_run: RunId(launch_id.into()),
+                    authority: EffectiveAuthority::root(&TrustConfig::default(), false, None),
+                }),
+                request: EntryRequest {
+                    request_id: launch_id,
+                    sender: SenderIdentity::Host(Uuid::now_v7()),
+                    recipient: FlowRef {
+                        session_id: remote_sid.into(),
+                        instance_id: remote_fid.clone(),
+                    },
+                    arguments: Default::default(),
+                    invocation: Default::default(),
+                    start: EntryStart::Waiting,
+                },
+                inherited_outputs: vec![],
+                continued_from: None,
+                inherited_context: vec![],
+                result_route: None,
+            },
+            |_, _| Ok(()),
+        )
+        .await
+        .unwrap();
+    drop(launched.worker);
+    let snap = remote_sess.snapshot().await.unwrap();
+    remote_sess
+        .select_default(snap.cursor, remote_fid.clone())
+        .await
+        .unwrap();
+    drop(remote_sess);
+
+    register_and_remember_peer(&local, &remote_stub, "peer").await;
+
+    let handle = format!("peer:{remote_sid}/{}", remote_fid.0.0);
+    let local_sid = local.worker_a.address().session_id.0;
+    let local_fid = local.worker_a.address().instance_id.clone();
+    let local_data_dir = local.data_dir.clone();
+    let _local_tempdir = local._dir;
+    let persisted_file = local_data_dir
+        .join("runtime-v1")
+        .join("sessions")
+        .join(local_sid.to_string())
+        .join("remote_reply_watchers.json");
+
+    FlowInterject
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("text".into(), Value::Str("MSG-1".into())),
+                    ("delivery".into(), Value::Str("next_turn".into())),
+                    ("request_id".into(), Value::Str(Uuid::now_v7().to_string())),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        persisted_file.exists(),
+        "watcher record must be persisted immediately after interject"
+    );
+
+    // Step 1: Drop the HTTP listener (network blackhole / refused) AND shut down the local host!
+    remote_stub.shutdown.cancel();
+    let _ = remote_stub.server.await;
+
+    let local_host = local._host;
+    drop(local.ctx);
+    drop(local.worker_a);
+    drop(local.sess_a);
+    let _ = local_host.shutdown().await;
+
+    assert!(
+        persisted_file.exists(),
+        "shutting down local RuntimeHost must preserve unfinished remote_reply_watchers.json"
+    );
+
+    // Step 2: Re-attach local session to a brand-new RuntimeHost WHILE the network is STILL down!
+    // The resumed watcher must survive TCP connection-refused errors with backoff.
+    let fresh_local_host = RuntimeHost::default();
+    let fresh_local_sess = fresh_local_host
+        .attach_session(
+            RuntimeStore::open(&local_data_dir)
+                .unwrap()
+                .open_session(local_sid)
+                .unwrap(),
+        )
+        .unwrap();
+
+    // Wait long enough for remote Turn 1 (`sleep(ms: 1500)`) to finish while offline and for at
+    // least 2 failed reconnect attempts on the resumed local watcher.
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    assert!(
+        persisted_file.exists(),
+        "watcher must remain persisted across failed reconnect ticks while network is down"
+    );
+
+    // Step 3: Restore the network (re-bind the exact TCP address serving `remote_daemon`).
+    let listener2 = tokio::net::TcpListener::bind(addr).await.unwrap();
+    let http_shutdown2 = CancellationToken::new();
+    let http_shutdown2_srv = http_shutdown2.clone();
+    let app2 = router(Arc::new(HttpState {
+        daemon: remote_daemon.clone(),
+        auth_token,
+    }));
+    let server2 = tokio::spawn(async move {
+        let _ = serve(listener2, app2, http_shutdown2_srv).await;
+    });
+
+    // Step 4: Resumed watcher automatically reconnects, correlates `request_id` -> `consumed_turn`,
+    // delivers `ACK MSG-1` into the local caller's durable inbox once, and deletes the file.
+    let mut delivered = false;
+    for _ in 0..100 {
+        let page = RuntimeStore::inspect_session(&local_data_dir, local_sid)
+            .unwrap()
+            .inspect_inbox(&local_fid, InboxSide::Received, None, 20)
+            .unwrap();
+        if !page.items.is_empty() {
+            assert_eq!(page.items.len(), 1, "reply must be delivered exactly once");
+            let atman_runtime::flow_store::inbox_view::InboxHistoryItem::Received(item) =
+                &page.items[0]
+            else {
+                panic!("expected received item");
+            };
+            let atman_runtime::flow_store::inbox::InboxPayload::Watcher { content, .. } =
+                &item.envelope.request.payload
+            else {
+                panic!("expected Watcher payload");
+            };
+            assert_eq!(content["kind"], "remote_final_answer");
+            assert_eq!(content["answer"], "ACK MSG-1");
+            delivered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        delivered,
+        "resumed reply watcher must deliver `ACK MSG-1` after network recovery and local host restart"
+    );
+
+    for _ in 0..20 {
+        if !persisted_file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !persisted_file.exists(),
+        "persisted watcher file must be removed once reply is durably delivered"
+    );
+
+    drop(fresh_local_sess);
+    fresh_local_host.shutdown().await.unwrap();
+    http_shutdown2.cancel();
+    let _ = server2.await;
+    let _ = remote_daemon.shutdown().await;
+}

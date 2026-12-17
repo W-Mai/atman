@@ -267,6 +267,8 @@ pub(super) enum WireConversationResponse {
 #[derive(Debug, Deserialize)]
 pub(super) struct WireConversationPage {
     #[serde(default)]
+    pub head: Option<serde_json::Value>,
+    #[serde(default)]
     pub items: Vec<WireConversationItem>,
     #[serde(default)]
     pub before: Option<serde_json::Value>,
@@ -454,6 +456,67 @@ fn summarize_json_enum(value: &serde_json::Value) -> String {
         }
     }
     "unknown".into()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum WireApprovalQueueResponse {
+    Ready {
+        #[serde(default)]
+        requests: Vec<WireApprovalRow>,
+    },
+    Unavailable {},
+    Capacity {},
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct WireApprovalRow {
+    pub request_id: Uuid,
+    pub revision: u64,
+    pub tool: String,
+    #[serde(default)]
+    pub detail: WireApprovalDetail,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct WireApprovalDetail {
+    #[serde(default)]
+    pub intent: Option<String>,
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum WireInteractionsResponse {
+    Ready {
+        #[serde(default)]
+        forms: Vec<WireFlowForm>,
+        #[serde(default)]
+        compact: Option<WireCompactReview>,
+    },
+    Unavailable {},
+    SourceChanged {},
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct WireFlowForm {
+    pub id: Uuid,
+    pub timing: String,
+    #[serde(default)]
+    pub questions: Vec<WireFlowFormQuestion>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct WireFlowFormQuestion {
+    pub prompt: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct WireCompactReview {
+    pub id: Uuid,
+    #[serde(default)]
+    pub slice_count: usize,
 }
 
 #[cfg(test)]

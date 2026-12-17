@@ -31,7 +31,7 @@ pub use handle::parse_remote_handle;
 pub(crate) use handle::{
     derive_deterministic_uuid, parse_delivery_mode, parse_request_id, remote_host_arg,
 };
-pub(crate) use reply_watch::spawn_remote_reply_watcher;
+pub(crate) use reply_watch::{resume_persisted_remote_reply_watchers, spawn_remote_reply_watcher};
 pub use wire::PublishedOutputItem;
 
 /// Unified entry point for every remote-capable tool: enforces `AccessTarget::RemoteHost(host)`

@@ -315,6 +315,7 @@ impl Tool for FlowOpen {
                             client.weak_host(),
                             client.source().clone(),
                             entry,
+                            ctx.remote_hosts_path.clone(),
                             opened.session_id,
                             opened.instance_id,
                             request_id,

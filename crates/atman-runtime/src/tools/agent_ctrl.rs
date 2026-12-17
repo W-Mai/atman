@@ -2382,6 +2382,7 @@ impl Tool for FlowInterject {
                             client.weak_host(),
                             client.source().clone(),
                             entry,
+                            ctx.remote_hosts_path.clone(),
                             sid,
                             iid,
                             request_id,

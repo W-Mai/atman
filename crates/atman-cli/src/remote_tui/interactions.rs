@@ -97,6 +97,8 @@ impl Interactions {
                 let mut pending_forms = Vec::new();
                 let mut pending_review = None;
                 let Ok(observed) = observed else {
+                    // Retry on the next 200ms pulse even if the Flow is already Idle (e.g. deferred form).
+                    running = true;
                     continue;
                 };
                 let mut waiting = None;

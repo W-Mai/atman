@@ -823,8 +823,31 @@ impl RuntimeHost {
             .lock()
             .unwrap()
             .insert(id, data);
+        if let Some(session_dir) = self.session_storage_dir(id) {
+            crate::remote_host::resume_persisted_remote_reply_watchers(
+                WeakRuntimeHost(Arc::downgrade(&self.directory)),
+                id,
+                &session_dir,
+            );
+        }
         self.changed();
         Ok(handle)
+    }
+
+    pub(crate) fn session_storage_dir(&self, session_id: Uuid) -> Option<std::path::PathBuf> {
+        self.storage_root(session_id).map(|data| {
+            data.join("runtime-v1")
+                .join("sessions")
+                .join(session_id.to_string())
+        })
+    }
+
+    pub(crate) fn is_session_attached(&self, session_id: Uuid) -> bool {
+        self.directory
+            .sessions
+            .lock()
+            .unwrap()
+            .contains_key(&session_id)
     }
 
     pub fn session(&self, id: Uuid) -> io::Result<SessionHandle> {

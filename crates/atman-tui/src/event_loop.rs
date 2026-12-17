@@ -508,6 +508,7 @@ fn sync_cross_session_sidebar_activity(
 ) {
     let seeding = !app.cross_session_events_seeded;
     let mut actions: Vec<RemoteSidebarAction> = Vec::new();
+    let mut waiting_toasts: Vec<String> = Vec::new();
     let mut local_refresh = false;
 
     for (item_idx, item) in app.items.iter().enumerate() {
@@ -564,7 +565,9 @@ fn sync_cross_session_sidebar_activity(
                 }
             }
             crate::app::OutputItem::Interjection { text, .. } => {
-                if !text.contains("remote_final_answer") {
+                let is_final = text.contains("remote_final_answer");
+                let is_waiting = !is_final && text.contains("remote_interaction_waiting");
+                if !is_final && !is_waiting {
                     continue;
                 }
                 let key = format!("reply:{item_idx}:{}", text.len());
@@ -572,12 +575,17 @@ fn sync_cross_session_sidebar_activity(
                     continue;
                 }
                 if let Some((host, sid)) = parse_remote_reply_target(text) {
+                    if is_waiting {
+                        waiting_toasts.push(format!(
+                            "Host {host} session is waiting for approval or input"
+                        ));
+                    }
                     actions.push(RemoteSidebarAction {
                         host,
                         session_id: Some(sid),
-                        running: false,
-                        completed: true,
-                        refresh_directory: false,
+                        running: is_waiting,
+                        completed: is_final,
+                        refresh_directory: is_waiting,
                     });
                 }
             }
@@ -585,6 +593,14 @@ fn sync_cross_session_sidebar_activity(
         }
     }
     app.cross_session_events_seeded = true;
+    for msg in waiting_toasts {
+        app.push_toast(
+            msg,
+            crate::app::NoteLevel::Warn,
+            std::time::Duration::from_secs(6),
+            crate::app::ToastPosition::TopRight,
+        );
+    }
 
     if actions.is_empty() && !local_refresh {
         return;

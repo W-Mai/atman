@@ -179,6 +179,39 @@ pub(super) enum RemoteInputConsumption {
     Unavailable,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub(super) struct RemotePendingApprovalSummary {
+    pub request_id: Uuid,
+    pub revision: u64,
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub(super) struct RemoteWaitingFormSummary {
+    pub form_id: Uuid,
+    pub prompts: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct RemoteBlockingInteraction {
+    pub fingerprint: String,
+    pub approvals: Vec<RemotePendingApprovalSummary>,
+    pub waiting_forms: Vec<RemoteWaitingFormSummary>,
+    pub compact_review: Option<(Uuid, usize)>,
+}
+
+fn is_method_unavailable_error(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}").to_ascii_lowercase();
+    text.contains("(-32601)")
+        || text.contains("method not found")
+        || text.contains("unknown method")
+        || text.contains("unsupported method")
+}
+
 /// Authenticated JSON-RPC 2.0 client to a peer Atman Daemon (over SSH tunnel or HTTP/HTTPS).
 #[derive(Clone)]
 pub struct RemoteHostClient {
@@ -250,6 +283,22 @@ impl RemoteHostClient {
             token,
             http,
         })
+    }
+
+    /// Tear down any cached SSH tunnel for this Host so the next `connect()` establishes a fresh
+    /// tunnel after a Wi-Fi / VPN / network drop.
+    pub fn invalidate_tunnel(&self) {
+        if SshEndpoint::is_ssh_url(&self.entry.endpoint)
+            && let Ok(parsed) = SshEndpoint::parse(&self.entry.endpoint)
+            && let Ok(spec) = SshTunnelSpec::new(
+                parsed,
+                self.entry.remote_port,
+                self.entry.auto_start,
+                self.entry.remote_atman.clone(),
+            )
+        {
+            global_ssh_tunnels().invalidate(&spec);
+        }
     }
 
     pub async fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
@@ -597,13 +646,16 @@ impl RemoteHostClient {
     }
 
     /// Read-only `flow.input_status` for causal reply correlation in `reply_watch`.
+    ///
+    /// Distinguishes network/transport disconnects (`Err(...)`, triggering tunnel teardown and
+    /// retry) from legacy peers that lack `flow.input_status` (`Ok(Unavailable)`).
     pub(super) async fn read_input_consumption(
         &self,
         session_id: Uuid,
         instance_id: Uuid,
         request_id: Uuid,
-    ) -> RemoteInputConsumption {
-        let Ok(raw) = self
+    ) -> Result<RemoteInputConsumption> {
+        let raw = match self
             .rpc(
                 "flow.input_status",
                 serde_json::json!({
@@ -612,13 +664,17 @@ impl RemoteHostClient {
                 }),
             )
             .await
-        else {
-            return RemoteInputConsumption::Unavailable;
+        {
+            Ok(raw) => raw,
+            Err(err) if is_method_unavailable_error(&err) => {
+                return Ok(RemoteInputConsumption::Unavailable);
+            }
+            Err(err) => return Err(err),
         };
         let Ok(parsed) = serde_json::from_value::<WireInputStatusResponse>(raw) else {
-            return RemoteInputConsumption::Unavailable;
+            return Ok(RemoteInputConsumption::Unavailable);
         };
-        match parsed.observation {
+        Ok(match parsed.observation {
             Some(obs) => match obs.input {
                 WireInputConsumption::Pending => RemoteInputConsumption::Pending,
                 WireInputConsumption::Cancelled {} => RemoteInputConsumption::Cancelled,
@@ -627,7 +683,124 @@ impl RemoteHostClient {
                 }
             },
             None => RemoteInputConsumption::Unavailable,
+        })
+    }
+
+    /// Read-only probe of pending operator permission approvals, waiting forms, and compaction
+    /// reviews on a remote Flow without attaching an execution owner.
+    pub(super) async fn read_blocking_interactions(
+        &self,
+        session_id: Uuid,
+        instance_id: Uuid,
+    ) -> Result<Option<RemoteBlockingInteraction>> {
+        use super::wire::{
+            WireApprovalQueueResponse, WireConversationResponse, WireInteractionsResponse,
+        };
+
+        let flow = serde_json::json!({ "session_id": session_id, "instance_id": instance_id });
+        let mut approvals = Vec::new();
+        match self
+            .rpc("flow.approval_queue", serde_json::json!({ "flow": flow }))
+            .await
+        {
+            Ok(raw) => {
+                if let Ok(WireApprovalQueueResponse::Ready { requests }) =
+                    serde_json::from_value(raw)
+                {
+                    for row in requests {
+                        approvals.push(RemotePendingApprovalSummary {
+                            request_id: row.request_id,
+                            revision: row.revision,
+                            tool: row.tool,
+                            intent: row.detail.intent,
+                            preview: row.detail.preview,
+                        });
+                    }
+                }
+            }
+            Err(err) if is_method_unavailable_error(&err) => {}
+            Err(err) => return Err(err),
         }
+
+        let mut waiting_forms = Vec::new();
+        let mut compact_review = None;
+        let head_opt = match self
+            .rpc(
+                "flow.conversation",
+                serde_json::json!({
+                    "flow": flow,
+                    "before": null,
+                    "limit": 1,
+                    "include_source_parts": false,
+                }),
+            )
+            .await
+        {
+            Ok(raw) => match serde_json::from_value::<WireConversationResponse>(raw) {
+                Ok(WireConversationResponse::Ready { page }) => page.head,
+                _ => None,
+            },
+            Err(err) if is_method_unavailable_error(&err) => None,
+            Err(err) => return Err(err),
+        };
+        if let Some(head) = head_opt {
+            match self
+                .rpc(
+                    "flow.interactions",
+                    serde_json::json!({ "flow": flow, "head": head }),
+                )
+                .await
+            {
+                Ok(raw) => {
+                    if let Ok(WireInteractionsResponse::Ready { forms, compact }) =
+                        serde_json::from_value(raw)
+                    {
+                        for form in forms {
+                            if form.timing.eq_ignore_ascii_case("waiting") {
+                                waiting_forms.push(RemoteWaitingFormSummary {
+                                    form_id: form.id,
+                                    prompts: form.questions.into_iter().map(|q| q.prompt).collect(),
+                                });
+                            }
+                        }
+                        if let Some(c) = compact {
+                            compact_review = Some((c.id, c.slice_count));
+                        }
+                    }
+                }
+                Err(err) if is_method_unavailable_error(&err) => {}
+                Err(err) => return Err(err),
+            }
+        }
+
+        if approvals.is_empty() && waiting_forms.is_empty() && compact_review.is_none() {
+            return Ok(None);
+        }
+
+        approvals.sort_by_key(|a| (a.request_id, a.revision));
+        waiting_forms.sort_by_key(|f| f.form_id);
+        let mut hasher = blake3::Hasher::new();
+        for a in &approvals {
+            hasher.update(b"approval:");
+            hasher.update(a.request_id.as_bytes());
+            hasher.update(&a.revision.to_le_bytes());
+        }
+        for f in &waiting_forms {
+            hasher.update(b"form:");
+            hasher.update(f.form_id.as_bytes());
+        }
+        if let Some((cid, count)) = &compact_review {
+            hasher.update(b"compact:");
+            hasher.update(cid.as_bytes());
+            hasher.update(&(*count as u64).to_le_bytes());
+        }
+        let fingerprint = hasher.finalize().to_hex().to_string();
+        Ok(Some(RemoteBlockingInteraction {
+            fingerprint,
+            approvals,
+            waiting_forms,
+            compact_review,
+        }))
     }
 
     /// Read-only paginated list of public `FinalAnswer` publications after `after`.
