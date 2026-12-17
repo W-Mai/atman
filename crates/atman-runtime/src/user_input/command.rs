@@ -42,7 +42,10 @@ pub fn resolve_command(
     cfg: &Path,
     project_root: Option<&Path>,
 ) -> Result<ResolvedCommand> {
-    if name == "agent" || name == "spec" {
+    if matches!(
+        name,
+        "agent" | "spec" | "sentinel" | "teleport" | "crystallize"
+    ) {
         crate::templates::ensure_managed_agent_at(cfg)?;
     }
     let path = crate::tools::flow_source::resolve_installed_command(name, Some(cfg), project_root)

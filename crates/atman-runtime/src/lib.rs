@@ -12,6 +12,7 @@ pub mod config_migration;
 pub mod config_provider;
 pub mod context_plan;
 pub mod cost;
+pub mod crystallize;
 pub mod editor_resources;
 pub mod error;
 pub mod eval;

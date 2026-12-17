@@ -1,0 +1,65 @@
+flow describe() -> string {
+    return "Crystallize the current session's proven workflow and related confessions into a validated project-level .at skill (.atman/commands/<name>.at). Entry: crystallize(name)."
+}
+
+flow crystallize(name: string = "") -> string {
+    contract {
+        capabilities { shell: false }
+        invocation { user_message: name }
+    }
+    target_name = name
+    when target_name == "" {
+        asked = form.ask(
+            kind: "text",
+            prompt: "Skill command name (saved to .atman/commands/<name>.at by default):",
+            placeholder: "deploy_check",
+        )
+        when asked.kind == "cancelled" {
+            return final.answer(message: "Cancelled skill crystallization.")
+        }
+        target_name = asked.text
+    }
+    draft = flow.crystallize(name: target_name, scope: "project", dry_run: true)
+    preview_md = "### Crystallized Skill: `/" + draft.name + "`\n"
+        + "- **Default Target**: `" + draft.path + "` (`" + draft.scope + "` scope)\n"
+        + "- **Steps**: `" + to_json_string(draft.effective_steps) + "` effective · `"
+        + to_json_string(draft.avoided_dead_ends) + "` dead-ends pruned · `"
+        + to_json_string(draft.confessions_guarded) + "` confessions guarded\n\n"
+        + "```at\n" + draft.source + "\n```"
+    pushed = preview.push(
+        topic: "crystallize-" + draft.name,
+        title: "Crystallize /" + draft.name,
+        kind: "markdown",
+        content: preview_md,
+    )
+    choice = form.ask(
+        kind: "single_select",
+        prompt: "Review the generated .at skill preview (" + pushed.topic_id + "). Where should /" + draft.name + " be installed?",
+        options: [
+            "Project (.atman/commands/" + draft.name + ".at)",
+            "User (commands/" + draft.name + ".at)",
+            "Discard (keep preview only)",
+        ],
+    )
+    when choice.kind == "cancelled" {
+        return final.answer(message: "Skill draft previewed in topic `" + pushed.topic_id + "` without writing to disk.")
+    }
+    when choice.index == 2 {
+        return final.answer(message: "Skill draft previewed in topic `" + pushed.topic_id + "` without writing to disk.")
+    }
+    chosen_scope = "project"
+    when choice.index == 1 {
+        chosen_scope = "user"
+    }
+    saved = flow.crystallize(
+        name: draft.name,
+        scope: chosen_scope,
+        dry_run: false,
+        overwrite: true,
+    )
+    return final.answer(
+        message: "Installed `" + saved.scope + "` skill `/" + saved.name + "` at `" + saved.path + "` (`"
+            + to_json_string(saved.effective_steps) + "` steps, `"
+            + to_json_string(saved.confessions_guarded) + "` confession guards).",
+    )
+}

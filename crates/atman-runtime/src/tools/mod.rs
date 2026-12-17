@@ -8,6 +8,7 @@ pub mod anchor_fs;
 pub mod bash_bg;
 pub(crate) mod capability;
 pub mod context;
+pub mod crystallize;
 pub mod dispatch;
 pub mod final_answer;
 pub mod flow_access_gate;
@@ -142,6 +143,7 @@ pub fn register_tier_zero_with_rules(reg: &ToolRegistry, rule_fetch: memory_stub
     reg.register(Arc::new(flow_list::FlowSearch));
     reg.register(Arc::new(flow_list::FlowDescribe));
     reg.register(Arc::new(flow_check::FlowCheck));
+    reg.register(Arc::new(crystallize::FlowCrystallize));
     reg.register(Arc::new(llm_call::LlmCallTool));
     reg.register(Arc::new(llm_classify::LlmClassifyTool));
     reg.register(Arc::new(llm_extract::LlmExtractTool));
