@@ -56,6 +56,12 @@ pub const META_COMMANDS: &[MetaCommand] = &[
         aliases: &[],
     },
     MetaCommand {
+        name: "settings",
+        desc: "choose a Host to inspect or edit its configuration in the native TUI",
+        usage: ":settings",
+        aliases: &[],
+    },
+    MetaCommand {
         name: "panel",
         desc: "open the command palette (Ctrl+P)",
         usage: ":panel",

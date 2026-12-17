@@ -323,7 +323,7 @@ flow agent(user_prompt: string) -> string {
                 "host.list", "host.add",
             ],
             deferred_tools: [
-                "fs.read", "image.read", "output.read", "fs.write", "fs.edit", "fs.list", "fs.grep",
+                "image.read", "output.read",
                 "bash.spawn", "bash.status", "bash.output", "bash.kill", "bash.list",
                 "term.spawn", "term.input", "term.capture", "term.resize", "term.kill", "term.list",
                 "term.find",
@@ -334,13 +334,10 @@ flow agent(user_prompt: string) -> string {
                 "git.init", "git.diff", "git.show", "git.log", "git.status", "git.add", "git.commit", "git.branch", "git.branch.list", "git.branch.create", "git.branch.switch", "git.branch.rename", "git.branch.delete", "git.remote.list", "git.fetch", "git.push", "git.worktree.add", "git.worktree.list", "git.worktree.remove", "git.worktree.prune", "git.worktree.lock", "git.worktree.unlock", "git.workspace.create", "git.workspace.list", "git.workspace.get", "git.workspace.release", "git.workspace.retain", "git.workspace.prune", "git.restore", "git.revert", "git.tag.list", "git.tag.create", "test.run",
                 "memory.*",
                 "rule.fetch",
-                "plan.write", "plan.read", "plan.tick",
                 "permission.list", "permission.get", "permission.group", "permission.ungroup",
                 "permission.approve", "permission.deny", "permission.defer", "permission.batch",
-                "flow.current", "flow.update", "flow.sessions", "flow.open", "flow.instances", "flow.spawn", "flow.status", "flow.result", "flow.output", "flow.kill", "flow.close", "flow.interject", "flow.search", "flow.describe", "flow.check", "flow.control_batch", "flow.control_status",
-                "form.ask",
+                "flow.current", "flow.update", "flow.status", "flow.result", "flow.kill", "flow.close", "flow.search", "flow.describe", "flow.check", "flow.control_batch", "flow.control_status",
                 "help.show",
-                "host.list", "host.add",
                 "preview.push",
                 "session.push", "sleep",
                 "message.user", "message.assistant", "message.system", "message.tool",
@@ -1196,7 +1193,7 @@ mod tests {
     fn system_prompt_uses_bounded_flow_discovery_contract() {
         assert!(SYSTEM_MD.contains("`flow.search` to discover managed flows"));
         assert!(SYSTEM_MD.contains("flow.describe(ref)"));
-        assert!(SYSTEM_MD.contains("flow.instances()"));
+        assert!(SYSTEM_MD.contains("flow.instances(session_id?, host?, before?, limit?)"));
         assert!(SYSTEM_MD.contains("flow.spawn(flow, spawn_token, async, arguments)"));
         assert!(!SYSTEM_MD.contains("flow.list"));
     }
