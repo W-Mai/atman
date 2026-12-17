@@ -8,13 +8,13 @@
   import MediaFile from "./MediaFile.svelte";
   import PreviewCard from "./PreviewCard.svelte";
   import { mediaFiles, type ReadMedia } from "./media-files.ts";
-  import { previewBlockRef, type ReadPreviewBlock } from "./preview-blocks.ts";
+  import { previewBlockRef, type InteractPreviewBlock, type ReadPreviewBlock } from "./preview-blocks.ts";
   import { describeArtifact, type ArtifactTarget, type OutputPage, type ReadArtifact } from "./tool-output.ts";
 
   type Progress = Extract<Dtos["ReadConversationArtifactResponse"], { state: "verifying" }>;
   type Notice = { text: string; retry: boolean };
 
-  let { part, tool, input, target, read, media, previewBlock, active, visible, anchor }: {
+  let { part, tool, input, target, read, media, previewBlock, previewInteract, active, visible, anchor }: {
     part: Extract<Dtos["ConversationPart"], { kind: "tool_result" }>;
     /** Name of the call this result belongs to, when the transcript links them. */
     tool?: string | undefined;
@@ -26,6 +26,8 @@
     media?: ReadMedia | undefined;
     /** Reads a pushed `preview.push` block inline in the conversation stream. */
     previewBlock?: ReadPreviewBlock | undefined;
+    /** Dispatches validated `preview.push` interactive control actions back to the Flow inbox. */
+    previewInteract?: InteractPreviewBlock | undefined;
     active: boolean;
     visible: boolean;
     anchor: (node: HTMLElement) => void;
@@ -183,7 +185,7 @@
       </div>
     {/if}
     {#if previewRef && previewBlock && !full}
-      <PreviewCard ref={previewRef} read={previewBlock} {active} {visible} />
+      <PreviewCard ref={previewRef} read={previewBlock} interact={previewInteract} {active} {visible} />
     {:else if card && !full}
       <ToolCard {card} />
       {#if media}{#each files as file (file.name)}<MediaFile {file} read={media} {active} {visible} />{/each}{/if}

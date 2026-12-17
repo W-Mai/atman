@@ -1,4 +1,4 @@
-import type { Dtos } from "../src/index.ts";
+import type { Dtos, JsonValue } from "../src/index.ts";
 import type { DiagramPalette } from "./diagram-renderer.ts";
 
 export type PreviewBlockRef = Readonly<{
@@ -17,7 +17,94 @@ export type ReadPreviewBlock = (
   signal: AbortSignal,
 ) => Promise<Dtos["FlowPreviewBlockResponse"]>;
 
+export type InteractPreviewBlock = (
+  request: {
+    projectId: string;
+    topicId: string;
+    blockId: string;
+    interactionToken: string;
+    action: string;
+    payload: Readonly<Record<string, JsonValue>>;
+  },
+  signal?: AbortSignal,
+) => Promise<Dtos["FlowPreviewInteractResponse"]>;
+
+export type PreviewFieldKind = "confirm" | "single_select" | "multi_select" | "text" | "number";
+
+export type PreviewControlField = Readonly<{
+  name: string;
+  label?: string;
+  kind: PreviewFieldKind;
+  options: readonly string[];
+  min?: number;
+  max?: number;
+  defaultValue?: JsonValue;
+  required: boolean;
+}>;
+
+export type PreviewControlSpec = Readonly<{
+  action: string;
+  label: string;
+  delivery: "next_turn" | "at_boundary";
+  fields: readonly PreviewControlField[];
+}>;
+
 const VALID_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const VALID_ACTION = /^[a-z][a-z0-9_-]{0,63}$/;
+const ALLOWED_FIELD_KINDS = new Set<PreviewFieldKind>(["confirm", "single_select", "multi_select", "text", "number"]);
+
+/** Extract validated declarative `controls` from a `PreviewBlockDto.payload`. */
+export function parseBlockControls(payload: Record<string, unknown> | null | undefined): PreviewControlSpec[] {
+  if (!payload || !Array.isArray(payload.controls)) return [];
+  const specs: PreviewControlSpec[] = [];
+  const seenActions = new Set<string>();
+  for (const raw of payload.controls) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    const action = typeof item.action === "string" ? item.action.trim() : "";
+    const label = typeof item.label === "string" ? item.label.trim() : "";
+    if (!VALID_ACTION.test(action) || !label || seenActions.has(action)) continue;
+    seenActions.add(action);
+    const delivery = item.delivery === "at_boundary" ? "at_boundary" : "next_turn";
+    const fields: PreviewControlField[] = [];
+    const seenFields = new Set<string>();
+    if (Array.isArray(item.fields)) {
+      for (const rawField of item.fields) {
+        if (!rawField || typeof rawField !== "object") continue;
+        const f = rawField as Record<string, unknown>;
+        const name = typeof f.name === "string" ? f.name.trim() : "";
+        const kind = typeof f.kind === "string" && ALLOWED_FIELD_KINDS.has(f.kind as PreviewFieldKind)
+          ? (f.kind as PreviewFieldKind)
+          : undefined;
+        if (!VALID_ACTION.test(name) || !kind || seenFields.has(name)) continue;
+        seenFields.add(name);
+        const options = Array.isArray(f.options)
+          ? f.options.filter((opt): opt is string => typeof opt === "string" && opt.length > 0)
+          : [];
+        if ((kind === "single_select" || kind === "multi_select") && options.length === 0) continue;
+        const min = typeof f.min === "number" && Number.isFinite(f.min) ? f.min : undefined;
+        const max = typeof f.max === "number" && Number.isFinite(f.max) ? f.max : undefined;
+        const fieldLabel = typeof f.prompt === "string" && f.prompt.trim()
+          ? f.prompt.trim()
+          : typeof f.label === "string" && f.label.trim()
+            ? f.label.trim()
+            : undefined;
+        fields.push({
+          name,
+          ...(fieldLabel ? { label: fieldLabel } : {}),
+          kind,
+          options,
+          ...(min !== undefined ? { min } : {}),
+          ...(max !== undefined ? { max } : {}),
+          ...(f.default !== undefined ? { defaultValue: f.default as JsonValue } : {}),
+          required: f.required === true,
+        });
+      }
+    }
+    specs.push({ action, label, delivery, fields });
+  }
+  return specs;
+}
 const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 /** Parse a `preview.push` tool result into a verified preview block reference. */
@@ -261,6 +348,7 @@ export function mountHtmlPreviewStage(
     palette: DiagramPalette;
     title: string;
     onHeight?: (height: number) => void;
+    onInteract?: (action: string, payload: Record<string, JsonValue>) => Promise<unknown>;
   },
 ): HtmlPreviewStageHandle {
   let destroyed = false;
@@ -296,6 +384,36 @@ export function mountHtmlPreviewStage(
     }
     if (data.type === "rendered" && typeof data.height === "number" && data.height > 0) {
       options.onHeight?.(data.height);
+      return;
+    }
+    if (data.type === "interact") {
+      const reqId = typeof data.reqId === "number" ? data.reqId : 0;
+      const action = typeof data.action === "string" ? data.action : "";
+      const payload = data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
+        ? (data.payload as Record<string, JsonValue>)
+        : {};
+      if (!options.onInteract) {
+        port1.postMessage({
+          type: "interact_ack",
+          reqId,
+          ok: false,
+          error: "Interactive controls are not enabled on this preview block.",
+        });
+        return;
+      }
+      void options.onInteract(action, payload).then(
+        (result) => {
+          if (!destroyed) {
+            port1.postMessage({ type: "interact_ack", reqId, ok: true, result });
+          }
+        },
+        (err: unknown) => {
+          if (!destroyed) {
+            const message = err instanceof Error && err.message ? err.message : "Preview interaction rejected.";
+            port1.postMessage({ type: "interact_ack", reqId, ok: false, error: message });
+          }
+        },
+      );
     }
   };
 

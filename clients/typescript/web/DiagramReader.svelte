@@ -2,7 +2,12 @@
   import { tick } from "svelte";
   import MermaidViewer from "./MermaidViewer.svelte";
 
-  let { source, dark, close }: { source: string; dark: boolean; close: () => void } = $props();
+  let { source, dark, close, onnodeclick }: {
+    source: string;
+    dark: boolean;
+    close: () => void;
+    onnodeclick?: ((node: { nodeId: string; label: string }) => void) | undefined;
+  } = $props();
   let dialog: HTMLDialogElement;
   let viewport: HTMLDivElement;
   let split = $state(false);
@@ -40,7 +45,7 @@
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users focus the viewport and switch to split view) -->
     <div class="viewport" role="region" aria-label="Diagram view" tabindex="0" bind:this={viewport}>
-      <MermaidViewer {source} {dark} mode="fullscreen" title="interactive" />
+      <MermaidViewer {source} {dark} mode="fullscreen" title="interactive" {onnodeclick} />
     </div>
   </div>
 </dialog>

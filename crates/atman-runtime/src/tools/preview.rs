@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::error::RuntimeError;
 use crate::tool::{BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult};
-use crate::value::Value;
+use crate::value::{Value, ValueJson};
 
 #[derive(Debug, Clone)]
 pub struct PreviewConfig {
@@ -234,7 +234,37 @@ impl Tool for PreviewPush {
                 "media_type": {"type": "string", "description": "Optional MIME type for image_base64, such as image/png."},
                 "raw_diff": {"type": "string", "description": "Raw patch text for kind=diff."},
                 "commit_sha": {"type": "string", "description": "Commit SHA for kind=diff commit mode. Requires repo_path."},
-                "repo_path": {"type": "string", "description": "Repository path for kind=diff commit mode. Requires commit_sha."}
+                "repo_path": {"type": "string", "description": "Repository path for kind=diff commit mode. Requires commit_sha."},
+                "controls": {
+                    "type": "array",
+                    "description": "Optional declarative interactive controls allowing the user (via Web/Mobile micro-app window.atman.send(action, payload), Mermaid node click, or TUI :interact FormModal) to send validated events back into this Flow's durable inbox.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "action": {"type": "string", "description": "Action identifier (letters, digits, _, -, .). Use `node_click` on kind=mermaid to enable interactive diagram node clicks."},
+                            "label": {"type": "string", "description": "Human-readable action button title."},
+                            "delivery": {"type": "string", "enum": ["next_turn", "at_boundary"], "default": "next_turn"},
+                            "fields": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "prompt": {"type": "string"},
+                                        "kind": {"type": "string", "enum": ["confirm", "single_select", "multi_select", "text", "number"]},
+                                        "options": {"type": "array", "items": {"type": "string"}},
+                                        "min": {"type": "number"},
+                                        "max": {"type": "number"},
+                                        "placeholder": {"type": "string"},
+                                        "multiline": {"type": "boolean"}
+                                    },
+                                    "required": ["name", "kind"]
+                                }
+                            }
+                        },
+                        "required": ["action", "label"]
+                    }
+                }
             },
             "required": ["topic", "title"]
         })
@@ -259,6 +289,11 @@ impl Tool for PreviewPush {
             }
 
             let block = build_block(&kind, &content, &args, self.config.max_body_bytes)?;
+            let actions: Vec<Value> = crate::preview_store::extract_block_controls(&block)
+                .into_iter()
+                .map(|c| Value::Str(c.action))
+                .collect();
+            let interactive = !actions.is_empty();
             let project_path = self.resolve_project_path(ctx);
 
             // For the default local preview endpoint, write directly to the shared on-disk
@@ -285,6 +320,8 @@ impl Tool for PreviewPush {
                     ("title".into(), Value::Str(saved_topic.title)),
                     ("kind".into(), Value::Str(saved_block.kind)),
                     ("url".into(), Value::Str(preview_url)),
+                    ("interactive".into(), Value::Bool(interactive)),
+                    ("actions".into(), Value::List(actions)),
                 ]));
             }
 
@@ -398,7 +435,7 @@ fn build_block(
     args: &ToolArgs,
     max_body_bytes: usize,
 ) -> Result<serde_json::Value, RuntimeError> {
-    Ok(match kind {
+    let mut block = match kind {
         "markdown" => serde_json::json!({ "kind": "markdown", "content": content }),
         "mermaid" => serde_json::json!({ "kind": "mermaid", "source": content }),
         "html" => serde_json::json!({ "kind": "html", "fragment": content }),
@@ -409,7 +446,27 @@ fn build_block(
                 "preview.push: unsupported kind `{other}` (want markdown | mermaid | html | image | diff)"
             )));
         }
-    })
+    };
+    if let Some(raw_controls) = args.named("controls") {
+        let json_controls = raw_controls
+            .to_json()
+            .map_err(|e| RuntimeError::ToolFailed(format!("preview.push controls: {e}")))?;
+        if !json_controls.is_null() {
+            let parsed = crate::preview_store::parse_preview_controls(&json_controls)
+                .map_err(|e| RuntimeError::ToolFailed(format!("preview.push controls: {e}")))?;
+            if !parsed.is_empty()
+                && let Some(obj) = block.as_object_mut()
+            {
+                obj.insert(
+                    "controls".into(),
+                    serde_json::to_value(&parsed).map_err(|e| {
+                        RuntimeError::ToolFailed(format!("preview.push controls: {e}"))
+                    })?,
+                );
+            }
+        }
+    }
+    Ok(block)
 }
 
 fn build_image_block(

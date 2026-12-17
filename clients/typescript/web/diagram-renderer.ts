@@ -83,6 +83,7 @@ export function mountMermaidStage(
     dark: boolean;
     mode: DiagramMode;
     onState: (state: DiagramStageState) => void;
+    onNodeClick?: (node: { nodeId: string; label: string }) => void;
   },
 ): DiagramStageHandle {
   let destroyed = false;
@@ -157,6 +158,14 @@ export function mountMermaidStage(
         const { resolve } = exportPending;
         exportPending = undefined;
         resolve(typeof data.svg === "string" ? data.svg : "");
+      }
+      return;
+    }
+    if (data.type === "node_click") {
+      const nodeId = typeof data.nodeId === "string" ? data.nodeId.trim() : "";
+      const label = typeof data.label === "string" ? data.label.trim() : "";
+      if (nodeId || label) {
+        options.onNodeClick?.({ nodeId: nodeId || label, label: label || nodeId });
       }
       return;
     }

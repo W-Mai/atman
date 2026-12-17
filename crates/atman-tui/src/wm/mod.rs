@@ -1428,6 +1428,16 @@ impl WindowManager {
                     .form_modal
                     .open_preference(crate::settings::Preference::PromptSuggestion, app);
             }
+            PaletteEntryId::PreviewInteract => {
+                if let Err(message) = self.modals.form_modal.open_preview_controls(app) {
+                    app.push_toast(
+                        message,
+                        crate::app::NoteLevel::Info,
+                        std::time::Duration::from_secs(4),
+                        crate::app::ToastPosition::BottomRight,
+                    );
+                }
+            }
             PaletteEntryId::SearchHistory => {
                 self.modals.history_search.open_for(app, control_tx);
             }

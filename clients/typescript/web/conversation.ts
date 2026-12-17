@@ -157,6 +157,8 @@ type ConversationOptions = {
   media?: boolean;
   /** The daemon has `flow.preview_block`. Enables inline rendering of `preview.push` artifacts. */
   previewBlock?: boolean;
+  /** The daemon has `flow.preview_interact`. Enables declarative interactive controls on `preview.push` blocks. */
+  previewInteract?: boolean;
   /** The daemon has `flow.prompt_suggestion`. Enables focused next-turn ghost prompt suggestions. */
   promptSuggestions?: boolean;
   operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "mediaSettings" | "providers" | "providerLogin" | "providerAccount" | "providerTest" | "definitions" | "modelTest" | "storage" | "workspace" | "worktrees" | "changeWorktree" | "inboxHistory" | "links" | "previews" | "management" | "directory" | "watchers" | "cancelWatcher" | "saveWatcher" | "timers" | "cancelTimer" | "flowAt" | "navigateTo" | "suggest" | "goalReceipts" | "refreshed">;
@@ -824,6 +826,8 @@ export function showConversation(
         flow.media(name, offset, length, { signal: AbortSignal.any([closed, signal]) }) } : {}),
       ...(options.previewBlock && verified ? { previewBlock: (projectId, topicId, blockId, signal) =>
         flow.previewBlock(projectId, topicId, blockId, { signal: AbortSignal.any([closed, signal]) }) } : {}),
+      ...(options.previewBlock && options.previewInteract && verified ? { previewInteract: (request, signal) =>
+        flow.previewInteract(request, { signal: signal ? AbortSignal.any([closed, signal]) : closed }) } : {}),
       ...(options.images && verified ? { images: part => {
         const target = imageTargets.get(part);
         return target && { key: target.key, read: signal => readImage(target, signal) };

@@ -105,6 +105,7 @@ type Binding = {
   history?: true;
   images?: true;
   previewBlocks?: true;
+  previewInteract?: true;
   promptSuggestions?: true;
   inbox?: InboxControls;
   ready?: true;
@@ -679,6 +680,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       ...source.workDetails,
       ...(source.images ? { images: true } : {}),
       ...(source.previewBlocks ? { previewBlock: true } : {}),
+      ...(source.previewInteract ? { previewInteract: true } : {}),
       ...(source.history ? { history: historyUI.controller } : {}),
       ...(source.sessionFork ? { fork: (intent, trigger, current, after) => fork.show(trigger, {
         flow, intent, after, label: flowLabel(source.info, id, page?.instances.find(row => row.flow.instance_id === id)?.entry),
@@ -1073,6 +1075,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
         input = sharedConsole(composer, openApprovals);
         const available = (name: string) => supports(name as keyof typeof methods);
         if (supports("flow.prompt_suggestion")) current.promptSuggestions = true;
+        if (current.previewBlocks && supports("flow.preview_interact")) current.previewInteract = true;
         if (device.scope.quick_ask && questionMethods.every(available)) {
           current.questions = {
             stop: questionStopMethods.every(available), refresh: questionRefreshMethods.every(available),

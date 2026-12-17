@@ -5,6 +5,7 @@
   import {
     getCachedPreviewBlock,
     setCachedPreviewBlock,
+    type InteractPreviewBlock,
     type PreviewBlockRef,
     type ReadPreviewBlock,
   } from "./preview-blocks.ts";
@@ -12,11 +13,13 @@
   let {
     ref,
     read,
+    interact,
     active,
     visible,
   }: {
     ref: PreviewBlockRef;
     read: ReadPreviewBlock;
+    interact?: InteractPreviewBlock | undefined;
     active: boolean;
     visible: boolean;
   } = $props();
@@ -94,7 +97,23 @@
 
   {#if !collapsed}
     {#if loaded}
-      <PreviewBlockView block={loaded.block} title={heading} />
+      {@const token = loaded.interaction_token ?? undefined}
+      <PreviewBlockView
+        block={loaded.block}
+        title={heading}
+        interactionToken={token}
+        oninteract={interact && token
+          ? (action, payload) =>
+              interact({
+                projectId: ref.projectId,
+                topicId: ref.topicId,
+                blockId: ref.blockId,
+                interactionToken: token,
+                action,
+                payload,
+              })
+          : undefined}
+      />
     {:else if error}
       <div class="preview-card-status error" role="status">{error}</div>
     {:else}

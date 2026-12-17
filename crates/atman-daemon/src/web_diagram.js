@@ -130,16 +130,38 @@ window.addEventListener("message", function connect(event) {
     }
   });
 
-  function endPointer(e) {
+  function resolveClickedNode(clientX, clientY) {
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (!hit || typeof hit.closest !== "function") return null;
+    const nodeEl = hit.closest(".node, .actor, g[data-id], .cluster");
+    if (!nodeEl || !canvas.contains(nodeEl)) return null;
+    const rawId = nodeEl.getAttribute("data-id") || nodeEl.id || "";
+    const cleanId = rawId
+      .replace(/^flowchart-/, "")
+      .replace(/-\d+$/, "")
+      .trim();
+    const label = (nodeEl.textContent || "").replace(/\s+/g, " ").trim().slice(0, 160);
+    if (!cleanId && !label) return null;
+    return { nodeId: cleanId || label, label: label || cleanId };
+  }
+
+  function endPointer(e, cancelled) {
+    const start = dragStart;
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinchStart = null;
     if (pointers.size === 0) {
       dragStart = null;
       stage.classList.remove("dragging");
     }
+    if (!cancelled && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) {
+      const clicked = resolveClickedNode(e.clientX, e.clientY);
+      if (clicked) {
+        port.postMessage({ type: "node_click", nodeId: clicked.nodeId, label: clicked.label });
+      }
+    }
   }
-  stage.addEventListener("pointerup", endPointer);
-  stage.addEventListener("pointercancel", endPointer);
+  stage.addEventListener("pointerup", (e) => endPointer(e, false));
+  stage.addEventListener("pointercancel", (e) => endPointer(e, true));
 
   stage.addEventListener("dblclick", () => {
     userMoved = false;

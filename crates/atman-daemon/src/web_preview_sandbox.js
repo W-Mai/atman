@@ -12,6 +12,52 @@ window.addEventListener("message", function connect(event) {
   root.id = "atman-preview-root";
   document.body.appendChild(root);
 
+  let currentTheme = Object.freeze({ dark: false });
+  let nextInteractSeq = 1;
+  const pendingInteracts = new Map();
+
+  Object.defineProperty(window, "atman", {
+    configurable: false,
+    enumerable: true,
+    writable: false,
+    value: Object.freeze({
+      get theme() {
+        return currentTheme;
+      },
+      send(action, payload) {
+        return new Promise((resolve, reject) => {
+          if (typeof action !== "string" || !action.trim()) {
+            reject(new Error("window.atman.send requires a non-empty action string"));
+            return;
+          }
+          const safePayload =
+            payload === undefined || payload === null
+              ? {}
+              : typeof payload === "object" && !Array.isArray(payload)
+                ? payload
+                : null;
+          if (!safePayload) {
+            reject(new Error("window.atman.send payload must be a plain object"));
+            return;
+          }
+          const reqId = `req_${nextInteractSeq++}`;
+          const timer = setTimeout(() => {
+            if (pendingInteracts.delete(reqId)) {
+              reject(new Error("Preview interaction timed out"));
+            }
+          }, 15000);
+          pendingInteracts.set(reqId, { resolve, reject, timer });
+          port.postMessage({
+            type: "interact",
+            reqId,
+            action: action.trim(),
+            payload: safePayload,
+          });
+        });
+      },
+    }),
+  });
+
   function applyTheme(dark, p) {
     document.documentElement.style.colorScheme = dark ? "dark" : "light";
     const bg = (p && p.bg) || (dark ? "#141619" : "#f7f7f6");
@@ -27,6 +73,22 @@ window.addEventListener("message", function connect(event) {
     const danger = (p && p.danger) || (dark ? "#e06c75" : "#cf222e");
     const success = (p && p.success) || (dark ? "#7bc96f" : "#1a7f37");
     const font = (p && p.font) || "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+    currentTheme = Object.freeze({
+      dark: !!dark,
+      bg,
+      surface,
+      panel,
+      band,
+      fg,
+      muted,
+      heading,
+      accent,
+      line,
+      warn,
+      danger,
+      success,
+      font,
+    });
     baseStyle.textContent = [
       ":root{",
       `color-scheme:${dark ? "dark" : "light"};`,
@@ -97,6 +159,19 @@ window.addEventListener("message", function connect(event) {
   let lastFragment = null;
   port.onmessage = ({ data }) => {
     if (!data || typeof data !== "object") return;
+    if (data.type === "interact_ack" && typeof data.reqId === "string") {
+      const entry = pendingInteracts.get(data.reqId);
+      if (entry) {
+        pendingInteracts.delete(data.reqId);
+        clearTimeout(entry.timer);
+        if (data.ok) {
+          entry.resolve(data.result);
+        } else {
+          entry.reject(new Error(typeof data.error === "string" ? data.error : "Interaction rejected"));
+        }
+      }
+      return;
+    }
     if (data.type !== "render") return;
     applyTheme(!!data.dark, data.palette);
     if (typeof data.fragment === "string" && data.fragment !== lastFragment) {

@@ -145,6 +145,7 @@ methods! {
     FlowCancelTimer, FLOW_CANCEL_TIMER, "flow.cancel_timer", Command, Some("CancelTimerRequest"), Some("CancelTimerResponse");
     FlowMedia, FLOW_MEDIA, "flow.media", Query, Some("ReadFlowMedia"), Some("FlowMediaChunk");
     FlowPreviewBlock, FLOW_PREVIEW_BLOCK, "flow.preview_block", Query, Some("ReadFlowPreviewBlock"), Some("FlowPreviewBlockResponse");
+    FlowPreviewInteract, FLOW_PREVIEW_INTERACT, "flow.preview_interact", Command, Some("InteractFlowPreviewBlock"), Some("FlowPreviewInteractResponse");
     ProjectPreviewTopics, PROJECT_PREVIEW_TOPICS, "project.preview_topics", Query, Some("ListProjectPreviews"), Some("ProjectPreviewsResponse");
     ProjectPreviewTopic, PROJECT_PREVIEW_TOPIC, "project.preview_topic", Query, Some("ReadProjectPreviewTopic"), Some("ProjectPreviewTopicResponse");
     WorkspaceTeleportProbe, WORKSPACE_TELEPORT_PROBE, "workspace.teleport_probe", Query, Some("TeleportProbeRequest"), Some("TeleportProbeResponse");

@@ -769,6 +769,32 @@ async fn rpc(
                 }
             };
         }
+        Method::FlowPreviewInteract => {
+            let Ok(target) = serde_json::from_value::<
+                atman_proto::preview_artifact::InteractFlowPreviewBlock,
+            >(params) else {
+                return Ok(Json(reject()));
+            };
+            if target.flow.session_id.0 != grant.device.scope.session_id
+                || target.flow.instance_id.is_nil()
+            {
+                return Ok(Json(reject()));
+            }
+            let _permit = state
+                .requests
+                .try_acquire()
+                .map_err(|_| DeviceError::Capacity)?;
+            return tokio::select! {
+                biased;
+                _ = grant.retired() => Err(DeviceError::Unauthorized),
+                result = crate::flow_service::preview_artifact::interact_block_for_device(&state.daemon, target) => {
+                    Ok(Json(match result {
+                        Ok(value) => JsonRpcResponse::ok(id, value),
+                        Err(error) => JsonRpcResponse::err(id, error),
+                    }))
+                }
+            };
+        }
         Method::FlowDrafts => {
             let target = serde_json::from_value::<ReadFlowDraftsRequest>(params).ok();
             if target.is_none_or(|target| {

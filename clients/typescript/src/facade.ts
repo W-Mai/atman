@@ -6,6 +6,7 @@ import type { DurableCursor, FlowSource } from "./cursor.ts";
 import { ClientError } from "./errors.ts";
 import { decodeDto, methods } from "./generated.ts";
 import type { Dtos } from "./generated.ts";
+import type { JsonValue } from "./schema.ts";
 
 export interface SessionResult<Result> {
   readonly session_id: string;
@@ -2745,6 +2746,49 @@ export class FlowClient {
       response.project_id === projectId && response.topic_id === topicId && response.block.id === blockId,
       "Preview block belongs to another artifact",
     );
+    return response;
+  }
+
+  async previewInteract(
+    request: {
+      projectId: string;
+      topicId: string;
+      blockId: string;
+      interactionToken: string;
+      action: string;
+      payload?: Readonly<Record<string, JsonValue>>;
+      requestId?: string;
+    },
+    options: RequestOptions = {},
+  ) {
+    const valid = /^[A-Za-z0-9_-]{1,128}$/;
+    const validAction = /^[a-z][a-z0-9_-]{0,63}$/;
+    source(
+      valid.test(request.projectId) && valid.test(request.topicId) && valid.test(request.blockId),
+      "Invalid preview artifact reference",
+    );
+    source(validAction.test(request.action), "Invalid preview interaction action");
+    source(
+      typeof request.interactionToken === "string" && request.interactionToken.trim().length > 0,
+      "Missing preview interaction token",
+    );
+    const requestId = request.requestId ? canonicalUuid(request.requestId) : crypto.randomUUID();
+    const response = await this.#transport.request(
+      methods["flow.preview_interact"],
+      {
+        flow: this.#address,
+        project_id: request.projectId,
+        topic_id: request.topicId,
+        block_id: request.blockId,
+        interaction_token: request.interactionToken,
+        action: request.action,
+        payload: request.payload ?? {},
+        request_id: requestId,
+      },
+      options,
+    );
+    sameFlow(this.#address, response.flow);
+    source(canonicalUuid(response.request_id) === requestId, "Preview interaction receipt belongs to another request");
     return response;
   }
 

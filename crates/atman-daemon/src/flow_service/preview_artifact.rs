@@ -1,15 +1,21 @@
 //! Serve pushed `preview.push` artifacts over JSON-RPC without spawning an external HTTP viewer
 //! or opening a Flow execution owner.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use atman_proto::{JsonRpcError, preview_artifact::*};
-use atman_runtime::preview_store::{
-    PreviewBlockRecord, PreviewStore, PreviewStoreError, PreviewStoreErrorKind, valid_id,
+use atman_runtime::{
+    flow_store::inbox::{DeliveryMode, DeliveryRequest, InboxPayload, SenderIdentity},
+    preview_store::{
+        PreviewBlockRecord, PreviewInteractionDelivery, PreviewStore, PreviewStoreError,
+        PreviewStoreErrorKind, check_preview_rate_limit, extract_block_controls,
+        issue_preview_interaction_token, valid_id, validate_preview_interaction,
+        verify_preview_interaction_token,
+    },
 };
 use serde_json::Value;
 
-use super::{core_address, overview};
+use super::{SessionService, core_address, overview};
 use crate::DaemonState;
 
 fn map_store_error(error: PreviewStoreError) -> JsonRpcError {
@@ -34,6 +40,22 @@ pub(super) fn validate_block(request: &ReadFlowPreviewBlock) -> Result<(), JsonR
     valid_id(&request.project_id).map_err(map_store_error)?;
     valid_id(&request.topic_id).map_err(map_store_error)?;
     valid_id(&request.block_id).map_err(map_store_error)?;
+    Ok(())
+}
+
+pub(super) fn validate_interact(request: &InteractFlowPreviewBlock) -> Result<(), JsonRpcError> {
+    valid_id(&request.project_id).map_err(map_store_error)?;
+    valid_id(&request.topic_id).map_err(map_store_error)?;
+    valid_id(&request.block_id).map_err(map_store_error)?;
+    if request.request_id.is_nil() {
+        return Err(JsonRpcError::invalid_params("request_id must not be nil"));
+    }
+    if request.interaction_token.trim().is_empty() || request.interaction_token.len() > 256 {
+        return Err(JsonRpcError::invalid_params("invalid interaction_token"));
+    }
+    if request.action.trim().is_empty() || request.action.len() > 64 {
+        return Err(JsonRpcError::invalid_params("invalid preview action"));
+    }
     Ok(())
 }
 
@@ -97,6 +119,16 @@ async fn load_block(
     .map_err(map_store_error)?;
 
     let (project, topic, block) = loaded;
+    let interaction_token = (!extract_block_controls(&block.payload).is_empty()).then(|| {
+        issue_preview_interaction_token(
+            state.daemon_generation(),
+            request.flow.session_id.0,
+            request.flow.instance_id,
+            &project.id,
+            &topic.id,
+            &block.id,
+        )
+    });
     serde_json::to_value(FlowPreviewBlockResponse {
         flow: request.flow,
         project_id: project.id,
@@ -104,8 +136,143 @@ async fn load_block(
         topic_id: topic.id,
         topic_title: topic.title,
         block: block_dto(block),
+        interaction_token,
     })
     .map_err(|_| JsonRpcError::internal("Preview block could not be encoded"))
+}
+
+pub(super) async fn interact_block(
+    state: &Arc<DaemonState>,
+    service: &SessionService,
+    request: InteractFlowPreviewBlock,
+) -> Result<Value, JsonRpcError> {
+    validate_interact(&request)?;
+    verify_preview_interaction_token(
+        &request.interaction_token,
+        state.daemon_generation(),
+        request.flow.session_id.0,
+        request.flow.instance_id,
+        &request.project_id,
+        &request.topic_id,
+        &request.block_id,
+    )
+    .map_err(map_store_error)?;
+
+    let flow = core_address(request.flow.clone());
+    let referenced = overview::catalog(state)
+        .flow_references_preview_block(
+            &flow,
+            request.project_id.clone(),
+            request.topic_id.clone(),
+            request.block_id.clone(),
+        )
+        .await
+        .map_err(|_| JsonRpcError::application("Flow is unavailable"))?;
+    if !referenced {
+        return Err(JsonRpcError::application(
+            "Preview block is outside the Flow scope",
+        ));
+    }
+
+    check_preview_rate_limit(
+        request.flow.session_id.0,
+        request.flow.instance_id,
+        &request.block_id,
+    )
+    .map_err(map_store_error)?;
+
+    let data_dir = state.data_dir().to_path_buf();
+    let project_id = request.project_id.clone();
+    let topic_id = request.topic_id.clone();
+    let block_id = request.block_id.clone();
+    let (topic, block) = tokio::task::spawn_blocking(move || {
+        let store = PreviewStore::from_data_dir(data_dir);
+        store
+            .read_block(&project_id, &topic_id, &block_id)?
+            .ok_or_else(|| PreviewStoreError::not_found("Preview block not found"))
+    })
+    .await
+    .map_err(|_| JsonRpcError::internal("Preview reader task failed"))?
+    .map_err(map_store_error)?;
+
+    let controls = extract_block_controls(&block.payload);
+    let delivery_pref = validate_preview_interaction(&controls, &request.action, &request.payload)
+        .map_err(map_store_error)?;
+
+    let delivery_mode = match delivery_pref {
+        PreviewInteractionDelivery::NextTurn => DeliveryMode::NextTurn,
+        PreviewInteractionDelivery::AtBoundary => DeliveryMode::AtBoundary,
+    };
+
+    service.ensure_target_waker(state);
+    service
+        .host
+        .open_session(state.data_dir(), flow.session_id.0)
+        .await
+        .map_err(|e| JsonRpcError::application(e.to_string()))?;
+    let worker = service
+        .host
+        .flow(&flow)
+        .await
+        .map_err(|e| JsonRpcError::application(e.to_string()))?;
+
+    let mut id_hasher = blake3::Hasher::new();
+    id_hasher.update(b"atman:preview-interact:v1:");
+    id_hasher.update(flow.session_id.0.as_bytes());
+    id_hasher.update(flow.instance_id.0.0.as_bytes());
+    id_hasher.update(request.block_id.as_bytes());
+    id_hasher.update(request.request_id.as_bytes());
+    let mut derived_bytes = [0u8; 16];
+    derived_bytes.copy_from_slice(&id_hasher.finalize().as_bytes()[..16]);
+    derived_bytes[6] = (derived_bytes[6] & 0x0f) | 0x50;
+    derived_bytes[8] = (derived_bytes[8] & 0x3f) | 0x80;
+    let delivery_request_id = uuid::Uuid::from_bytes(derived_bytes);
+
+    let delivery = DeliveryRequest {
+        expected_head: None,
+        request_id: delivery_request_id,
+        sender: SenderIdentity::Host(service.host.generation()),
+        recipient: flow.clone(),
+        delivery: delivery_mode,
+        cause: None,
+        correlation: None,
+        scope: None,
+        payload: InboxPayload::Internal {
+            kind: "preview_interaction".into(),
+            content: serde_json::json!({
+                "kind": "preview_interaction",
+                "project_id": request.project_id,
+                "topic_id": request.topic_id,
+                "topic_title": topic.title,
+                "block_id": request.block_id,
+                "action": request.action.trim(),
+                "payload": request.payload,
+            }),
+        },
+    };
+
+    let acceptance = worker
+        .accept_input(delivery, |_| Ok(()))
+        .await
+        .map_err(|e| JsonRpcError::application(e.to_string()))?;
+
+    serde_json::to_value(FlowPreviewInteractResponse {
+        flow: request.flow,
+        request_id: request.request_id,
+        accepted: true,
+        delivery: delivery_pref.as_str().into(),
+        message_id: acceptance.message_id,
+    })
+    .map_err(|_| JsonRpcError::internal("Preview interaction receipt could not be encoded"))
+}
+
+pub(crate) async fn interact_block_for_device(
+    state: &Arc<DaemonState>,
+    request: InteractFlowPreviewBlock,
+) -> Result<Value, JsonRpcError> {
+    let service = super::service(state);
+    service.ensure_target_waker(state);
+    interact_block(state, service, request).await
 }
 
 /// Operator-only query listing all preview topics stored for a project directory.
@@ -405,5 +572,192 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(topic.blocks.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn preview_interact_validates_capability_token_and_delivers_untrusted_flow_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_dir = dir.path().join("interactive-repo");
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        let store = PreviewStore::from_data_dir(dir.path());
+        let project = store.register_project(&project_dir, Some("demo")).unwrap();
+        store
+            .register_topic(&project.id, "tuner", "Threshold Tuner")
+            .unwrap();
+        let (block, _) = store
+            .push_block(
+                &project.id,
+                "tuner",
+                json!({
+                    "kind": "html",
+                    "fragment": "<div>Tuner</div>",
+                    "controls": [{
+                        "action": "tune_threshold",
+                        "label": "Apply Threshold",
+                        "delivery": "at_boundary",
+                        "fields": [{
+                            "name": "threshold",
+                            "kind": "number",
+                            "min": 0.0,
+                            "max": 1.0,
+                            "required": true,
+                        }]
+                    }]
+                }),
+            )
+            .unwrap();
+
+        let flow = write_sample_flow(
+            dir.path(),
+            Some(
+                json!({
+                    "status": "ok",
+                    "project_id": project.id,
+                    "topic_id": "tuner",
+                    "block_id": block.id,
+                    "kind": "html",
+                })
+                .to_string(),
+            ),
+        );
+
+        let state = Arc::new(DaemonState::new(dir.path().to_path_buf()));
+        let service = crate::flow_service::service(&state);
+        let loaded_raw = read_block(
+            &state,
+            ReadFlowPreviewBlock {
+                flow: flow.clone(),
+                project_id: project.id.clone(),
+                topic_id: "tuner".into(),
+                block_id: block.id.clone(),
+            },
+        )
+        .await
+        .expect("read_block should succeed");
+        let loaded: FlowPreviewBlockResponse = serde_json::from_value(loaded_raw).unwrap();
+        let token = loaded
+            .interaction_token
+            .expect("interactive block must carry capability interaction_token");
+
+        // 1. Forged token is rejected.
+        let forged = interact_block(
+            &state,
+            service,
+            InteractFlowPreviewBlock {
+                flow: flow.clone(),
+                project_id: project.id.clone(),
+                topic_id: "tuner".into(),
+                block_id: block.id.clone(),
+                interaction_token: "12345.forged_mac".into(),
+                action: "tune_threshold".into(),
+                payload: json!({ "threshold": 0.5 }),
+                request_id: Uuid::now_v7(),
+            },
+        )
+        .await
+        .expect_err("forged token must fail");
+        assert!(forged.message.contains("token"));
+
+        // 2. Undeclared action is rejected.
+        let bad_action = interact_block(
+            &state,
+            service,
+            InteractFlowPreviewBlock {
+                flow: flow.clone(),
+                project_id: project.id.clone(),
+                topic_id: "tuner".into(),
+                block_id: block.id.clone(),
+                interaction_token: token.clone(),
+                action: "exec_shell".into(),
+                payload: json!({}),
+                request_id: Uuid::now_v7(),
+            },
+        )
+        .await
+        .expect_err("undeclared action must fail");
+        assert!(bad_action.message.contains("not permitted"));
+
+        // 3. Out-of-range typed field value is rejected.
+        let out_of_bounds = interact_block(
+            &state,
+            service,
+            InteractFlowPreviewBlock {
+                flow: flow.clone(),
+                project_id: project.id.clone(),
+                topic_id: "tuner".into(),
+                block_id: block.id.clone(),
+                interaction_token: token.clone(),
+                action: "tune_threshold".into(),
+                payload: json!({ "threshold": 4.2 }),
+                request_id: Uuid::now_v7(),
+            },
+        )
+        .await
+        .expect_err("out-of-range value must fail");
+        assert!(out_of_bounds.message.contains("<="));
+
+        // 4. Valid interaction is delivered into the Flow's Durable Inbox as untrusted Host FlowEvent.
+        let req_id = Uuid::now_v7();
+        let receipt_raw = interact_block(
+            &state,
+            service,
+            InteractFlowPreviewBlock {
+                flow: flow.clone(),
+                project_id: project.id.clone(),
+                topic_id: "tuner".into(),
+                block_id: block.id.clone(),
+                interaction_token: token,
+                action: "tune_threshold".into(),
+                payload: json!({ "threshold": 0.75 }),
+                request_id: req_id,
+            },
+        )
+        .await
+        .expect("valid interaction should be accepted");
+        let receipt: FlowPreviewInteractResponse = serde_json::from_value(receipt_raw).unwrap();
+        assert!(receipt.accepted);
+        assert_eq!(receipt.delivery, "at_boundary");
+        assert_eq!(receipt.request_id, req_id);
+
+        // Verify durable inbox sender is Host (untrusted data), never User.
+        let _ = crate::flow_service::shutdown(&state).await;
+        let inspection =
+            RuntimeStore::inspect_session(dir.path(), flow.session_id.0).expect("inspect session");
+        let flow_id = FlowInstanceId(flow.instance_id.into());
+        let mut saw_preview_event = false;
+        inspection
+            .inspect_flow_updates(&flow_id, |_rev, facts| {
+                for update in facts {
+                    if let atman_runtime::flow_store::view::FlowUpdate::InputAccepted(accepted) =
+                        update
+                        && let atman_runtime::flow_store::view::AcceptedInput::Envelope(envelope) =
+                            accepted.as_ref()
+                        && envelope.id == receipt.message_id
+                    {
+                        assert!(
+                            matches!(envelope.request.sender, SenderIdentity::Host(_)),
+                            "preview interaction must never spoof SenderIdentity::User"
+                        );
+                        if let atman_runtime::flow_store::inbox::InboxPayload::Internal {
+                            kind,
+                            content,
+                        } = &envelope.request.payload
+                        {
+                            assert_eq!(kind, "preview_interaction");
+                            let content_str = content.to_string();
+                            assert!(content_str.contains("\"tune_threshold\""));
+                            assert!(content_str.contains("0.75"));
+                            saw_preview_event = true;
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .expect("inspect flow updates");
+        assert!(
+            saw_preview_event,
+            "expected durable preview_interaction FlowEvent"
+        );
     }
 }

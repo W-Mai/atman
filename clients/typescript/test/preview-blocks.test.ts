@@ -3,6 +3,7 @@ import { readDiagramPalette } from "../web/diagram-renderer.ts";
 import {
   decodePreviewImageBlob,
   getCachedPreviewBlock,
+  parseBlockControls,
   previewBlockRef,
   setCachedPreviewBlock,
   splitUnifiedDiff,
@@ -101,4 +102,33 @@ test("decodePreviewImageBlob enforces safe image MIME types and cache round-trip
   };
   setCachedPreviewBlock(ref, sample);
   expect(getCachedPreviewBlock(ref)).toEqual(sample);
+});
+
+test("parseBlockControls validates declarative preview.push controls and ignores malformed definitions", () => {
+  const controls = parseBlockControls({
+    controls: [
+      {
+        action: "apply_params",
+        label: "Apply Tuning",
+        delivery: "at_boundary",
+        fields: [
+          { name: "temperature", label: "Temp", kind: "number", min: 0, max: 2, default: 0.7, required: true },
+          { name: "mode", kind: "single_select", options: ["fast", "balanced", "deep"], default: "balanced" },
+          { name: "tags", kind: "multi_select", options: ["gpu", "linux"] },
+          { name: "dry_run", kind: "confirm", default: true },
+          { name: "invalid_select", kind: "single_select", options: [] },
+          { name: "../bad", kind: "text" },
+        ],
+      },
+      { action: "apply_params", label: "Duplicate Ignored" },
+      { action: "BadUppercase", label: "Invalid Slug" },
+      { action: "node_click", label: "Select Node" },
+    ],
+  });
+  expect(controls).toHaveLength(2);
+  expect(controls[0]?.action).toBe("apply_params");
+  expect(controls[0]?.delivery).toBe("at_boundary");
+  expect(controls[0]?.fields.map((f) => f.name)).toEqual(["temperature", "mode", "tags", "dry_run"]);
+  expect(controls[1]?.action).toBe("node_click");
+  expect(controls[1]?.delivery).toBe("next_turn");
 });

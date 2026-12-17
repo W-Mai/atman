@@ -98,6 +98,7 @@ pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
         | Method::FlowInteractionStatus
         | Method::FlowCompactResult => Some(RequiredScope::Interactions),
         Method::FlowSubmit
+        | Method::FlowPreviewInteract
         | Method::FlowInputStatus
         | Method::FlowInbox
         | Method::FlowInboxEdit

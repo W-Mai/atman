@@ -17,7 +17,7 @@
   import PreviewCard from "./PreviewCard.svelte";
   import type { ArtifactTargets, ReadArtifact } from "./tool-output.ts";
   import type { ReadMedia } from "./media-files.ts";
-  import { previewBlockRef, type PreviewBlockRef, type ReadPreviewBlock } from "./preview-blocks.ts";
+  import { previewBlockRef, type InteractPreviewBlock, type PreviewBlockRef, type ReadPreviewBlock } from "./preview-blocks.ts";
   import type { ImageObservation } from "./conversation-image.ts";
   import type { DiffTargets, ReadDiff } from "./work-diff.ts";
   import type { LogObservation, LogTargets, ReadLog } from "./work-log.ts";
@@ -48,6 +48,7 @@
     images?: (part: Part) => ImageObservation | undefined;
     media?: ReadMedia;
     previewBlock?: ReadPreviewBlock;
+    previewInteract?: InteractPreviewBlock;
     diffs?: { targets: DiffTargets; read: ReadDiff; clipped: boolean };
     logs?: { targets: LogTargets; read: ReadLog; clipped: boolean };
     inheritedLogs?: LogObservation & { clipped: boolean; loading: boolean; error: string;
@@ -416,7 +417,7 @@
     <p class="entry-muted">{part.name}</p>
   {:else if part.kind === "tool_result"}
     <ToolOutput {part} tool={resultTools.get(part)?.name} input={resultTools.get(part)?.input} {anchor} {visible} active={artifactActive}
-      target={view.artifacts?.targets.get(part)} read={view.artifacts?.read} media={view.media} previewBlock={view.previewBlock} />
+      target={view.artifacts?.targets.get(part)} read={view.artifacts?.read} media={view.media} previewBlock={view.previewBlock} previewInteract={view.previewInteract} />
   {:else if part.kind === "image"}
     <ConversationImage {visible} active={artifactActive}
       target={view.images?.(part)} />
@@ -603,7 +604,7 @@
           {#if pushedPreviews.length > 0 && view.previewBlock}
             <div class="work-preview-shelf" data-conversation-item>
               {#each pushedPreviews as ref (`${ref.projectId}/${ref.topicId}/${ref.blockId}`)}
-                <PreviewCard {ref} read={view.previewBlock} active={artifactActive} visible={true} />
+                <PreviewCard {ref} read={view.previewBlock} interact={view.previewInteract} active={artifactActive} visible={true} />
               {/each}
             </div>
           {/if}

@@ -56,6 +56,12 @@ pub const META_COMMANDS: &[MetaCommand] = &[
         aliases: &[],
     },
     MetaCommand {
+        name: "interact",
+        desc: "open interactive controls for the latest preview.push artifact in the native TUI",
+        usage: ":interact",
+        aliases: &[],
+    },
+    MetaCommand {
         name: "settings",
         desc: "choose a Host to inspect or edit its configuration in the native TUI",
         usage: ":settings",

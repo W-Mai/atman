@@ -226,6 +226,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let toolInputSupported = false;
   let mediaSupported = false;
   let previewBlockSupported = false;
+  let previewInteractSupported = false;
   let projectPreviewsSupported = false;
   let workLogsSupported = false;
   let workUsageSupported = false;
@@ -2287,6 +2288,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       toolInput: toolInputSupported,
       media: mediaSupported,
       previewBlock: previewBlockSupported,
+      previewInteract: previewInteractSupported,
       workLogs: workLogsSupported,
       workUsage: workUsageSupported,
       workWorkflow: workWorkflowSupported,
@@ -2692,6 +2694,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       toolInputSupported = conversationSupported && !!negotiated.methods["flow.conversation"]?.features?.includes("tool_input");
       mediaSupported = available("flow.media");
       previewBlockSupported = available("flow.preview_block");
+      previewInteractSupported = previewBlockSupported && available("flow.preview_interact");
       projectPreviewsSupported = available("project.preview_topics") && available("project.preview_topic");
       workLogsSupported = conversationSupported && available("flow.conversation_log");
       workUsageSupported = conversationSupported && available("flow.conversation_usage");

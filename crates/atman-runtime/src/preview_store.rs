@@ -486,6 +486,13 @@ fn validate_block(
         }
         _ => return Err(PreviewStoreError::invalid("unsupported block kind")),
     }
+    if let Some(raw_controls) = payload.get("controls")
+        && !raw_controls.is_null()
+    {
+        let parsed = parse_preview_controls(raw_controls)?;
+        payload["controls"] =
+            serde_json::to_value(&parsed).map_err(|e| PreviewStoreError::invalid(e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -515,4 +522,532 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> PreviewStoreResult<()
         .map_err(|error| PreviewStoreError::internal(error.to_string()))?;
     crate::platform::atomic_replace(path, &bytes)
         .map_err(|error| PreviewStoreError::internal(error.to_string()))
+}
+
+// ============================================================================
+// Shared Foundation B: Capability-Scoped Preview Controls & Schema Validation
+// ============================================================================
+
+pub const MAX_PREVIEW_INTERACTION_PAYLOAD_BYTES: usize = 64 * 1024;
+const PREVIEW_TOKEN_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+const RATE_LIMIT_CAPACITY: f64 = 5.0;
+const RATE_LIMIT_REFILL_PER_SEC: f64 = 2.0;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewInteractionDelivery {
+    #[default]
+    NextTurn,
+    AtBoundary,
+}
+
+impl PreviewInteractionDelivery {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NextTurn => "next_turn",
+            Self::AtBoundary => "at_boundary",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PreviewFieldKind {
+    Confirm {
+        #[serde(default)]
+        default: bool,
+    },
+    SingleSelect {
+        options: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+    },
+    MultiSelect {
+        options: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<usize>,
+    },
+    Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder: Option<String>,
+        #[serde(default)]
+        multiline: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+    },
+    Number {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<f64>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreviewControlField {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "label")]
+    pub prompt: Option<String>,
+    #[serde(flatten)]
+    pub kind: PreviewFieldKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreviewControlSpec {
+    pub action: String,
+    pub label: String,
+    #[serde(default)]
+    pub delivery: PreviewInteractionDelivery,
+    #[serde(default)]
+    pub fields: Vec<PreviewControlField>,
+}
+
+fn valid_control_ident(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+pub fn parse_preview_controls(raw: &Value) -> PreviewStoreResult<Vec<PreviewControlSpec>> {
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| PreviewStoreError::invalid("controls must be an array"))?;
+    if arr.len() > 24 {
+        return Err(PreviewStoreError::invalid(
+            "controls cannot exceed 24 actions per preview block",
+        ));
+    }
+    let mut specs: Vec<PreviewControlSpec> = serde_json::from_value(raw.clone())
+        .map_err(|e| PreviewStoreError::invalid(format!("invalid controls schema: {e}")))?;
+    let mut seen_actions = std::collections::HashSet::new();
+    for spec in &mut specs {
+        spec.action = spec.action.trim().to_owned();
+        spec.label = spec.label.trim().to_owned();
+        if !valid_control_ident(&spec.action) {
+            return Err(PreviewStoreError::invalid(format!(
+                "invalid control action identifier `{}`",
+                spec.action
+            )));
+        }
+        if spec.label.is_empty() || spec.label.len() > 160 {
+            return Err(PreviewStoreError::invalid(format!(
+                "control `{}` requires a non-empty label (<= 160 bytes)",
+                spec.action
+            )));
+        }
+        if !seen_actions.insert(spec.action.clone()) {
+            return Err(PreviewStoreError::invalid(format!(
+                "duplicate control action `{}`",
+                spec.action
+            )));
+        }
+        if spec.fields.len() > 24 {
+            return Err(PreviewStoreError::invalid(format!(
+                "control `{}` cannot exceed 24 fields",
+                spec.action
+            )));
+        }
+        let mut seen_fields = std::collections::HashSet::new();
+        for field in &mut spec.fields {
+            field.name = field.name.trim().to_owned();
+            if !valid_control_ident(&field.name) {
+                return Err(PreviewStoreError::invalid(format!(
+                    "invalid field name `{}` on control `{}`",
+                    field.name, spec.action
+                )));
+            }
+            if !seen_fields.insert(field.name.clone()) {
+                return Err(PreviewStoreError::invalid(format!(
+                    "duplicate field `{}` on control `{}`",
+                    field.name, spec.action
+                )));
+            }
+            match &field.kind {
+                PreviewFieldKind::SingleSelect { options, .. }
+                | PreviewFieldKind::MultiSelect { options, .. } => {
+                    if options.is_empty() || options.len() > 48 {
+                        return Err(PreviewStoreError::invalid(format!(
+                            "field `{}` options must contain 1..=48 entries",
+                            field.name
+                        )));
+                    }
+                }
+                PreviewFieldKind::Number { min, max, .. } => {
+                    if let (Some(lo), Some(hi)) = (min, max)
+                        && (!lo.is_finite() || !hi.is_finite() || lo > hi)
+                    {
+                        return Err(PreviewStoreError::invalid(format!(
+                            "field `{}` has invalid min/max bounds",
+                            field.name
+                        )));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(specs)
+}
+
+pub fn extract_block_controls(payload: &Value) -> Vec<PreviewControlSpec> {
+    payload
+        .get("controls")
+        .and_then(|v| parse_preview_controls(v).ok())
+        .unwrap_or_default()
+}
+
+fn preview_token_secret() -> &'static [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut key = [0u8; 32];
+        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key
+    })
+}
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn compute_preview_token_mac(
+    host_generation: &str,
+    session_id: uuid::Uuid,
+    instance_id: uuid::Uuid,
+    project_id: &str,
+    topic_id: &str,
+    block_id: &str,
+    expires_ms: u64,
+) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new_keyed(preview_token_secret());
+    hasher.update(b"atman:preview-capability:v1:");
+    hasher.update(host_generation.as_bytes());
+    hasher.update(b":");
+    hasher.update(session_id.as_bytes());
+    hasher.update(instance_id.as_bytes());
+    hasher.update(project_id.as_bytes());
+    hasher.update(b"/");
+    hasher.update(topic_id.as_bytes());
+    hasher.update(b"/");
+    hasher.update(block_id.as_bytes());
+    hasher.update(&expires_ms.to_le_bytes());
+    hasher.finalize()
+}
+
+/// Issue a short-lived capability token binding `(host_generation, flow, project_id, topic_id, block_id)`.
+pub fn issue_preview_interaction_token(
+    host_generation: &str,
+    session_id: uuid::Uuid,
+    instance_id: uuid::Uuid,
+    project_id: &str,
+    topic_id: &str,
+    block_id: &str,
+) -> String {
+    let expires_ms = now_unix_ms().saturating_add(PREVIEW_TOKEN_TTL_MS);
+    let mac = compute_preview_token_mac(
+        host_generation,
+        session_id,
+        instance_id,
+        project_id,
+        topic_id,
+        block_id,
+        expires_ms,
+    );
+    format!("{expires_ms}.{}", mac.to_hex())
+}
+
+/// Verify a preview capability token in constant time (via `blake3::Hash` equality) and check expiry.
+pub fn verify_preview_interaction_token(
+    token: &str,
+    host_generation: &str,
+    session_id: uuid::Uuid,
+    instance_id: uuid::Uuid,
+    project_id: &str,
+    topic_id: &str,
+    block_id: &str,
+) -> PreviewStoreResult<()> {
+    let Some((exp_str, hex_mac)) = token.trim().split_once('.') else {
+        return Err(PreviewStoreError::invalid(
+            "Malformed preview capability token",
+        ));
+    };
+    let expires_ms: u64 = exp_str
+        .parse()
+        .map_err(|_| PreviewStoreError::invalid("Invalid preview capability token timestamp"))?;
+    if now_unix_ms() > expires_ms {
+        return Err(PreviewStoreError::conflict(
+            "Preview capability token expired; reload the preview block",
+        ));
+    }
+    let provided = blake3::Hash::from_hex(hex_mac)
+        .map_err(|_| PreviewStoreError::invalid("Invalid preview capability token signature"))?;
+    let expected = compute_preview_token_mac(
+        host_generation,
+        session_id,
+        instance_id,
+        project_id,
+        topic_id,
+        block_id,
+        expires_ms,
+    );
+    // `blake3::Hash::eq` uses constant_time_eq internally.
+    if provided != expected {
+        return Err(PreviewStoreError::invalid(
+            "Preview capability token does not match target Flow or block",
+        ));
+    }
+    Ok(())
+}
+
+struct TokenBucket {
+    tokens: f64,
+    last_refill: std::time::Instant,
+}
+
+type RateBucketKey = (uuid::Uuid, uuid::Uuid, String);
+type RateBucketMap = std::collections::HashMap<RateBucketKey, TokenBucket>;
+
+/// Enforce 2 req/s (burst 5) per `(session_id, instance_id, block_id)`.
+pub fn check_preview_rate_limit(
+    session_id: uuid::Uuid,
+    instance_id: uuid::Uuid,
+    block_id: &str,
+) -> PreviewStoreResult<()> {
+    static BUCKETS: OnceLock<Mutex<RateBucketMap>> = OnceLock::new();
+    let map = BUCKETS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap();
+    if guard.len() > 2048 {
+        let cutoff = std::time::Instant::now() - std::time::Duration::from_secs(60);
+        guard.retain(|_, b| b.last_refill >= cutoff);
+    }
+    let now = std::time::Instant::now();
+    let bucket = guard
+        .entry((session_id, instance_id, block_id.to_owned()))
+        .or_insert(TokenBucket {
+            tokens: RATE_LIMIT_CAPACITY,
+            last_refill: now,
+        });
+    let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
+    bucket.tokens = (bucket.tokens + elapsed * RATE_LIMIT_REFILL_PER_SEC).min(RATE_LIMIT_CAPACITY);
+    bucket.last_refill = now;
+    if bucket.tokens < 1.0 {
+        return Err(PreviewStoreError::conflict(
+            "Preview interaction rate limit exceeded; wait a moment before sending again",
+        ));
+    }
+    bucket.tokens -= 1.0;
+    Ok(())
+}
+
+/// Validate `(action, payload)` against the block's declared `controls` whitelist and field types.
+pub fn validate_preview_interaction(
+    controls: &[PreviewControlSpec],
+    action: &str,
+    payload: &Value,
+) -> PreviewStoreResult<PreviewInteractionDelivery> {
+    if controls.is_empty() {
+        return Err(PreviewStoreError::invalid(
+            "Preview block does not declare interactive controls",
+        ));
+    }
+    let encoded_len = serde_json::to_vec(payload)
+        .map_err(|e| PreviewStoreError::invalid(e.to_string()))?
+        .len();
+    if encoded_len > MAX_PREVIEW_INTERACTION_PAYLOAD_BYTES {
+        return Err(PreviewStoreError::invalid(
+            "Preview interaction payload exceeds 64 KiB limit",
+        ));
+    }
+    let spec = controls
+        .iter()
+        .find(|c| c.action == action.trim())
+        .ok_or_else(|| {
+            PreviewStoreError::invalid(format!(
+                "Action `{action}` is not permitted by this preview block's controls"
+            ))
+        })?;
+    let obj = payload.as_object().ok_or_else(|| {
+        PreviewStoreError::invalid("Preview interaction payload must be a JSON object")
+    })?;
+    for field in &spec.fields {
+        let val = obj.get(&field.name).ok_or_else(|| {
+            PreviewStoreError::invalid(format!(
+                "Missing required field `{}` for action `{}`",
+                field.name, spec.action
+            ))
+        })?;
+        match &field.kind {
+            PreviewFieldKind::Confirm { .. } => {
+                if !val.is_boolean() {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` must be a boolean",
+                        field.name
+                    )));
+                }
+            }
+            PreviewFieldKind::SingleSelect { options, .. } => {
+                let Some(s) = val.as_str() else {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` must be a string option",
+                        field.name
+                    )));
+                };
+                if !options.iter().any(|opt| opt == s) {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` value `{s}` is outside allowed options",
+                        field.name
+                    )));
+                }
+            }
+            PreviewFieldKind::MultiSelect { options, min, max } => {
+                let Some(arr) = val.as_array() else {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` must be an array of options",
+                        field.name
+                    )));
+                };
+                if let Some(lo) = min
+                    && arr.len() < *lo
+                {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` requires at least {lo} selection(s)",
+                        field.name
+                    )));
+                }
+                if let Some(hi) = max
+                    && arr.len() > *hi
+                {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` allows at most {hi} selection(s)",
+                        field.name
+                    )));
+                }
+                for item in arr {
+                    let Some(s) = item.as_str() else {
+                        return Err(PreviewStoreError::invalid(format!(
+                            "Field `{}` items must be strings",
+                            field.name
+                        )));
+                    };
+                    if !options.iter().any(|opt| opt == s) {
+                        return Err(PreviewStoreError::invalid(format!(
+                            "Field `{}` item `{s}` is outside allowed options",
+                            field.name
+                        )));
+                    }
+                }
+            }
+            PreviewFieldKind::Text { .. } => {
+                if !val.is_string() {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` must be a string",
+                        field.name
+                    )));
+                }
+            }
+            PreviewFieldKind::Number { min, max, .. } => {
+                let Some(n) = val.as_f64().filter(|n| n.is_finite()) else {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` must be a finite number",
+                        field.name
+                    )));
+                };
+                if let Some(lo) = min
+                    && n < *lo
+                {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` must be >= {lo}",
+                        field.name
+                    )));
+                }
+                if let Some(hi) = max
+                    && n > *hi
+                {
+                    return Err(PreviewStoreError::invalid(format!(
+                        "Field `{}` must be <= {hi}",
+                        field.name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(spec.delivery)
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+
+    #[test]
+    fn capability_token_and_schema_validation_enforce_scope_and_bounds() {
+        let sid = uuid::Uuid::now_v7();
+        let iid = uuid::Uuid::now_v7();
+        let tok = issue_preview_interaction_token("gen-1", sid, iid, "proj", "top", "blk_1");
+        assert!(
+            verify_preview_interaction_token(&tok, "gen-1", sid, iid, "proj", "top", "blk_1")
+                .is_ok()
+        );
+        // Wrong block_id or wrong flow must fail verification.
+        assert!(
+            verify_preview_interaction_token(&tok, "gen-1", sid, iid, "proj", "top", "blk_2")
+                .is_err()
+        );
+        assert!(
+            verify_preview_interaction_token(
+                &tok,
+                "gen-1",
+                uuid::Uuid::now_v7(),
+                iid,
+                "proj",
+                "top",
+                "blk_1"
+            )
+            .is_err()
+        );
+
+        let controls = parse_preview_controls(&serde_json::json!([
+            {
+                "action": "apply_physics",
+                "label": "Apply physics",
+                "delivery": "next_turn",
+                "fields": [
+                    { "name": "stiffness", "kind": "number", "min": 50.0, "max": 800.0 },
+                    { "name": "target", "kind": "single_select", "options": ["web", "mobile"] }
+                ]
+            }
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            validate_preview_interaction(
+                &controls,
+                "apply_physics",
+                &serde_json::json!({ "stiffness": 280.0, "target": "web" })
+            )
+            .unwrap(),
+            PreviewInteractionDelivery::NextTurn
+        );
+        // Undeclared action rejected:
+        assert!(
+            validate_preview_interaction(&controls, "exec_shell", &serde_json::json!({})).is_err()
+        );
+        // Out-of-range number rejected:
+        assert!(
+            validate_preview_interaction(
+                &controls,
+                "apply_physics",
+                &serde_json::json!({ "stiffness": 9999.0, "target": "web" })
+            )
+            .is_err()
+        );
+    }
 }

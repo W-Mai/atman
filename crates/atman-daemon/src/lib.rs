@@ -526,6 +526,7 @@ async fn dispatch_with_routing(
         | Method::FlowCancelTimer
         | Method::FlowMedia
         | Method::FlowPreviewBlock
+        | Method::FlowPreviewInteract
         | Method::FlowMediaSettings
         | Method::FlowMediaSettingsEdit
         | Method::FlowProviderLogin

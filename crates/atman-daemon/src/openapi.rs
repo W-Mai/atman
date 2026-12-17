@@ -172,6 +172,8 @@ fn openapi_endpoint() {}
         atman_proto::preview_artifact::ReadFlowPreviewBlock,
         atman_proto::preview_artifact::PreviewBlockDto,
         atman_proto::preview_artifact::FlowPreviewBlockResponse,
+        atman_proto::preview_artifact::InteractFlowPreviewBlock,
+        atman_proto::preview_artifact::FlowPreviewInteractResponse,
         atman_proto::preview_artifact::ListProjectPreviews,
         atman_proto::preview_artifact::PreviewTopicSummaryDto,
         atman_proto::preview_artifact::ProjectPreviewsResponse,

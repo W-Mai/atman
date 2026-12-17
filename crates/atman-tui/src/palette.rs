@@ -13,6 +13,7 @@ use crate::keys::KeyAction;
 pub enum PaletteEntryId {
     QuickAsk,
     QuickAskActions,
+    PreviewInteract,
     RevertConversation,
     ConversationBranches,
     OpenFlowHub,
@@ -91,6 +92,13 @@ pub const PALETTE_ENTRIES: &[PaletteEntry] = &[
         label: "Quick Ask",
         hint: "Ask beside the current conversation",
         keyword: "ask question contextual side",
+    },
+    PaletteEntry {
+        id: PaletteEntryId::PreviewInteract,
+        group: "Session",
+        label: "Interact with Preview...",
+        hint: "Open declarative controls for the latest preview.push artifact",
+        keyword: "preview interact controls form slider micro app",
     },
     // ── Session ──
     PaletteEntry {
@@ -370,6 +378,7 @@ impl PaletteEntryId {
     pub fn command(self) -> &'static str {
         match self {
             Self::QuickAsk => "quickask",
+            Self::PreviewInteract => "interact",
             Self::RevertConversation => "revert",
             Self::ConversationBranches => "branches",
             Self::QuickAskActions => "question",

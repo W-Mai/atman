@@ -17,13 +17,15 @@
     title = "mermaid",
     showHeader = true,
     onexpand,
+    onnodeclick,
   }: {
     source: string;
     dark: boolean;
     mode?: DiagramMode;
     title?: string;
     showHeader?: boolean;
-    onexpand?: () => void;
+    onexpand?: (() => void) | undefined;
+    onnodeclick?: ((node: { nodeId: string; label: string }) => void) | undefined;
   } = $props();
 
   let host = $state<HTMLDivElement>();
@@ -49,6 +51,7 @@
       dark: untrack(() => dark),
       mode,
       onState(next) { stageState = next; },
+      onNodeClick(node) { onnodeclick?.(node); },
     });
     stage = handle;
     return () => {

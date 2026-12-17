@@ -725,6 +725,7 @@ enum Request {
     CancelTimer(atman_proto::timers::CancelTimerRequest),
     Media(atman_proto::media::ReadFlowMedia),
     PreviewBlock(atman_proto::preview_artifact::ReadFlowPreviewBlock),
+    PreviewInteract(atman_proto::preview_artifact::InteractFlowPreviewBlock),
     MediaSettings(atman_proto::media_settings::MediaSettingsQuery),
     MediaSettingsEdit(atman_proto::media_settings::MediaSettingsEdit),
     ProviderLogin(atman_proto::providers::StartProviderLogin),
@@ -926,6 +927,7 @@ impl Request {
             Method::FlowCancelTimer => Self::CancelTimer(decode(params)?),
             Method::FlowMedia => Self::Media(decode(params)?),
             Method::FlowPreviewBlock => Self::PreviewBlock(decode(params)?),
+            Method::FlowPreviewInteract => Self::PreviewInteract(decode(params)?),
             Method::FlowMediaSettings => Self::MediaSettings(decode(params)?),
             Method::FlowMediaSettingsEdit => Self::MediaSettingsEdit(decode(params)?),
             Method::FlowProviderLogin => Self::ProviderLogin(decode(params)?),
@@ -1249,6 +1251,10 @@ impl Request {
             }
             Self::PreviewBlock(r) => {
                 preview_artifact::validate_block(r)?;
+                (r.flow.session_id.0, Some(r.flow.instance_id))
+            }
+            Self::PreviewInteract(r) => {
+                preview_artifact::validate_interact(r)?;
                 (r.flow.session_id.0, Some(r.flow.instance_id))
             }
             Self::MediaSettings(r) => (r.flow.session_id.0, Some(r.flow.instance_id)),
@@ -1943,6 +1949,11 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         }
         Request::Preview(_) => unreachable!("preview is dispatched without ownership"),
         Request::PreviewBlock(_) => unreachable!("preview block is dispatched without ownership"),
+        Request::PreviewInteract(request) => {
+            preview_artifact::interact_block(state, service, request)
+                .await
+                .map_err(|e| anyhow::anyhow!(e.message))
+        }
         Request::Drafts(_) => unreachable!("drafts are dispatched without ownership"),
         Request::ApprovalQueue(_) | Request::ApprovalApply(_) | Request::ApprovalStatus(_) => {
             unreachable!("approval requests are dispatched against the loaded owner")

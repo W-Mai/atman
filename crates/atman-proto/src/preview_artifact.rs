@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use crate::flows::FlowAddress;
 
@@ -39,6 +40,36 @@ pub struct FlowPreviewBlockResponse {
     pub topic_id: String,
     pub topic_title: String,
     pub block: PreviewBlockDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_token: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InteractFlowPreviewBlock {
+    pub flow: FlowAddress,
+    #[schema(max_length = 128)]
+    pub project_id: String,
+    #[schema(max_length = 128)]
+    pub topic_id: String,
+    #[schema(max_length = 128)]
+    pub block_id: String,
+    #[schema(max_length = 256)]
+    pub interaction_token: String,
+    pub request_id: Uuid,
+    #[schema(max_length = 64)]
+    pub action: String,
+    #[schema(value_type = Object)]
+    pub payload: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+pub struct FlowPreviewInteractResponse {
+    pub flow: FlowAddress,
+    pub request_id: Uuid,
+    pub accepted: bool,
+    pub delivery: String,
+    pub message_id: Uuid,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]

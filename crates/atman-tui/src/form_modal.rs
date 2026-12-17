@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 mod host_registration;
+mod preview_controls;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FormPhase {
@@ -37,6 +38,7 @@ pub struct FormModal {
     setting_request: Option<uuid::Uuid>,
     new_session: Option<SessionForm>,
     host_registration: Option<host_registration::RegistrationForm>,
+    preview_controls: Option<preview_controls::PreviewControlsForm>,
     activity_sort: bool,
     question_bring: Option<uuid::Uuid>,
     question_bring_result: Option<(uuid::Uuid, bool)>,
@@ -93,6 +95,7 @@ impl FormModal {
         self.setting_request = None;
         self.new_session = None;
         self.host_registration = None;
+        self.preview_controls = None;
         self.activity_sort = false;
         self.question_bring = None;
         self.question_actions = None;
@@ -128,6 +131,7 @@ impl FormModal {
         self.setting_request = None;
         self.new_session = None;
         self.host_registration = None;
+        self.preview_controls = None;
         self.activity_sort = false;
         self.question_bring = None;
         self.question_actions = None;
@@ -173,6 +177,7 @@ impl FormModal {
         if self.preference.is_some()
             || self.new_session.is_some()
             || self.host_registration.is_some()
+            || self.preview_controls.is_some()
             || self.is_local_sort()
         {
             self.queued_runtime_form = form.cloned();
@@ -825,6 +830,7 @@ impl FormModal {
         if self.preference.is_some()
             || self.new_session.is_some()
             || self.host_registration.is_some()
+            || self.preview_controls.is_some()
             || self.is_local_sort()
             || self.active_form_id() != Some(form_id)
             || self.pending_submission != Some(request_id)
@@ -850,6 +856,10 @@ impl FormModal {
         {
             if self.host_registration.is_some() {
                 self.dispatch_host_registration(submission, tx);
+                return;
+            }
+            if self.preview_controls.is_some() {
+                self.dispatch_preview_controls(submission, tx);
                 return;
             }
             if let Some(id) = self.history_menu.take() {
@@ -1296,6 +1306,8 @@ impl crate::wm::modal::ModalOverlay for FormModal {
                 } else {
                     ("Save", "Cancel")
                 }
+            } else if self.preview_controls.is_some() {
+                ("Send", "Cancel")
             } else {
                 ("Yes", "No")
             };
@@ -1711,6 +1723,8 @@ impl crate::wm::modal::ModalOverlay for FormModal {
         } else if self.history_menu.is_some() {
             " History "
         } else if let Some(form) = &self.host_registration {
+            form.title()
+        } else if let Some(form) = &self.preview_controls {
             form.title()
         } else {
             " form "
