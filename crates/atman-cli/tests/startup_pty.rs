@@ -1664,8 +1664,9 @@ fn held_native_turn_scenario(
         terminal.pump();
         assert!(
             Instant::now() < deadline,
-            "native input never entered its controlled tool wait:\n{}",
-            terminal.parser.screen().contents()
+            "native input never entered its controlled tool wait:\n{}\n{}",
+            terminal.parser.screen().contents(),
+            terminal.terminal_diagnostics()
         );
     }
     while pending_form

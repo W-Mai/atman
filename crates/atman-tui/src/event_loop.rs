@@ -4472,6 +4472,8 @@ fn handle_composer_mouse(
                 InputAction::Latest => Some(KeyAction::End),
                 InputAction::Send
                     if app.app.pending_submission.is_none()
+                        && app.app.flow_loading.is_none()
+                        && app.app.navigation_loading.is_none()
                         && !editor.has_preparing_images()
                         && (!editor.buf().trim().is_empty()
                             || !editor.pending_images().is_empty()) =>

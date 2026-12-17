@@ -1104,6 +1104,9 @@ pub(crate) fn handle_key(
     if matches!(action, KeyAction::Submit)
         && !editor.buf().trim().is_empty()
         && app.startup_intro.is_none()
+        && app.pending_submission.is_none()
+        && app.flow_loading.is_none()
+        && app.navigation_loading.is_none()
         && !app.popup.is_open()
         && let Some(card) = app.startup_card.take()
     {
@@ -1270,7 +1273,7 @@ pub(crate) fn handle_key(
                 );
                 return;
             }
-            if app.flow_loading.is_some() {
+            if app.flow_loading.is_some() || app.navigation_loading.is_some() {
                 app.push_note(
                     "Conversation is loading; draft retained",
                     crate::app::NoteLevel::Info,
@@ -2093,6 +2096,56 @@ mod tests {
             matches!(state.items.first(), Some(crate::app::OutputItem::SystemNote { text, .. }) if text == "startup hook output")
         );
         assert!(matches!(rx.try_recv(), Ok(TuiControl::Submit(input)) if input.text == "hello"));
+    }
+
+    #[tokio::test]
+    async fn loading_flow_keeps_send_control_dim_and_preserves_startup_card_on_submit() {
+        use ratatui::{Terminal, backend::TestBackend, style::Modifier};
+
+        let mut state = startup_state();
+        let _config = configure_execution_models(&mut state).await;
+        state.app.flow_loading = Some(crate::loading::ViewLoading {
+            phase: crate::loading::ViewPhase::Reading,
+            started_at: std::time::Instant::now(),
+        });
+        let mut editor = InputEditor::default();
+        editor.insert_str("hold native");
+        let (tx, mut rx) = crate::ControlSender::channel();
+
+        let render_send_dim = |state: &mut UiState, editor: &InputEditor| -> bool {
+            let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+            terminal
+                .draw(|frame| {
+                    crate::render::render_frame(frame, state, editor);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let send = (0..36)
+                .flat_map(|y| (0..120).map(move |x| (x, y)))
+                .find(|&(x, y)| buffer[(x, y)].symbol() == "↑")
+                .expect("painted send control");
+            buffer[send].modifier.contains(Modifier::DIM)
+        };
+
+        assert!(
+            render_send_dim(&mut state, &editor),
+            "send control must stay DIM while flow_loading is active"
+        );
+        press_startup_key(&mut state, &mut editor, KeyAction::Submit, Some(&tx));
+        assert!(state.startup_card.is_some());
+        assert_eq!(editor.buf(), "hold native");
+        assert!(rx.try_recv().is_err());
+
+        state.app.flow_loading = None;
+        assert!(
+            !render_send_dim(&mut state, &editor),
+            "send control must enable once flow_loading clears"
+        );
+        press_startup_key(&mut state, &mut editor, KeyAction::Submit, Some(&tx));
+        assert!(state.startup_card.is_none());
+        assert!(
+            matches!(rx.try_recv(), Ok(TuiControl::Submit(input)) if input.text == "hold native")
+        );
     }
 
     #[test]

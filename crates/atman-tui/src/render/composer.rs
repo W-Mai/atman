@@ -597,6 +597,8 @@ fn render_controls(
     let model_width = (crate::width::width(&model_label).min(26) as u16)
         .min(area.width.saturating_sub(10 + reserved));
     let send_enabled = app.pending_submission.is_none()
+        && app.flow_loading.is_none()
+        && app.navigation_loading.is_none()
         && !app.input_preferences_waiting()
         && (app.input_preferences.is_none() || !ui.wm.modals.model_picker.is_pending())
         && app.question.as_ref().is_none_or(|question| {
