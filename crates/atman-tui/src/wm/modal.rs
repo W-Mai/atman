@@ -56,6 +56,8 @@ pub struct ModalManager {
     pub(crate) picker_hits: Vec<(PickerAction, Rect)>,
     pub(crate) picker_hover: Option<PickerAction>,
     pub(crate) picker_kind: Option<ModalKind>,
+    pub(crate) remote_settings: Option<(String, u64, crate::settings::SettingsSource)>,
+    pub(crate) next_remote_settings_id: u64,
 }
 
 impl ModalManager {
@@ -70,6 +72,15 @@ impl ModalManager {
         )
     }
 
+    fn settings_for(&self, kind: ModalKind) -> &crate::settings::SettingsSource {
+        match kind {
+            ModalKind::ModelManager => &self.model_manager.settings,
+            ModalKind::ProviderManager => &self.provider_manager.settings,
+            ModalKind::AliasManager => &self.alias_manager.settings,
+            _ => &self.settings,
+        }
+    }
+
     pub(super) fn settings_blocked(&self, kind: ModalKind) -> bool {
         if kind == ModalKind::McpEditor {
             return self.pending_mcp_edit.is_some();
@@ -81,9 +92,10 @@ impl ModalManager {
         if kind == ModalKind::ModelPicker && self.model_picker.has_remote_source() {
             return false;
         }
+        let settings = self.settings_for(kind);
         Self::uses_settings(kind)
-            && !self.settings.has_prepared_snapshot()
-            && (self.settings.initial_loading() || self.settings.failure().is_some())
+            && !settings.has_prepared_snapshot()
+            && (settings.initial_loading() || settings.failure().is_some())
     }
 
     pub(crate) fn has_active_animation(&self, kind: ModalKind) -> bool {
@@ -98,7 +110,7 @@ impl ModalManager {
         if self.has_pending_save(kind) {
             return true;
         }
-        if Self::uses_settings(kind) && self.settings.initial_loading() {
+        if Self::uses_settings(kind) && self.settings_for(kind).initial_loading() {
             return true;
         }
         match kind {
@@ -123,11 +135,160 @@ impl ModalManager {
 
     pub(crate) fn bind_settings(&mut self, settings: crate::settings::SettingsSource) {
         self.settings = settings.clone();
-        self.provider_manager.settings = settings.clone();
-        self.model_manager.settings = settings.clone();
-        self.alias_manager.settings = settings.clone();
+        if !self.provider_manager.open || !self.provider_manager.settings.is_remote() {
+            self.provider_manager.settings = settings.clone();
+        }
+        if !self.model_manager.open || !self.model_manager.settings.is_remote() {
+            self.model_manager.settings = settings.clone();
+        }
+        if !self.alias_manager.open || !self.alias_manager.settings.is_remote() {
+            self.alias_manager.settings = settings.clone();
+        }
         self.model_picker.settings = settings.clone();
         self.onboarding.settings = settings;
+    }
+
+    fn resolve_settings_for_host(
+        &mut self,
+        host: Option<String>,
+        app: &crate::app::AppState,
+        tx: Option<&crate::ControlSender>,
+    ) -> crate::settings::SettingsSource {
+        match host {
+            None => {
+                if app.active_host_alias().is_some() {
+                    app.presentation_settings.clone().unwrap_or_default()
+                } else {
+                    self.settings.clone()
+                }
+            }
+            Some(alias) => self.request_remote_settings(alias, tx),
+        }
+    }
+
+    fn request_remote_settings(
+        &mut self,
+        host: String,
+        tx: Option<&crate::ControlSender>,
+    ) -> crate::settings::SettingsSource {
+        self.next_remote_settings_id = self.next_remote_settings_id.wrapping_add(1).max(1);
+        let request_id = self.next_remote_settings_id;
+        let mut source = crate::settings::SettingsSource::remote_loading(host.clone());
+        let sent = tx.is_some_and(|tx| {
+            tx.send(crate::TuiControl::ReadRemoteSettings {
+                host: host.clone(),
+                request_id,
+            })
+            .is_ok()
+        });
+        if !sent {
+            source.apply_remote_result(Err(format!("Host {host} settings loader is unavailable")));
+        }
+        self.remote_settings = Some((host, request_id, source.clone()));
+        source
+    }
+
+    fn retry_remote_settings(&mut self, kind: ModalKind, tx: Option<&crate::ControlSender>) {
+        let Some(host) = self.settings_for(kind).remote_host() else {
+            return;
+        };
+        let source = self.request_remote_settings(host.clone(), tx);
+        if self.model_manager.settings.remote_host().as_deref() == Some(host.as_str()) {
+            self.model_manager.settings = source.clone();
+        }
+        if self.provider_manager.settings.remote_host().as_deref() == Some(host.as_str()) {
+            self.provider_manager.settings = source.clone();
+        }
+        if self.alias_manager.settings.remote_host().as_deref() == Some(host.as_str()) {
+            self.alias_manager.settings = source;
+        }
+    }
+
+    pub(crate) fn open_model_manager_for(
+        &mut self,
+        host: Option<String>,
+        app: &crate::app::AppState,
+        tx: Option<&crate::ControlSender>,
+    ) {
+        let source = self.resolve_settings_for_host(host, app, tx);
+        self.model_manager.settings = source;
+        self.model_manager.open();
+    }
+
+    pub(crate) fn open_provider_manager_for(
+        &mut self,
+        host: Option<String>,
+        app: &crate::app::AppState,
+        tx: Option<&crate::ControlSender>,
+    ) {
+        if self.provider_manager.open && self.provider_manager.settings.remote_host() == host {
+            self.provider_manager.close();
+            return;
+        }
+        let source = self.resolve_settings_for_host(host, app, tx);
+        self.provider_manager.settings = source;
+        self.provider_manager.open();
+    }
+
+    pub(crate) fn open_alias_manager_for(
+        &mut self,
+        host: Option<String>,
+        app: &crate::app::AppState,
+        tx: Option<&crate::ControlSender>,
+    ) {
+        if self.alias_manager.open && self.alias_manager.settings.remote_host() == host {
+            self.alias_manager.close();
+            return;
+        }
+        let source = self.resolve_settings_for_host(host, app, tx);
+        self.alias_manager.settings = source;
+        self.alias_manager.open();
+    }
+
+    pub(crate) fn apply_remote_settings(
+        &mut self,
+        host: &str,
+        request_id: u64,
+        result: Result<crate::settings::RemoteHostSettingsSnapshot, String>,
+    ) {
+        let Some((active_host, active_id, source)) = self.remote_settings.as_mut() else {
+            return;
+        };
+        if active_host != host || (request_id != 0 && *active_id != request_id) {
+            return;
+        }
+        source.apply_remote_result(result);
+        let updated = source.clone();
+        if self.model_manager.settings.remote_host().as_deref() == Some(host) {
+            self.model_manager.settings = updated.clone();
+            self.model_manager.refresh();
+        }
+        if self.provider_manager.settings.remote_host().as_deref() == Some(host) {
+            self.provider_manager.settings = updated.clone();
+            self.provider_manager.refresh_list();
+        }
+        if self.alias_manager.settings.remote_host().as_deref() == Some(host) {
+            self.alias_manager.settings = updated;
+            self.alias_manager.catalog_changed();
+        }
+    }
+
+    pub(crate) fn sync_local_presentation_settings(
+        &mut self,
+        source: &crate::settings::SettingsSource,
+    ) {
+        if self.model_manager.open && !self.model_manager.settings.is_remote() {
+            self.model_manager.settings = source.clone();
+            self.model_manager.refresh();
+        }
+        if self.provider_manager.open && !self.provider_manager.settings.is_remote() {
+            self.provider_manager.settings = source.clone();
+            self.provider_manager.refresh_list();
+        }
+        if self.alias_manager.open && !self.alias_manager.settings.is_remote() {
+            self.alias_manager.settings = source.clone();
+            self.alias_manager.catalog_changed();
+        }
     }
     pub fn open_mcp_add(&mut self) {
         self.pending_mcp_edit = None;
@@ -401,10 +562,11 @@ impl ModalManager {
             let width = area.width.saturating_sub(4).min(52);
             let x = area.x + area.width.saturating_sub(width) / 2;
             let y = area.y + area.height.saturating_sub(6) / 2;
+            let active_settings = self.settings_for(kind);
             let failed = if kind == ModalKind::Form {
                 !self.form_modal.is_loading_preference()
             } else {
-                !self.settings.is_waiting()
+                !active_settings.is_waiting()
             };
             if failed {
                 f.render_widget(
@@ -419,19 +581,19 @@ impl ModalManager {
                             .or_else(|| self.settings.problem())
                             .unwrap_or_default()
                     } else {
-                        self.settings.failure().unwrap_or_default()
+                        active_settings.failure().unwrap_or_default()
                     })
                     .wrap(Wrap { trim: false })
                     .style(ratatui::style::Style::default().fg(t.error.into())),
                     Rect::new(x, y, width, area.bottom().saturating_sub(y).min(3)),
                 );
             } else {
+                let label = active_settings
+                    .remote_host()
+                    .map(|host| format!("Loading {host} settings"))
+                    .unwrap_or_else(|| "Loading settings".to_owned());
                 f.render_widget(
-                    Paragraph::new(crate::loading::line(
-                        "Loading settings",
-                        app.animation_frame,
-                        width,
-                    )),
+                    Paragraph::new(crate::loading::line(&label, app.animation_frame, width)),
                     Rect::new(x, y, width, 1),
                 );
             }
@@ -513,6 +675,10 @@ impl ModalManager {
             if matches!(action, crate::keys::KeyAction::Char('r' | 'R')) {
                 if kind == ModalKind::Form {
                     self.form_modal.retry_preference_read();
+                } else if self.settings_for(kind).is_remote() {
+                    if !self.settings_for(kind).is_waiting() {
+                        self.retry_remote_settings(kind, tx);
+                    }
                 } else if !self.settings.is_waiting() {
                     self.mcp_read_error = None;
                     self.settings.invalidate();
@@ -817,12 +983,17 @@ impl ModalManager {
     fn dispatch_manager_action(&mut self, action: Option<ModalAction>) {
         match action {
             Some(ModalAction::OpenModelManager(provider)) => {
+                self.model_manager.settings = self.provider_manager.settings.clone();
                 self.model_manager.open_with_provider(&provider);
             }
             Some(ModalAction::OpenAliasForModel(model)) => {
+                self.alias_manager.settings = self.model_manager.settings.clone();
                 self.alias_manager.open_form_with_model(&model);
             }
-            Some(ModalAction::OpenAliasManager) => self.alias_manager.open(),
+            Some(ModalAction::OpenAliasManager) => {
+                self.alias_manager.settings = self.model_manager.settings.clone();
+                self.alias_manager.open();
+            }
             _ => {}
         }
     }
@@ -1061,7 +1232,11 @@ impl ModalManager {
             ModalKind::ProjectPicker => Line::from("New Project"),
             ModalKind::InputConsole => Line::from("Permissions"),
             ModalKind::Palette => Line::from(Span::styled(
-                "Command Palette (Esc to close)",
+                if self.palette.has_host_selector() {
+                    "Command Palette (Tab: host · Esc: close)"
+                } else {
+                    "Command Palette (Esc to close)"
+                },
                 Style::default().fg(t.tinted_fg.into()),
             )),
             ModalKind::Form => {
@@ -1128,14 +1303,23 @@ impl ModalManager {
             }
             ModalKind::HistorySearch => self.history_search.title(),
             ModalKind::ProviderManager => Line::from(Span::styled(
-                "Provider Manager",
+                match self.provider_manager.settings.remote_host() {
+                    Some(host) => format!("Provider Manager · {host}"),
+                    None => "Provider Manager".into(),
+                },
                 Style::default().fg(t.tinted_fg.into()),
             )),
             ModalKind::AliasManager => Line::from(Span::styled(
-                if self.alias_manager.show_form {
-                    "Alias Form"
-                } else {
-                    "Aliases"
+                {
+                    let base = if self.alias_manager.show_form {
+                        "Alias Form"
+                    } else {
+                        "Aliases"
+                    };
+                    match self.alias_manager.settings.remote_host() {
+                        Some(host) => format!("{base} · {host}"),
+                        None => base.into(),
+                    }
                 },
                 Style::default().fg(t.tinted_fg.into()),
             )),
@@ -1144,7 +1328,10 @@ impl ModalManager {
                 Style::default().fg(t.tinted_fg.into()),
             )),
             ModalKind::ModelManager => Line::from(Span::styled(
-                "Model Manager",
+                match self.model_manager.settings.remote_host() {
+                    Some(host) => format!("Model Manager · {host}"),
+                    None => "Model Manager".into(),
+                },
                 Style::default().fg(t.tinted_fg.into()),
             )),
             ModalKind::McpEditor => self.mcp_editor.title(),

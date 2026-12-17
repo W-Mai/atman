@@ -26,6 +26,7 @@ pub(super) enum Origin {
     Config(ConfigHub),
     Models(Arc<ModelRegistry>),
     Unavailable(String),
+    Remote(String),
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -44,10 +45,11 @@ pub(super) struct Data {
     pub groups: Vec<ProviderGroup>,
     pub configured: Result<Arc<HashSet<(String, String)>>, String>,
     pub local_mcp: Vec<atman_runtime::mcp::McpServerConfig>,
+    pub remote: Option<Arc<super::RemoteHostMeta>>,
 }
 
 impl Data {
-    fn empty(reason: String) -> Arc<Self> {
+    fn empty(reason: String, remote: Option<Arc<super::RemoteHostMeta>>) -> Arc<Self> {
         static EMPTY_MODELS: OnceLock<Arc<ModelRegistrySnapshot>> = OnceLock::new();
         Arc::new(Self {
             prepared: false,
@@ -60,6 +62,7 @@ impl Data {
             configured: Err(reason),
             groups: Vec::new(),
             local_mcp: Vec::new(),
+            remote,
         })
     }
 }
@@ -101,11 +104,23 @@ impl Store {
                 ))
             }
             Origin::Models(models) => Some(Key::Models(Arc::as_ptr(models) as usize)),
-            Origin::Unavailable(_) => None,
+            Origin::Unavailable(_) | Origin::Remote(_) => None,
         };
         let unavailable = match &origin {
             Origin::Unavailable(reason) => Some(reason.clone()),
             _ => None,
+        };
+        let remote_meta = match &origin {
+            Origin::Remote(host) => {
+                Some(Arc::new(super::RemoteHostMeta::placeholder(host.clone())))
+            }
+            _ => None,
+        };
+        let loading_reason = match &origin {
+            Origin::Remote(host) => format!("Loading settings from {host}…"),
+            _ => unavailable
+                .clone()
+                .unwrap_or_else(|| "Settings are loading".into()),
         };
         let create = || {
             Arc::new(Self {
@@ -114,11 +129,7 @@ impl Store {
                     generation: 0,
                     loading: unavailable.is_none(),
                     error: None,
-                    data: Data::empty(
-                        unavailable
-                            .clone()
-                            .unwrap_or_else(|| "Settings are loading".into()),
-                    ),
+                    data: Data::empty(loading_reason.clone(), remote_meta.clone()),
                 }))
                 .0,
                 desired: Arc::new(AtomicU64::new(u64::from(unavailable.is_none()))),
@@ -141,7 +152,7 @@ impl Store {
     }
 
     pub fn start(&self) {
-        if matches!(self.origin, Origin::Unavailable(_)) {
+        if matches!(self.origin, Origin::Unavailable(_) | Origin::Remote(_)) {
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -181,17 +192,41 @@ impl Store {
             }
             Origin::Config(config) => Arc::ptr_eq(registry, config.models()),
             Origin::Models(models) => Arc::ptr_eq(registry, models),
-            Origin::Unavailable(_) => false,
+            Origin::Unavailable(_) | Origin::Remote(_) => false,
         }
     }
 
     pub fn invalidate(&self) {
-        if matches!(self.origin, Origin::Unavailable(_)) {
+        if matches!(self.origin, Origin::Unavailable(_) | Origin::Remote(_)) {
             return;
         }
         self.start();
         self.desired.fetch_add(1, Ordering::AcqRel);
         self.wake.send_replace(());
+    }
+
+    pub fn apply_remote_result(&self, result: Result<super::RemoteHostSettingsSnapshot, String>) {
+        let generation = self.desired.load(Ordering::Acquire).max(1);
+        match result {
+            Ok(snapshot) => {
+                let data = Arc::new(prepare_remote(snapshot));
+                self.snapshot.send_replace(Arc::new(Projection {
+                    generation,
+                    loading: false,
+                    error: None,
+                    data,
+                }));
+            }
+            Err(error) => {
+                let previous = self.snapshot.borrow().data.clone();
+                self.snapshot.send_replace(Arc::new(Projection {
+                    generation,
+                    loading: false,
+                    error: Some(error),
+                    data: previous,
+                }));
+            }
+        }
     }
 }
 
@@ -390,6 +425,177 @@ fn prepare(config: Option<ConfigHub>, registry: Arc<ModelRegistry>) -> Data {
         groups,
         configured,
         local_mcp,
+        remote: None,
+    }
+}
+
+fn prepare_remote(snapshot: super::RemoteHostSettingsSnapshot) -> Data {
+    use atman_proto::{composer::ComposerReasoning, providers::ProviderSource};
+    use atman_runtime::{
+        auth_store::{ProviderKind, StoredProvider},
+        model_registry::{AliasEntry, ModelEntry, ProviderConfig, ProviderEntry},
+    };
+    use std::collections::HashMap;
+
+    let mut config = ProviderConfig::default();
+    let mut auth = AuthStore::default();
+    let mut provider_info = HashMap::new();
+    let mut account_revisions = HashMap::new();
+    let mut account_model_counts = HashMap::new();
+    let mut env_providers = Vec::new();
+    let mut configured = HashSet::new();
+
+    for row in &snapshot.providers {
+        match row.source {
+            ProviderSource::Environment => {
+                env_providers.push((row.name.clone(), row.kind.clone()));
+            }
+            ProviderSource::SignIn => {
+                if let Some(account) = &row.account {
+                    account_revisions.insert(account.id.clone(), account.revision.clone());
+                    if let Some(count) = row.models {
+                        account_model_counts.insert(account.id.clone(), count);
+                    }
+                    let kind = serde_json::from_value::<ProviderKind>(serde_json::Value::String(
+                        row.kind.clone(),
+                    ))
+                    .unwrap_or(ProviderKind::Custom);
+                    auth.providers.push(StoredProvider {
+                        id: account.id.clone(),
+                        name: row.name.clone(),
+                        kind,
+                        access_token: String::new(),
+                        refresh_token: None,
+                        expires_at: 0,
+                        account: account.label.clone(),
+                        enabled: account.enabled,
+                        model_cache: None,
+                    });
+                }
+            }
+            ProviderSource::Config => {
+                let options = row.options.as_ref();
+                let api = options
+                    .and_then(|o| o.api.as_deref())
+                    .and_then(|value| value.parse().ok());
+                let reasoning_format = options
+                    .and_then(|o| o.reasoning_format.as_deref())
+                    .and_then(|value| value.parse().ok());
+                let entry = ProviderEntry {
+                    name: row.name.clone(),
+                    kind: row.kind.clone(),
+                    api_key: None,
+                    api_key_env: options.and_then(|o| o.api_key_env.clone()),
+                    base_url: options.and_then(|o| o.base_url.clone()),
+                    api,
+                    max_tokens: options.and_then(|o| o.max_tokens),
+                    max_tools: options.and_then(|o| o.max_tools),
+                    reasoning_format,
+                    prompt_cache_key: options.and_then(|o| o.prompt_cache_key),
+                    enabled: options.map(|o| o.enabled),
+                };
+                provider_info.insert(
+                    row.name.clone(),
+                    super::RemoteProviderInfo {
+                        has_key: options.is_some_and(|o| o.has_key),
+                        endpoint_hidden: options.is_some_and(|o| o.endpoint_hidden),
+                        status: row.status.clone(),
+                    },
+                );
+                config.providers.insert(row.name.clone(), entry);
+            }
+        }
+    }
+
+    for row in &snapshot.models {
+        let options = row.options.as_ref();
+        let provider_key = options
+            .and_then(|o| o.provider.clone())
+            .filter(|value| !value.is_empty());
+        let api = options
+            .and_then(|o| o.api.as_deref())
+            .and_then(|value| value.parse().ok());
+        let (thinking, reasoning, reasoning_mode, reasoning_budget_tokens) = match options
+            .map(|o| &o.reasoning)
+        {
+            Some(ComposerReasoning::Disabled) => (Some(false), Some("disabled".into()), None, None),
+            Some(ComposerReasoning::Auto { execution_mode }) => (
+                Some(true),
+                Some("auto".into()),
+                execution_mode.clone(),
+                None,
+            ),
+            Some(ComposerReasoning::Effort {
+                effort,
+                execution_mode,
+            }) => (None, Some(effort.clone()), execution_mode.clone(), None),
+            Some(ComposerReasoning::BudgetTokens { tokens }) => (None, None, None, Some(*tokens)),
+            Some(ComposerReasoning::ProviderDefault) | None => (None, None, None, None),
+        };
+        configured.insert((
+            provider_key.clone().unwrap_or_else(|| "unknown".into()),
+            row.name.clone(),
+        ));
+        config.models.insert(
+            row.name.clone(),
+            ModelEntry {
+                model: if row.model.is_empty() {
+                    row.name.clone()
+                } else {
+                    row.model.clone()
+                },
+                provider: provider_key,
+                api,
+                context_budget: options.and_then(|o| o.context_budget),
+                thinking,
+                reasoning,
+                reasoning_mode,
+                reasoning_budget_tokens,
+                max_tokens: options.and_then(|o| o.max_tokens),
+                enabled: options.map(|o| o.enabled),
+                ..ModelEntry::default()
+            },
+        );
+    }
+
+    for row in &snapshot.aliases {
+        config.aliases.insert(
+            row.name.clone(),
+            AliasEntry {
+                model: row.model.clone(),
+            },
+        );
+    }
+
+    let registry = ModelRegistry::new();
+    let _ = registry.replace_config(config);
+    let mut groups = registry.all_provider_groups_for_management(&auth, None);
+    groups.sort_by(|left, right| left.provider_name.cmp(&right.provider_name));
+
+    let remote_meta = Arc::new(super::RemoteHostMeta {
+        host_alias: snapshot.host_alias.clone(),
+        scope: snapshot.scope,
+        models_revision: snapshot.models_revision,
+        providers_revision: snapshot.providers_revision,
+        provider_info,
+        account_revisions,
+        account_model_counts,
+        env_providers,
+    });
+
+    Data {
+        prepared: true,
+        rendering: Default::default(),
+        config: Err(format!(
+            "Remote Host {} uses RPC settings",
+            snapshot.host_alias
+        )),
+        models: Arc::new(registry.snapshot()),
+        auth: Ok(Arc::new(auth)),
+        groups,
+        configured: Ok(Arc::new(configured)),
+        local_mcp: Vec::new(),
+        remote: Some(remote_meta),
     }
 }
 

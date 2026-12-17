@@ -320,6 +320,19 @@ impl ProjectSidebar {
         !self.hosts.is_empty()
     }
 
+    pub(crate) fn configured_host_aliases(&self) -> Vec<String> {
+        self.hosts.keys().cloned().collect()
+    }
+
+    pub(crate) fn configured_remote_host(&self, alias: &str) -> Option<RemoteHost> {
+        self.hosts
+            .get(alias)?
+            .as_ref()?
+            .as_ref()
+            .ok()
+            .map(|projects| projects.host.clone())
+    }
+
     pub(crate) fn host_status_summary(&self, alias: &str) -> Option<Result<usize, String>> {
         self.hosts.get(alias)?.as_ref().map(|result| match result {
             Ok(projects) => Ok(projects

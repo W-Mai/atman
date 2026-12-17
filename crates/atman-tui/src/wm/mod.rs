@@ -879,7 +879,8 @@ impl WindowManager {
             let commands = carried
                 .and_then(|a| match a {
                     crate::wm::ModalAction::Dispatched(id) => {
-                        Some(self.apply_palette_action(id, app, control_tx))
+                        let host = self.modals.palette.selected_host().map(str::to_owned);
+                        Some(self.apply_palette_action_for_host(id, host, true, app, control_tx))
                     }
                     crate::wm::ModalAction::Consumed
                     | crate::wm::ModalAction::OpenModelManager(_)
@@ -1079,25 +1080,22 @@ impl WindowManager {
         app: &mut crate::app::AppState,
         control_tx: Option<&crate::ControlSender>,
     ) -> Vec<WmCommand> {
+        let host = app.active_host_alias();
+        self.apply_palette_action_for_host(id, host, false, app, control_tx)
+    }
+
+    fn apply_palette_action_for_host(
+        &mut self,
+        id: crate::palette::PaletteEntryId,
+        target_host: Option<String>,
+        from_palette: bool,
+        app: &mut crate::app::AppState,
+        control_tx: Option<&crate::ControlSender>,
+    ) -> Vec<WmCommand> {
         use crate::palette::PaletteEntryId;
         if !crate::panel_registry::command_enabled(id.command()) {
             return Vec::new();
         }
-        let id = if matches!(
-            id,
-            PaletteEntryId::ManageProviders
-                | PaletteEntryId::ManageModels
-                | PaletteEntryId::ManageAliases,
-        ) && (app.project_sidebar.lock().unwrap().has_configured_hosts()
-            || control_tx
-                .and_then(crate::ControlSender::binding)
-                .is_some_and(|binding| {
-                    matches!(&binding.flow, crate::control::ViewAddress::Remote { .. })
-                })) {
-            PaletteEntryId::OpenSettings
-        } else {
-            id
-        };
         if app.question.is_some() && id == PaletteEntryId::SetTrustMode {
             app.push_note(
                 "Quick Ask has a read-only capability ceiling",
@@ -1325,9 +1323,27 @@ impl WindowManager {
             }
             PaletteEntryId::OpenSettings => {
                 app.project_sidebar.lock().unwrap().focused = false;
-                app.open_flow_hub = Some(crate::flow_hub::Action::Load(
-                    crate::flow_hub::HubRequest::SettingsHosts,
-                ));
+                let request = if from_palette {
+                    match target_host.as_deref() {
+                        None => crate::flow_hub::HubRequest::SettingsHost(
+                            crate::flow_hub::SettingsHost::Local,
+                        ),
+                        Some(alias) => app
+                            .project_sidebar
+                            .lock()
+                            .unwrap()
+                            .configured_remote_host(alias)
+                            .map(|host| {
+                                crate::flow_hub::HubRequest::SettingsHost(
+                                    crate::flow_hub::SettingsHost::Remote(host),
+                                )
+                            })
+                            .unwrap_or(crate::flow_hub::HubRequest::SettingsHosts),
+                    }
+                } else {
+                    crate::flow_hub::HubRequest::SettingsHosts
+                };
+                app.open_flow_hub = Some(crate::flow_hub::Action::Load(request));
             }
             PaletteEntryId::OpenWorkspace => {
                 if let Some(request) = control_tx
@@ -1430,19 +1446,42 @@ impl WindowManager {
                 ));
             }
             PaletteEntryId::ManageProviders => {
-                self.modals.provider_manager.toggle();
+                self.modals
+                    .open_provider_manager_for(target_host, app, control_tx);
             }
             PaletteEntryId::ManageAliases => {
-                self.modals.alias_manager.toggle();
+                self.modals
+                    .open_alias_manager_for(target_host, app, control_tx);
             }
             PaletteEntryId::ManageModels => {
-                self.modals.model_manager.open();
+                self.modals
+                    .open_model_manager_for(target_host, app, control_tx);
             }
             PaletteEntryId::SwitchModel => {
                 self.modals.model_picker.open_for(app);
             }
             PaletteEntryId::ManageMcp => {
-                self.open_mcp(app, control_tx);
+                if let Some(alias) = target_host.as_deref()
+                    && app.active_host_alias().as_deref() != Some(alias)
+                {
+                    let request = app
+                        .project_sidebar
+                        .lock()
+                        .unwrap()
+                        .configured_remote_host(alias)
+                        .map(|host| crate::flow_hub::HubRequest::SettingsCatalog {
+                            host: crate::flow_hub::SettingsHost::Remote(host),
+                            request: atman_proto::hosts::ReadHostSettingsRequest {
+                                section: atman_proto::hosts::HostSettingsSection::Mcp,
+                                query: String::new(),
+                                offset: 0,
+                            },
+                        })
+                        .unwrap_or(crate::flow_hub::HubRequest::SettingsHosts);
+                    app.open_flow_hub = Some(crate::flow_hub::Action::Load(request));
+                } else {
+                    self.open_mcp(app, control_tx);
+                }
             }
             PaletteEntryId::ManageGoal => {
                 let content = app
@@ -1605,7 +1644,11 @@ impl WindowManager {
         }
         if self.top_kind() == Some(ModalKind::Palette) {
             if let Some(id) = self.modals.palette.handle_mouse(event) {
-                return (true, self.apply_palette_action(id, app, control_tx));
+                let host = self.modals.palette.selected_host().map(str::to_owned);
+                return (
+                    true,
+                    self.apply_palette_action_for_host(id, host, true, app, control_tx),
+                );
             }
             return (true, Vec::new());
         }

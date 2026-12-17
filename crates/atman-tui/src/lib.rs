@@ -372,6 +372,17 @@ pub enum TuiControl {
     MutateProvider(ProviderMutationRequest),
     MutateModel(ModelMutationRequest),
     MutateSettings(settings::SettingsMutationRequest),
+    ReadRemoteSettings {
+        host: String,
+        request_id: u64,
+    },
+    MutateRemoteHost {
+        host: String,
+        scope: String,
+        revision: String,
+        account_revision: Option<String>,
+        mutation: RemoteHostMutation,
+    },
     OpenAliasManager {
         model: Option<String>,
     },
@@ -634,6 +645,11 @@ pub enum TuiCommand {
         request: settings::SettingsMutationRequest,
         result: Result<String, String>,
     },
+    RemoteSettingsLoaded {
+        host: String,
+        request_id: u64,
+        result: Result<Box<settings::RemoteHostSettingsSnapshot>, String>,
+    },
     NewSessionLocations(new_session::Locations),
     ProjectFoldersLoaded {
         picker: uuid::Uuid,
@@ -831,6 +847,17 @@ pub enum ModelMutation {
     Remove {
         name: String,
     },
+}
+
+#[derive(Debug, Clone)]
+pub enum RemoteHostMutation {
+    Model(ModelMutationRequest),
+    Provider {
+        request: ProviderMutationRequest,
+        had_key: bool,
+        endpoint_hidden: bool,
+    },
+    Alias(settings::SettingsMutationRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -573,31 +573,51 @@ impl ProviderManager {
         let selected_key = self.selected_key();
         self.providers.clear();
         self.model_counts.clear();
-        if std::env::var("ANTHROPIC_API_KEY").is_ok() {
-            self.providers.push(ProviderEntry {
-                source: ProviderSource::Env,
-                name: "Anthropic".into(),
-                kind: "env".into(),
-                status: ProviderStatus::EnvKey,
-                detail: "ANTHROPIC_API_KEY".into(),
-            });
-        }
-        if std::env::var("OPENAI_API_KEY").is_ok() {
-            self.providers.push(ProviderEntry {
-                source: ProviderSource::Env,
-                name: "OpenAI".into(),
-                kind: "env".into(),
-                status: ProviderStatus::EnvKey,
-                detail: "OPENAI_API_KEY".into(),
-            });
+        let remote_meta = self.settings.remote_meta();
+        if let Some(meta) = &remote_meta {
+            for (name, var_name) in &meta.env_providers {
+                self.providers.push(ProviderEntry {
+                    source: ProviderSource::Env,
+                    name: name.clone(),
+                    kind: "env".into(),
+                    status: ProviderStatus::EnvKey,
+                    detail: var_name.clone(),
+                });
+            }
+        } else {
+            if std::env::var("ANTHROPIC_API_KEY").is_ok() {
+                self.providers.push(ProviderEntry {
+                    source: ProviderSource::Env,
+                    name: "Anthropic".into(),
+                    kind: "env".into(),
+                    status: ProviderStatus::EnvKey,
+                    detail: "ANTHROPIC_API_KEY".into(),
+                });
+            }
+            if std::env::var("OPENAI_API_KEY").is_ok() {
+                self.providers.push(ProviderEntry {
+                    source: ProviderSource::Env,
+                    name: "OpenAI".into(),
+                    kind: "env".into(),
+                    status: ProviderStatus::EnvKey,
+                    detail: "OPENAI_API_KEY".into(),
+                });
+            }
         }
         if let Ok(store) = self.settings.load_auth() {
             for p in &store.providers {
-                self.model_counts.push((
-                    ProviderKey::Auth(p.id.clone()),
-                    p.model_cache.as_ref().map_or(0, |cache| cache.models.len()),
-                ));
-                let has_cache = p.model_cache.is_some();
+                let model_count = remote_meta
+                    .as_ref()
+                    .and_then(|meta| meta.account_model_counts.get(&p.id).copied())
+                    .unwrap_or_else(|| {
+                        p.model_cache.as_ref().map_or(0, |cache| cache.models.len())
+                    });
+                self.model_counts
+                    .push((ProviderKey::Auth(p.id.clone()), model_count));
+                let has_cache = p.model_cache.is_some()
+                    || remote_meta
+                        .as_ref()
+                        .is_some_and(|meta| meta.account_model_counts.contains_key(&p.id));
                 let status = if !p.enabled {
                     ProviderStatus::Disabled
                 } else if has_cache {
@@ -622,10 +642,25 @@ impl ProviderManager {
                 .count();
             self.model_counts
                 .push((ProviderKey::Config(name.clone()), count));
-            let detail = entry.base_url.as_deref().unwrap_or("").to_owned();
-            let status = config_provider_status(
-                atman_runtime::config_provider::config_provider_availability(&entry),
-            );
+            let remote_info = remote_meta
+                .as_ref()
+                .and_then(|meta| meta.provider_info.get(&name));
+            let detail = if remote_info.is_some_and(|info| info.endpoint_hidden) {
+                "Hidden private endpoint".to_owned()
+            } else {
+                entry.base_url.as_deref().unwrap_or("").to_owned()
+            };
+            let status = if let Some(info) = remote_info {
+                match info.status.as_str() {
+                    "Available" => ProviderStatus::Active,
+                    "Disabled" => ProviderStatus::Disabled,
+                    _ => ProviderStatus::Inactive,
+                }
+            } else {
+                config_provider_status(
+                    atman_runtime::config_provider::config_provider_availability(&entry),
+                )
+            };
             self.providers.push(ProviderEntry {
                 source: ProviderSource::Config,
                 name,
@@ -1470,10 +1505,40 @@ impl ProviderManager {
             request_id: self.next_mutation_request_id,
             action,
         };
-        if tx
-            .send(crate::TuiControl::MutateProvider(request.clone()))
-            .is_err()
-        {
+        let command = if let Some(meta) = self.settings.remote_meta() {
+            let (had_key, endpoint_hidden, account_revision) = match &request.action {
+                crate::ProviderMutation::UpsertConfig { name, create, .. } if !*create => {
+                    let info = meta.provider_info.get(name);
+                    (
+                        info.is_some_and(|i| i.has_key),
+                        info.is_some_and(|i| i.endpoint_hidden),
+                        None,
+                    )
+                }
+                crate::ProviderMutation::SetEnabled { provider_id, .. }
+                | crate::ProviderMutation::Remove { provider_id }
+                | crate::ProviderMutation::Refresh { provider_id } => (
+                    false,
+                    false,
+                    meta.account_revisions.get(provider_id).cloned(),
+                ),
+                _ => (false, false, None),
+            };
+            crate::TuiControl::MutateRemoteHost {
+                host: meta.host_alias.clone(),
+                scope: meta.scope.clone(),
+                revision: meta.providers_revision.clone(),
+                account_revision,
+                mutation: crate::RemoteHostMutation::Provider {
+                    request: request.clone(),
+                    had_key,
+                    endpoint_hidden,
+                },
+            }
+        } else {
+            crate::TuiControl::MutateProvider(request.clone())
+        };
+        if tx.send(command).is_err() {
             self.record_feedback(ProviderFeedback::DispatchUnavailable);
             return ProviderDispatchOutcome::Unavailable;
         }
@@ -1772,6 +1837,18 @@ impl ProviderManager {
     ) -> ProviderDispatchOutcome {
         if self.has_pending_mutation() {
             return ProviderDispatchOutcome::Busy;
+        }
+        if let Some(host) = self.settings.remote_host() {
+            self.result = Some(ProviderResult {
+                key: ProviderKey::Config(name.clone()),
+                name,
+                operation: "Test connection",
+                result: Err(format!(
+                    "Connection test is unavailable for remote Host {host}"
+                )),
+                draft: self.in_form.then(|| self.draft()),
+            });
+            return ProviderDispatchOutcome::Unavailable;
         }
         let Some(tx) = control_tx else {
             self.record_feedback(ProviderFeedback::DispatchUnavailable);

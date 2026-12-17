@@ -2342,6 +2342,31 @@ async fn control(
                     });
                 });
             }
+            TuiControl::ReadRemoteSettings { host, request_id } => {
+                settings::spawn_read_snapshot(host, request_id, request.replies);
+            }
+            TuiControl::MutateRemoteHost {
+                host,
+                scope,
+                revision,
+                account_revision,
+                mutation,
+            } => {
+                settings::spawn_mutate_remote_host(
+                    host,
+                    scope,
+                    revision,
+                    account_revision,
+                    mutation,
+                    request.replies,
+                );
+            }
+            TuiControl::MutateModel(mutation) => {
+                settings::spawn_mutate_local_model(mutation, request.replies);
+            }
+            TuiControl::MutateProvider(mutation) => {
+                settings::spawn_mutate_local_provider(mutation, request.replies);
+            }
             TuiControl::MutateSettings(mutation) => {
                 mutate_local_settings(mutation, request.replies);
             }
@@ -2355,7 +2380,7 @@ async fn control(
     }
 }
 
-pub(super) fn mutate_local_settings(
+pub(crate) fn mutate_local_settings(
     mutation: atman_tui::settings::SettingsMutationRequest,
     replies: ControlReplies,
 ) {
@@ -2367,6 +2392,10 @@ pub(super) fn mutate_local_settings(
         atman_tui::settings::SettingsMutation::MathRendering { .. }
             | atman_tui::settings::SettingsMutation::GitCoAuthor { .. }
             | atman_tui::settings::SettingsMutation::PromptSuggestion { .. }
+            | atman_tui::settings::SettingsMutation::CreateAlias { .. }
+            | atman_tui::settings::SettingsMutation::UpdateAlias { .. }
+            | atman_tui::settings::SettingsMutation::RemoveAlias { .. }
+            | atman_tui::settings::SettingsMutation::DefaultModel { .. }
     ) {
         tokio::spawn(async move {
             let action = mutation.action.clone();

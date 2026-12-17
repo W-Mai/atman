@@ -1744,6 +1744,17 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// Returns the remote Host alias of the active view, or `None` when viewing local.
+    pub(crate) fn active_host_alias(&self) -> Option<String> {
+        if let Some(crate::control::ViewAddress::Remote { host, .. }) = &self.items.remote.address {
+            return Some(host.alias.to_string());
+        }
+        self.question
+            .as_ref()
+            .and_then(|ask| ask.remote_host.as_ref())
+            .map(|host| host.alias.to_string())
+    }
+
     pub(crate) fn retire_document_interactions(&mut self) {
         self.last_item_ranges.clear();
         self.last_node_regions.clear();

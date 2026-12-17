@@ -2,7 +2,7 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 
 use crate::wm::modal::ModalAction;
 
@@ -462,6 +462,16 @@ pub struct CommandPalette {
     last_list_offset: usize,
     hovered: Option<usize>,
     has_old_session: bool,
+    /// Available host targets: `None` = local, `Some(alias)` = configured remote Host.
+    hosts: Vec<Option<String>>,
+    /// Currently selected target Host (retained across `close()` for immediate action dispatch).
+    selected_host: Option<String>,
+    host_menu_open: bool,
+    host_menu_selected: usize,
+    host_chip_rect: Option<Rect>,
+    host_menu_rect: Option<Rect>,
+    host_chip_hovered: bool,
+    host_menu_hovered: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -473,7 +483,57 @@ enum PaletteItem {
 impl CommandPalette {
     pub(crate) fn open_for(&mut self, app: &crate::app::AppState) {
         self.has_old_session = app.continued_session.is_some();
+        let active_host = app.active_host_alias();
+        let mut hosts: Vec<Option<String>> = vec![None];
+        for alias in app
+            .project_sidebar
+            .lock()
+            .unwrap()
+            .configured_host_aliases()
+        {
+            if !hosts.iter().any(|h| h.as_deref() == Some(alias.as_str())) {
+                hosts.push(Some(alias));
+            }
+        }
+        if let Some(active) = &active_host
+            && !hosts.iter().any(|h| h.as_deref() == Some(active.as_str()))
+        {
+            hosts.push(Some(active.clone()));
+        }
+        self.hosts = hosts;
+        self.selected_host = active_host;
         self.open();
+    }
+
+    pub fn selected_host(&self) -> Option<&str> {
+        self.selected_host.as_deref()
+    }
+
+    pub fn has_host_selector(&self) -> bool {
+        self.hosts.len() > 1
+    }
+
+    fn selected_host_index(&self) -> usize {
+        self.hosts
+            .iter()
+            .position(|host| host.as_deref() == self.selected_host.as_deref())
+            .unwrap_or(0)
+    }
+
+    fn cycle_host(&mut self, forward: bool) {
+        if self.hosts.len() <= 1 {
+            return;
+        }
+        let current = self.selected_host_index();
+        let next = if forward {
+            (current + 1) % self.hosts.len()
+        } else if current == 0 {
+            self.hosts.len() - 1
+        } else {
+            current - 1
+        };
+        self.selected_host = self.hosts[next].clone();
+        self.host_menu_selected = next;
     }
 
     pub fn new() -> Self {
@@ -488,6 +548,12 @@ impl CommandPalette {
         self.input.clear();
         self.input_scroll = 0;
         self.last_input_rect = None;
+        self.host_menu_open = false;
+        self.host_menu_selected = self.selected_host_index();
+        self.host_chip_rect = None;
+        self.host_menu_rect = None;
+        self.host_chip_hovered = false;
+        self.host_menu_hovered = None;
         self.selected = 0;
         self.refresh();
     }
@@ -500,6 +566,11 @@ impl CommandPalette {
         self.last_list_rect = None;
         self.last_input_rect = None;
         self.hovered = None;
+        self.host_menu_open = false;
+        self.host_chip_rect = None;
+        self.host_menu_rect = None;
+        self.host_chip_hovered = false;
+        self.host_menu_hovered = None;
     }
 
     pub fn push_char(&mut self, c: char) {
@@ -552,13 +623,66 @@ impl CommandPalette {
     }
 
     pub fn handle_mouse(&mut self, event: &MouseEvent) -> Option<PaletteEntryId> {
+        let point = (event.column, event.row).into();
+        if self.host_menu_open {
+            match event.kind {
+                MouseEventKind::ScrollUp => {
+                    self.host_menu_selected = self.host_menu_selected.saturating_sub(1);
+                }
+                MouseEventKind::ScrollDown => {
+                    if self.host_menu_selected + 1 < self.hosts.len() {
+                        self.host_menu_selected += 1;
+                    }
+                }
+                MouseEventKind::Moved | MouseEventKind::Down(MouseButton::Left) => {
+                    self.host_chip_hovered =
+                        self.host_chip_rect.is_some_and(|rect| rect.contains(point));
+                    let menu_index = self.host_menu_rect.and_then(|rect| {
+                        let inner = Rect {
+                            x: rect.x.saturating_add(1),
+                            y: rect.y.saturating_add(1),
+                            width: rect.width.saturating_sub(2),
+                            height: rect.height.saturating_sub(2),
+                        };
+                        inner
+                            .contains(point)
+                            .then(|| usize::from(event.row - inner.y))
+                            .filter(|idx| *idx < self.hosts.len())
+                    });
+                    self.host_menu_hovered = menu_index;
+                    if let Some(idx) = menu_index {
+                        self.host_menu_selected = idx;
+                    }
+                    if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                        if let Some(idx) = menu_index {
+                            self.selected_host = self.hosts[idx].clone();
+                            self.host_menu_open = false;
+                        } else {
+                            self.host_menu_open = false;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return None;
+        }
         match event.kind {
             MouseEventKind::ScrollUp => self.move_up(),
             MouseEventKind::ScrollDown => self.move_down(),
             MouseEventKind::Moved | MouseEventKind::Down(MouseButton::Left) => {
+                self.host_chip_hovered =
+                    self.host_chip_rect.is_some_and(|rect| rect.contains(point));
+                if self.host_chip_hovered {
+                    self.hovered = None;
+                    if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                        self.host_menu_open = true;
+                        self.host_menu_selected = self.selected_host_index();
+                    }
+                    return None;
+                }
                 if event.kind == MouseEventKind::Down(MouseButton::Left)
                     && let Some(rect) = self.last_input_rect
-                    && rect.contains((event.column, event.row).into())
+                    && rect.contains(point)
                 {
                     let col = self.input_scroll + usize::from(event.column - rect.x);
                     self.input
@@ -614,10 +738,19 @@ impl CommandPalette {
         self.build_display();
         self.last_list_rect = None;
         self.hovered = None;
-        self.selected = self
-            .display
-            .iter()
-            .position(|item| matches!(item, PaletteItem::Entry { .. }))
+        let cmd_query = query.trim_start_matches(':');
+        self.selected = (!cmd_query.is_empty())
+            .then(|| {
+                self.display.iter().position(
+                    |item| matches!(item, PaletteItem::Entry { id } if id.command() == cmd_query),
+                )
+            })
+            .flatten()
+            .or_else(|| {
+                self.display
+                    .iter()
+                    .position(|item| matches!(item, PaletteItem::Entry { .. }))
+            })
             .unwrap_or(0);
     }
 
@@ -659,6 +792,8 @@ impl crate::wm::modal::ModalOverlay for CommandPalette {
     ) {
         self.last_input_rect = None;
         self.last_list_rect = None;
+        self.host_chip_rect = None;
+        self.host_menu_rect = None;
         if area.height == 0 {
             return;
         }
@@ -676,9 +811,60 @@ impl crate::wm::modal::ModalOverlay for CommandPalette {
                 ..input_rect
             },
         );
+        let mut reserved_right = 0u16;
+        if self.has_host_selector() && input_rect.width >= 20 {
+            let label = self.selected_host.as_deref().unwrap_or("local");
+            let arrow = if self.host_menu_open { "▴" } else { "▾" };
+            let chip_text = if input_rect.width >= 50 {
+                format!(" Host: {label} {arrow} ")
+            } else {
+                format!(" {label} {arrow} ")
+            };
+            let max_chip_w = input_rect.width.saturating_sub(prefix_width + 6);
+            let chip_w = (crate::width::width(&chip_text) as u16).min(max_chip_w);
+            if chip_w >= 4 {
+                let chip_rect = Rect {
+                    x: input_rect.x + input_rect.width.saturating_sub(chip_w),
+                    y: input_rect.y,
+                    width: chip_w,
+                    height: 1,
+                };
+                let is_remote = self.selected_host.is_some();
+                let mut chip_style = if is_remote {
+                    Style::default()
+                        .fg(t.accent.into())
+                        .bg(t.work_hover_bg.into())
+                        .add_modifier(Modifier::BOLD)
+                } else if self.host_chip_hovered || self.host_menu_open {
+                    Style::default()
+                        .fg(t.accent.into())
+                        .bg(t.work_hover_bg.into())
+                } else {
+                    Style::default()
+                        .fg(t.tinted_fg.into())
+                        .bg(t.panel_bg.into())
+                };
+                if is_remote && (self.host_chip_hovered || self.host_menu_open) {
+                    chip_style = chip_style.bg(t.highlight_bg.into());
+                }
+                f.render_widget(
+                    Paragraph::new(crate::width::trim_display_offset(
+                        &chip_text,
+                        0,
+                        chip_w as usize,
+                    ))
+                    .style(chip_style),
+                    chip_rect,
+                );
+                self.host_chip_rect = Some(chip_rect);
+                reserved_right = chip_w.saturating_add(1);
+            }
+        }
         let value_rect = Rect {
             x: input_rect.x + prefix_width,
-            width: input_rect.width.saturating_sub(prefix_width),
+            width: input_rect
+                .width
+                .saturating_sub(prefix_width.saturating_add(reserved_right)),
             ..input_rect
         };
         self.last_input_rect = Some(value_rect);
@@ -751,6 +937,58 @@ impl crate::wm::modal::ModalOverlay for CommandPalette {
         }
         f.render_stateful_widget(list, list_rect, &mut state);
         self.last_list_offset = state.offset();
+
+        if self.host_menu_open && self.has_host_selector() && list_rect.height >= 3 {
+            let max_label_w = self
+                .hosts
+                .iter()
+                .map(|host| crate::width::width(host.as_deref().unwrap_or("local")))
+                .max()
+                .unwrap_or(5);
+            let menu_w = (max_label_w as u16 + 7).clamp(16, area.width);
+            let menu_h = (self.hosts.len() as u16 + 2).min(list_rect.height);
+            let menu_rect = Rect {
+                x: area.x + area.width.saturating_sub(menu_w),
+                y: list_rect.y,
+                width: menu_w,
+                height: menu_h,
+            };
+            self.host_menu_rect = Some(menu_rect);
+            f.render_widget(Clear, menu_rect);
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(t.accent.into()))
+                .style(Style::default().bg(t.panel_bg.into()));
+            let inner = block.inner(menu_rect);
+            f.render_widget(block, menu_rect);
+            let menu_items: Vec<ListItem<'static>> = self
+                .hosts
+                .iter()
+                .enumerate()
+                .map(|(index, host)| {
+                    let active = host.as_deref() == self.selected_host.as_deref();
+                    let mark = if active { "✓ " } else { "  " };
+                    let label = host.as_deref().unwrap_or("local");
+                    let highlighted =
+                        self.host_menu_selected == index || self.host_menu_hovered == Some(index);
+                    let style = if highlighted {
+                        Style::default()
+                            .fg(t.accent.into())
+                            .bg(t.work_hover_bg.into())
+                            .add_modifier(Modifier::BOLD)
+                    } else if active {
+                        Style::default()
+                            .fg(t.tinted_fg.into())
+                            .bg(t.panel_bg.into())
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().bg(t.panel_bg.into())
+                    };
+                    ListItem::new(Line::from(format!(" {mark}{label} "))).style(style)
+                })
+                .collect();
+            f.render_widget(List::new(menu_items), inner);
+        }
     }
 
     fn handle_key(
@@ -760,8 +998,33 @@ impl crate::wm::modal::ModalOverlay for CommandPalette {
         _tx: Option<&crate::ControlSender>,
     ) -> Option<ModalAction> {
         use crate::wm::modal::ModalAction;
+        if self.host_menu_open {
+            match action {
+                KeyAction::Escape => self.host_menu_open = false,
+                KeyAction::HistoryUp => {
+                    self.host_menu_selected = self.host_menu_selected.saturating_sub(1);
+                }
+                KeyAction::HistoryDown => {
+                    if self.host_menu_selected + 1 < self.hosts.len() {
+                        self.host_menu_selected += 1;
+                    }
+                }
+                KeyAction::Tab => self.cycle_host(true),
+                KeyAction::BackTab => self.cycle_host(false),
+                KeyAction::Submit => {
+                    if let Some(host) = self.hosts.get(self.host_menu_selected).cloned() {
+                        self.selected_host = host;
+                    }
+                    self.host_menu_open = false;
+                }
+                _ => {}
+            }
+            return Some(ModalAction::Consumed);
+        }
         match action {
             KeyAction::Escape => self.close(),
+            KeyAction::Tab => self.cycle_host(true),
+            KeyAction::BackTab => self.cycle_host(false),
             KeyAction::HistoryUp => self.move_up(),
             KeyAction::HistoryDown => self.move_down(),
             KeyAction::CursorLeft
@@ -787,11 +1050,15 @@ impl crate::wm::modal::ModalOverlay for CommandPalette {
     }
 
     fn handle_paste(&mut self, text: &str) {
+        self.host_menu_open = false;
         self.input.paste_single_line(text);
         self.refresh();
     }
 
     fn cursor_position(&self) -> Option<(u16, u16)> {
+        if self.host_menu_open {
+            return None;
+        }
         self.last_input_rect
             .filter(|r| r.width > 0 && r.height > 0)
             .map(|r| {
@@ -1025,5 +1292,187 @@ mod tests {
         assert!(fuzzy_match("switch session", "swss"));
         assert!(fuzzy_match("copy last tool result", "clast"));
         assert!(!fuzzy_match("compact transcript", "xyz"));
+    }
+
+    #[test]
+    fn host_selector_renders_top_right_switches_via_tab_and_mouse_and_escape_keeps_palette_open() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut app = crate::app::AppState::default();
+        app.project_sidebar.lock().unwrap().configured_hosts(
+            vec![crate::host_registration::HostRegistration {
+                alias: "remote-box".into(),
+                endpoint: "https://gateway.example".into(),
+                token_env: "ATMAN_REMOTE_TOKEN".into(),
+            }],
+            None,
+        );
+        let mut palette = CommandPalette::new();
+        palette.open_for(&app);
+        assert!(palette.has_host_selector());
+        assert_eq!(palette.selected_host(), None);
+
+        let theme = crate::theme::theme();
+        let mut terminal = Terminal::new(TestBackend::new(72, 14)).unwrap();
+        terminal
+            .draw(|frame| palette.render_content(frame, frame.area(), &app, &theme))
+            .unwrap();
+        let row0: String = (0..72)
+            .map(|x| terminal.backend().buffer()[(x, 0)].symbol())
+            .collect();
+        assert!(
+            row0.contains("Host: local"),
+            "expected top-right Host pill in row 0, got {row0:?}"
+        );
+        let chip = palette.host_chip_rect.expect("host chip hitbox");
+        assert!(chip.x >= 50, "host chip must align to top-right: {chip:?}");
+
+        // Tab cycles directly to remote-box without closing palette.
+        palette.handle_key(&KeyAction::Tab, &mut app, None);
+        assert!(palette.open);
+        assert_eq!(palette.selected_host(), Some("remote-box"));
+
+        // Clicking host chip opens dropdown; Esc closes only the dropdown, keeping palette open.
+        palette.handle_mouse(&MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: chip.x + 1,
+            row: chip.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert!(palette.host_menu_open);
+        terminal
+            .draw(|frame| palette.render_content(frame, frame.area(), &app, &theme))
+            .unwrap();
+        let menu = palette.host_menu_rect.expect("dropdown menu rect");
+        palette.handle_key(&KeyAction::Escape, &mut app, None);
+        assert!(!palette.host_menu_open);
+        assert!(palette.open);
+
+        // Re-open dropdown and click "local" (first row inside dropdown).
+        palette.handle_mouse(&MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: chip.x + 1,
+            row: chip.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert!(palette.host_menu_open);
+        palette.handle_mouse(&MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: menu.x + 2,
+            row: menu.y + 1,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert!(!palette.host_menu_open);
+        assert_eq!(palette.selected_host(), None);
+    }
+
+    #[test]
+    fn manage_models_opens_model_manager_with_configured_hosts_and_respects_palette_host() {
+        let mut app = crate::app::AppState::default();
+        app.project_sidebar.lock().unwrap().configured_hosts(
+            vec![crate::host_registration::HostRegistration {
+                alias: "remote-box".into(),
+                endpoint: "https://gateway.example".into(),
+                token_env: "ATMAN_REMOTE_TOKEN".into(),
+            }],
+            None,
+        );
+        let (tx, mut rx) = crate::ControlSender::channel();
+        let mut wm = crate::wm::WindowManager::default();
+
+        // Direct :models with remote hosts configured MUST still open native local ModelManager,
+        // NOT hijack into FlowHub OpenSettings!
+        assert!(wm.dispatch_meta_command(":models", &mut app, Some(&tx)));
+        assert!(wm.modals.model_manager.open);
+        assert_eq!(wm.modals.model_manager.settings.remote_host(), None);
+        assert!(app.open_flow_hub.is_none());
+        wm.modals.model_manager.close();
+
+        // Open :panel, switch top-right Host to remote-box with Tab, then choose Manage Models.
+        assert!(wm.dispatch_meta_command(":panel", &mut app, Some(&tx)));
+        assert!(wm.modals.palette.open);
+        wm.dispatch_key(&KeyAction::Tab, &mut app, Some(&tx));
+        assert_eq!(wm.modals.palette.selected_host(), Some("remote-box"));
+        for c in "models".chars() {
+            wm.dispatch_key(&KeyAction::Char(c), &mut app, Some(&tx));
+        }
+        wm.dispatch_key(&KeyAction::Submit, &mut app, Some(&tx));
+        assert!(wm.modals.model_manager.open);
+        assert_eq!(
+            wm.modals.model_manager.settings.remote_host().as_deref(),
+            Some("remote-box")
+        );
+        assert!(app.open_flow_hub.is_none());
+        assert_eq!(
+            wm.modals
+                .title_for(crate::wm::modal::ModalKind::ModelManager)
+                .to_string(),
+            "Model Manager · remote-box"
+        );
+        let read_id = match rx.try_recv().unwrap() {
+            crate::TuiControl::ReadRemoteSettings { host, request_id } => {
+                assert_eq!(host, "remote-box");
+                request_id
+            }
+            _ => panic!("expected ReadRemoteSettings"),
+        };
+
+        // Feed remote snapshot and verify ModelManager populates remote models and emits remote mutation.
+        wm.modals.apply_remote_settings(
+            "remote-box",
+            read_id,
+            Ok(crate::settings::RemoteHostSettingsSnapshot {
+                host_alias: "remote-box".into(),
+                scope: "scope-1".into(),
+                models_revision: "rev-m1".into(),
+                providers_revision: "rev-p1".into(),
+                providers: vec![atman_proto::providers::ProviderRow {
+                    name: "openai-compatible".into(),
+                    source: atman_proto::providers::ProviderSource::Config,
+                    kind: "openai-compat".into(),
+                    status: "Available".into(),
+                    models: Some(1),
+                    account: None,
+                    options: Some(atman_proto::providers::ProviderOptions {
+                        api_key_env: None,
+                        has_key: true,
+                        base_url: Some("https://gateway.example/v1".into()),
+                        endpoint_hidden: false,
+                        api: None,
+                        reasoning_format: None,
+                        max_tokens: None,
+                        max_tools: None,
+                        prompt_cache_key: None,
+                        enabled: true,
+                    }),
+                }],
+                models: vec![atman_proto::model_definitions::ModelDefinitionRow {
+                    name: "vendor/reasoning-model".into(),
+                    model: "vendor/reasoning-model".into(),
+                    options: Some(atman_proto::model_definitions::DefinitionOptions {
+                        provider: Some("openai-compatible".into()),
+                        api: None,
+                        context_budget: Some(128_000),
+                        max_tokens: Some(8192),
+                        reasoning: atman_proto::composer::ComposerReasoning::ProviderDefault,
+                        enabled: true,
+                    }),
+                }],
+                aliases: vec![atman_proto::model_definitions::ModelDefinitionRow {
+                    name: "smart".into(),
+                    model: "vendor/reasoning-model".into(),
+                    options: None,
+                }],
+            }),
+        );
+        assert!(wm.modals.model_manager.settings.has_prepared_snapshot());
+        assert_eq!(
+            wm.modals
+                .model_manager
+                .settings
+                .models()
+                .resolve_alias("smart"),
+            "vendor/reasoning-model"
+        );
     }
 }

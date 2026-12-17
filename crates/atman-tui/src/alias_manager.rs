@@ -680,6 +680,30 @@ impl AliasManager {
         action: crate::settings::SettingsMutation,
         tx: Option<&crate::ControlSender>,
     ) {
+        if let Some(meta) = self.settings.remote_meta() {
+            let request = crate::settings::SettingsMutationRequest {
+                id: uuid::Uuid::now_v7(),
+                action,
+            };
+            let Some(tx) = tx else {
+                self.error = Some("Settings host is disconnected".into());
+                return;
+            };
+            match tx.send(crate::TuiControl::MutateRemoteHost {
+                host: meta.host_alias.clone(),
+                scope: meta.scope.clone(),
+                revision: meta.models_revision.clone(),
+                account_revision: None,
+                mutation: crate::RemoteHostMutation::Alias(request.clone()),
+            }) {
+                Ok(()) => {
+                    self.pending = Some(request);
+                    self.error = None;
+                }
+                Err(_) => self.error = Some("Settings host is disconnected".into()),
+            }
+            return;
+        }
         match crate::settings::SettingsMutationRequest::send(action, tx) {
             Ok(request) => {
                 self.pending = Some(request);

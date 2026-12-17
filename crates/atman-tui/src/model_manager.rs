@@ -363,10 +363,18 @@ impl ModelManager {
             request_id: self.next_request_id,
             action,
         };
-        if tx
-            .send(crate::TuiControl::MutateModel(request.clone()))
-            .is_err()
-        {
+        let command = if let Some(meta) = self.settings.remote_meta() {
+            crate::TuiControl::MutateRemoteHost {
+                host: meta.host_alias.clone(),
+                scope: meta.scope.clone(),
+                revision: meta.models_revision.clone(),
+                account_revision: None,
+                mutation: crate::RemoteHostMutation::Model(request.clone()),
+            }
+        } else {
+            crate::TuiControl::MutateModel(request.clone())
+        };
+        if tx.send(command).is_err() {
             self.test_result = Some(("Model operation is unavailable".into(), false));
             self.status = self.test_result.clone();
             atman_runtime::notify!(error, "Model operation is unavailable");
@@ -927,6 +935,12 @@ impl ModelManager {
 
     fn test_model(&mut self, control_tx: Option<&crate::ControlSender>) {
         if self.inputs_locked() {
+            return;
+        }
+        if let Some(host) = self.settings.remote_host() {
+            let msg = format!("Model connection test is unavailable for remote Host {host}");
+            self.test_result = Some((msg.clone(), false));
+            self.status = Some((msg, false));
             return;
         }
         let model = self.model_editor.buf().trim();

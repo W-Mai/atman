@@ -1007,6 +1007,11 @@ pub(crate) async fn run_frames(
                 apply_provider_catalog_changed(&mut app, None);
             }
             _ = crate::settings::optional_changed(&mut app.app.presentation_settings) => {
+                if let Some(source) = app.app.presentation_settings.as_ref()
+                    && app.app.active_host_alias().is_some()
+                {
+                    app.wm.modals.sync_local_presentation_settings(source);
+                }
                 app.app.mark_visual_dirty();
             }
             _ = wait_shutdown(shutdown.as_mut()), if !app.app.should_quit => {
@@ -3172,6 +3177,9 @@ fn apply_view_command(
         TuiCommand::SettingsMutationResult { request, result } => {
             if result.is_ok() {
                 app.app.settings.invalidate();
+                if let Some(source) = app.app.presentation_settings.as_ref() {
+                    source.invalidate();
+                }
             }
             app.wm
                 .modals
@@ -3216,6 +3224,18 @@ fn apply_view_command(
                 std::time::Duration::from_secs(5),
                 app::ToastPosition::TopRight,
             );
+        }
+        TuiCommand::RemoteSettingsLoaded {
+            host,
+            request_id,
+            result,
+        } => {
+            app.wm.modals.apply_remote_settings(
+                &host,
+                request_id,
+                result.map(|snapshot| *snapshot),
+            );
+            app.app.mark_visual_dirty();
         }
         TuiCommand::ProviderTestResult { request_id, result } => {
             if app
@@ -3668,9 +3688,15 @@ fn apply_provider_catalog_changed(app: &mut UiState, added_provider: Option<Stri
     }
     let added_provider = added_provider.or_else(|| app.app.prepared_provider_added.take());
     app.wm.modals.settings_prepared();
-    app.wm.modals.provider_manager.refresh_list();
-    app.wm.modals.model_manager.refresh();
-    app.wm.modals.alias_manager.catalog_changed();
+    if !app.wm.modals.provider_manager.settings.is_remote() {
+        app.wm.modals.provider_manager.refresh_list();
+    }
+    if !app.wm.modals.model_manager.settings.is_remote() {
+        app.wm.modals.model_manager.refresh();
+    }
+    if !app.wm.modals.alias_manager.settings.is_remote() {
+        app.wm.modals.alias_manager.catalog_changed();
+    }
     app.wm.modals.model_picker.catalog_changed();
     if !app.wm.modals.model_picker.is_pending() && app.app.reconcile_input_reasoning() {
         app.app.save_ui_state();
@@ -3733,6 +3759,9 @@ fn apply_provider_mutation_result(
 ) {
     if result.is_ok() {
         app.app.settings.invalidate();
+        if let Some(source) = app.app.presentation_settings.as_ref() {
+            source.invalidate();
+        }
     }
     let resolution = app
         .wm
@@ -3821,6 +3850,9 @@ fn apply_model_mutation_result(
 ) {
     if result.is_ok() {
         app.app.settings.invalidate();
+        if let Some(source) = app.app.presentation_settings.as_ref() {
+            source.invalidate();
+        }
     }
     if !app
         .wm

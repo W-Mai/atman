@@ -465,21 +465,34 @@ fn render_details(f: &mut Frame, rect: Rect, manager: &mut ProviderManager, t: &
                 .into_iter()
                 .find(|(name, _)| name == &provider.name)
         {
-            let reason = match atman_runtime::config_provider::config_provider_availability(&entry)
-            {
-                atman_runtime::config_provider::ConfigProviderAvailability::Available => {
-                    "Credentials and configuration available"
+            let remote_info = manager
+                .settings
+                .remote_meta()
+                .and_then(|meta| meta.provider_info.get(&provider.name).cloned());
+            let reason = if let Some(info) = &remote_info {
+                match info.status.as_str() {
+                    "Available" => "Credentials and configuration available on remote Host",
+                    "Disabled" => "Disabled on remote Host",
+                    "Missing credential" => "Credential unavailable · set an API key or env var",
+                    "Unsupported type" => "Provider type is unavailable",
+                    _ => "Unavailable on remote Host",
                 }
-                atman_runtime::config_provider::ConfigProviderAvailability::Disabled => {
-                    "Disabled · editing and connection tests remain available"
+            } else {
+                match atman_runtime::config_provider::config_provider_availability(&entry) {
+                    atman_runtime::config_provider::ConfigProviderAvailability::Available => {
+                        "Credentials and configuration available"
+                    }
+                    atman_runtime::config_provider::ConfigProviderAvailability::Disabled => {
+                        "Disabled · editing and connection tests remain available"
+                    }
+                    atman_runtime::config_provider::ConfigProviderAvailability::MissingCredential => {
+                        "Credential unavailable · set an API key or environment variable"
+                    }
+                    atman_runtime::config_provider::ConfigProviderAvailability::UnsupportedKind => {
+                        "Provider type is unavailable"
+                    }
+                    _ => "Configuration requires attention",
                 }
-                atman_runtime::config_provider::ConfigProviderAvailability::MissingCredential => {
-                    "Credential unavailable · set an API key or environment variable"
-                }
-                atman_runtime::config_provider::ConfigProviderAvailability::UnsupportedKind => {
-                    "Provider type is unavailable"
-                }
-                _ => "Configuration requires attention",
             };
             lines.push(reason.into());
             if let Some(api) = entry.effective_api(None) {

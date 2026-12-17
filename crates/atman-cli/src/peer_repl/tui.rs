@@ -1784,38 +1784,69 @@ impl Workspace {
                                 });
                                 continue;
                             }
+                            TuiControl::ReadRemoteSettings { host, request_id } => {
+                                crate::remote_tui::settings::spawn_read_snapshot(
+                                    host,
+                                    request_id,
+                                    replies,
+                                );
+                                continue;
+                            }
+                            TuiControl::MutateRemoteHost {
+                                host,
+                                scope,
+                                revision,
+                                account_revision,
+                                mutation,
+                            } => {
+                                crate::remote_tui::settings::spawn_mutate_remote_host(
+                                    host,
+                                    scope,
+                                    revision,
+                                    account_revision,
+                                    mutation,
+                                    replies,
+                                );
+                                continue;
+                            }
                             command => {
-                                if let TuiControl::MutateSettings(mutation) = &command
-                                    && view.execution.is_none()
-                                    && matches!(
-                                        mutation.action,
-                                        atman_tui::settings::SettingsMutation::MathRendering { .. }
-                                            | atman_tui::settings::SettingsMutation::GitCoAuthor { .. }
-                                            | atman_tui::settings::SettingsMutation::PromptSuggestion { .. }
-                                    )
-                                {
-                                    let TuiControl::MutateSettings(mutation) = command else { unreachable!() };
-                                    if let Some(replies) = replies.begin_publication() {
-                                        tokio::spawn(async move {
-                                            let action = mutation.action.clone();
-                                            let result = tokio::task::spawn_blocking(move || {
-                                                let config = ConfigHub::global()?;
-                                                crate::tui_panels::mutate_settings(&config, None, &action)
-                                            })
-                                            .await
-                                            .map_err(|error| error.to_string())
-                                            .and_then(|res| res.map_err(|error| error.to_string()));
-                                            let _ = replies.send(TuiCommand::SettingsMutationResult {
-                                                request: mutation,
-                                                result,
-                                            });
-                                        });
+                                if view.execution.is_none() {
+                                    match command {
+                                        TuiControl::MutateModel(request) => {
+                                            crate::remote_tui::settings::spawn_mutate_local_model(
+                                                request, replies,
+                                            );
+                                            continue;
+                                        }
+                                        TuiControl::MutateProvider(request) => {
+                                            crate::remote_tui::settings::spawn_mutate_local_provider(
+                                                request, replies,
+                                            );
+                                            continue;
+                                        }
+                                        TuiControl::MutateSettings(mutation)
+                                            if matches!(
+                                                mutation.action,
+                                                atman_tui::settings::SettingsMutation::MathRendering { .. }
+                                                    | atman_tui::settings::SettingsMutation::GitCoAuthor { .. }
+                                                    | atman_tui::settings::SettingsMutation::PromptSuggestion { .. }
+                                                    | atman_tui::settings::SettingsMutation::CreateAlias { .. }
+                                                    | atman_tui::settings::SettingsMutation::UpdateAlias { .. }
+                                                    | atman_tui::settings::SettingsMutation::RemoveAlias { .. }
+                                                    | atman_tui::settings::SettingsMutation::DefaultModel { .. }
+                                            ) =>
+                                        {
+                                            crate::remote_tui::mutate_local_settings(mutation, replies);
+                                            continue;
+                                        }
+                                        other => {
+                                            reject_archive_control(other, &replies);
+                                            continue;
+                                        }
                                     }
-                                    continue;
                                 }
                                 let Some(execution) = view.execution.as_mut() else {
-                                    reject_archive_control(command, &replies);
-                                    continue;
+                                    unreachable!();
                                 };
                                 if matches!(command, TuiControl::ConversationHistory(_) | TuiControl::TermResize { .. } | TuiControl::CancelFlow | TuiControl::HardStop | TuiControl::ResolvePermission(_) | TuiControl::FormSubmit { .. } | TuiControl::CompactReviewAccept { .. } | TuiControl::CompactReviewReject { .. }) {
                                     let scope = execution.scope.clone();

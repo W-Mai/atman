@@ -1,8 +1,67 @@
 //! Configuration identity retained by a view and its settings panels.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use atman_runtime::{auth_store::AuthStore, config_hub::ConfigHub, model_registry::ModelRegistry};
+
+/// Full paginated Providers + Models + Aliases snapshot fetched from a remote Host
+/// so native ModelManager, ProviderManager, and AliasManager render and edit it natively.
+pub struct RemoteHostSettingsSnapshot {
+    pub host_alias: String,
+    pub scope: String,
+    pub models_revision: String,
+    pub providers_revision: String,
+    pub models: Vec<atman_proto::model_definitions::ModelDefinitionRow>,
+    pub aliases: Vec<atman_proto::model_definitions::ModelDefinitionRow>,
+    pub providers: Vec<atman_proto::providers::ProviderRow>,
+}
+
+impl std::fmt::Debug for RemoteHostSettingsSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RemoteHostSettingsSnapshot")
+            .field("host_alias", &self.host_alias)
+            .field("models", &self.models.len())
+            .field("aliases", &self.aliases.len())
+            .field("providers", &self.providers.len())
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RemoteProviderInfo {
+    pub has_key: bool,
+    pub endpoint_hidden: bool,
+    pub status: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RemoteHostMeta {
+    pub host_alias: String,
+    pub scope: String,
+    pub models_revision: String,
+    pub providers_revision: String,
+    pub provider_info: HashMap<String, RemoteProviderInfo>,
+    pub account_revisions: HashMap<String, String>,
+    pub account_model_counts: HashMap<String, usize>,
+    pub env_providers: Vec<(String, String)>,
+}
+
+impl RemoteHostMeta {
+    pub(crate) fn placeholder(host_alias: String) -> Self {
+        Self {
+            host_alias,
+            scope: String::new(),
+            models_revision: String::new(),
+            providers_revision: String::new(),
+            provider_info: HashMap::new(),
+            account_revisions: HashMap::new(),
+            account_model_counts: HashMap::new(),
+            env_providers: Vec::new(),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum SettingsMutation {
@@ -207,6 +266,34 @@ impl SettingsSource {
 
     pub fn unavailable(reason: impl Into<String>) -> Self {
         Self::bind(projection::Origin::Unavailable(reason.into()))
+    }
+
+    pub(crate) fn remote_loading(host_alias: impl Into<String>) -> Self {
+        Self::bind(projection::Origin::Remote(host_alias.into()))
+    }
+
+    pub(crate) fn apply_remote_result(
+        &mut self,
+        result: Result<RemoteHostSettingsSnapshot, String>,
+    ) {
+        self.store.apply_remote_result(result);
+        self.applied = self.updates.borrow_and_update().clone();
+    }
+
+    pub(crate) fn remote_meta(&self) -> Option<Arc<RemoteHostMeta>> {
+        self.projection().data.remote.clone()
+    }
+
+    pub(crate) fn remote_host(&self) -> Option<String> {
+        self.projection()
+            .data
+            .remote
+            .as_ref()
+            .map(|meta| meta.host_alias.clone())
+    }
+
+    pub(crate) fn is_remote(&self) -> bool {
+        self.projection().data.remote.is_some()
     }
 
     pub(crate) fn for_models(models: Arc<ModelRegistry>) -> Self {

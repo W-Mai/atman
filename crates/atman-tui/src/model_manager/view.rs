@@ -84,13 +84,18 @@ impl ModelManager {
         } else {
             0
         };
+        let placeholder = self
+            .settings
+            .remote_host()
+            .map(|host| format!("{host} models"))
+            .unwrap_or_else(|| "local models".to_owned());
         text(f, search_area, "Search /", t);
         text(
             f,
             search_value,
             &crate::width::trim_display_offset(
                 if self.search.buf().is_empty() {
-                    "local models"
+                    placeholder.as_str()
                 } else {
                     self.search.buf()
                 },

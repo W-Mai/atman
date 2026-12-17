@@ -219,6 +219,31 @@ async fn draft(
                     suggestion: None,
                 });
             }
+            TuiControl::ReadRemoteSettings { host, request_id } => {
+                super::settings::spawn_read_snapshot(host, request_id, request.replies);
+            }
+            TuiControl::MutateRemoteHost {
+                host,
+                scope,
+                revision,
+                account_revision,
+                mutation,
+            } => {
+                super::settings::spawn_mutate_remote_host(
+                    host,
+                    scope,
+                    revision,
+                    account_revision,
+                    mutation,
+                    request.replies,
+                );
+            }
+            TuiControl::MutateModel(mutation) => {
+                super::settings::spawn_mutate_local_model(mutation, request.replies);
+            }
+            TuiControl::MutateProvider(mutation) => {
+                super::settings::spawn_mutate_local_provider(mutation, request.replies);
+            }
             TuiControl::MutateSettings(mutation) => {
                 super::mutate_local_settings(mutation, request.replies);
             }
@@ -883,6 +908,31 @@ async fn live(
                         suggestion,
                     });
                 });
+            }
+            TuiControl::ReadRemoteSettings { host, request_id } => {
+                super::settings::spawn_read_snapshot(host, request_id, request.replies);
+            }
+            TuiControl::MutateRemoteHost {
+                host,
+                scope,
+                revision,
+                account_revision,
+                mutation,
+            } => {
+                super::settings::spawn_mutate_remote_host(
+                    host,
+                    scope,
+                    revision,
+                    account_revision,
+                    mutation,
+                    request.replies,
+                );
+            }
+            TuiControl::MutateModel(mutation) => {
+                super::settings::spawn_mutate_local_model(mutation, request.replies);
+            }
+            TuiControl::MutateProvider(mutation) => {
+                super::settings::spawn_mutate_local_provider(mutation, request.replies);
             }
             TuiControl::MutateSettings(mutation) => {
                 super::mutate_local_settings(mutation, request.replies);
