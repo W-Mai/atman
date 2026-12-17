@@ -195,7 +195,8 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn web_csp_permits_inline_style_attrs_for_katex_while_locking_scripts_and_serving_fonts() {
+    async fn web_csp_permits_inline_style_attrs_for_katex_while_locking_scripts_and_serving_fonts()
+    {
         assert!(POLICY.contains("style-src 'self'; style-src-attr 'unsafe-inline'"));
         assert!(POLICY.contains("script-src 'self'"));
         assert!(PAIRED_POLICY.contains("style-src 'self'; style-src-attr 'unsafe-inline'"));
@@ -223,7 +224,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(font.status(), StatusCode::OK);
-        assert_eq!(font.headers().get(header::CONTENT_TYPE).unwrap(), "font/woff2");
+        assert_eq!(
+            font.headers().get(header::CONTENT_TYPE).unwrap(),
+            "font/woff2"
+        );
     }
 
     #[tokio::test]

@@ -108,7 +108,11 @@ impl Picker {
         self.read(None, ReadKind::Navigate, tx);
     }
 
-    fn switch_host(&mut self, host: Option<crate::control::RemoteHost>, tx: Option<&ControlSender>) {
+    fn switch_host(
+        &mut self,
+        host: Option<crate::control::RemoteHost>,
+        tx: Option<&ControlSender>,
+    ) {
         if self.remote == host || self.create.is_some() {
             return;
         }

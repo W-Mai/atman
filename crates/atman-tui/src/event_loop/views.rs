@@ -1371,7 +1371,7 @@ impl Workspace {
     /// Observe every retained reply mailbox; only eligible views project source updates.
     pub async fn next_background(&mut self) {
         enum BackgroundWake {
-            Delivery(Option<ViewDelivery>),
+            Delivery(Option<Box<ViewDelivery>>),
             HostChanged,
         }
         let wake = {
@@ -1528,12 +1528,12 @@ impl Workspace {
                         self.background_start = (start + selected + 1) % count;
                         delivery
                     }
-                } => BackgroundWake::Delivery(delivery),
+                } => BackgroundWake::Delivery(delivery.map(Box::new)),
             }
         };
         match wake {
             BackgroundWake::HostChanged => self.sync_host_sessions(),
-            BackgroundWake::Delivery(Some(delivery)) => self.apply_background_delivery(delivery),
+            BackgroundWake::Delivery(Some(delivery)) => self.apply_background_delivery(*delivery),
             BackgroundWake::Delivery(None) => {}
         }
     }
@@ -3563,7 +3563,7 @@ mod tests {
                 sidebar: Default::default(),
                 previews: HashMap::new(),
                 session_activity: HashMap::new(),
-            host_directory: None,
+                host_directory: None,
                 focus_history: vec![],
                 geometry: None,
                 background_start: 0,
@@ -3628,7 +3628,7 @@ mod tests {
                 sidebar: Default::default(),
                 previews: HashMap::new(),
                 session_activity: HashMap::new(),
-            host_directory: None,
+                host_directory: None,
                 focus_history: vec![],
                 geometry: None,
                 background_start: 0,

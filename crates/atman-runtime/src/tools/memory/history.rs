@@ -50,7 +50,10 @@ fn parse_role_filter(args: &ToolArgs) -> Option<Vec<String>> {
     }
 }
 
-fn filter_messages_by_role(mut messages: Vec<Message>, role_filter: Option<&[String]>) -> Vec<Message> {
+fn filter_messages_by_role(
+    mut messages: Vec<Message>,
+    role_filter: Option<&[String]>,
+) -> Vec<Message> {
     if let Some(roles) = role_filter
         && !roles.is_empty()
     {
@@ -119,19 +122,16 @@ fn load_persistent_session_messages(
             }
             if let crate::flow_store::view::FlowUpdate::LegacyRecords(records) = update {
                 for record in records {
-                    if let Some(event) = record.project_event()? {
-                        match event {
-                            crate::event::Event::UserMsg { message, .. }
-                            | crate::event::Event::AssistantMsg { message, .. }
-                            | crate::event::Event::ToolResultMsg { message, .. }
-                            | crate::event::Event::SystemMsg { message, .. }
-                            | crate::event::Event::DeferredFormApplied { message, .. } => {
-                                if message.origin != crate::message::MessageOrigin::Internal {
-                                    messages.push(message);
-                                }
-                            }
-                            _ => {}
-                        }
+                    if let Some(
+                        crate::event::Event::UserMsg { message, .. }
+                        | crate::event::Event::AssistantMsg { message, .. }
+                        | crate::event::Event::ToolResultMsg { message, .. }
+                        | crate::event::Event::SystemMsg { message, .. }
+                        | crate::event::Event::DeferredFormApplied { message, .. },
+                    ) = record.project_event()?
+                        && message.origin != crate::message::MessageOrigin::Internal
+                    {
+                        messages.push(message);
                     }
                 }
             }
@@ -348,17 +348,17 @@ impl Tool for MemoryHistorySearch {
                 let target_flow = match (remote_scope, sid_opt) {
                     (RemoteHistoryScope::Host, _) => None,
                     (_, Some((sid, maybe_iid))) => {
-                        let iid = match maybe_iid {
-                            Some(id) => id,
-                            None => remote
-                                .resolve_default_flow_readonly(sid)
-                                .await
-                                .map_err(|e| {
-                                    RuntimeError::ToolFailed(format!(
-                                        "memory.history.search: {e:#}"
-                                    ))
-                                })?,
-                        };
+                        let iid =
+                            match maybe_iid {
+                                Some(id) => id,
+                                None => remote.resolve_default_flow_readonly(sid).await.map_err(
+                                    |e| {
+                                        RuntimeError::ToolFailed(format!(
+                                            "memory.history.search: {e:#}"
+                                        ))
+                                    },
+                                )?,
+                            };
                         Some((sid, iid))
                     }
                     (_, None) => None,
@@ -366,7 +366,9 @@ impl Tool for MemoryHistorySearch {
                 let result = remote
                     .search_history(&query, remote_scope, target_flow)
                     .await
-                    .map_err(|e| RuntimeError::ToolFailed(format!("memory.history.search: {e:#}")))?;
+                    .map_err(|e| {
+                        RuntimeError::ToolFailed(format!("memory.history.search: {e:#}"))
+                    })?;
                 let total = result.hits.len();
                 let hits: Vec<Value> = result
                     .hits

@@ -48,7 +48,10 @@ fn normalize_local_path(raw: &str) -> String {
         .into_owned()
 }
 
-fn find_local_session_for_project(data_dir: &Path, project_path: &str) -> Option<(Uuid, Option<crate::flow_store::FlowInstanceId>, String)> {
+fn find_local_session_for_project(
+    data_dir: &Path,
+    project_path: &str,
+) -> Option<(Uuid, Option<crate::flow_store::FlowInstanceId>, String)> {
     let target_norm = normalize_local_path(project_path);
     let mut ids = RuntimeStore::session_ids(data_dir).ok()?;
     // Descending UUIDv7 order = newest session first.
@@ -306,9 +309,7 @@ impl Tool for FlowOpen {
                         .map_err(|e| failed(format!("{e:#}")))?;
                     prompt_sent = receipt.accepted;
                     delivery_status = Some(receipt.status);
-                    if watch_reply
-                        && let Some(client) = local_client.as_ref()
-                    {
+                    if watch_reply && let Some(client) = local_client.as_ref() {
                         let watch_id = derived_reply_watch_id(request_id);
                         spawn_remote_reply_watcher(
                             client.weak_host(),
@@ -341,9 +342,9 @@ impl Tool for FlowOpen {
             }
 
             // --- Local Host branch ---
-            let client = ctx
-                .instance_client()?
-                .ok_or_else(|| failed("local flow.open requires a persistent flow invocation".into()))?;
+            let client = ctx.instance_client()?.ok_or_else(|| {
+                failed("local flow.open requires a persistent flow invocation".into())
+            })?;
             let data_hint = ctx.runtime_data_dir.as_deref().or(ctx.data_root.as_deref());
             let data_dir = client
                 .resolve_data_dir(data_hint)
@@ -401,21 +402,20 @@ impl Tool for FlowOpen {
                             .filter(|s| !s.is_empty())
                             .unwrap_or_else(|| "Session".into())
                     });
-                    let caller_hub = if let Ok(caller_session) =
-                        host.session(client.source().session_id.0)
-                    {
-                        match caller_session.snapshot().await {
-                            Ok(snap) => match &snap.catalog.descriptor.configuration {
-                                SessionConfiguration::Atman(source) => {
-                                    ConfigHub::from_source(source).ok()
-                                }
-                                SessionConfiguration::HostProvided => None,
-                            },
-                            Err(_) => None,
-                        }
-                    } else {
-                        None
-                    };
+                    let caller_hub =
+                        if let Ok(caller_session) = host.session(client.source().session_id.0) {
+                            match caller_session.snapshot().await {
+                                Ok(snap) => match &snap.catalog.descriptor.configuration {
+                                    SessionConfiguration::Atman(source) => {
+                                        ConfigHub::from_source(source).ok()
+                                    }
+                                    SessionConfiguration::HostProvided => None,
+                                },
+                                Err(_) => None,
+                            }
+                        } else {
+                            None
+                        };
                     let config_hub = match caller_hub {
                         Some(hub) => hub,
                         None => ConfigHub::global()
@@ -483,10 +483,8 @@ impl Tool for FlowOpen {
                 let is_other_flow = target_ref != *client.source();
                 let should_watch = watch_reply
                     && is_other_flow
-                    && client.allows_scope(
-                        &AccessTarget::Flow(target_ref.clone()),
-                        FlowAction::Watch,
-                    );
+                    && client
+                        .allows_scope(&AccessTarget::Flow(target_ref.clone()), FlowAction::Watch);
                 if should_watch {
                     let watch_id = derived_reply_watch_id(request_id);
                     client

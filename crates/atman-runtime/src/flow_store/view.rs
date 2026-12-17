@@ -196,9 +196,8 @@ impl super::SessionInspection {
                         }
                         FlowFact::LegacyRecords(records) => {
                             for record in records {
-                                if let Some(crate::event::Event::ToolResultMsg {
-                                    message, ..
-                                }) = record.project_event()?
+                                if let Some(crate::event::Event::ToolResultMsg { message, .. }) =
+                                    record.project_event()?
                                     && message_references_preview_block(
                                         &message, project_id, topic_id, block_id,
                                     )

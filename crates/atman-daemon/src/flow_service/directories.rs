@@ -671,9 +671,11 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(grants.len(), 1);
-        assert!(grants[0]
-            .grant
-            .actions
-            .contains(&atman_runtime::flow_store::access::FlowAction::Watch));
+        assert!(
+            grants[0]
+                .grant
+                .actions
+                .contains(&atman_runtime::flow_store::access::FlowAction::Watch)
+        );
     }
 }

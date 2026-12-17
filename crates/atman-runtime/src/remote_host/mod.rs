@@ -17,12 +17,12 @@ use crate::{
     tool::ToolCtx,
 };
 
+pub(crate) use client::DEFAULT_CONVERSATION_MAX_PAGES;
 pub use client::{
     RemoteFlowEntry, RemoteFlowOutput, RemoteFlowPage, RemoteFlowStatus, RemoteHistoryHit,
     RemoteHistoryScope, RemoteHistorySearchResult, RemoteHostClient, RemoteHostProbe,
     RemoteInterjectReceipt, RemoteOpenedSession, RemoteSessionEntry, RemoteSessionPage,
 };
-pub(crate) use client::DEFAULT_CONVERSATION_MAX_PAGES;
 pub use config::{
     ConfiguredHostEntry, default_hosts_path, is_valid_host_alias, load_host_entry_at,
     resolve_hosts_path, save_host_entry_at, validate_host_entry,
@@ -54,8 +54,8 @@ pub(crate) async fn connect_authorized(
             }
         }
     }
-    let hosts_path =
-        resolve_hosts_path(ctx.remote_hosts_path.as_deref()).map_err(|e| failed(format!("{e:#}")))?;
+    let hosts_path = resolve_hosts_path(ctx.remote_hosts_path.as_deref())
+        .map_err(|e| failed(format!("{e:#}")))?;
     let alias = host.to_owned();
     let entry = tokio::task::spawn_blocking(move || load_host_entry_at(&hosts_path, &alias))
         .await

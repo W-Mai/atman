@@ -3,12 +3,7 @@
 use anyhow::{Context, Result};
 use uuid::Uuid;
 
-use crate::{
-    error::RuntimeError,
-    flow_store::inbox::DeliveryMode,
-    tool::ToolArgs,
-    value::Value,
-};
+use crate::{error::RuntimeError, flow_store::inbox::DeliveryMode, tool::ToolArgs, value::Value};
 
 use super::config::{LOCAL_ALIAS, is_valid_host_alias};
 
@@ -38,9 +33,7 @@ pub fn parse_remote_handle(
         if host.eq_ignore_ascii_case(LOCAL_ALIAS) {
             return Ok(None);
         }
-        let body = trimmed
-            .strip_prefix(&format!("{host}:"))
-            .unwrap_or(trimmed);
+        let body = trimmed.strip_prefix(&format!("{host}:")).unwrap_or(trimmed);
         let (sid, iid) = parse_session_flow_pair(body)?;
         return Ok(Some((host.to_owned(), sid, iid)));
     }

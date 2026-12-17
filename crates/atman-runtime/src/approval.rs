@@ -270,8 +270,7 @@ pub async fn request_approval_with_additional_risks(
             use crate::permission::ImmediateAuthorization;
             let request_id = immediate.request.request_id.clone();
             match immediate.authorization {
-                ImmediateAuthorization::Unrestricted
-                | ImmediateAuthorization::Auto { .. } => {
+                ImmediateAuthorization::Unrestricted | ImmediateAuthorization::Auto { .. } => {
                     let execution_boundary = match immediate.authorization {
                         ImmediateAuthorization::Unrestricted => {
                             crate::permission::ExecutionBoundary::Direct
@@ -463,9 +462,8 @@ pub async fn request_approval_with_additional_risks(
                                 flow_access.actions.clone(),
                             ) {
                                 Ok(guard) => {
-                                    auth = auth.with_transient_flow_permit(std::sync::Arc::new(
-                                        guard,
-                                    ));
+                                    auth =
+                                        auth.with_transient_flow_permit(std::sync::Arc::new(guard));
                                 }
                                 Err(error) => {
                                     return ApprovalOutcome::Deny {

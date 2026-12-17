@@ -494,12 +494,20 @@ fn observe_document_history(ui: &UiState, handle: &TuiHandle) {
 /// Mirror newly completed cross-session `flow.interject` / `flow.open` tool calls and
 /// `remote_final_answer` reply arrivals into the left `ProjectSidebar` so remote hosts refresh
 /// their session lists and show live `Running` / `Completed` status markers without manual `R`.
+struct RemoteSidebarAction {
+    host: String,
+    session_id: Option<uuid::Uuid>,
+    running: bool,
+    completed: bool,
+    refresh_directory: bool,
+}
+
 fn sync_cross_session_sidebar_activity(
     app: &mut crate::app::AppState,
     control_tx: Option<&crate::ControlSender>,
 ) {
     let seeding = !app.cross_session_events_seeded;
-    let mut actions: Vec<(Option<String>, Option<uuid::Uuid>, bool, bool, bool)> = Vec::new();
+    let mut actions: Vec<RemoteSidebarAction> = Vec::new();
     let mut local_refresh = false;
 
     for (item_idx, item) in app.items.iter().enumerate() {
@@ -531,13 +539,25 @@ fn sync_cross_session_sidebar_activity(
                                 .flatten()
                         });
                     if let Some((host, sid, _)) = parsed_handle {
-                        actions.push((Some(host), Some(sid), true, false, false));
+                        actions.push(RemoteSidebarAction {
+                            host,
+                            session_id: Some(sid),
+                            running: true,
+                            completed: false,
+                            refresh_directory: false,
+                        });
                     } else if let Some(host) = explicit_host {
                         let has_prompt = input
                             .get("prompt")
                             .and_then(serde_json::Value::as_str)
                             .is_some_and(|p| !p.trim().is_empty());
-                        actions.push((Some(host.to_owned()), None, has_prompt, false, true));
+                        actions.push(RemoteSidebarAction {
+                            host: host.to_owned(),
+                            session_id: None,
+                            running: has_prompt,
+                            completed: false,
+                            refresh_directory: true,
+                        });
                     } else if tool == "flow.open" {
                         local_refresh = true;
                     }
@@ -552,7 +572,13 @@ fn sync_cross_session_sidebar_activity(
                     continue;
                 }
                 if let Some((host, sid)) = parse_remote_reply_target(text) {
-                    actions.push((Some(host), Some(sid), false, true, false));
+                    actions.push(RemoteSidebarAction {
+                        host,
+                        session_id: Some(sid),
+                        running: false,
+                        completed: true,
+                        refresh_directory: false,
+                    });
                 }
             }
             _ => {}
@@ -567,17 +593,15 @@ fn sync_cross_session_sidebar_activity(
     if local_refresh {
         sidebar.mark_refresh_needed();
     }
-    for (host, sid, running, completed, refresh_dir) in actions {
-        if let Some(alias) = host {
-            sidebar.note_remote_session_activity(
-                &alias,
-                sid,
-                running,
-                completed,
-                refresh_dir,
-                control_tx,
-            );
-        }
+    for action in actions {
+        sidebar.note_remote_session_activity(
+            &action.host,
+            action.session_id,
+            action.running,
+            action.completed,
+            action.refresh_directory,
+            control_tx,
+        );
     }
 }
 

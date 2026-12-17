@@ -173,8 +173,9 @@ pub(crate) async fn read(
     state: &DaemonState,
     params: Value,
 ) -> Result<ReadSessionAccessResponse, JsonRpcError> {
-    let request: ReadSessionAccessRequest = serde_json::from_value(params)
-        .map_err(|error| JsonRpcError::invalid_params(format!("invalid session.access: {error}")))?;
+    let request: ReadSessionAccessRequest = serde_json::from_value(params).map_err(|error| {
+        JsonRpcError::invalid_params(format!("invalid session.access: {error}"))
+    })?;
     if request.session_id.is_nil() {
         return Err(JsonRpcError::invalid_params("session_id must not be nil"));
     }
@@ -236,11 +237,7 @@ pub(crate) async fn grant(
             "grantee instance_id must not be nil",
         ));
     }
-    let actions: BTreeSet<FlowAction> = request
-        .actions
-        .into_iter()
-        .map(from_wire_action)
-        .collect();
+    let actions: BTreeSet<FlowAction> = request.actions.into_iter().map(from_wire_action).collect();
     if actions.is_empty() {
         return Err(JsonRpcError::invalid_params(
             "grant requires at least one action",

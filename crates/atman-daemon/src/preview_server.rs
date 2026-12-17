@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 
-use atman_runtime::preview_store::{
-    PreviewStore, PreviewStoreError, PreviewStoreErrorKind,
-};
+use atman_runtime::preview_store::{PreviewStore, PreviewStoreError, PreviewStoreErrorKind};
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -141,7 +139,10 @@ async fn register_project(
     check_write(&headers, state.port)?;
     let project = state
         .store
-        .register_project(PathBuf::from(&request.abs_path).as_path(), request.hint_slug.as_deref())
+        .register_project(
+            PathBuf::from(&request.abs_path).as_path(),
+            request.hint_slug.as_deref(),
+        )
         .map_err(store_err)?;
     Ok(axum::Json(json!({"id": project.id})))
 }

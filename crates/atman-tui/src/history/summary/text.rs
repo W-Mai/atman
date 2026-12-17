@@ -835,11 +835,7 @@ fn short_session_id(parsed: &Value, input: Option<&Value>) -> String {
         .get("session_id")
         .and_then(Value::as_str)
         .or_else(|| parsed.get("handle").and_then(Value::as_str))
-        .or_else(|| {
-            input
-                .and_then(|v| v.get("handle"))
-                .and_then(Value::as_str)
-        })
+        .or_else(|| input.and_then(|v| v.get("handle")).and_then(Value::as_str))
         .unwrap_or("");
     let without_host = raw.split_once(':').map_or(raw, |(_, rest)| rest);
     let sid_part = without_host
@@ -851,11 +847,7 @@ fn short_session_id(parsed: &Value, input: Option<&Value>) -> String {
 
 /// Unified summary card for `flow.interject` and `flow.open` so the user can immediately tell
 /// which host, project, and session received a cross-session message or open request.
-fn flow_session_card(
-    input: Option<&Value>,
-    parsed: &Value,
-    is_open: bool,
-) -> Option<OutputItem> {
+fn flow_session_card(input: Option<&Value>, parsed: &Value, is_open: bool) -> Option<OutputItem> {
     let host = parsed
         .get("host")
         .and_then(Value::as_str)
@@ -869,7 +861,11 @@ fn flow_session_card(
     let project_root = parsed
         .get("project_root")
         .and_then(Value::as_str)
-        .or_else(|| input.and_then(|v| v.get("project_path")).and_then(Value::as_str))
+        .or_else(|| {
+            input
+                .and_then(|v| v.get("project_path"))
+                .and_then(Value::as_str)
+        })
         .map(clean_text)
         .filter(|p| !p.is_empty());
     let short_id = short_session_id(parsed, input);
@@ -990,7 +986,12 @@ fn flow_session_card(
         .clamp(4, 12);
     let rows = pairs
         .into_iter()
-        .map(|(k, v)| vec![meta(format!("{k:<width$}  ")), segment(v, SummaryTone::Value)])
+        .map(|(k, v)| {
+            vec![
+                meta(format!("{k:<width$}  ")),
+                segment(v, SummaryTone::Value),
+            ]
+        })
         .collect();
     Some(summary_item(
         "◇",
@@ -1071,10 +1072,9 @@ mod tests {
             "reply_watcher_id": "w_def456"
         });
         let OutputItem::FsDetail {
-            view:
-                FsDetail::Summary {
-                    heading, subject, ..
-                },
+            view: FsDetail::Summary {
+                heading, subject, ..
+            },
             ..
         } = json_text_card("flow.open", Some(&open_input), &open_res)
             .expect("flow.open must produce a summary card")

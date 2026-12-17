@@ -239,9 +239,8 @@ impl RemoteHostClient {
         if let Some(ca_path) = entry.ca_cert.as_deref() {
             let pem = std::fs::read(ca_path)
                 .with_context(|| format!("read ca_cert `{ca_path}` for host `{}`", entry.alias))?;
-            let cert = reqwest::Certificate::from_pem(&pem).with_context(|| {
-                format!("parse ca_cert `{ca_path}` for host `{}`", entry.alias)
-            })?;
+            let cert = reqwest::Certificate::from_pem(&pem)
+                .with_context(|| format!("parse ca_cert `{ca_path}` for host `{}`", entry.alias))?;
             builder = builder.add_root_certificate(cert);
         }
         let http = builder.build()?;
@@ -266,7 +265,10 @@ impl RemoteHostClient {
             req = req.bearer_auth(&self.token);
         }
         let resp = req.send().await.with_context(|| {
-            format!("RPC `{method}` to remote host `{}` failed", self.entry.alias)
+            format!(
+                "RPC `{method}` to remote host `{}` failed",
+                self.entry.alias
+            )
         })?;
         let status = resp.status();
         let text = resp.text().await?;
@@ -292,7 +294,10 @@ impl RemoteHostClient {
             let code = error.get("code").and_then(serde_json::Value::as_i64);
             match code {
                 Some(code) => {
-                    bail!("remote `{}` `{method}` error ({code}): {msg}", self.entry.alias)
+                    bail!(
+                        "remote `{}` `{method}` error ({code}): {msg}",
+                        self.entry.alias
+                    )
                 }
                 None => bail!("remote `{}` `{method}` error: {msg}", self.entry.alias),
             }
@@ -728,12 +733,13 @@ impl RemoteHostClient {
                     }),
                 )
                 .await?;
-            let resp: WireConversationResponse = serde_json::from_value(raw).with_context(|| {
-                format!(
-                    "decode `flow.conversation` response from remote host `{}`",
-                    self.entry.alias
-                )
-            })?;
+            let resp: WireConversationResponse =
+                serde_json::from_value(raw).with_context(|| {
+                    format!(
+                        "decode `flow.conversation` response from remote host `{}`",
+                        self.entry.alias
+                    )
+                })?;
             match resp {
                 WireConversationResponse::Ready { page } => {
                     let msgs: Vec<Message> = page
@@ -882,12 +888,13 @@ impl RemoteHostClient {
                 }),
             )
             .await?;
-        let overview: WireFlowOverviewResponse = serde_json::from_value(raw).with_context(|| {
-            format!(
-                "decode `flow.overview` response from remote host `{}`",
-                self.entry.alias
-            )
-        })?;
+        let overview: WireFlowOverviewResponse =
+            serde_json::from_value(raw).with_context(|| {
+                format!(
+                    "decode `flow.overview` response from remote host `{}`",
+                    self.entry.alias
+                )
+            })?;
         let status = self.read_status(session_id, instance_id, None).await?;
         let goal_json = overview.goal.map(|g| {
             serde_json::json!({
@@ -1060,9 +1067,11 @@ impl RemoteHostClient {
             .get("acceptance")
             .and_then(|a| a.get("disposition"))
             .and_then(|d| {
-                d.as_str()
-                    .map(str::to_owned)
-                    .or_else(|| d.get("state").and_then(serde_json::Value::as_str).map(str::to_owned))
+                d.as_str().map(str::to_owned).or_else(|| {
+                    d.get("state")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
             })
             .or_else(|| {
                 res.get("status")

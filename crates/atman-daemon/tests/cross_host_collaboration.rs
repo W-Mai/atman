@@ -132,7 +132,10 @@ struct LocalCallerFixture {
     ctx: ToolCtx,
 }
 
-fn flow_descriptor(session_id: Uuid, instance_id: Option<FlowInstanceId<AtmanUuid>>) -> FlowDescriptor {
+fn flow_descriptor(
+    session_id: Uuid,
+    instance_id: Option<FlowInstanceId<AtmanUuid>>,
+) -> FlowDescriptor {
     FlowDescriptor {
         address: FlowRef {
             session_id: session_id.into(),
@@ -454,11 +457,11 @@ async fn register_and_remember_peer(
     assert!(matches!(outcome, ApprovalOutcome::Approve { .. }));
 }
 
-/// T1: `host.add` asks once even under `Eager+Allow`, probes REAL daemon, remembers `RemoteHost`
+/// `host.add` asks once even under `Eager+Allow`, probes REAL daemon, remembers `RemoteHost`
 /// via `Allow host`, and revoking immediately restores prompting.
 #[tokio::test]
-async fn t1_real_daemon_host_add_ask_once_remember_and_revoke() {
-    let remote = RealRemoteDaemon::start("T1").await;
+async fn real_daemon_host_add_ask_once_remember_and_revoke() {
+    let remote = RealRemoteDaemon::start("auth").await;
     let local = build_local_caller(eager_allow_trust()).await;
 
     let proj = remote._dir.path().join("srv-app");
@@ -583,11 +586,11 @@ async fn t1_real_daemon_host_add_ask_once_remember_and_revoke() {
     remote.shutdown().await;
 }
 
-/// T2: Pagination beyond 50 sessions (`before` / `next_cursor` / real `total`) and cross-page
+/// Pagination beyond 50 sessions (`before` / `next_cursor` / real `total`) and cross-page
 /// `flow.open` reuse + brand-new remote session creation on REAL daemon.
 #[tokio::test]
-async fn t2_real_daemon_pagination_beyond_50_sessions_and_cross_page_flow_open() {
-    let remote = RealRemoteDaemon::start("T2").await;
+async fn real_daemon_pagination_beyond_50_sessions_and_cross_page_flow_open() {
+    let remote = RealRemoteDaemon::start("pagination").await;
     let local = build_local_caller(eager_allow_trust()).await;
 
     // Seed 55 real persistent sessions. Place `/deep-project` as session #0 (oldest -> page 2!).
@@ -601,7 +604,8 @@ async fn t2_real_daemon_pagination_beyond_50_sessions_and_cross_page_flow_open()
     let mut seeded_ids = Vec::with_capacity(55);
     let mut deep_sid = Uuid::nil();
     for i in 0..55usize {
-        let sid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001u128 + (i as u128) * 100);
+        let sid =
+            Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001u128 + (i as u128) * 100);
         let proj = if i == 0 {
             deep_sid = sid;
             Some(deep_project.as_path())
@@ -682,7 +686,11 @@ async fn t2_real_daemon_pagination_beyond_50_sessions_and_cross_page_flow_open()
         .chain(list2.iter())
         .map(|s| s["session_id"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(seen.len(), 55, "all 55 unique sessions must be returned across 2 pages");
+    assert_eq!(
+        seen.len(),
+        55,
+        "all 55 unique sessions must be returned across 2 pages"
+    );
     for id in &seeded_ids {
         assert!(seen.remove(id), "missing session {id}");
     }
@@ -704,7 +712,10 @@ async fn t2_real_daemon_pagination_beyond_50_sessions_and_cross_page_flow_open()
         .unwrap()
         .to_json()
         .unwrap();
-    assert_eq!(reopened["created"], false, "must reuse page-2 session: {reopened}");
+    assert_eq!(
+        reopened["created"], false,
+        "must reuse page-2 session: {reopened}"
+    );
     assert_eq!(reopened["session_id"], deep_sid.to_string());
 
     // `flow.open` on a brand-new directory creates & bootstraps a new remote session (`created: true`).
@@ -737,13 +748,13 @@ async fn t2_real_daemon_pagination_beyond_50_sessions_and_cross_page_flow_open()
     remote.shutdown().await;
 }
 
-/// T3 & T4: Cold/detached read-only invariant (ZERO execution owner creation on remote daemon!)
+/// Cold/detached read-only invariant (ZERO execution owner creation on remote daemon!)
 /// across ALL 8 read-only tools: `flow.sessions`, `flow.instances`, `flow.status`, `flow.output`,
 /// `memory.history.count`, `memory.history.read` (>32 items across pages!), `memory.history.search`
 /// (`session` / `project` / `host`), and `memory.goal.get` — plus `ReadContext` permission separation!
 #[tokio::test]
-async fn t3_t4_real_daemon_cold_readonly_parity_history_search_goal_and_read_context_gate() {
-    let remote = RealRemoteDaemon::start("T3T4").await;
+async fn real_daemon_cold_readonly_parity_history_search_goal_and_read_context_gate() {
+    let remote = RealRemoteDaemon::start("readonly").await;
     let local = build_local_caller(eager_allow_trust()).await;
 
     let proj_alpha = remote._dir.path().join("proj-alpha");
@@ -789,7 +800,11 @@ async fn t3_t4_real_daemon_cold_readonly_parity_history_search_goal_and_read_con
             } else {
                 format!("Turn {turn_idx} user message")
             };
-            publish_on_store(&mut f_main, &lease, Message::user_text(lease.turn.clone(), user_text));
+            publish_on_store(
+                &mut f_main,
+                &lease,
+                Message::user_text(lease.turn.clone(), user_text),
+            );
 
             let asst_text = match turn_idx {
                 1 => "First remote answer".to_owned(),
@@ -931,7 +946,7 @@ async fn t3_t4_real_daemon_cold_readonly_parity_history_search_goal_and_read_con
         "must decode real PublishedMessage.publication.message.parts, not raw JSON: {output}"
     );
 
-    // 4. T4: `memory.history.read` MUST STILL PROMPT ONCE for `ReadContext` even after
+    // 4. `memory.history.read` MUST STILL PROMPT ONCE for `ReadContext` even after
     //    `Allow host` on `flow.sessions`!
     let read_args = ToolArgs {
         positional: vec![],
@@ -971,10 +986,7 @@ async fn t3_t4_real_daemon_cold_readonly_parity_history_search_goal_and_read_con
     assert!(matches!(outcome, ApprovalOutcome::Approve { .. }));
 
     // 5. `memory.history.read` across >32-item conversation (40 messages across 2 pages!)
-    let Value::Struct(read_fields) = MemoryHistoryRead
-        .call(read_args, &local.ctx)
-        .await
-        .unwrap()
+    let Value::Struct(read_fields) = MemoryHistoryRead.call(read_args, &local.ctx).await.unwrap()
     else {
         panic!("expected Struct from memory.history.read");
     };
@@ -1145,12 +1157,12 @@ async fn t3_t4_real_daemon_cold_readonly_parity_history_search_goal_and_read_con
     remote.shutdown().await;
 }
 
-/// T5: Concurrent 3-message `DispatchAll` batch to a BUSY remote flow on a REAL daemon +
+/// Concurrent 3-message `DispatchAll` batch to a BUSY remote flow on a REAL daemon +
 /// causal `flow.input_status` reply watcher (skips Turn 1's `ACK MSG-1`, delivers Turn 2's
 /// `ACK MSG-2/3/4` into local caller's durable inbox!).
 #[tokio::test]
-async fn t5_real_daemon_concurrent_interject_batch_and_busy_target_causal_reply_watcher() {
-    let remote = RealRemoteDaemon::start("T5").await;
+async fn real_daemon_concurrent_interject_batch_and_busy_target_causal_reply_watcher() {
+    let remote = RealRemoteDaemon::start("concurrent").await;
     let local = build_local_caller(eager_allow_trust()).await;
 
     // Attach a LIVE busy session directly inside the real remote daemon's RuntimeHost running Turn 1!
@@ -1264,7 +1276,10 @@ async fn t5_real_daemon_concurrent_interject_batch_and_busy_target_causal_reply_
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(busy, "remote Turn 1 must be actively running before concurrent batch");
+    assert!(
+        busy,
+        "remote Turn 1 must be actively running before concurrent batch"
+    );
 
     // Step 2: While Turn 1 is mid-sleep, dispatch 3 concurrent remote `flow.interject`
     // (`delivery: "next_turn"`, default `watch_reply: true`) via real `DispatchAll`!
@@ -1316,7 +1331,10 @@ async fn t5_real_daemon_concurrent_interject_batch_and_busy_target_causal_reply_
         else {
             panic!("expected tool result");
         };
-        assert!(!*is_error, "concurrent remote interject #{i} failed: {content}");
+        assert!(
+            !*is_error,
+            "concurrent remote interject #{i} failed: {content}"
+        );
     }
 
     // Step 3: Verify `flow.status(handle, request_id)` observes `pending` consumption while
@@ -1367,13 +1385,16 @@ async fn t5_real_daemon_concurrent_interject_batch_and_busy_target_causal_reply_
     let mut received_all = false;
     let mut last_rendered = String::new();
     for _ in 0..120 {
-        let page = RuntimeStore::inspect_session(
-            &local.data_dir,
-            local.worker_a.address().session_id.0,
-        )
-        .unwrap()
-        .inspect_inbox(&local.worker_a.address().instance_id, InboxSide::Received, None, 20)
-        .unwrap();
+        let page =
+            RuntimeStore::inspect_session(&local.data_dir, local.worker_a.address().session_id.0)
+                .unwrap()
+                .inspect_inbox(
+                    &local.worker_a.address().instance_id,
+                    InboxSide::Received,
+                    None,
+                    20,
+                )
+                .unwrap();
         let rendered = format!("{:?}", page.items);
         if page.items.len() == 3 {
             assert!(
@@ -1433,11 +1454,11 @@ async fn t5_real_daemon_concurrent_interject_batch_and_busy_target_causal_reply_
     remote.shutdown().await;
 }
 
-/// T6: Error & edge cases — empty session (0 flows) stays read-only & errors cleanly,
+/// Error & edge cases — empty session (0 flows) stays read-only & errors cleanly,
 /// destructive remote `l4_hard_stop` is blocked, unknown host alias gives actionable hint.
 #[tokio::test]
-async fn t6_real_daemon_error_and_edge_cases() {
-    let remote = RealRemoteDaemon::start("T6").await;
+async fn real_daemon_error_and_edge_cases() {
+    let remote = RealRemoteDaemon::start("errors").await;
     let local = build_local_caller(eager_allow_trust()).await;
 
     // Seed an empty remote session (0 flows).

@@ -513,19 +513,21 @@ fn row(request: &PermissionRequest) -> FlowApprovalRow {
     let risks = intent.risks.iter().copied().map(risk).collect();
     let flow_access = provenance.flow_access.as_ref().map(|fa| {
         use atman_runtime::flow_store::access::{AccessTarget, FlowAction};
-        let action_label = |a: FlowAction| match a {
-            FlowAction::Discover => "discover",
-            FlowAction::ReadOutput => "read_output",
-            FlowAction::ReadContext => "read_context",
-            FlowAction::Send => "send",
-            FlowAction::Watch => "watch",
-            FlowAction::Control => "control",
-            FlowAction::Rename => "rename",
-            FlowAction::ManageGoal => "manage_goal",
-            FlowAction::ApprovePermission => "approve_permission",
-            FlowAction::Delegate => "delegate",
-        }
-        .to_string();
+        let action_label = |a: FlowAction| {
+            match a {
+                FlowAction::Discover => "discover",
+                FlowAction::ReadOutput => "read_output",
+                FlowAction::ReadContext => "read_context",
+                FlowAction::Send => "send",
+                FlowAction::Watch => "watch",
+                FlowAction::Control => "control",
+                FlowAction::Rename => "rename",
+                FlowAction::ManageGoal => "manage_goal",
+                FlowAction::ApprovePermission => "approve_permission",
+                FlowAction::Delegate => "delegate",
+            }
+            .to_string()
+        };
         let (target_kind, target_session_id, target_instance_id) = match &fa.target {
             AccessTarget::AllSessions => ("all_sessions".to_string(), None, None),
             AccessTarget::RemoteHost(_) => ("remote_host".to_string(), None, None),

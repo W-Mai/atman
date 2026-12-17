@@ -30,10 +30,7 @@ impl Status {
     }
 
     pub(super) fn has_live_marker(&self) -> bool {
-        self.flows
-            .values()
-            .any(|flow| flow.waiting || flow.running)
-            || self.unread.is_some()
+        self.flows.values().any(|flow| flow.waiting || flow.running) || self.unread.is_some()
     }
 
     pub(super) fn clear_unread(&mut self) {

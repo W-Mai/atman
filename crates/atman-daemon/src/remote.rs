@@ -744,11 +744,9 @@ async fn rpc(
             }
         }
         Method::FlowPreviewBlock => {
-            let Ok(target) =
-                serde_json::from_value::<atman_proto::preview_artifact::ReadFlowPreviewBlock>(
-                    params,
-                )
-            else {
+            let Ok(target) = serde_json::from_value::<
+                atman_proto::preview_artifact::ReadFlowPreviewBlock,
+            >(params) else {
                 return Ok(Json(reject()));
             };
             if target.flow.session_id.0 != grant.device.scope.session_id

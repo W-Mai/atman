@@ -487,10 +487,7 @@ impl FlowClient {
         {
             return Err(denied("peer goal edits cannot impersonate another actor"));
         }
-        if self.allows_scope(
-            &AccessTarget::Flow(target.clone()),
-            FlowAction::ManageGoal,
-        ) {
+        if self.allows_scope(&AccessTarget::Flow(target.clone()), FlowAction::ManageGoal) {
             self.host.ensure_local_target_awake(&target).await;
         }
         peer_reply!(
@@ -820,7 +817,9 @@ impl FlowClient {
                 Err(error) => return Err(error),
             }
         }
-        Err(io::Error::other("could not commit session flow access grant"))
+        Err(io::Error::other(
+            "could not commit session flow access grant",
+        ))
     }
 
     /// Resolve the host data directory for inspecting persisted session stores on disk.
@@ -1446,11 +1445,17 @@ impl FlowClient {
             self.authenticate()?;
             let client = self.clone();
             self.host
-                .watch_interject_reply(self.source().clone(), id, source.clone(), delivery, move |_| {
-                    client.authenticate()?;
-                    client.source_session()?;
-                    Ok(())
-                })
+                .watch_interject_reply(
+                    self.source().clone(),
+                    id,
+                    source.clone(),
+                    delivery,
+                    move |_| {
+                        client.authenticate()?;
+                        client.source_session()?;
+                        Ok(())
+                    },
+                )
                 .await
         }
         .await;

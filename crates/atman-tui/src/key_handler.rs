@@ -3550,7 +3550,11 @@ mod tests {
         );
         let (tx, mut rx) = crate::ControlSender::channel();
         assert!(is_approval_key(&KeyAction::Char('m')));
-        assert!(handle_approval_key(&KeyAction::Char('m'), &mut app, Some(&tx)));
+        assert!(handle_approval_key(
+            &KeyAction::Char('m'),
+            &mut app,
+            Some(&tx)
+        ));
         let TuiControl::ResolvePermission(decision) = rx.try_recv().unwrap() else {
             panic!("expected ResolvePermission control");
         };

@@ -1577,10 +1577,9 @@ pub(super) fn relation_row(
                 Action::None
             }),
         ),
-        AccessTarget::RemoteHost(remote_alias) => (
-            format!("remote host {remote_alias}"),
-            Action::None,
-        ),
+        AccessTarget::RemoteHost(remote_alias) => {
+            (format!("remote host {remote_alias}"), Action::None)
+        }
     };
     let open_source = matches!(endpoint, Endpoint::Source)
         || matches!(endpoint, Endpoint::Neighbor)

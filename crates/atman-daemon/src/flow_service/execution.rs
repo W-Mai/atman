@@ -175,9 +175,9 @@ impl SessionService {
         self.host.set_target_waker(Arc::new(move |flow| {
             let weak = weak.clone();
             Box::pin(async move {
-                let state = weak.upgrade().ok_or_else(|| {
-                    std::io::Error::other("daemon state is no longer available")
-                })?;
+                let state = weak
+                    .upgrade()
+                    .ok_or_else(|| std::io::Error::other("daemon state is no longer available"))?;
                 super::service(&state)
                     .ensure_flow_scheduled(&state, flow)
                     .await

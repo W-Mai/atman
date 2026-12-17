@@ -204,7 +204,10 @@ fn outline_node_kind(row: &ConversationWorkflowNode) -> WorkflowNodeKind {
     }
 }
 
-fn attach_summary_llm_stats(nodes: &mut [WorkflowNode], summary: &ConversationWorkflowSummary) -> bool {
+fn attach_summary_llm_stats(
+    nodes: &mut [WorkflowNode],
+    summary: &ConversationWorkflowSummary,
+) -> bool {
     for node in nodes.iter_mut() {
         if matches!(
             node.kind,
@@ -262,7 +265,10 @@ fn build_projection_from_outline(
         let depth = row.depth;
         flush_to(&mut stack, &mut roots, depth);
         let status = outline_status(row.status);
-        let finished = matches!(status, NodeStatus::Ok | NodeStatus::Err | NodeStatus::Cancelled);
+        let finished = matches!(
+            status,
+            NodeStatus::Ok | NodeStatus::Err | NodeStatus::Cancelled
+        );
         let elapsed_ms = row.elapsed_ms.unwrap_or(0) as i64;
         let ended_at = finished.then_some(now);
         let started_at = Some(now - TimeDelta::milliseconds(elapsed_ms.max(0)));
@@ -534,10 +540,11 @@ mod tests {
         assert_eq!(proj.root[0].children.len(), 2);
         assert_eq!(proj.root[0].children[0].children.len(), 1);
         assert_eq!(
-            proj.root[0].children[1]
-                .llm_stats
-                .as_ref()
-                .map(|s| (s.input_tokens, s.output_tokens, s.cache_read)),
+            proj.root[0].children[1].llm_stats.as_ref().map(|s| (
+                s.input_tokens,
+                s.output_tokens,
+                s.cache_read
+            )),
             Some((1200, 80, 900))
         );
     }

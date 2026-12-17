@@ -96,9 +96,7 @@ fn validate_env_name(alias: &str, name: &str) -> Result<()> {
         name.bytes()
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
         "Host {alias} has an invalid token_env variable name `{name}`"
     );
     Ok(())

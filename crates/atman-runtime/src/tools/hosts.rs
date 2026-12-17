@@ -81,7 +81,9 @@ impl Tool for HostList {
 
 pub struct HostAdd;
 
-fn parse_host_add_entry(args: &ToolArgs) -> Result<(ConfiguredHostEntry, Option<String>), RuntimeError> {
+fn parse_host_add_entry(
+    args: &ToolArgs,
+) -> Result<(ConfiguredHostEntry, Option<String>), RuntimeError> {
     let ssh_alias = args.named("ssh_alias").and_then(|v| match v {
         Value::Str(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
         _ => None,
@@ -190,7 +192,8 @@ fn parse_host_add_entry(args: &ToolArgs) -> Result<(ConfiguredHostEntry, Option<
         auto_start,
         remote_atman,
     };
-    validate_host_entry(&entry).map_err(|e| RuntimeError::ToolFailed(format!("host.add: {e:#}")))?;
+    validate_host_entry(&entry)
+        .map_err(|e| RuntimeError::ToolFailed(format!("host.add: {e:#}")))?;
     Ok((entry, ssh_detail))
 }
 
@@ -296,7 +299,8 @@ impl Tool for HostAdd {
         Box::pin(async move {
             let (entry, ssh_detail) = parse_host_add_entry(&args)?;
             let overwrite = matches!(args.named("overwrite"), Some(Value::Bool(true)));
-            let test_connection = !matches!(args.named("test_connection"), Some(Value::Bool(false)));
+            let test_connection =
+                !matches!(args.named("test_connection"), Some(Value::Bool(false)));
             let hosts_path = resolve_hosts_path(ctx.remote_hosts_path.as_deref())
                 .map_err(|e| RuntimeError::ToolFailed(format!("host.add: {e:#}")))?;
 

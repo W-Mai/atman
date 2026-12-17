@@ -797,9 +797,12 @@ mod tests {
 
     #[test]
     fn legacy_six_slot_effective_authority_deserializes_with_cross_session_defaults() {
-        let mut root_json =
-            serde_json::to_value(EffectiveAuthority::root(&TrustConfig::default(), true, None))
-                .unwrap();
+        let mut root_json = serde_json::to_value(EffectiveAuthority::root(
+            &TrustConfig::default(),
+            true,
+            None,
+        ))
+        .unwrap();
         root_json["risk_ceiling"]
             .as_array_mut()
             .unwrap()

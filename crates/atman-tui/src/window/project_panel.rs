@@ -270,9 +270,8 @@ impl ProjectPanelContent {
                         .map(|r| r.fingerprint.clone())
                         .or_else(|| group.project_root.clone())
                         .unwrap_or_else(|| "__unassigned__".to_string());
-                    let root = std::path::PathBuf::from(
-                        group.project_root.as_deref().unwrap_or_default(),
-                    );
+                    let root =
+                        std::path::PathBuf::from(group.project_root.as_deref().unwrap_or_default());
                     let last_opened = group
                         .record
                         .as_ref()
@@ -404,10 +403,7 @@ impl ProjectPanelContent {
         self.session_selected = 0;
         self.session_hovered = None;
         if let Some(meta) = self.remote_meta.get(&fingerprint) {
-            let loaded = self
-                .sessions
-                .get(&fingerprint)
-                .map_or(0, Vec::len);
+            let loaded = self.sessions.get(&fingerprint).map_or(0, Vec::len);
             if meta.session_count > loaded {
                 return vec![WmCommand::LoadRemoteSessions {
                     host: meta.host.clone(),
@@ -1652,10 +1648,9 @@ impl WindowComponent for ProjectPanelContent {
             self.sort_hovered = self
                 .sort_rect
                 .is_some_and(|r| contains(r, mouse.column, mouse.row));
-            self.hovered_host_tab = self
-                .host_tab_rects
-                .iter()
-                .find_map(|(tab, rect)| contains(*rect, mouse.column, mouse.row).then(|| tab.clone()));
+            self.hovered_host_tab = self.host_tab_rects.iter().find_map(|(tab, rect)| {
+                contains(*rect, mouse.column, mouse.row).then(|| tab.clone())
+            });
             if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                 && let Some(tab) = self.hovered_host_tab.clone()
             {

@@ -114,13 +114,11 @@ pub(crate) fn spawn_remote_reply_watcher(
                                     .rev()
                                     .find(|p| p.turn_id == Some(target_turn))
                                     .or_else(|| {
-                                        pubs.iter()
-                                            .rev()
-                                            .find(|p| {
-                                                p.turn_id.is_none()
-                                                    && (p.publication_id != baseline_pub_id
-                                                        || baseline_pub_id.is_none())
-                                            })
+                                        pubs.iter().rev().find(|p| {
+                                            p.turn_id.is_none()
+                                                && (p.publication_id != baseline_pub_id
+                                                    || baseline_pub_id.is_none())
+                                        })
                                     })
                             } else {
                                 pubs.iter().rev().find(|p| {
@@ -175,10 +173,13 @@ async fn deliver_remote_reply(
     };
     let pub_bytes = publication_id.map(|u| *u.as_bytes());
     let delivery_request_id = match &pub_bytes {
-        Some(bytes) => {
-            derive_deterministic_uuid(b"atman:remote-reply-delivery:v1:", &[watch_id.as_bytes(), bytes])
+        Some(bytes) => derive_deterministic_uuid(
+            b"atman:remote-reply-delivery:v1:",
+            &[watch_id.as_bytes(), bytes],
+        ),
+        None => {
+            derive_deterministic_uuid(b"atman:remote-reply-delivery:v1:", &[watch_id.as_bytes()])
         }
-        None => derive_deterministic_uuid(b"atman:remote-reply-delivery:v1:", &[watch_id.as_bytes()]),
     };
 
     let request = DeliveryRequest {

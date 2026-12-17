@@ -2336,7 +2336,8 @@ impl Tool for FlowInterject {
                 crate::remote_host::parse_remote_handle(&handle, explicit_host.as_deref())
                     .map_err(|e| RuntimeError::ToolFailed(format!("flow.interject: {e:#}")))?
             {
-                let failed = |msg: String| RuntimeError::ToolFailed(format!("flow.interject: {msg}"));
+                let failed =
+                    |msg: String| RuntimeError::ToolFailed(format!("flow.interject: {msg}"));
                 if let Some(Value::Str(level)) = args.named("level")
                     && level != "l1_nudge"
                 {
@@ -2371,28 +2372,27 @@ impl Tool for FlowInterject {
                     .interject(sid, iid, &text, delivery, request_id)
                     .await
                     .map_err(|e| failed(format!("{e:#}")))?;
-                let reply_watcher_id = if watch_reply
-                    && let Some(client) = ctx.instance_client()?.as_ref()
-                {
-                    let watch_id = crate::remote_host::derive_deterministic_uuid(
-                        b"atman:remote-interject-final-answer-watch:v1:",
-                        &[request_id.as_bytes()],
-                    );
-                    crate::remote_host::spawn_remote_reply_watcher(
-                        client.weak_host(),
-                        client.source().clone(),
-                        entry,
-                        sid,
-                        iid,
-                        request_id,
-                        receipt.baseline_publication_id,
-                        receipt.pre_submit_busy,
-                        watch_id,
-                    );
-                    Some(format!("w_{}", watch_id.simple()))
-                } else {
-                    None
-                };
+                let reply_watcher_id =
+                    if watch_reply && let Some(client) = ctx.instance_client()?.as_ref() {
+                        let watch_id = crate::remote_host::derive_deterministic_uuid(
+                            b"atman:remote-interject-final-answer-watch:v1:",
+                            &[request_id.as_bytes()],
+                        );
+                        crate::remote_host::spawn_remote_reply_watcher(
+                            client.weak_host(),
+                            client.source().clone(),
+                            entry,
+                            sid,
+                            iid,
+                            request_id,
+                            receipt.baseline_publication_id,
+                            receipt.pre_submit_busy,
+                            watch_id,
+                        );
+                        Some(format!("w_{}", watch_id.simple()))
+                    } else {
+                        None
+                    };
                 return Ok(Value::from_json(serde_json::json!({
                     "host": receipt.host,
                     "handle": receipt.handle,

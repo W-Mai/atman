@@ -152,7 +152,8 @@ impl PreviewStore {
         &self,
         project_root: &Path,
     ) -> PreviewStoreResult<Option<PreviewProjectRecord>> {
-        let canonical = std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+        let canonical =
+            std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
         Ok(self
             .list_projects()?
             .into_iter()
@@ -304,7 +305,12 @@ impl PreviewStore {
         topic_id: &str,
         title: &str,
         payload: Value,
-    ) -> PreviewStoreResult<(PreviewProjectRecord, PreviewTopicRecord, PreviewBlockRecord, usize)> {
+    ) -> PreviewStoreResult<(
+        PreviewProjectRecord,
+        PreviewTopicRecord,
+        PreviewBlockRecord,
+        usize,
+    )> {
         let project = self.register_project(abs_path, hint_slug)?;
         let topic = self.register_topic(&project.id, topic_id, title)?;
         let (block, position) = self.push_block(&project.id, &topic.id, payload)?;

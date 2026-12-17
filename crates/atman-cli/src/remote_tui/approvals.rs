@@ -233,7 +233,9 @@ pub(super) async fn apply(
         operation_id: request.id,
     };
     let scope = match request.grant_scope {
-        Some(GrantScope::SessionFlowAccess) => Some(atman_proto::PermissionRpcScope::SessionFlowAccess),
+        Some(GrantScope::SessionFlowAccess) => {
+            Some(atman_proto::PermissionRpcScope::SessionFlowAccess)
+        }
         Some(GrantScope::CurrentCall) => Some(atman_proto::PermissionRpcScope::CurrentCall),
         _ => None,
     };

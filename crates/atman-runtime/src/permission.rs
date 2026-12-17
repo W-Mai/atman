@@ -1235,9 +1235,8 @@ impl PermissionBroker {
             // or Reckless), while honoring explicit `trust.risks.eager.cross_host` overrides
             // (`"auto"` or `"deny"`). Remembering via `Allow host` persists a durable
             // `SessionAccess` grant so subsequent calls to that remote host require no prompt.
-            let (_, cross_host_resolution) = identity
-                .effective_authority
-                .constrain_policy_resolution(
+            let (_, cross_host_resolution) =
+                identity.effective_authority.constrain_policy_resolution(
                     policy,
                     crate::tool::Tier::Zero,
                     std::iter::once(RiskKind::CrossHost),
@@ -2216,7 +2215,9 @@ impl PermissionBroker {
                 PermissionAction::Approve,
                 Some(scope @ (GrantScope::CurrentCall | GrantScope::SessionFlowAccess)),
             ) => Some(scope),
-            (PermissionAction::Approve, Some(_)) => return Err(PermissionError::ActorNotAuthorized),
+            (PermissionAction::Approve, Some(_)) => {
+                return Err(PermissionError::ActorNotAuthorized);
+            }
             (_, Some(_)) => return Err(PermissionError::ActorNotAuthorized),
             (_, None) => None,
         };

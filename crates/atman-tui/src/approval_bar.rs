@@ -239,7 +239,10 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
             Some(Reviewed::Group(group, members)) => {
                 details.heading(
                     &group.payload.label,
-                    &format!("{} requests · Current call", group.payload.request_ids.len()),
+                    &format!(
+                        "{} requests · Current call",
+                        group.payload.request_ids.len()
+                    ),
                 );
                 if app.approval_review.members {
                     for member in members {
@@ -254,7 +257,10 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
                 if let Some(group) = app.pending_permission_groups.values().next() {
                     details.heading(
                         &group.payload.label,
-                        &format!("{} requests · Current call", group.payload.request_ids.len()),
+                        &format!(
+                            "{} requests · Current call",
+                            group.payload.request_ids.len()
+                        ),
                     );
                     false
                 } else if let Some(request) = app.pending_permissions.values().next() {
@@ -276,11 +282,7 @@ pub(crate) fn height(app: &AppState, width: u16) -> u16 {
                 .keys()
                 .filter(|id| !app.grouped_permission_request_ids.contains(*id))
                 .count();
-        let queue_rows = if entries > 1 {
-            entries.min(4) + 1
-        } else {
-            0
-        };
+        let queue_rows = if entries > 1 { entries.min(4) + 1 } else { 0 };
         let feedback = selected.is_some_and(|reviewed| {
             app.approval_decisions
                 .feedback_for(&reviewed.ids())
@@ -495,12 +497,7 @@ fn risk_label(risk: &str) -> &str {
     }
 }
 
-fn request_details(
-    rows: &mut Rows,
-    request: &PendingPermission,
-    scope_index: u8,
-    audit: bool,
-) {
+fn request_details(rows: &mut Rows, request: &PendingPermission, scope_index: u8, audit: bool) {
     let payload = &request.payload;
     let provenance = &payload.provenance;
     let (title, _) = approval_labels(&payload.tool, payload.call_intent.as_ref());
@@ -555,7 +552,10 @@ fn request_details(
                 .collect::<Vec<_>>()
                 .join(", ");
             if !remembered_text.is_empty() {
-                rows.detail("Remembers", &format!("{remembered_text}  (revoke in :links)"));
+                rows.detail(
+                    "Remembers",
+                    &format!("{remembered_text}  (revoke in :links)"),
+                );
             }
         }
     }
@@ -610,7 +610,10 @@ fn request_details(
                     rows.detail("Target ID", &id.to_string());
                 }
                 atman_runtime::flow_store::access::AccessTarget::Flow(flow) => {
-                    rows.detail("Target ID", &format!("{}/{}", flow.session_id.0, flow.instance_id));
+                    rows.detail(
+                        "Target ID",
+                        &format!("{}/{}", flow.session_id.0, flow.instance_id),
+                    );
                 }
                 atman_runtime::flow_store::access::AccessTarget::AllSessions => {}
                 atman_runtime::flow_store::access::AccessTarget::RemoteHost(host) => {
@@ -1068,7 +1071,12 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
         frame.render_widget(Block::default().style(Style::default().bg(card_bg)), card);
         // Signature `▌` accent bar across full card height (matching `submission_queue.rs:463`).
         let bar_lines: Vec<Line<'static>> = (0..card.height)
-            .map(|_| Line::from(Span::styled("▌", Style::default().fg(t.warn.into()).bg(card_bg))))
+            .map(|_| {
+                Line::from(Span::styled(
+                    "▌",
+                    Style::default().fg(t.warn.into()).bg(card_bg),
+                ))
+            })
             .collect();
         frame.render_widget(
             Paragraph::new(bar_lines),
@@ -1120,9 +1128,7 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
         if left_avail > 0 {
             frame.render_widget(
                 Paragraph::new(Line::from(crate::width::truncate_spans(
-                    left_spans,
-                    left_avail,
-                    None,
+                    left_spans, left_avail, None,
                 )))
                 .style(Style::default().bg(card_bg)),
                 Rect::new(content_x, mid_y, left_avail as u16, 1),
@@ -1264,9 +1270,13 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
         .reviewed
         .as_ref()
         .is_some_and(|reviewed| app.approval_decisions.blocks(&reviewed.ids()));
-    let show_actions = app.approval_review.reviewed.as_ref().is_some_and(|reviewed| {
-        reviewed.current(app) && !waiting && app.approval_review.actions_visible
-    });
+    let show_actions = app
+        .approval_review
+        .reviewed
+        .as_ref()
+        .is_some_and(|reviewed| {
+            reviewed.current(app) && !waiting && app.approval_review.actions_visible
+        });
     let show_stale = app
         .approval_review
         .reviewed
@@ -1291,16 +1301,13 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
         let max_queue = inner_h.saturating_sub(fixed_bottom + 2).min(page_size);
         queue_entries = queue_entries.min(max_queue);
     }
-    let queue_gutter = usize::from(
-        queue_entries > 0
-            && inner_h > queue_entries + fixed_bottom + 2,
-    );
-    let mut card_height = inner_h
-        .saturating_sub(queue_entries + queue_gutter + fixed_bottom);
+    let queue_gutter = usize::from(queue_entries > 0 && inner_h > queue_entries + fixed_bottom + 2);
+    let mut card_height = inner_h.saturating_sub(queue_entries + queue_gutter + fixed_bottom);
     // If card is too tight while 3-row buttons are taking space, compress buttons to 1 row first.
     if card_height < details.lines.len().min(3) && button_rows == 3 && show_actions {
         button_rows = 1;
-        button_gutter = usize::from(inner_h > queue_entries + queue_gutter + scope_rows + feedback_rows + 3);
+        button_gutter =
+            usize::from(inner_h > queue_entries + queue_gutter + scope_rows + feedback_rows + 3);
         let revised_bottom = scope_rows + feedback_rows + button_gutter + button_rows;
         card_height = inner_h.saturating_sub(queue_entries + queue_gutter + revised_bottom);
     }
@@ -1332,7 +1339,8 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
 
     // Build right-aligned quiet header controls (exact `submission_queue.rs` hover tint).
     let header_hover_bg = t.work_bg.lerp(t.work_hover_bg, 0.5);
-    let mut right_items: Vec<(String, crate::theme::ThemeColor, Option<ApprovalClick>)> = Vec::new();
+    let mut right_items: Vec<(String, crate::theme::ThemeColor, Option<ApprovalClick>)> =
+        Vec::new();
     if multi && pages > 1 {
         right_items.push((" ‹ ".into(), t.subtle_fg, Some(ApprovalClick::Page(false))));
         right_items.push((
@@ -1343,7 +1351,11 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
         right_items.push((" › ".into(), t.subtle_fg, Some(ApprovalClick::Page(true))));
     }
     if multi && area.width >= 68 && !app.approval_review.requests.is_empty() {
-        right_items.push((" Allow all ".into(), t.accent, Some(ApprovalClick::ApproveAll)));
+        right_items.push((
+            " Allow all ".into(),
+            t.accent,
+            Some(ApprovalClick::ApproveAll),
+        ));
     }
     if is_group && area.width >= 48 {
         right_items.push((
@@ -1361,7 +1373,11 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
         ));
     }
     if details_overflow || app.approval_review.scroll > 0 {
-        right_items.push((" ↑ ".into(), t.subtle_fg, Some(ApprovalClick::Scroll(false))));
+        right_items.push((
+            " ↑ ".into(),
+            t.subtle_fg,
+            Some(ApprovalClick::Scroll(false)),
+        ));
         right_items.push((" ↓ ".into(), t.subtle_fg, Some(ApprovalClick::Scroll(true))));
     }
     if area.width >= 46 {
@@ -1487,8 +1503,7 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
             );
             if selected {
                 frame.render_widget(
-                    Paragraph::new("▌")
-                        .style(Style::default().fg(accent.into()).bg(row_bg.into())),
+                    Paragraph::new("▌").style(Style::default().fg(accent.into()).bg(row_bg.into())),
                     Rect::new(row_rect.x, row_rect.y, 1, 1),
                 );
             }
@@ -1503,21 +1518,13 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
                     &app.approval_review.requests[index - app.approval_review.groups.len()];
                 (
                     format!("{number}  "),
-                    approval_labels(
-                        &request.payload.tool,
-                        request.payload.call_intent.as_ref(),
-                    )
-                    .0,
+                    approval_labels(&request.payload.tool, request.payload.call_intent.as_ref()).0,
                 )
             };
             let text_w = row_rect.width.saturating_sub(3) as usize;
             let prefix_w = crate::width::width(&prefix);
             let body_w = text_w.saturating_sub(prefix_w);
-            let text_fg = if selected {
-                t.tinted_fg
-            } else {
-                t.subtle_fg
-            };
+            let text_fg = if selected { t.tinted_fg } else { t.subtle_fg };
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(
@@ -1543,10 +1550,18 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
         let clamped_card_h = (card_height as u16).min(inner.bottom().saturating_sub(cursor_y));
         let card_rect = Rect::new(inner.x, cursor_y, inner.width, clamped_card_h);
         let card_bg: ratatui::style::Color = t.work_detail_bg.into();
-        frame.render_widget(Block::default().style(Style::default().bg(card_bg)), card_rect);
+        frame.render_widget(
+            Block::default().style(Style::default().bg(card_bg)),
+            card_rect,
+        );
         // Signature `▌` left accent bar across full card height (matching `submission_queue.rs:463`).
         let bar_lines: Vec<Line<'static>> = (0..clamped_card_h)
-            .map(|_| Line::from(Span::styled("▌", Style::default().fg(accent.into()).bg(card_bg))))
+            .map(|_| {
+                Line::from(Span::styled(
+                    "▌",
+                    Style::default().fg(accent.into()).bg(card_bg),
+                ))
+            })
             .collect();
         frame.render_widget(
             Paragraph::new(bar_lines),
@@ -1577,8 +1592,8 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
             .collect();
         if text_w > 0 && !visible_lines.is_empty() {
             let content_y = card_rect.y.saturating_add(card_top_pad as u16);
-            let content_h = (visible_lines.len() as u16)
-                .min(card_rect.bottom().saturating_sub(content_y));
+            let content_h =
+                (visible_lines.len() as u16).min(card_rect.bottom().saturating_sub(content_y));
             if content_h > 0 {
                 frame.render_widget(
                     Paragraph::new(visible_lines).style(Style::default().bg(card_bg)),
@@ -1595,13 +1610,11 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
             let options = scope_options(request);
             let mut sx = inner.x;
             let scope_label = " Scope  ";
-            let sw = (crate::width::width(scope_label) as u16).min(inner.right().saturating_sub(sx));
+            let sw =
+                (crate::width::width(scope_label) as u16).min(inner.right().saturating_sub(sx));
             frame.render_widget(
-                Paragraph::new(scope_label).style(
-                    Style::default()
-                        .fg(t.subtle_fg.into())
-                        .bg(t.work_bg.into()),
-                ),
+                Paragraph::new(scope_label)
+                    .style(Style::default().fg(t.subtle_fg.into()).bg(t.work_bg.into())),
                 Rect::new(sx, cursor_y, sw, 1),
             );
             sx = sx.saturating_add(sw);
@@ -1631,11 +1644,8 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
             }
             if sx + 2 <= inner.right() {
                 frame.render_widget(
-                    Paragraph::new(" s").style(
-                        Style::default()
-                            .fg(t.subtle_fg.into())
-                            .bg(t.work_bg.into()),
-                    ),
+                    Paragraph::new(" s")
+                        .style(Style::default().fg(t.subtle_fg.into()).bg(t.work_bg.into())),
                     Rect::new(sx, cursor_y, 2, 1),
                 );
             }
@@ -1729,9 +1739,11 @@ pub fn render(frame: &mut ratatui::Frame, area: Rect, app: &mut AppState) -> App
             } else {
                 let (allow_label, allow_compact) =
                     approve_button_label(reviewed, app.approval_scope_index);
-                if let Some(req_allow) =
-                    decision(reviewed, PermissionAction::Approve, app.approval_scope_index)
-                {
+                if let Some(req_allow) = decision(
+                    reviewed,
+                    PermissionAction::Approve,
+                    app.approval_scope_index,
+                ) {
                     buttons.push(ActionButton {
                         label: allow_label,
                         compact: allow_compact,
@@ -2017,7 +2029,11 @@ mod tests {
                 assert_eq!(buf[(2, 3)].bg, t.work_detail_bg.into_inner());
                 assert_eq!(buf[(0, h - 1)].bg, t.work_bg.into_inner());
                 // Title appears only once (no redundant single-item queue row).
-                assert_eq!(joined.matches("检查当前可见的 session 列表").count(), 1, "{joined}");
+                assert_eq!(
+                    joined.matches("检查当前可见的 session 列表").count(),
+                    1,
+                    "{joined}"
+                );
                 // Human-readable words, quiet trailing keys (no `[a]` brackets, no raw enums).
                 assert!(joined.contains("Approval · Cross Project"), "{joined}");
                 assert!(joined.contains("discover"), "{joined}");
@@ -2030,7 +2046,11 @@ mod tests {
                 assert!(joined.contains("Deny  d"), "{joined}");
                 // All hit rects stay within area and include both CurrentCall and SessionFlowAccess
                 // 3-row button hits plus Audit.
-                assert!(hits.0.iter().all(|(r, _)| r.right() <= 86 && r.bottom() <= h));
+                assert!(
+                    hits.0
+                        .iter()
+                        .all(|(r, _)| r.right() <= 86 && r.bottom() <= h)
+                );
                 assert!(hits.0.iter().any(|(r, a)| {
                     r.height == 3
                         && matches!(
@@ -2049,15 +2069,18 @@ mod tests {
                                     && req.grant_scope == Some(GrantScope::SessionFlowAccess)
                         )
                 }));
-                assert!(hits.0.iter().any(|(_, a)| matches!(a, ApprovalClick::Audit)));
+                assert!(
+                    hits.0
+                        .iter()
+                        .any(|(_, a)| matches!(a, ApprovalClick::Audit))
+                );
             });
         }
 
         // On a short 22-row terminal, a taller approval clamps cleanly instead of vanishing.
         let mut ui = crate::UiState::new(app);
         let editor = crate::input::InputEditor::default();
-        let mut short =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(86, 22)).unwrap();
+        let mut short = ratatui::Terminal::new(ratatui::backend::TestBackend::new(86, 22)).unwrap();
         short
             .draw(|f| crate::render::render_frame(f, &mut ui, &editor))
             .unwrap();
@@ -2160,8 +2183,7 @@ mod tests {
         app.approval_review.open = true;
 
         let h = height(&app, 88);
-        let mut term =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(88, h)).unwrap();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(88, h)).unwrap();
         let mut hits = ApprovalHitMap::default();
         term.draw(|frame| {
             hits = render(frame, frame.area(), &mut app);

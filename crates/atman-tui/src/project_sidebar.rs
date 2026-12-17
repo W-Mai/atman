@@ -583,9 +583,7 @@ impl ProjectSidebar {
             if status.running {
                 return Some(SessionMarker::Running);
             }
-            if !current
-                && let Some(outcome) = status.unread
-            {
+            if !current && let Some(outcome) = status.unread {
                 return Some(SessionMarker::Finished(outcome));
             }
         }
@@ -1364,12 +1362,15 @@ impl ProjectSidebar {
         }
         let push_local_projects = |rows: &mut Vec<Row>| {
             let project_has_active = |fingerprint: &str| {
-                self.directory.sessions.get(fingerprint).is_some_and(|rows| {
-                    rows.iter().any(|row| {
-                        self.open_flow(&row.target).is_some()
-                            || self.has_live_marker(&row.target)
+                self.directory
+                    .sessions
+                    .get(fingerprint)
+                    .is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            self.open_flow(&row.target).is_some()
+                                || self.has_live_marker(&row.target)
+                        })
                     })
-                })
             };
             let mut projects: Vec<_> = self
                 .directory
@@ -1639,11 +1640,8 @@ impl ProjectSidebar {
                     "All",
                 ));
                 let archived = group.record.as_ref().is_some_and(|r| r.archived);
-                let unavailable = group
-                    .record
-                    .as_ref()
-                    .and_then(|r| r.path_available)
-                    == Some(false);
+                let unavailable =
+                    group.record.as_ref().and_then(|r| r.path_available) == Some(false);
                 if let Some(root) = &group.project_root {
                     rows.push(Row {
                         disabled: self.creating.is_some() || archived || unavailable,
@@ -3574,7 +3572,7 @@ mod tests {
 
     #[test]
     fn background_session_status_promotes_past_five_rolls_up_when_collapsed_and_reloads_expanded_remote()
-    {
+     {
         use crate::project_hub::ProjectSession;
 
         let mut sidebar = ProjectSidebar::default();
@@ -3625,8 +3623,8 @@ mod tests {
         sidebar.expanded.insert("alpha".into());
         let rows = sidebar.rows();
         assert!(
-            rows.iter()
-                .any(|row| row.action == Action::Session("alpha".into(), SessionTarget::Persistent(woken))),
+            rows.iter().any(|row| row.action
+                == Action::Session("alpha".into(), SessionTarget::Persistent(woken))),
             "running background session beyond top-5 must be promoted into visible rows"
         );
 
@@ -3695,12 +3693,26 @@ mod tests {
             host: remote_host.clone(),
             session: remote_sid,
         };
-        sidebar.note_remote_session_activity("peer", Some(remote_sid), true, false, false, Some(&tx));
+        sidebar.note_remote_session_activity(
+            "peer",
+            Some(remote_sid),
+            true,
+            false,
+            false,
+            Some(&tx),
+        );
         assert_eq!(
             sidebar.session_marker(&remote_target, false),
             Some(SessionMarker::Running)
         );
-        sidebar.note_remote_session_activity("peer", Some(remote_sid), false, true, false, Some(&tx));
+        sidebar.note_remote_session_activity(
+            "peer",
+            Some(remote_sid),
+            false,
+            true,
+            false,
+            Some(&tx),
+        );
         assert_eq!(
             sidebar.session_marker(&remote_target, false),
             Some(SessionMarker::Finished(TurnOutcome::Completed))

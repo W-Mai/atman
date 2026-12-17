@@ -1397,7 +1397,10 @@ fn render_lower_content(
                     crate::width::pad_right(&crate::width::truncate(&s.name, name_max), name_max),
                     Style::default().fg(t.tinted_fg.into()).bg(content_bg),
                 ),
-                Span::styled(right, Style::default().fg(t.subtle_fg.into()).bg(content_bg)),
+                Span::styled(
+                    right,
+                    Style::default().fg(t.subtle_fg.into()).bg(content_bg),
+                ),
             ]));
         }
     }

@@ -539,9 +539,7 @@ impl FlowViewModel {
             if has_produced {
                 self.register_user_turn(&remote.page, item, anchor);
             }
-            if has_produced
-                && let Some(work) = &item.work
-            {
+            if has_produced && let Some(work) = &item.work {
                 let key = remote_turn_key(&work.lease);
                 let wf_anchor = if matches!(
                     &item.body,

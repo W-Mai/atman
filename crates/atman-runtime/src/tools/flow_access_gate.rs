@@ -2,8 +2,8 @@
 //! and `memory.goal.*` tools.
 //!
 //! When an invocation targets another Session (or discovers all Sessions) and lacks a durable
-//! `SessionAccess` / `ManagementBinding` grant, this gate attaches structured `FlowAccessIntent`
-//! + `RiskKind::CrossSession` / `RiskKind::CrossProject` to `ResourceProvenance` so
+//! `SessionAccess` / `ManagementBinding` grant, this gate attaches a structured `FlowAccessIntent`
+//! with `RiskKind::CrossSession` / `RiskKind::CrossProject` to `ResourceProvenance` so
 //! `PermissionBroker` routes the request to the human User for interactive approval instead of
 //! failing closed with `PermissionDenied`.
 
@@ -193,7 +193,13 @@ pub(crate) fn provenance_for_handle(
             );
         }
     } else if let Some(host) = explicit_host {
-        return provenance_for_remote_host(ctx, &host, Some(format!("Remote host {host}")), None, actions);
+        return provenance_for_remote_host(
+            ctx,
+            &host,
+            Some(format!("Remote host {host}")),
+            None,
+            actions,
+        );
     }
     let Some(client) = ctx.instance_client()? else {
         return Ok(ResourceProvenance::none());
@@ -461,8 +467,19 @@ mod tests {
 
     #[tokio::test]
     async fn same_project_allow_once_issues_transient_permit_and_drops_after_call() {
-        let (_dir, _host, _sess_a, _worker_a, worker_b, broker, _client_guard, ctx, _guard, _pa, pb) =
-            build_two_session_fixture(true, TrustConfig::default()).await;
+        let (
+            _dir,
+            _host,
+            _sess_a,
+            _worker_a,
+            worker_b,
+            broker,
+            _client_guard,
+            ctx,
+            _guard,
+            _pa,
+            pb,
+        ) = build_two_session_fixture(true, TrustConfig::default()).await;
 
         let tool = AgentOutput;
         let mut args = ToolArgs::default();
@@ -494,7 +511,10 @@ mod tests {
                 Some("Target Session")
             );
             assert_eq!(flow_access.target, AccessTarget::Flow(target_b));
-            assert_eq!(flow_access.target_project_root.as_deref(), Some(pb.as_str()));
+            assert_eq!(
+                flow_access.target_project_root.as_deref(),
+                Some(pb.as_str())
+            );
 
             let op = UserApprovalOperation {
                 id: Uuid::now_v7(),
@@ -569,10 +589,16 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             };
             assert!(pending.intent.risks.contains(&RiskKind::CrossProject));
-            assert_eq!(pending.intent.preview.as_deref(), Some("please check build"));
+            assert_eq!(
+                pending.intent.preview.as_deref(),
+                Some("please check build")
+            );
             let flow_access = pending.intent.provenance.flow_access.as_ref().unwrap();
             assert!(flow_access.cross_project);
-            assert_eq!(flow_access.target_project_root.as_deref(), Some(pb.as_str()));
+            assert_eq!(
+                flow_access.target_project_root.as_deref(),
+                Some(pb.as_str())
+            );
 
             let op = UserApprovalOperation {
                 id: Uuid::now_v7(),
@@ -617,11 +643,13 @@ mod tests {
         out_args
             .named
             .push(("handle".into(), Value::Str(flow_handle(worker_b.address()))));
-        assert!(output
-            .invocation_provenance(&out_args, &ctx)
-            .unwrap()
-            .flow_access
-            .is_none());
+        assert!(
+            output
+                .invocation_provenance(&out_args, &ctx)
+                .unwrap()
+                .flow_access
+                .is_none()
+        );
         let immediate = request_approval(
             &ctx,
             "call-3",
@@ -655,8 +683,19 @@ mod tests {
             },
             ..TrustConfig::default()
         };
-        let (_dir, _host, sess_a, _worker_a, worker_b, broker, _client_guard, ctx, _guard, _pa, _pb) =
-            build_two_session_fixture(false, deny_policy).await;
+        let (
+            _dir,
+            _host,
+            sess_a,
+            _worker_a,
+            worker_b,
+            broker,
+            _client_guard,
+            ctx,
+            _guard,
+            _pa,
+            _pb,
+        ) = build_two_session_fixture(false, deny_policy).await;
         let output = AgentOutput;
         let mut args = ToolArgs::default();
         args.named
@@ -673,7 +712,14 @@ mod tests {
         assert!(matches!(denied, ApprovalOutcome::Deny { .. }));
         assert!(pending_for_user(&broker, ctx.session_id.as_deref().unwrap()).is_empty());
         assert_eq!(
-            sess_a.snapshot().await.unwrap().catalog.access.grants().count(),
+            sess_a
+                .snapshot()
+                .await
+                .unwrap()
+                .catalog
+                .access
+                .grants()
+                .count(),
             0
         );
 
@@ -1110,7 +1156,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remembering_target_session_on_read_covers_subsequent_interject_and_watch_without_prompting() {
+    async fn remembering_target_session_on_read_covers_subsequent_interject_and_watch_without_prompting()
+     {
         let (_dir, _host, _sess_a, worker_a, worker_b, broker, _client_guard, ctx, _guard, _, _) =
             build_two_session_fixture(false, TrustConfig::default()).await;
         let handle_b = flow_handle(worker_b.address());
@@ -1195,7 +1242,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eager_allow_and_reckless_auto_approve_cross_project_without_prompt_while_explicit_deny_blocks() {
+    async fn eager_allow_and_reckless_auto_approve_cross_project_without_prompt_while_explicit_deny_blocks()
+     {
         // 1. Eager + Allow auto-approves cross-project flow.interject with a scoped single-call
         //    transient permit (no prompt, no durable SessionAccess mutation).
         for trust in [
@@ -1209,15 +1257,29 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let (_dir, _host, sess_a, _worker_a, worker_b, broker, _client_guard, ctx, _guard, _, _) =
-                build_two_session_fixture(false, trust).await;
+            let (
+                _dir,
+                _host,
+                sess_a,
+                _worker_a,
+                worker_b,
+                broker,
+                _client_guard,
+                ctx,
+                _guard,
+                _,
+                _,
+            ) = build_two_session_fixture(false, trust).await;
             let handle_b = flow_handle(worker_b.address());
             let interject = FlowInterject;
             let args = ToolArgs {
                 positional: vec![],
                 named: [
                     ("handle".into(), Value::Str(handle_b)),
-                    ("text".into(), Value::Str("auto allowed cross-project".into())),
+                    (
+                        "text".into(),
+                        Value::Str("auto allowed cross-project".into()),
+                    ),
                 ]
                 .into(),
             };
@@ -1236,9 +1298,20 @@ mod tests {
             assert!(pending_for_user(&broker, ctx.session_id.as_deref().unwrap()).is_empty());
             let auth_ctx = ctx.authorized_for(*authorization);
             let res = interject.call(args, &auth_ctx).await.unwrap();
-            assert!(res.to_json().unwrap()["reply_watcher_id"].as_str().is_some());
+            assert!(
+                res.to_json().unwrap()["reply_watcher_id"]
+                    .as_str()
+                    .is_some()
+            );
             assert_eq!(
-                sess_a.snapshot().await.unwrap().catalog.access.grants().count(),
+                sess_a
+                    .snapshot()
+                    .await
+                    .unwrap()
+                    .catalog
+                    .access
+                    .grants()
+                    .count(),
                 0,
                 "auto approval must stay transient and not mutate durable SessionAccess"
             );
@@ -1332,7 +1405,10 @@ mod tests {
         let search_args = ToolArgs {
             positional: vec![],
             named: [
-                ("query".into(), Value::Str("unique_project_needle_42".into())),
+                (
+                    "query".into(),
+                    Value::Str("unique_project_needle_42".into()),
+                ),
                 ("scope".into(), Value::Str("project".into())),
             ]
             .into(),
@@ -1429,8 +1505,19 @@ mod tests {
             escalation: crate::trust::EscalationPolicy::Allow,
             ..Default::default()
         };
-        let (dir, _host, sess_a, _worker_a, _worker_b, broker, _client_guard, mut ctx, _guard, _, _) =
-            build_two_session_fixture(true, eager_allow).await;
+        let (
+            dir,
+            _host,
+            sess_a,
+            _worker_a,
+            _worker_b,
+            broker,
+            _client_guard,
+            mut ctx,
+            _guard,
+            _,
+            _,
+        ) = build_two_session_fixture(true, eager_allow).await;
         let hosts_path = dir.path().join("hosts.toml");
         ctx.remote_hosts_path = Some(hosts_path.clone());
 
@@ -1481,7 +1568,12 @@ mod tests {
         .await;
         broker_task.await.unwrap();
         assert!(matches!(outcome, ApprovalOutcome::Approve { .. }));
-        let res = add_tool.call(add_args, &ctx).await.unwrap().to_json().unwrap();
+        let res = add_tool
+            .call(add_args, &ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
         assert_eq!(res["alias"], "comp");
         assert_eq!(res["created"], true);
 
@@ -1507,7 +1599,10 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            !client.allows_scope(&AccessTarget::RemoteHost("comp".into()), FlowAction::Discover),
+            !client.allows_scope(
+                &AccessTarget::RemoteHost("comp".into()),
+                FlowAction::Discover
+            ),
             "local AllSessions must never cover RemoteHost"
         );
 
@@ -1571,7 +1666,10 @@ mod tests {
             named: [
                 ("project_path".into(), Value::Str(project_c_str.clone())),
                 ("title".into(), Value::Str("Project C Worker".into())),
-                ("prompt".into(), Value::Str("run checks in project C".into())),
+                (
+                    "prompt".into(),
+                    Value::Str("run checks in project C".into()),
+                ),
             ]
             .into(),
         };
@@ -1599,7 +1697,11 @@ mod tests {
         assert_eq!(res["host"], "local");
         assert_eq!(res["created"], true);
         assert_eq!(res["prompt_sent"], true);
-        assert!(res["reply_watcher_id"].as_str().is_some_and(|s| s.starts_with("w_")));
+        assert!(
+            res["reply_watcher_id"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("w_"))
+        );
         let created_sid = Uuid::parse_str(res["session_id"].as_str().unwrap()).unwrap();
         let created_iid = Uuid::parse_str(res["instance_id"].as_str().unwrap()).unwrap();
 
@@ -1633,16 +1735,18 @@ mod tests {
         let mut matched = false;
         for _ in 0..80 {
             let subs = worker_a.flow_subscriptions().await.unwrap();
-            if subs
-                .iter()
-                .any(|s| s.subscription.source == target_ref && s.status == SubscriptionStatus::Matched)
-            {
+            if subs.iter().any(|s| {
+                s.subscription.source == target_ref && s.status == SubscriptionStatus::Matched
+            }) {
                 matched = true;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        assert!(matched, "newly created local session reply must complete auto reply watcher");
+        assert!(
+            matched,
+            "newly created local session reply must complete auto reply watcher"
+        );
 
         // Second flow.open on the same project_path reuses the existing session (created: false)!
         let reuse_args = ToolArgs {
@@ -1661,10 +1765,10 @@ mod tests {
 
     #[tokio::test]
     async fn remote_host_end_to_end_asks_once_remembers_host_and_delivers_remote_reply() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         use crate::tools::flow_list::FlowSessions;
         use crate::tools::flow_open::FlowOpen;
         use crate::tools::hosts::HostAdd;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         // Spin up a real loopback HTTP JSON-RPC 2.0 mock remote Atman Daemon.
         let existing_sid = Uuid::now_v7();
@@ -1832,8 +1936,19 @@ mod tests {
             escalation: crate::trust::EscalationPolicy::Allow,
             ..Default::default()
         };
-        let (dir, _host, _sess_a, worker_a, _worker_b, broker, _client_guard, mut ctx, _guard, _, _) =
-            build_two_session_fixture(true, eager_allow).await;
+        let (
+            dir,
+            _host,
+            _sess_a,
+            worker_a,
+            _worker_b,
+            broker,
+            _client_guard,
+            mut ctx,
+            _guard,
+            _,
+            _,
+        ) = build_two_session_fixture(true, eager_allow).await;
         ctx.remote_hosts_path = Some(dir.path().join("hosts.toml"));
 
         // 1. Register remote host via `host.add` (asks once under Eager+Allow, probes loopback mock).
@@ -1882,7 +1997,12 @@ mod tests {
         .await;
         approve_add.await.unwrap();
         assert!(matches!(outcome, ApprovalOutcome::Approve { .. }));
-        let add_res = add_tool.call(add_args, &ctx).await.unwrap().to_json().unwrap();
+        let add_res = add_tool
+            .call(add_args, &ctx)
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
         assert_eq!(add_res["probe"]["ok"], true, "{add_res}");
         assert_eq!(add_res["probe"]["sessions"], 1, "{add_res}");
 
@@ -2048,8 +2168,19 @@ mod tests {
             escalation: crate::trust::EscalationPolicy::Allow,
             ..Default::default()
         };
-        let (_dir, _host, sess_a, _worker_a, worker_b, _broker, _client_guard, mut ctx, _guard, _, _) =
-            build_two_session_fixture(true, eager_allow).await;
+        let (
+            _dir,
+            _host,
+            sess_a,
+            _worker_a,
+            worker_b,
+            _broker,
+            _client_guard,
+            mut ctx,
+            _guard,
+            _,
+            _,
+        ) = build_two_session_fixture(true, eager_allow).await;
 
         let tool_registry = ToolRegistry::new();
         tool_registry.register(Arc::new(FlowInterject));
@@ -2119,9 +2250,18 @@ mod tests {
         let data_dir = ctx.runtime_data_dir.as_ref().unwrap();
         let page = RuntimeStore::inspect_session(data_dir, worker_b.address().session_id.0)
             .unwrap()
-            .inspect_inbox(&worker_b.address().instance_id, InboxSide::Received, None, 20)
+            .inspect_inbox(
+                &worker_b.address().instance_id,
+                InboxSide::Received,
+                None,
+                20,
+            )
             .unwrap();
-        assert_eq!(page.items.len(), 3, "all 3 concurrent messages must be accepted");
+        assert_eq!(
+            page.items.len(),
+            3,
+            "all 3 concurrent messages must be accepted"
+        );
         for req_id in &req_ids {
             assert!(
                 page.items
@@ -2144,7 +2284,10 @@ mod tests {
         );
         let client = ctx.instance_client().unwrap().unwrap();
         assert!(
-            !client.allows_scope(&AccessTarget::Flow(worker_b.address().clone()), FlowAction::Send),
+            !client.allows_scope(
+                &AccessTarget::Flow(worker_b.address().clone()),
+                FlowAction::Send
+            ),
             "all transient permits must drop once DispatchAll finishes"
         );
 
@@ -2190,8 +2333,19 @@ mod tests {
             escalation: crate::trust::EscalationPolicy::Allow,
             ..Default::default()
         };
-        let (_dir, _host, _sess_a, worker_a, worker_b, _broker, _client_guard, mut ctx, _guard, _, _) =
-            build_two_session_fixture(true, eager_allow).await;
+        let (
+            _dir,
+            _host,
+            _sess_a,
+            worker_a,
+            worker_b,
+            _broker,
+            _client_guard,
+            mut ctx,
+            _guard,
+            _,
+            _,
+        ) = build_two_session_fixture(true, eager_allow).await;
 
         let tool_registry = ToolRegistry::new();
         tool_registry.register(Arc::new(FlowInterject));
@@ -2414,7 +2568,10 @@ mod tests {
         else {
             panic!("expected tool result");
         };
-        assert!(!*is_error, "idempotent retry of MSG-2 must succeed: {content}");
+        assert!(
+            !*is_error,
+            "idempotent retry of MSG-2 must succeed: {content}"
+        );
 
         // 6. Target B runs Turn 2 (processing [MSG-2, MSG-3]) and publishes `ACK MSG-2\nACK MSG-3`!
         let lease_t2 = start_worker(&worker_b).await;
@@ -2441,10 +2598,7 @@ mod tests {
         let mut all_matched = false;
         for _ in 0..80 {
             let subs = worker_a.flow_subscriptions().await.unwrap();
-            if subs
-                .iter()
-                .all(|s| s.status == SubscriptionStatus::Matched)
-            {
+            if subs.iter().all(|s| s.status == SubscriptionStatus::Matched) {
                 all_matched = true;
                 break;
             }
@@ -2458,7 +2612,12 @@ mod tests {
         let data_dir = ctx.runtime_data_dir.as_ref().unwrap();
         let inbox = RuntimeStore::inspect_session(data_dir, worker_a.address().session_id.0)
             .unwrap()
-            .inspect_inbox(&worker_a.address().instance_id, InboxSide::Received, None, 20)
+            .inspect_inbox(
+                &worker_a.address().instance_id,
+                InboxSide::Received,
+                None,
+                20,
+            )
             .unwrap();
         assert!(
             inbox

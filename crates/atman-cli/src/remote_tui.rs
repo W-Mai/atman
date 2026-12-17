@@ -2746,7 +2746,10 @@ async fn prepare_session(client: &HttpClient, mut session: SessionView) -> Resul
             Err(error) => return Err(error.into()),
         }
     }
-    anyhow::bail!("Session {} could not be bootstrapped on Host", session.session_id.0)
+    anyhow::bail!(
+        "Session {} could not be bootstrapped on Host",
+        session.session_id.0
+    )
 }
 
 pub(crate) async fn open_management(

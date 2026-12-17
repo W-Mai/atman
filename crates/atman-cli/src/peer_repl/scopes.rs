@@ -71,7 +71,7 @@ impl Scopes {
         permissions: Option<Arc<PermissionClients>>,
         prompts: Arc<prompts::Prompts>,
     ) -> Self {
-        let scopes = Self {
+        Self {
             background: Default::default(),
             rpc: Default::default(),
             rpc_state: Default::default(),
@@ -91,8 +91,7 @@ impl Scopes {
             browse: Default::default(),
             indexed: Default::default(),
             indexed_read: Default::default(),
-        };
-        scopes
+        }
     }
 
     /// Install the local RuntimeHost target waker so authorized cross-session sends/watches/controls
@@ -601,9 +600,7 @@ impl Scopes {
         &self,
         session_id: Uuid,
     ) -> Vec<atman_proto::access::SessionAccessGrantView> {
-        use atman_proto::access::{
-            FlowAccessAction, SessionAccessGrantView, SessionAccessTarget,
-        };
+        use atman_proto::access::{FlowAccessAction, SessionAccessGrantView, SessionAccessTarget};
         use atman_runtime::flow_store::access::{AccessTarget, FlowAction};
 
         let to_wire_action = |action: FlowAction| match action {
@@ -618,12 +615,11 @@ impl Scopes {
             FlowAction::ApprovePermission => FlowAccessAction::ApprovePermission,
             FlowAction::Delegate => FlowAccessAction::Delegate,
         };
-        let to_wire_address = |flow: &atman_runtime::flow_store::FlowRef| {
-            atman_proto::flows::FlowAddress {
+        let to_wire_address =
+            |flow: &atman_runtime::flow_store::FlowRef| atman_proto::flows::FlowAddress {
                 session_id: atman_proto::SessionId(flow.session_id.0),
                 instance_id: flow.instance_id.0.0,
-            }
-        };
+            };
         let normalize = |raw: &str| {
             let path = std::path::Path::new(raw);
             std::fs::canonicalize(path)

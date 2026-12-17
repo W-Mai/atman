@@ -213,7 +213,8 @@ impl SessionAccess {
         owner: FlowRef,
         source: FlowRef,
     ) {
-        self.pending_watches.insert(subscription_id, (owner, source));
+        self.pending_watches
+            .insert(subscription_id, (owner, source));
     }
 
     pub(crate) fn allows_pending_watch(

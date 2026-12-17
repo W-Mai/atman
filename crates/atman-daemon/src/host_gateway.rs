@@ -957,16 +957,14 @@ async fn forward_rpc_compat(
                 return forward_rpc(routing, record, &downgraded).await;
             }
         }
-        Method::FlowComposerPreferenceSet => {
-            if params.remove("session_only").is_some() {
-                let downgraded = JsonRpcRequest {
-                    jsonrpc: request.jsonrpc.clone(),
-                    id: request.id.clone(),
-                    method: request.method.clone(),
-                    params: Some(serde_json::Value::Object(params)),
-                };
-                return forward_rpc(routing, record, &downgraded).await;
-            }
+        Method::FlowComposerPreferenceSet if params.remove("session_only").is_some() => {
+            let downgraded = JsonRpcRequest {
+                jsonrpc: request.jsonrpc.clone(),
+                id: request.id.clone(),
+                method: request.method.clone(),
+                params: Some(serde_json::Value::Object(params)),
+            };
+            return forward_rpc(routing, record, &downgraded).await;
         }
         _ => {}
     }

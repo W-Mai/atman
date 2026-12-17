@@ -65,7 +65,10 @@ impl PreviewPush {
         std::path::PathBuf::from(&self.config.project_abs_path)
     }
 
-    fn resolve_store(&self, ctx: &ToolCtx) -> Result<crate::preview_store::PreviewStore, RuntimeError> {
+    fn resolve_store(
+        &self,
+        ctx: &ToolCtx,
+    ) -> Result<crate::preview_store::PreviewStore, RuntimeError> {
         let data_dir = match ctx.runtime_data_dir.as_ref().or(ctx.data_root.as_ref()) {
             Some(root) => root.clone(),
             None => crate::storage::data_dir()
