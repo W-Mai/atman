@@ -104,7 +104,9 @@ jobs:
 
   windows-release:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
