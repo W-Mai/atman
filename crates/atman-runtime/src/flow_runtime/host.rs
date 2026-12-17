@@ -829,12 +829,17 @@ impl RuntimeHost {
                 id,
                 &session_dir,
             );
+            crate::remote_host::resume_persisted_remote_mesh_watchers(
+                WeakRuntimeHost(Arc::downgrade(&self.directory)),
+                id,
+                &session_dir,
+            );
         }
         self.changed();
         Ok(handle)
     }
 
-    pub(crate) fn session_storage_dir(&self, session_id: Uuid) -> Option<std::path::PathBuf> {
+    pub fn session_storage_dir(&self, session_id: Uuid) -> Option<std::path::PathBuf> {
         self.storage_root(session_id).map(|data| {
             data.join("runtime-v1")
                 .join("sessions")

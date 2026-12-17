@@ -242,6 +242,8 @@ pub const LOOP_FINAL_ANSWER_MD: &str = r#"Agent loop control (not a new user req
 pub const AGENT_DELIVERY_AT: &str = include_str!("../templates/flows/agent-delivery.at");
 pub const QUICKASK_AT: &str = include_str!("../templates/commands/quickask.at");
 pub const QUICKASK_MD: &str = include_str!("../templates/prompts/quickask.md");
+pub const SENTINEL_AT: &str = include_str!("../templates/commands/sentinel.at");
+pub const SENTINEL_MD: &str = include_str!("../templates/prompts/sentinel.md");
 pub const PROMPT_SUGGESTION_MD: &str = include_str!("../templates/prompts/prompt-suggestion.md");
 
 pub const AGENT_AT: &str = r#"use "user:agent-delivery.at"::deliver
@@ -932,6 +934,8 @@ pub fn ensure_managed_agent_at(config_dir: &Path) -> Result<()> {
         (commands_dir.join("subagent.at"), SUBAGENT_AT),
         (commands_dir.join("quickask.at"), QUICKASK_AT),
         (prompts_dir.join("quickask.md"), QUICKASK_MD),
+        (commands_dir.join("sentinel.at"), SENTINEL_AT),
+        (prompts_dir.join("sentinel.md"), SENTINEL_MD),
         (
             prompts_dir.join("loop-empty-response.md"),
             LOOP_EMPTY_RESPONSE_MD,
@@ -982,6 +986,16 @@ mod tests {
         assert!(
             file.flows.iter().any(|f| f.name.name == "agent"),
             "agent flow must exist"
+        );
+        let sentinel = parse_file(SENTINEL_AT).expect("SENTINEL_AT must parse");
+        let sentinel_entry = sentinel
+            .flows
+            .iter()
+            .find(|f| f.name.name == "sentinel")
+            .expect("sentinel flow must exist");
+        assert!(
+            !crate::flow_authority::contract_allows_shell(sentinel_entry.contract.as_ref()),
+            "sentinel.at must stay strictly read-only (shell: false)"
         );
         parse_file(include_str!("../../../examples/agent.at"))
             .expect("examples/agent.at must parse");

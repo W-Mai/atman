@@ -51,6 +51,84 @@ pub fn parse_remote_handle(
     Ok(Some((host.to_owned(), sid, iid)))
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RemoteWatchTargetSpec {
+    Flow {
+        session_id: Uuid,
+        instance_id: Option<Uuid>,
+    },
+    Terminal {
+        session_id: Uuid,
+        instance_id: Option<Uuid>,
+        terminal_selector: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedRemoteWatchHandle {
+    pub host: String,
+    pub target: RemoteWatchTargetSpec,
+}
+
+/// Parse a remote `watch` handle supporting:
+/// - `<host>:<session_id>[/<instance_id>]` (Flow or Terminal when `source == Some("terminal")` / `terminal_id`)
+/// - `<host>:<session_id>[/<instance_id>]/term[/<task_id_or_label>]`
+pub fn parse_remote_watch_handle(
+    raw_handle: &str,
+    explicit_host: Option<&str>,
+    source_override: Option<&str>,
+    terminal_id_override: Option<&str>,
+) -> Result<Option<ParsedRemoteWatchHandle>> {
+    let trimmed = raw_handle.trim();
+    let (host, body) = if let Some(h) = explicit_host.map(str::trim).filter(|h| !h.is_empty()) {
+        if h.eq_ignore_ascii_case(LOCAL_ALIAS) {
+            return Ok(None);
+        }
+        let stripped = trimmed.strip_prefix(&format!("{h}:")).unwrap_or(trimmed);
+        (h.to_owned(), stripped.trim())
+    } else {
+        let Some((prefix, rest)) = trimmed.split_once(':') else {
+            return Ok(None);
+        };
+        let h = prefix.trim();
+        if h.is_empty() || h.eq_ignore_ascii_case(LOCAL_ALIAS) || !is_valid_host_alias(h) {
+            return Ok(None);
+        }
+        (h.to_owned(), rest.trim())
+    };
+
+    let (flow_part, inline_term) = if let Some((left, right)) = body.split_once("/term/") {
+        (left, Some(Some(right.trim().to_owned())))
+    } else if let Some(left) = body.strip_suffix("/term") {
+        (left, Some(None))
+    } else {
+        (body, None)
+    };
+    let (session_id, instance_id) = parse_session_flow_pair(flow_part)?;
+    let wants_terminal = inline_term.is_some()
+        || terminal_id_override.is_some_and(|s| !s.trim().is_empty())
+        || source_override.is_some_and(|s| s.eq_ignore_ascii_case("terminal"));
+
+    let target = if wants_terminal {
+        let selector = terminal_id_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| inline_term.flatten().filter(|s| !s.is_empty()));
+        RemoteWatchTargetSpec::Terminal {
+            session_id,
+            instance_id,
+            terminal_selector: selector,
+        }
+    } else {
+        RemoteWatchTargetSpec::Flow {
+            session_id,
+            instance_id,
+        }
+    };
+    Ok(Some(ParsedRemoteWatchHandle { host, target }))
+}
+
 fn parse_session_flow_pair(raw: &str) -> Result<(Uuid, Option<Uuid>)> {
     match raw.split_once('/') {
         Some((sid, iid)) => Ok((

@@ -577,12 +577,17 @@ impl Tool for Watch {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "handle": {"type": "string"},
+                "handle": {"type": "string", "description": "Local flow/process handle, or cross-Host `<host>:<session_id>[/<instance_id>]` / `<host>:<session_id>[/<instance_id>]/term[/<task_id>]`."},
+                "host": {"type": "string", "description": "Optional configured remote Host alias from hosts.toml."},
+                "source": {"type": "string", "enum": ["flow", "terminal"], "description": "Optional remote watch source override (`flow` or `terminal`)."},
+                "terminal_id": {"type": "string", "description": "Optional remote PTY terminal UUID or label substring when watching a remote terminal."},
                 "pattern": {"type": "string", "minLength": 1},
                 "event": {"type": "string", "enum": ["final_answer", "turn_completed", "instance_closed"], "description": "Persistent Flow source event; cannot be used with process or legacy task sources."},
                 "turn_id": {"type": "string", "format": "uuid", "description": "Only valid with event=turn_completed."},
                 "mode": {"type": "string", "enum": ["once", "persist"], "default": "once"},
-                "timeout_ms": {"type": "integer", "minimum": 1}
+                "timeout_ms": {"type": "integer", "minimum": 1},
+                "cooldown_ms": {"type": "integer", "minimum": 0, "maximum": 3600000, "description": "Anti-storm coalescing window in ms for remote persistent watches (default 10000ms for persist, 0 for once)."},
+                "max_fires": {"type": "integer", "minimum": 1, "description": "Optional cap on total fired notifications for persistent remote watches."}
             },
             "required": ["handle"]
         })
@@ -592,13 +597,28 @@ impl Tool for Watch {
         args: &ToolArgs,
         ctx: &ToolCtx,
     ) -> Result<crate::permission::ResourceProvenance, RuntimeError> {
-        crate::tools::flow_access_gate::provenance_for_handle(
-            args,
-            ctx,
-            "handle",
-            Some(0),
-            &[crate::flow_store::access::FlowAction::Watch],
-        )
+        let is_remote = crate::remote_host::remote_host_arg(args).is_some()
+            || args
+                .named("handle")
+                .or_else(|| args.positional(0).ok())
+                .and_then(|v| match v {
+                    Value::Str(raw) => {
+                        crate::remote_host::parse_remote_watch_handle(raw, None, None, None)
+                            .ok()
+                            .flatten()
+                    }
+                    _ => None,
+                })
+                .is_some();
+        let actions: &[crate::flow_store::access::FlowAction] = if is_remote {
+            &[
+                crate::flow_store::access::FlowAction::Watch,
+                crate::flow_store::access::FlowAction::ReadOutput,
+            ]
+        } else {
+            &[crate::flow_store::access::FlowAction::Watch]
+        };
+        crate::tools::flow_access_gate::provenance_for_handle(args, ctx, "handle", Some(0), actions)
     }
     fn call<'a>(&'a self, args: ToolArgs, ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
         Box::pin(async move {
@@ -615,6 +635,242 @@ impl Tool for Watch {
             }
             let event = extract_optional_string(&args, "event")?;
             let turn = extract_optional_string(&args, "turn_id")?;
+            let explicit_host = crate::remote_host::remote_host_arg(&args);
+            let source_override = extract_optional_string(&args, "source")?;
+            let terminal_id_override = extract_optional_string(&args, "terminal_id")?;
+            if let Some(parsed_remote) = crate::remote_host::parse_remote_watch_handle(
+                &handle,
+                explicit_host.as_deref(),
+                source_override.as_deref(),
+                terminal_id_override.as_deref(),
+            )
+            .map_err(|e| RuntimeError::ToolFailed(format!("watch: {e:#}")))?
+            {
+                let client = ctx.instance_client()?.ok_or_else(|| {
+                    RuntimeError::ToolFailed(
+                        "watch: cross-Host mesh watchers require a persistent Flow invocation"
+                            .into(),
+                    )
+                })?;
+                let session_storage_dir = client
+                    .weak_host()
+                    .upgrade()
+                    .ok()
+                    .and_then(|h| h.session_storage_dir(client.source().session_id.0))
+                    .ok_or_else(|| {
+                        RuntimeError::ToolFailed(
+                            "watch: local Session storage directory is unavailable".into(),
+                        )
+                    })?;
+                let once = match extract_optional_string(&args, "mode")?.as_deref() {
+                    Some("persist") => false,
+                    None | Some("once") => true,
+                    _ => return Err(RuntimeError::ToolFailed("watch: invalid mode".into())),
+                };
+                let cooldown_ms = match extract_optional_int(&args, "cooldown_ms")? {
+                    Some(ms) if ms < 0 => {
+                        return Err(RuntimeError::ToolFailed(
+                            "watch: cooldown_ms must be >= 0".into(),
+                        ));
+                    }
+                    Some(ms) => Some(ms as u64),
+                    None => None,
+                };
+                let max_fires = match extract_optional_int(&args, "max_fires")? {
+                    Some(max) if max <= 0 => {
+                        return Err(RuntimeError::ToolFailed(
+                            "watch: max_fires must be >= 1".into(),
+                        ));
+                    }
+                    Some(max) => Some(max as u64),
+                    None => None,
+                };
+                let expires_at_unix_ms = match extract_optional_int(&args, "timeout_ms")? {
+                    Some(ms) if ms <= 0 => {
+                        return Err(RuntimeError::ToolFailed(
+                            "watch: timeout_ms must be positive".into(),
+                        ));
+                    }
+                    Some(ms) => {
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64;
+                        Some(now_ms.saturating_add(ms as u64))
+                    }
+                    None => None,
+                };
+
+                let (entry, remote) = crate::remote_host::connect_authorized(
+                    ctx,
+                    &parsed_remote.host,
+                    &[
+                        crate::flow_store::access::FlowAction::Watch,
+                        crate::flow_store::access::FlowAction::ReadOutput,
+                    ],
+                    "watch",
+                )
+                .await?;
+
+                let mut baseline_publication_id = None;
+                let mut baseline_flow_revision = None;
+                let mut baseline_flow_active = None;
+
+                let target = match parsed_remote.target {
+                    crate::remote_host::RemoteWatchTargetSpec::Flow {
+                        session_id,
+                        instance_id,
+                    } => {
+                        let iid = match instance_id {
+                            Some(id) => id,
+                            None => remote
+                                .resolve_default_flow_readonly(session_id)
+                                .await
+                                .map_err(|e| RuntimeError::ToolFailed(format!("watch: {e:#}")))?,
+                        };
+                        let flow_event = match (event.as_deref(), turn.as_deref()) {
+                            (None | Some("final_answer"), None) => {
+                                baseline_publication_id = remote
+                                    .list_output_publications(session_id, iid, None)
+                                    .await
+                                    .ok()
+                                    .and_then(|pubs| pubs.last().and_then(|p| p.publication_id));
+                                crate::remote_host::MeshFlowWatchEvent::FinalAnswer
+                            }
+                            (Some("turn_completed"), turn_raw) => {
+                                if pattern.is_some() {
+                                    return Err(RuntimeError::ToolFailed(
+                                        "watch: pattern cannot be combined with event=turn_completed"
+                                            .into(),
+                                    ));
+                                }
+                                let parsed_turn = turn_raw
+                                    .map(uuid::Uuid::parse_str)
+                                    .transpose()
+                                    .map_err(|e| {
+                                    RuntimeError::ToolFailed(format!("watch: invalid turn_id: {e}"))
+                                })?;
+                                if let Ok(exec) = remote.read_execution(session_id, iid).await {
+                                    baseline_flow_revision = Some(exec.revision);
+                                    baseline_flow_active = Some(exec.is_active_turn_phase());
+                                }
+                                crate::remote_host::MeshFlowWatchEvent::TurnCompleted {
+                                    turn: parsed_turn,
+                                }
+                            }
+                            (Some("instance_closed"), None) => {
+                                if pattern.is_some() {
+                                    return Err(RuntimeError::ToolFailed(
+                                        "watch: pattern cannot be combined with event=instance_closed"
+                                            .into(),
+                                    ));
+                                }
+                                if let Ok(exec) = remote.read_execution(session_id, iid).await {
+                                    baseline_flow_revision = Some(exec.revision);
+                                    baseline_flow_active = Some(exec.is_active_turn_phase());
+                                }
+                                crate::remote_host::MeshFlowWatchEvent::InstanceClosed
+                            }
+                            _ => {
+                                return Err(RuntimeError::ToolFailed(
+                                    "watch: invalid event, pattern, or turn_id combination".into(),
+                                ));
+                            }
+                        };
+                        crate::remote_host::MeshWatchTarget::Flow {
+                            session_id,
+                            instance_id: iid,
+                            event: flow_event,
+                        }
+                    }
+                    crate::remote_host::RemoteWatchTargetSpec::Terminal {
+                        session_id,
+                        instance_id,
+                        terminal_selector,
+                    } => {
+                        if event.is_some() || turn.is_some() {
+                            return Err(RuntimeError::ToolFailed(
+                                "watch: `event` and `turn_id` only apply to Flow sources, not remote terminals"
+                                    .into(),
+                            ));
+                        }
+                        let iid = match instance_id {
+                            Some(id) => id,
+                            None => remote
+                                .resolve_default_flow_readonly(session_id)
+                                .await
+                                .map_err(|e| RuntimeError::ToolFailed(format!("watch: {e:#}")))?,
+                        };
+                        let tasks = remote
+                            .list_flow_terminals(session_id, iid)
+                            .await
+                            .map_err(|e| RuntimeError::ToolFailed(format!("watch: {e:#}")))?;
+                        let matched_task = match terminal_selector.as_deref() {
+                            Some(sel) => {
+                                if let Ok(uid) = uuid::Uuid::parse_str(sel) {
+                                    tasks.into_iter().find(|t| t.id == uid)
+                                } else {
+                                    let needle = sel.to_ascii_lowercase();
+                                    tasks.into_iter().find(|t| {
+                                        t.label.to_ascii_lowercase().contains(&needle)
+                                            || t.command
+                                                .as_deref()
+                                                .is_some_and(|c| {
+                                                    c.to_ascii_lowercase().contains(&needle)
+                                                })
+                                    })
+                                }
+                            }
+                            None => tasks
+                                .iter()
+                                .rev()
+                                .find(|t| !t.finished)
+                                .cloned()
+                                .or_else(|| tasks.into_iter().last()),
+                        }
+                        .ok_or_else(|| {
+                            RuntimeError::ToolFailed(format!(
+                                "watch: no matching terminal found on remote flow `{}:{session_id}/{iid}`",
+                                parsed_remote.host
+                            ))
+                        })?;
+                        crate::remote_host::MeshWatchTarget::Terminal {
+                            session_id,
+                            instance_id: iid,
+                            task_id: matched_task.id,
+                            label: matched_task.label,
+                        }
+                    }
+                };
+
+                let display_handle = target.display_handle(&entry.alias);
+                let watch_id = crate::remote_host::register_remote_mesh_watcher(
+                    crate::remote_host::RegisterMeshWatcherArgs {
+                        local_host: client.weak_host(),
+                        local_recipient: client.source().clone(),
+                        session_storage_dir,
+                        entry,
+                        hosts_path: ctx.remote_hosts_path.clone(),
+                        target,
+                        pattern,
+                        once,
+                        cooldown_ms,
+                        max_fires,
+                        expires_at_unix_ms,
+                        baseline_publication_id,
+                        baseline_flow_revision,
+                        baseline_flow_active,
+                    },
+                )?;
+                return Ok(Value::Struct(vec![
+                    (
+                        "watcher_id".into(),
+                        Value::Str(format!("w_{}", watch_id.simple())),
+                    ),
+                    ("host".into(), Value::Str(parsed_remote.host)),
+                    ("handle".into(), Value::Str(display_handle)),
+                ]));
+            }
             if let Some(client) = ctx.instance_client()? {
                 use crate::flow_runtime::access::WatchSelection;
                 use crate::flow_store::subscription::FlowEventFilter;
@@ -842,6 +1098,51 @@ impl Tool for WatcherList {
                         "age_ms": (chrono::Utc::now() - record.registered_at).num_milliseconds().max(0), "expires_at": record.subscription.expires_at,
                     })))
                 }));
+                if let Some(session_dir) = client
+                    .weak_host()
+                    .upgrade()
+                    .ok()
+                    .and_then(|h| h.session_storage_dir(client.source().session_id.0))
+                {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    for mesh in crate::remote_host::list_remote_mesh_watchers(
+                        &session_dir,
+                        client.source().instance_id.0.0,
+                        true,
+                    ) {
+                        let registered = chrono::DateTime::from_timestamp_millis(
+                            mesh.registered_at_unix_ms as i64,
+                        )
+                        .unwrap_or_else(chrono::Utc::now);
+                        let source_kind = match &mesh.target {
+                            crate::remote_host::MeshWatchTarget::Flow { .. } => "remote_flow",
+                            crate::remote_host::MeshWatchTarget::Terminal { .. } => {
+                                "remote_terminal"
+                            }
+                        };
+                        items.push((
+                            registered,
+                            mesh.watch_id,
+                            Value::from_json(serde_json::json!({
+                                "watcher_id": format!("w_{}", mesh.watch_id.simple()),
+                                "source": {
+                                    "kind": source_kind,
+                                    "host": mesh.entry.alias,
+                                    "handle": mesh.display_handle(),
+                                },
+                                "pattern": mesh.pattern,
+                                "mode": if mesh.once { "once" } else { "persist" },
+                                "cooldown_ms": mesh.cooldown_ms,
+                                "max_fires": mesh.max_fires,
+                                "fires_count": mesh.fires_count,
+                                "age_ms": now_ms.saturating_sub(mesh.registered_at_unix_ms),
+                            })),
+                        ));
+                    }
+                }
                 items.sort_by_key(|(registered, id, _)| (*registered, *id));
                 return Ok(Value::List(
                     items.into_iter().map(|(_, _, item)| item).collect(),
@@ -908,6 +1209,19 @@ impl Tool for WatcherUnwatch {
                 let id = uuid::Uuid::parse_str(id.strip_prefix("w_").unwrap_or(&id)).map_err(
                     |error| RuntimeError::ToolFailed(format!("watcher.unwatch: {error}")),
                 )?;
+                if let Some(session_dir) = client
+                    .weak_host()
+                    .upgrade()
+                    .ok()
+                    .and_then(|h| h.session_storage_dir(client.source().session_id.0))
+                    && crate::remote_host::cancel_remote_mesh_watcher(
+                        &session_dir,
+                        client.source().instance_id.0.0,
+                        id,
+                    )
+                {
+                    return Ok(Value::Unit);
+                }
                 client.unwatch(id).await.map_err(|error| {
                     RuntimeError::ToolFailed(format!("watcher.unwatch: {error}"))
                 })?;

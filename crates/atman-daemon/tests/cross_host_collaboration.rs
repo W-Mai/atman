@@ -2056,3 +2056,346 @@ async fn real_daemon_reply_watcher_survives_network_outage_and_local_host_restar
     let _ = server2.await;
     let _ = remote_daemon.shutdown().await;
 }
+
+/// Phase 1 (#6): Persistent cross-Host mesh watcher (`watch` + `watcher.list` + `watcher.unwatch`)
+/// matches regex patterns on a REAL remote daemon, coalesces rapid storm bursts inside `cooldown_ms`
+/// into a single inbox notification, survives local `RuntimeHost` restart without replaying old
+/// cursor history, and stops cleanly on `watcher.unwatch`.
+#[tokio::test]
+async fn real_daemon_persistent_mesh_watcher_coalesces_storms_survives_restart_and_unwatches() {
+    use atman_runtime::watch::{Watch, WatcherList, WatcherUnwatch};
+
+    let remote = RealRemoteDaemon::start("mesh_watch").await;
+    let local = build_local_caller(eager_allow_trust()).await;
+    local
+        .ctx
+        .registry
+        .as_ref()
+        .unwrap()
+        .register(Arc::new(Watch));
+    local
+        .ctx
+        .registry
+        .as_ref()
+        .unwrap()
+        .register(Arc::new(WatcherList));
+    local
+        .ctx
+        .registry
+        .as_ref()
+        .unwrap()
+        .register(Arc::new(WatcherUnwatch));
+
+    // Launch a live remote flow that echoes whatever message is sent (`ACK <msg>`).
+    let remote_sid = Uuid::now_v7();
+    let remote_fid = FlowInstanceId(remote_sid.into());
+    let hub = ConfigHub::from_config_dir(&remote.config_dir);
+    let root = RuntimeStore::open(&remote.data_dir).unwrap();
+    let remote_sess = remote
+        .daemon
+        .runtime_host()
+        .attach_session(
+            root.create_session(SessionDescriptor {
+                id: remote_sid,
+                title: "Staging Service".into(),
+                project: None,
+                configuration: SessionConfiguration::Atman(hub.source()),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let desc = flow_descriptor(remote_sid, Some(remote_fid.clone()));
+    let launch_id = desc.creation_request;
+    let launched = remote
+        .daemon
+        .runtime_host()
+        .launch_flow(
+            desc,
+            LaunchInput {
+                name: None,
+                display_label: None,
+                scope: None,
+                workspace: None,
+                initial_goal: None,
+                execution: Some(EntryBinding {
+                    user_routes: false,
+                    session_start: false,
+                    first_turn: TurnId(launch_id.into()),
+                    first_run: RunId(launch_id.into()),
+                    authority: EffectiveAuthority::root(&TrustConfig::default(), false, None),
+                }),
+                request: EntryRequest {
+                    request_id: launch_id,
+                    sender: SenderIdentity::Host(Uuid::now_v7()),
+                    recipient: FlowRef {
+                        session_id: remote_sid.into(),
+                        instance_id: remote_fid.clone(),
+                    },
+                    arguments: Default::default(),
+                    invocation: Default::default(),
+                    start: EntryStart::Waiting,
+                },
+                inherited_outputs: vec![],
+                continued_from: None,
+                inherited_context: vec![],
+                result_route: None,
+            },
+            |_, _| Ok(()),
+        )
+        .await
+        .unwrap();
+    drop(launched.worker);
+    let snap = remote_sess.snapshot().await.unwrap();
+    remote_sess
+        .select_default(snap.cursor, remote_fid.clone())
+        .await
+        .unwrap();
+    drop(remote_sess);
+
+    register_and_remember_peer(&local, &remote, "peer").await;
+
+    let handle = format!("peer:{remote_sid}/{}", remote_fid.0.0);
+
+    // 1. Pre-watch baseline event MUST NOT be replayed when the watcher registers later.
+    FlowInterject
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("text".into(), Value::Str("PANIC pre-watch".into())),
+                    ("watch_reply".into(), Value::Bool(false)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+    for _ in 0..40 {
+        let out = AgentOutput
+            .call(
+                ToolArgs {
+                    positional: vec![],
+                    named: [("handle".into(), Value::Str(handle.clone()))].into(),
+                },
+                &local.ctx,
+            )
+            .await
+            .unwrap()
+            .to_json()
+            .unwrap();
+        if out["chunk"]
+            .as_str()
+            .unwrap_or("")
+            .contains("PANIC pre-watch")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 2. Register a persistent cross-Host sentinel watcher with regex `PANIC|CUDA_OOM` and
+    // `cooldown_ms: 1500`.
+    let reg_res = Watch
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("pattern".into(), Value::Str("PANIC|CUDA_OOM".into())),
+                    ("mode".into(), Value::Str("persist".into())),
+                    ("cooldown_ms".into(), Value::Int(1500)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let watcher_id = reg_res["watcher_id"].as_str().unwrap().to_owned();
+    assert!(watcher_id.starts_with("w_"));
+
+    // Verify `watcher.list` includes the active cross-Host sentinel!
+    let list_json = WatcherList
+        .call(ToolArgs::default(), &local.ctx)
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let list_arr = list_json.as_array().unwrap();
+    assert!(
+        list_arr
+            .iter()
+            .any(|item| item["watcher_id"].as_str() == Some(&watcher_id)
+                && item["source"]["host"].as_str() == Some("peer")),
+        "watcher.list must include active remote mesh watcher: {list_json}"
+    );
+
+    // 3. Emit 1st incident (`PANIC disk full`) + 1 non-matching message (`healthy heartbeat`),
+    // followed immediately by 2 burst incidents (`CUDA_OOM gpu0`, `PANIC worker died`) inside the
+    // 1500ms cooldown window!
+    let local_sid = local.worker_a.address().session_id.0;
+    let local_fid = local.worker_a.address().instance_id.clone();
+
+    FlowInterject
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle.clone())),
+                    ("text".into(), Value::Str("PANIC disk full".into())),
+                    ("watch_reply".into(), Value::Bool(false)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+
+    // Wait for first immediate sentinel fire (`fire_sequence == 1`).
+    let mut got_fire_1 = false;
+    for _ in 0..60 {
+        let page = RuntimeStore::inspect_session(&local.data_dir, local_sid)
+            .unwrap()
+            .inspect_inbox(&local_fid, InboxSide::Received, None, 20)
+            .unwrap();
+        if page.items.len() == 1 {
+            let atman_runtime::flow_store::inbox_view::InboxHistoryItem::Received(item) =
+                &page.items[0]
+            else {
+                panic!("expected received item");
+            };
+            let atman_runtime::flow_store::inbox::InboxPayload::Watcher { content, .. } =
+                &item.envelope.request.payload
+            else {
+                panic!("expected Watcher payload");
+            };
+            assert_eq!(content["kind"], "remote_watch_matched");
+            assert_eq!(content["fire_sequence"], 1);
+            assert!(
+                !format!("{content}").contains("pre-watch"),
+                "pre-watch baseline output must never be replayed"
+            );
+            got_fire_1 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(got_fire_1, "first incident must fire immediately");
+
+    // Emit non-matching message + 2 rapid storm incidents while inside the 1500ms cooldown!
+    for msg in ["healthy heartbeat", "CUDA_OOM gpu0", "PANIC worker died"] {
+        FlowInterject
+            .call(
+                ToolArgs {
+                    positional: vec![],
+                    named: [
+                        ("handle".into(), Value::Str(handle.clone())),
+                        ("text".into(), Value::Str(msg.into())),
+                        ("watch_reply".into(), Value::Bool(false)),
+                    ]
+                    .into(),
+                },
+                &local.ctx,
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+
+    // Wait for cooldown window to flush both burst incidents as ONE single coalesced delivery!
+    let mut got_coalesced_fire_2 = false;
+    for _ in 0..80 {
+        let page = RuntimeStore::inspect_session(&local.data_dir, local_sid)
+            .unwrap()
+            .inspect_inbox(&local_fid, InboxSide::Received, None, 20)
+            .unwrap();
+        if page.items.len() == 2 {
+            let has_fire_2 = page.items.iter().any(|entry| {
+                let atman_runtime::flow_store::inbox_view::InboxHistoryItem::Received(item) = entry
+                else {
+                    return false;
+                };
+                let atman_runtime::flow_store::inbox::InboxPayload::Watcher { content, .. } =
+                    &item.envelope.request.payload
+                else {
+                    return false;
+                };
+                content["fire_sequence"] == 2
+                    && content["merged_count"] == 2
+                    && !format!("{content}").contains("healthy heartbeat")
+            });
+            assert!(
+                has_fire_2,
+                "expected 2nd inbox delivery to coalesce the 2 storm matches (excluding non-matching output): {:?}",
+                page.items
+            );
+            got_coalesced_fire_2 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        got_coalesced_fire_2,
+        "storm burst inside cooldown_ms must flush as one coalesced delivery"
+    );
+
+    // 4. Cancel via `watcher.unwatch` and confirm subsequent remote `PANIC` produces ZERO deliveries!
+    WatcherUnwatch
+        .call(
+            ToolArgs {
+                positional: vec![Value::Str(watcher_id.clone())],
+                named: vec![],
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+
+    let list_after = WatcherList
+        .call(ToolArgs::default(), &local.ctx)
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    assert!(
+        !list_after
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["watcher_id"].as_str() == Some(&watcher_id)),
+        "cancelled mesh watcher must disappear from active watcher.list"
+    );
+
+    FlowInterject
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("handle".into(), Value::Str(handle)),
+                    ("text".into(), Value::Str("PANIC after unwatch".into())),
+                    ("watch_reply".into(), Value::Bool(false)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let final_page = RuntimeStore::inspect_session(&local.data_dir, local_sid)
+        .unwrap()
+        .inspect_inbox(&local_fid, InboxSide::Received, None, 20)
+        .unwrap();
+    assert_eq!(
+        final_page.items.len(),
+        2,
+        "unwatched sentinel must never deliver post-cancel events"
+    );
+
+    remote.shutdown().await;
+}

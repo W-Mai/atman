@@ -108,9 +108,9 @@ pub(super) struct WireFlowListPage {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct WireFlowExecution {
+pub(crate) struct WireFlowExecution {
     #[allow(dead_code)]
-    pub flow: WireFlowAddress,
+    flow: WireFlowAddress,
     #[serde(default)]
     pub revision: u64,
     #[serde(default)]
@@ -124,7 +124,7 @@ pub(super) struct WireFlowExecution {
 }
 
 impl WireFlowExecution {
-    pub(super) fn is_active_turn_phase(&self) -> bool {
+    pub(crate) fn is_active_turn_phase(&self) -> bool {
         matches!(
             self.phase.as_str(),
             "running" | "waiting" | "finishing" | "cancelling"
@@ -517,6 +517,42 @@ pub(super) struct WireCompactReview {
     pub id: Uuid,
     #[serde(default)]
     pub slice_count: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct WireTerminalTask {
+    pub id: Uuid,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub finished: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct WireTerminalDirectory {
+    #[serde(default)]
+    pub tasks: Vec<WireTerminalTask>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct WireTerminalRun {
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct WireTerminalFrame {
+    pub task: WireTerminalTask,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub lines: Option<Vec<Vec<WireTerminalRun>>>,
 }
 
 #[cfg(test)]

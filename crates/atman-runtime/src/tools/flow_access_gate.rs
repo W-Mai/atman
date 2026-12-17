@@ -192,6 +192,23 @@ pub(crate) fn provenance_for_handle(
                 actions,
             );
         }
+        if let Ok(Some(parsed)) =
+            crate::remote_host::parse_remote_watch_handle(raw, explicit_host.as_deref(), None, None)
+        {
+            let sid = match parsed.target {
+                crate::remote_host::RemoteWatchTargetSpec::Flow { session_id, .. }
+                | crate::remote_host::RemoteWatchTargetSpec::Terminal { session_id, .. } => {
+                    session_id
+                }
+            };
+            return provenance_for_remote_host(
+                ctx,
+                &parsed.host,
+                Some(format!("{}:{sid}", parsed.host)),
+                None,
+                actions,
+            );
+        }
     } else if let Some(host) = explicit_host {
         return provenance_for_remote_host(
             ctx,

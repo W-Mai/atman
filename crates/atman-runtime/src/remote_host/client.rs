@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
@@ -24,8 +24,8 @@ use super::{
     wire::{
         PublishedOutputItem, WireConversationResponse, WireFlowExecution, WireFlowListPage,
         WireFlowOutputPage, WireFlowOverviewResponse, WireHostSessionsPage, WireInputConsumption,
-        WireInputStatusResponse, WireSearchHistoryResponse, conversation_item_to_message,
-        extract_published_message,
+        WireInputStatusResponse, WireSearchHistoryResponse, WireTerminalDirectory,
+        WireTerminalFrame, conversation_item_to_message, extract_published_message,
     },
 };
 
@@ -202,6 +202,24 @@ pub(super) struct RemoteBlockingInteraction {
     pub approvals: Vec<RemotePendingApprovalSummary>,
     pub waiting_forms: Vec<RemoteWaitingFormSummary>,
     pub compact_review: Option<(Uuid, usize)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+pub struct RemoteTerminalTaskSummary {
+    pub id: Uuid,
+    pub label: String,
+    pub command: Option<String>,
+    pub status: String,
+    pub finished: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemoteTerminalScreenSnapshot {
+    pub task: RemoteTerminalTaskSummary,
+    pub revision: String,
+    pub exit_code: Option<i32>,
+    /// `None` when `known_revision` matched and no screen change occurred.
+    pub lines: Option<Vec<String>>,
 }
 
 fn is_method_unavailable_error(error: &anyhow::Error) -> bool {
@@ -623,7 +641,7 @@ impl RemoteHostClient {
         })
     }
 
-    async fn read_execution(
+    pub(crate) async fn read_execution(
         &self,
         session_id: Uuid,
         instance_id: Uuid,
@@ -801,6 +819,100 @@ impl RemoteHostClient {
             waiting_forms,
             compact_review,
         }))
+    }
+
+    /// Read-only list of PTY terminals owned by a remote Flow (`flow.terminals`).
+    pub async fn list_flow_terminals(
+        &self,
+        session_id: Uuid,
+        instance_id: Uuid,
+    ) -> Result<Vec<RemoteTerminalTaskSummary>> {
+        let mut offset = 0usize;
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let raw = self
+                .rpc(
+                    "flow.terminals",
+                    serde_json::json!({
+                        "flow": { "session_id": session_id, "instance_id": instance_id },
+                        "offset": offset,
+                    }),
+                )
+                .await?;
+            let dir: WireTerminalDirectory = serde_json::from_value(raw).with_context(|| {
+                format!(
+                    "decode `flow.terminals` response from remote host `{}`",
+                    self.entry.alias
+                )
+            })?;
+            let batch_len = dir.tasks.len();
+            for t in dir.tasks {
+                tasks.push(RemoteTerminalTaskSummary {
+                    id: t.id,
+                    label: t.label,
+                    command: t.command,
+                    status: t.status,
+                    finished: t.finished,
+                });
+            }
+            if batch_len < 32 {
+                break;
+            }
+            offset += batch_len;
+        }
+        Ok(tasks)
+    }
+
+    /// Read-only incremental PTY screen snapshot (`flow.terminal_screen`), passing `known_revision`
+    /// so unchanged screens return `lines: None` with zero line transfer overhead.
+    pub async fn read_terminal_screen(
+        &self,
+        session_id: Uuid,
+        instance_id: Uuid,
+        task_id: Uuid,
+        known_revision: Option<&str>,
+    ) -> Result<RemoteTerminalScreenSnapshot> {
+        let raw = self
+            .rpc(
+                "flow.terminal_screen",
+                serde_json::json!({
+                    "flow": { "session_id": session_id, "instance_id": instance_id },
+                    "task": task_id,
+                    "top": 0,
+                    "left": 0,
+                    "known": known_revision,
+                }),
+            )
+            .await?;
+        let frame: WireTerminalFrame = serde_json::from_value(raw).with_context(|| {
+            format!(
+                "decode `flow.terminal_screen` response from remote host `{}`",
+                self.entry.alias
+            )
+        })?;
+        let lines = frame.lines.map(|rows| {
+            rows.into_iter()
+                .map(|runs| {
+                    let mut line = String::new();
+                    for run in runs {
+                        line.push_str(&run.text);
+                    }
+                    line.trim_end().to_owned()
+                })
+                .collect()
+        });
+        Ok(RemoteTerminalScreenSnapshot {
+            task: RemoteTerminalTaskSummary {
+                id: frame.task.id,
+                label: frame.task.label,
+                command: frame.task.command,
+                status: frame.task.status,
+                finished: frame.task.finished,
+            },
+            revision: frame.revision,
+            exit_code: frame.exit_code,
+            lines,
+        })
     }
 
     /// Read-only paginated list of public `FinalAnswer` publications after `after`.

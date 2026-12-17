@@ -8,6 +8,7 @@
 mod client;
 mod config;
 mod handle;
+pub mod mesh_watch;
 mod reply_watch;
 mod wire;
 
@@ -22,14 +23,23 @@ pub use client::{
     RemoteFlowEntry, RemoteFlowOutput, RemoteFlowPage, RemoteFlowStatus, RemoteHistoryHit,
     RemoteHistoryScope, RemoteHistorySearchResult, RemoteHostClient, RemoteHostProbe,
     RemoteInterjectReceipt, RemoteOpenedSession, RemoteSessionEntry, RemoteSessionPage,
+    RemoteTerminalScreenSnapshot, RemoteTerminalTaskSummary,
 };
 pub use config::{
     ConfiguredHostEntry, default_hosts_path, is_valid_host_alias, load_host_entry_at,
     resolve_hosts_path, save_host_entry_at, validate_host_entry,
 };
-pub use handle::parse_remote_handle;
+pub use handle::{
+    ParsedRemoteWatchHandle, RemoteWatchTargetSpec, parse_remote_handle, parse_remote_watch_handle,
+};
 pub(crate) use handle::{
     derive_deterministic_uuid, parse_delivery_mode, parse_request_id, remote_host_arg,
+};
+pub(crate) use mesh_watch::resume_persisted_remote_mesh_watchers;
+pub use mesh_watch::{
+    MeshFlowWatchEvent, MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher,
+    RegisterMeshWatcherArgs, cancel_remote_mesh_watcher, list_remote_mesh_watchers,
+    register_remote_mesh_watcher,
 };
 pub(crate) use reply_watch::{resume_persisted_remote_reply_watchers, spawn_remote_reply_watcher};
 pub use wire::PublishedOutputItem;
