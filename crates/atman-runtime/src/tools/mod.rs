@@ -46,6 +46,7 @@ pub mod sleep;
 pub mod stdlib;
 pub mod task_ops;
 pub mod task_scope;
+pub mod teleport;
 pub mod term;
 pub mod test;
 pub mod timer;
@@ -132,6 +133,7 @@ pub fn register_tier_zero_with_rules(reg: &ToolRegistry, rule_fetch: memory_stub
     reg.register(Arc::new(help::HelpShow));
     reg.register(Arc::new(hosts::HostList));
     reg.register(Arc::new(hosts::HostAdd));
+    reg.register(Arc::new(teleport::WorkspaceOffload));
     reg.register(Arc::new(flow_list::FlowList));
     reg.register(Arc::new(flow_list::FlowSessions));
     reg.register(Arc::new(flow_open::FlowOpen));

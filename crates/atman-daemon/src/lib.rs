@@ -743,6 +743,20 @@ async fn dispatch_with_routing(
                 Err(error) => JsonRpcResponse::err(id, error),
             }
         }
+        Method::WorkspaceTeleportProbe => {
+            match handle_teleport_probe(&state, req.params.unwrap_or(json!({})), principal_id).await
+            {
+                Ok(resp) => typed_response(id, resp),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
+        Method::WorkspaceTeleportExec => {
+            match handle_teleport_exec(&state, req.params.unwrap_or(json!({})), principal_id).await
+            {
+                Ok(resp) => typed_response(id, resp),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
         Method::SessionAccess => {
             match flow_service::access::read(&state, req.params.unwrap_or(json!({}))).await {
                 Ok(response) => typed_response(id, response),
@@ -1336,4 +1350,113 @@ fn typed_response(id: Option<serde_json::Value>, result: impl serde::Serialize) 
         Ok(value) => JsonRpcResponse::ok(id, value),
         Err(error) => JsonRpcResponse::err(id, JsonRpcError::internal(error.to_string())),
     }
+}
+
+async fn handle_teleport_probe(
+    state: &DaemonState,
+    params: serde_json::Value,
+    principal: &str,
+) -> Result<atman_proto::teleport::TeleportProbeResponse, JsonRpcError> {
+    use atman_proto::teleport::{TeleportProbeRequest, TeleportProbeResponse};
+    use atman_runtime::teleport::{TeleportFileEntry, probe_teleport_blobs};
+
+    flow_service::authorize_operator(principal)?;
+    let req: TeleportProbeRequest =
+        serde_json::from_value(params).map_err(|e| JsonRpcError::invalid_params(e.to_string()))?;
+    let data_dir = state.data_dir().to_path_buf();
+    let entries: Vec<TeleportFileEntry> = req
+        .manifest
+        .into_iter()
+        .map(|m| TeleportFileEntry {
+            rel_path: m.rel_path,
+            blake3: m.blake3,
+            size: m.size,
+            executable: m.executable,
+        })
+        .collect();
+    let hint = req.remote_repo_hint;
+    let out = tokio::task::spawn_blocking(move || {
+        probe_teleport_blobs(&data_dir, hint.as_deref(), &entries)
+    })
+    .await
+    .map_err(|_| JsonRpcError::internal("Teleport probe worker failed"))?
+    .map_err(|e| JsonRpcError::application(format!("{e:#}")))?;
+
+    Ok(TeleportProbeResponse {
+        missing_hashes: out.missing_hashes,
+        cached_count: out.cached_count,
+    })
+}
+
+async fn handle_teleport_exec(
+    state: &DaemonState,
+    params: serde_json::Value,
+    principal: &str,
+) -> Result<atman_proto::teleport::TeleportExecResponse, JsonRpcError> {
+    use atman_proto::teleport::{TeleportArtifactDto, TeleportExecRequest, TeleportExecResponse};
+    use atman_runtime::teleport::{
+        TeleportBlobPayload, TeleportExecSpec, TeleportFileEntry, execute_teleport,
+    };
+
+    flow_service::authorize_operator(principal)?;
+    let _operation = state
+        .runtime_host()
+        .retain_host_operation()
+        .map_err(|_| JsonRpcError::application("Teleport host is stopping"))?;
+    let req: TeleportExecRequest =
+        serde_json::from_value(params).map_err(|e| JsonRpcError::invalid_params(e.to_string()))?;
+
+    let spec = TeleportExecSpec {
+        request_id: req.request_id,
+        project_slug: req.project_slug,
+        reuse_cache_key: req.reuse_cache_key,
+        manifest: req
+            .manifest
+            .into_iter()
+            .map(|m| TeleportFileEntry {
+                rel_path: m.rel_path,
+                blake3: m.blake3,
+                size: m.size,
+                executable: m.executable,
+            })
+            .collect(),
+        blobs: req
+            .blobs
+            .into_iter()
+            .map(|b| TeleportBlobPayload {
+                blake3: b.blake3,
+                content_b64: b.content_b64,
+            })
+            .collect(),
+        command: req.command,
+        cwd_rel: req.cwd_rel,
+        env: req.env,
+        pull_artifacts: req.pull_artifacts,
+        timeout_ms: req.timeout_ms,
+    };
+
+    let outcome = execute_teleport(state.data_dir().to_path_buf(), spec)
+        .await
+        .map_err(|e| JsonRpcError::application(format!("{e:#}")))?;
+
+    Ok(TeleportExecResponse {
+        request_id: outcome.request_id,
+        exit_code: outcome.exit_code,
+        timed_out: outcome.timed_out,
+        duration_ms: outcome.duration_ms,
+        stdout: outcome.stdout,
+        stderr: outcome.stderr,
+        workspace_dir: outcome.workspace_dir,
+        cache_dir: outcome.cache_dir,
+        artifacts: outcome
+            .artifacts
+            .into_iter()
+            .map(|a| TeleportArtifactDto {
+                rel_path: a.rel_path,
+                size: a.size,
+                content_b64: a.content_b64,
+            })
+            .collect(),
+        reused_receipt: outcome.reused_receipt,
+    })
 }

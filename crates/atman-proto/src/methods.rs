@@ -147,6 +147,8 @@ methods! {
     FlowPreviewBlock, FLOW_PREVIEW_BLOCK, "flow.preview_block", Query, Some("ReadFlowPreviewBlock"), Some("FlowPreviewBlockResponse");
     ProjectPreviewTopics, PROJECT_PREVIEW_TOPICS, "project.preview_topics", Query, Some("ListProjectPreviews"), Some("ProjectPreviewsResponse");
     ProjectPreviewTopic, PROJECT_PREVIEW_TOPIC, "project.preview_topic", Query, Some("ReadProjectPreviewTopic"), Some("ProjectPreviewTopicResponse");
+    WorkspaceTeleportProbe, WORKSPACE_TELEPORT_PROBE, "workspace.teleport_probe", Query, Some("TeleportProbeRequest"), Some("TeleportProbeResponse");
+    WorkspaceTeleportExec, WORKSPACE_TELEPORT_EXEC, "workspace.teleport_exec", Command, Some("TeleportExecRequest"), Some("TeleportExecResponse");
     FlowMediaSettings, FLOW_MEDIA_SETTINGS, "flow.media_settings", Query, Some("MediaSettingsQuery"), Some("MediaSettingsPage");
     FlowMediaSettingsEdit, FLOW_MEDIA_SETTINGS_EDIT, "flow.media_settings_edit", Command, Some("MediaSettingsEdit"), Some("MediaSettingsReceipt");
     FlowProviderLogin, FLOW_PROVIDER_LOGIN, "flow.provider_login", Command, Some("StartProviderLogin"), Some("ProviderLoginReceipt");

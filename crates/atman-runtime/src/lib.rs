@@ -111,6 +111,7 @@ pub(crate) mod streaming;
 pub mod submission_queue;
 pub mod suggest;
 pub mod task_registry;
+pub mod teleport;
 pub mod templates;
 pub mod tls;
 pub mod tool;

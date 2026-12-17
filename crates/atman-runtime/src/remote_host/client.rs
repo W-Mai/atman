@@ -320,6 +320,15 @@ impl RemoteHostClient {
     }
 
     pub async fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
+        self.rpc_with_timeout(method, params, RPC_TIMEOUT).await
+    }
+
+    pub async fn rpc_with_timeout(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value> {
         let url = self.base_url.join("rpc")?;
         let body = serde_json::json!({
             "jsonrpc": "2.0",
@@ -327,7 +336,7 @@ impl RemoteHostClient {
             "method": method,
             "params": params,
         });
-        let mut req = self.http.post(url).json(&body);
+        let mut req = self.http.post(url).timeout(timeout).json(&body);
         if !self.token.is_empty() {
             req = req.bearer_auth(&self.token);
         }
@@ -1372,6 +1381,66 @@ impl RemoteHostClient {
             status,
             baseline_publication_id,
             pre_submit_busy,
+        })
+    }
+
+    pub async fn teleport_probe(
+        &self,
+        project_slug: &str,
+        remote_repo_hint: Option<&str>,
+        manifest: &[crate::teleport::TeleportFileEntry],
+    ) -> Result<Vec<String>> {
+        let raw = self
+            .rpc(
+                "workspace.teleport_probe",
+                serde_json::json!({
+                    "project_slug": project_slug,
+                    "remote_repo_hint": remote_repo_hint,
+                    "manifest": manifest,
+                }),
+            )
+            .await?;
+        let missing = raw
+            .get("missing_hashes")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(missing)
+    }
+
+    pub async fn teleport_exec(
+        &self,
+        spec: &crate::teleport::TeleportExecSpec,
+    ) -> Result<crate::teleport::TeleportExecOutcome> {
+        let rpc_timeout =
+            Duration::from_millis(spec.timeout_ms.saturating_add(30_000)).max(RPC_TIMEOUT);
+        let raw = self
+            .rpc_with_timeout(
+                "workspace.teleport_exec",
+                serde_json::json!({
+                    "request_id": spec.request_id,
+                    "project_slug": spec.project_slug,
+                    "reuse_cache_key": spec.reuse_cache_key,
+                    "manifest": spec.manifest,
+                    "blobs": spec.blobs,
+                    "command": spec.command,
+                    "cwd_rel": spec.cwd_rel,
+                    "env": spec.env,
+                    "pull_artifacts": spec.pull_artifacts,
+                    "timeout_ms": spec.timeout_ms,
+                }),
+                rpc_timeout,
+            )
+            .await?;
+        serde_json::from_value(raw).with_context(|| {
+            format!(
+                "decode `workspace.teleport_exec` response from remote host `{}`",
+                self.entry.alias
+            )
         })
     }
 }

@@ -1,0 +1,18 @@
+flow describe() -> string {
+    return "Offload a command along with the current dirty workspace to a configured remote Host without dirtying Git history. Entry: teleport(host, command)."
+}
+
+flow teleport(host: string, command: string) -> string {
+    contract {
+        capabilities { shell: true }
+        invocation { user_message: command }
+    }
+    res = workspace.offload(host: host, command: command)
+    summary = "### Compute Teleport (`" + host + "`)\n"
+        + "- **Command**: `" + command + "`\n"
+        + "- **Exit Code**: `" + to_json_string(res.exit_code) + "` (`" + to_json_string(res.duration_ms) + " ms`, uploaded `"
+        + to_json_string(res.uploaded_delta_blobs) + "/" + to_json_string(res.synced_files_total) + "` files)\n\n"
+        + "#### stdout\n```\n" + res.stdout + "\n```\n"
+        + "#### stderr\n```\n" + res.stderr + "\n```"
+    return final.answer(message: summary)
+}

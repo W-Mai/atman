@@ -2399,3 +2399,167 @@ async fn real_daemon_persistent_mesh_watcher_coalesces_storms_survives_restart_a
 
     remote.shutdown().await;
 }
+
+/// Phase 2 (#4): Compute Teleport (`workspace.offload`) syncs a dirty workspace to a REAL remote
+/// daemon, hard-excludes `.env` / `.local` / private keys & `.gitignore` files, executes using a
+/// persistent remote `CARGO_TARGET_DIR` build cache, pulls back whitelisted artifacts without
+/// touching local source files, uploads ONLY changed delta blobs on subsequent runs, and returns
+/// idempotent receipts on `request_id` retries.
+#[tokio::test]
+async fn real_daemon_compute_teleport_offloads_dirty_workspace_excludes_secrets_and_caches_delta() {
+    use atman_runtime::tools::teleport::WorkspaceOffload;
+
+    let remote = RealRemoteDaemon::start("teleport").await;
+    let local = build_local_caller(eager_allow_trust()).await;
+    local
+        .ctx
+        .registry
+        .as_ref()
+        .unwrap()
+        .register(Arc::new(WorkspaceOffload));
+
+    register_and_remember_peer(&local, &remote, "gpu-box").await;
+
+    let project_root = local.ctx.project().unwrap().root().to_path_buf();
+    std::fs::write(project_root.join(".gitignore"), "ignored.bin\n").unwrap();
+    std::fs::write(project_root.join("ignored.bin"), "ignored-payload").unwrap();
+
+    // Sensitive files that MUST NEVER reach the remote workspace!
+    std::fs::write(project_root.join(".env"), "API_SECRET=never-ship-me\n").unwrap();
+    std::fs::create_dir_all(project_root.join(".local")).unwrap();
+    std::fs::write(project_root.join(".local/hosts.toml"), "internal = true\n").unwrap();
+    std::fs::create_dir_all(project_root.join("keys")).unwrap();
+    std::fs::write(project_root.join("keys/id_ed25519"), "PRIVATE KEY").unwrap();
+
+    // Legitimate dirty source files (including an executable script on Unix).
+    std::fs::create_dir_all(project_root.join("src")).unwrap();
+    std::fs::write(project_root.join("src/lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
+    std::fs::write(project_root.join("notes.txt"), "rev-1").unwrap();
+    std::fs::create_dir_all(project_root.join("scripts")).unwrap();
+    let script_path = project_root.join("scripts/check.sh");
+    std::fs::write(
+        &script_path,
+        "#!/bin/sh\nset -eu\n[ ! -e .env ]\n[ ! -e .local ]\n[ ! -e keys/id_ed25519 ]\n[ ! -e ignored.bin ]\nmkdir -p dist \"$CARGO_TARGET_DIR\"\necho \"cached-marker\" > \"$CARGO_TARGET_DIR/marker.txt\"\ncat notes.txt\nprintf '{\"ok\":true}' > dist/report.json\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Run 1: First offload transfers the 4 eligible files (.gitignore, src/lib.rs, notes.txt, scripts/check.sh).
+    let req1 = Uuid::now_v7();
+    let run1 = WorkspaceOffload
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("host".into(), Value::Str("gpu-box".into())),
+                    ("command".into(), Value::Str("./scripts/check.sh".into())),
+                    (
+                        "pull_artifacts".into(),
+                        Value::List(vec![Value::Str("dist/report.json".into())]),
+                    ),
+                    ("request_id".into(), Value::Str(req1.to_string())),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+
+    assert_eq!(run1["exit_code"], 0, "run1 failed: {run1}");
+    assert_eq!(run1["stdout"].as_str().unwrap().trim(), "rev-1");
+    assert_eq!(run1["synced_files_total"], 4);
+    assert_eq!(run1["uploaded_delta_blobs"], 4);
+    assert_eq!(run1["reused_receipt"], false);
+
+    let excluded: Vec<&str> = run1["excluded_sensitive_paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(excluded.contains(&".env"), "missing .env in {excluded:?}");
+    assert!(
+        excluded.contains(&"keys/id_ed25519"),
+        "missing private key in {excluded:?}"
+    );
+
+    let local_pulled = run1["pulled_artifacts"][0]["local_path"]
+        .as_str()
+        .expect("expected pulled artifact path");
+    assert_eq!(
+        std::fs::read_to_string(local_pulled).unwrap(),
+        "{\"ok\":true}"
+    );
+    assert!(
+        !project_root.join("dist/report.json").exists(),
+        "pulled artifacts must land in .atman/teleport-artifacts, never overwriting working tree"
+    );
+
+    // Retry Run 1 with the exact same `request_id`: returns `reused_receipt == true` without re-running!
+    let retry1 = WorkspaceOffload
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("host".into(), Value::Str("gpu-box".into())),
+                    ("command".into(), Value::Str("./scripts/check.sh".into())),
+                    ("request_id".into(), Value::Str(req1.to_string())),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    assert_eq!(retry1["reused_receipt"], true);
+    assert_eq!(retry1["stdout"].as_str().unwrap().trim(), "rev-1");
+
+    // Run 2: Edit ONLY `notes.txt`! Confirm ONLY 1 delta blob is uploaded, persistent
+    // `$CARGO_TARGET_DIR/marker.txt` from Run 1 is still warm, AND ephemeral `dist/report.json`
+    // from Run 1 does NOT pollute the fresh Run 2 workspace!
+    std::fs::write(project_root.join("notes.txt"), "rev-2").unwrap();
+    let run2 = WorkspaceOffload
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("host".into(), Value::Str("gpu-box".into())),
+                    (
+                        "command".into(),
+                        Value::Str(
+                            "set -eu && [ ! -e dist/report.json ] && cat \"$CARGO_TARGET_DIR/marker.txt\" && cat notes.txt"
+                                .into(),
+                        ),
+                    ),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+
+    assert_eq!(run2["exit_code"], 0, "run2 failed: {run2}");
+    assert_eq!(run2["synced_files_total"], 4);
+    assert_eq!(
+        run2["uploaded_delta_blobs"], 1,
+        "only the 1 edited file blob should be uploaded on Run 2: {run2}"
+    );
+    assert_eq!(
+        run2["stdout"].as_str().unwrap().trim(),
+        "cached-marker\nrev-2"
+    );
+
+    remote.shutdown().await;
+}

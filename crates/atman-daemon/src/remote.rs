@@ -954,6 +954,8 @@ mod tests {
             Method::ProjectDirectory,
             Method::ProjectPreviewTopics,
             Method::ProjectPreviewTopic,
+            Method::WorkspaceTeleportProbe,
+            Method::WorkspaceTeleportExec,
             Method::SessionAccess,
             Method::SessionGrantAccess,
             Method::SessionRevokeAccess,

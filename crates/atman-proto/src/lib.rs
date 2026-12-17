@@ -32,6 +32,7 @@ pub mod providers;
 pub mod questions;
 pub mod responses;
 pub mod settings;
+pub mod teleport;
 pub mod terminals;
 pub mod timers;
 pub mod worktrees;
