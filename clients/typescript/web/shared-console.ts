@@ -42,6 +42,7 @@ export function sharedConsole(target: HTMLElement, openApprovals: (view: Approva
       discardPreference: (identity) => { if (identity === bindingIdentity) current?.actions.discardPreference(); },
       showHistory: (trigger) => current?.actions.showHistory?.(trigger),
       askQuestion: (trigger) => current?.actions.askQuestion?.(trigger),
+      dismissGhostPrompt: () => current?.actions.dismissGhostPrompt?.(),
     },
   });
 

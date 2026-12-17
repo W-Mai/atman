@@ -19,6 +19,7 @@ import type { Lease, State as ProjectionState } from "./live-projection.ts";
 import { sameHistoryHead } from "./history-controller.ts";
 import type { HistoryBinding, HistoryController } from "./history-controller.ts";
 import { PreferenceEditor, type PreferenceEditorView, type PreferenceReceipts } from "./preference-editor.ts";
+import { createPromptSuggestionController, hasCompletedExchange } from "./prompt-suggestion-display.ts";
 import { maxRecoverySlots, sameRecovery } from "./tab-drafts.ts";
 import type { Draft, DraftAttachments, DraftContent, PendingDraft, RecoveryIdentity, RecoverySlot } from "./tab-drafts.ts";
 import { recordArtifacts, type ArtifactTargets, type ReadArtifact } from "./tool-output.ts";
@@ -65,6 +66,7 @@ export type ConsoleSnapshot = Readonly<{
   attachmentsMemoryOnly?: boolean;
   settings?: ConsoleSettings;
   preference?: PreferenceEditorView;
+  ghostPrompt?: string;
 }>;
 
 export type ConversationConsole = Readonly<{
@@ -89,6 +91,7 @@ export type ConversationConsole = Readonly<{
   discardPreference: () => void;
   showHistory?: (trigger: HTMLButtonElement) => void;
   askQuestion?: (trigger: HTMLButtonElement) => void;
+  dismissGhostPrompt?: () => void;
   addImages: (images: readonly Dtos["InlineImage"][]) => string | undefined;
   removeAttachment: (attachment: Dtos["InlineImage"] | "quote") => void;
   editQuote: (original: string | undefined, text: string) => string | undefined;
@@ -154,6 +157,8 @@ type ConversationOptions = {
   media?: boolean;
   /** The daemon has `flow.preview_block`. Enables inline rendering of `preview.push` artifacts. */
   previewBlock?: boolean;
+  /** The daemon has `flow.prompt_suggestion`. Enables focused next-turn ghost prompt suggestions. */
+  promptSuggestions?: boolean;
   operator?: Pick<import("./OperatorPanels.svelte").OperatorPanelsTarget, "history" | "goals" | "memory" | "knowledgeEdit" | "knowledgeOrganize" | "mcp" | "mcpBrowser" | "mcpConfig" | "mediaSettings" | "providers" | "providerLogin" | "providerAccount" | "providerTest" | "definitions" | "modelTest" | "storage" | "workspace" | "worktrees" | "changeWorktree" | "inboxHistory" | "links" | "previews" | "management" | "directory" | "watchers" | "cancelWatcher" | "saveWatcher" | "timers" | "cancelTimer" | "flowAt" | "navigateTo" | "suggest" | "goalReceipts" | "refreshed">;
   history?: HistoryController;
   fork?: (request: Dtos["ForkSourceReviewRequest"], trigger: HTMLButtonElement, current: () => boolean,
@@ -639,6 +644,9 @@ export function showConversation(
       askQuestion: (trigger) => {
         if (isCurrent() && options.active() && page) options.askQuestion?.(page, trigger);
       },
+      dismissGhostPrompt: () => {
+        if (isCurrent()) promptSuggestions.dismiss(promptSuggestionKey());
+      },
       addImages: (images) => {
         if ((options.deviceInput && !options.deviceImageInput) || !isCurrent() || !options.active() ||
             owner.pending || owner.busy || !images.length) return;
@@ -688,6 +696,18 @@ export function showConversation(
 
   let consoleOwner: Draft | undefined;
   let consoleActions: ConversationConsole;
+  const promptSuggestions = createPromptSuggestionController(() => syncComposer());
+
+  function promptSuggestionKey(): string | undefined {
+    if (!options.promptSuggestions || !options.console || closed.aborted || !verified || !page) return undefined;
+    if (!options.active()) return undefined;
+    if (draft.busy || draft.pending !== undefined || draft.text !== "" || draft.attachments !== undefined) return undefined;
+    if (shown?.active != null) return undefined;
+    if ((inbox?.snapshot()?.page?.total ?? 0) > 0) return undefined;
+    if (options.approvals?.current()?.attention) return undefined;
+    if (!hasCompletedExchange(items)) return undefined;
+    return `${flow.address.session_id}/${flow.address.instance_id}/${page.head.branch}/${page.head.version}`;
+  }
 
   function syncComposer(): void {
     if (closed.aborted || !options.console) return;
@@ -696,6 +716,14 @@ export function showConversation(
       consoleActions = syncActions();
     }
     const queue = inbox?.snapshot();
+    const suggestionKey = promptSuggestionKey();
+    const head = page?.head;
+    promptSuggestions.sync(suggestionKey, async (signal) => {
+      if (!head) return null;
+      const { result } = await flow.promptSuggestion(head, { signal: AbortSignal.any([closed, signal]) });
+      return result.suggestion ?? null;
+    });
+    const ghostPrompt = promptSuggestions.visible(suggestionKey);
     options.console({
       targetLabel: options.targetLabel || flow.address.instance_id.slice(0, 8),
       text: draft.text,
@@ -723,6 +751,7 @@ export function showConversation(
       ...(settings ? { settings: visibleSettings(settings) }
         : devicePreferences && verified ? { settings: { model: { status: "pending" } } } : {}),
       ...(preferences ? { preference: preferences.view() } : {}),
+      ...(ghostPrompt ? { ghostPrompt } : {}),
     }, consoleActions);
   }
 
@@ -1497,6 +1526,7 @@ export function showConversation(
           });
         }
       }
+      promptSuggestions.dispose();
       clearDeferredOlderPage();
       if (timer !== undefined) clearTimeout(timer);
       cancelAnimationFrame(frame);
@@ -1513,8 +1543,11 @@ export function showConversation(
       if (verified && document.visibilityState !== "hidden") refreshFocusedSettings();
     }, { signal: closed });
   }
+  document.addEventListener("visibilitychange", syncComposer, { signal: closed });
+  options.approvals?.changes.addEventListener("change", syncComposer, { signal: closed });
   options.settingsFocus?.addEventListener("change", refreshFocusedSettings, { signal: closed });
   options.settingsFocus?.addEventListener("change", refreshArtifactFocus, { signal: closed });
+  options.settingsFocus?.addEventListener("change", syncComposer, { signal: closed });
   refreshArtifactFocus();
   if (options.console && !options.deviceInput) {
     if (options.active()) refreshFocusedSettings();

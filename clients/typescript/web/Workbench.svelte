@@ -4,6 +4,7 @@
   import { goalLine as goalLineText } from "./goal-line.ts";
   import { installDialogFocus } from "./dialog-focus.ts";
   import FormulaSettings from "./FormulaSettings.svelte";
+  import PromptSuggestionSettings from "./PromptSuggestionSettings.svelte";
   import CommandMenu from "./CommandMenu.svelte";
   import { usable, type CommandId } from "./command-menu.ts";
   import FlowHub, { type FlowHubConnection } from "./FlowHub.svelte";
@@ -354,6 +355,7 @@
       <button type="button" class="theme-switch" aria-label={"Theme: " + themeChoice + ". Activate to change."} title={"Theme: " + themeChoice}
         onclick={() => chooseTheme(nextChoice(themeChoice))}><span aria-hidden="true">◐</span><span class="theme-word">{themeChoice}</span></button>
       <FormulaSettings/>
+      <PromptSuggestionSettings/>
       <button type="button" class="command-action" data-command="keybindings" onclick={() => menu.open(true)}>Keybindings</button>
       {#if interactions?.manual && !mapOpen}
         <button type="button" class="command-action" data-command="compact" disabled={!interactions.manual.available}

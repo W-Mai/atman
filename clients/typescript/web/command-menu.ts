@@ -9,6 +9,7 @@ export const commands = {
   memory: ["Browse Knowledge", "Session"],
   mcp: ["MCP Servers", "Session"],
   "co-author": ["Commit Co-author", "Settings"],
+  "prompt-suggestion": ["Prompt Suggestions", "Settings"],
   formula: ["Formula Rendering", "Settings"],
   storage: ["Project Storage", "Settings"],
   models: ["Manage Models", "Settings"],
@@ -64,7 +65,7 @@ export const commands = {
 
 export const nativeCommands = new Set([
   ...Object.keys(commands), "revert", "question", "name-session", "move-session", "delete-session", "delete-old-session",
-  "storage", "formula", "co-author", "compact", "providers", "aliases", "models", "mode-theme", "suggest",
+  "storage", "formula", "prompt-suggestion", "co-author", "compact", "providers", "aliases", "models", "mode-theme", "suggest",
 ]);
 export type CommandId = keyof typeof commands;
 export type Command = { id: CommandId; control: HTMLButtonElement; label: string; group: string; shortcut: string };

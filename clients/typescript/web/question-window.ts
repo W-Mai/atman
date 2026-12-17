@@ -10,6 +10,7 @@ import type { ConsoleSnapshot, ConversationConsole } from "./conversation.ts";
 import { retryableReadFailure, waitForReadRetry } from "./durable-observer.ts";
 import { project, type State as Projection } from "./live-projection.ts";
 import { samePosition } from "./question-drafts.ts";
+import { createPromptSuggestionController, hasCompletedExchange } from "./prompt-suggestion-display.ts";
 import type { QuestionDisposal, QuestionDraft, QuestionDrafts, QuestionKeep, QuestionModelSelection, QuestionRefresh, QuestionSend, QuestionSource, QuestionStop } from "./question-drafts.ts";
 import type { DraftAttachments, DraftBinding, DraftContent, PersistDraftResult } from "./tab-drafts.ts";
 
@@ -21,6 +22,7 @@ export const questionKeepMethods = ["question.execution", "question.keep", "ques
 export const questionModelMethods = ["question.model_options", "question.model_check"];
 export const questionLiveMethod = "question.observe";
 export const questionImageMethod = "question.image";
+export const questionPromptSuggestionMethod = "question.prompt_suggestion";
 
 type Position = Dtos["QuestionPosition"];
 type DraftSnapshot = Dtos["QuestionDraftSnapshot"];
@@ -28,7 +30,7 @@ type Execution = Dtos["QuestionExecutionObservation"];
 type Accepted = { owner: string; receipt: Dtos["QuestionStartReceipt"] };
 type Render = (snapshot: ConsoleSnapshot, actions: ConversationConsole) => void;
 type Archive = { drafts: QuestionDrafts; binding: DraftBinding };
-export type QuestionControls = Readonly<{ stop: boolean; refresh: boolean; keep: boolean; models: boolean; live: boolean; images: boolean; device?: { imageInput: boolean } }>;
+export type QuestionControls = Readonly<{ stop: boolean; refresh: boolean; keep: boolean; models: boolean; live: boolean; images: boolean; promptSuggestions?: boolean; device?: { imageInput: boolean } }>;
 type ImagePart = Omit<Dtos["QuestionImageLocator"], "question">;
 type KeepReceipt = Dtos["QuestionKeepReceipt"];
 type ReadingPosition = Readonly<{ scrollTop: number; followingTail: boolean }>;
@@ -458,7 +460,8 @@ export class QuestionWindow {
   }
 
   mount(pane: HTMLElement, feedback: HTMLElement, closed: AbortSignal, render: Render,
-    bring: (answer: string, available: () => boolean) => Promise<string | undefined>, install: InstallSavedFlow): void {
+    bring: (answer: string, available: () => boolean) => Promise<string | undefined>, install: InstallSavedFlow,
+    focus?: { active: () => boolean; changes?: EventTarget }): void {
     const read = new AbortController();
     this.#read?.abort();
     this.#read = read;
@@ -669,6 +672,7 @@ export class QuestionWindow {
       send: () => { if (!selectingModel) void this.#submit(); }, retry: () => { if (!selectingModel) void this.#submit(true); },
       checkDelivery: () => { void this.#check(); },
       jumpLatest: () => { readingAnchor = undefined; tail.start(); },
+      dismissGhostPrompt: () => { promptSuggestions.dismiss(promptSuggestionKey()); },
       addImages: (images) => {
         if (this.controls.device?.imageInput === false) return "Image attachments are outside this device’s access.";
         if (this.#pending || this.#busy || this.#keep) return;
@@ -811,6 +815,18 @@ export class QuestionWindow {
       }
     };
 
+    const promptSuggestions = createPromptSuggestionController(() => update());
+    const promptSuggestionKey = (): string | undefined => {
+      if (!this.controls.promptSuggestions || signal.aborted || !this.#accepted || !this.#tail) return undefined;
+      if (focus && !focus.active()) return undefined;
+      if (this.#retired || this.#disposal || this.#keep || this.#busy || this.#pending || this.#stop || this.#refresh || selectingModel) return undefined;
+      if (this.#text !== "" || this.#attachments !== undefined) return undefined;
+      if (this.#drafts?.active != null) return undefined;
+      if (execution && execution.phase !== "idle") return undefined;
+      if (!hasCompletedExchange(this.#items)) return undefined;
+      return `${this.#accepted.owner}/${this.#tail.flow_id}/${this.#tail.sequence}/${this.#tail.digest}`;
+    };
+
     const update = () => {
       if (signal.aborted) return;
       transcript.updateArtifactFocus(!this.#retired && !this.#disposal);
@@ -838,6 +854,18 @@ export class QuestionWindow {
       discard.hidden = !this.#accepted || this.#retired || !!this.#keep;
       discard.disabled = (!this.#tail && !this.#disposal) || this.#busy;
       discard.textContent = this.#disposal ? "Retry discard" : "Discard";
+      const suggestionKey = promptSuggestionKey();
+      const accepted = this.#accepted;
+      const tailPosition = this.#tail;
+      promptSuggestions.sync(suggestionKey, async (reqSignal) => {
+        if (!accepted || !tailPosition) return null;
+        const { result } = await this.flow.questionPromptSuggestion(
+          { ...this.#scope(accepted), observed: tailPosition },
+          { signal: AbortSignal.any([signal, reqSignal]) },
+        );
+        return result.suggestion ?? null;
+      });
+      const ghostPrompt = promptSuggestions.visible(suggestionKey);
       render({ targetLabel: "Quick Ask", text: this.#text, feedback: this.#notice || (this.#saved && this.#saved !== "saved" ? "Some draft content is available only in this tab." : ""),
         ...(this.controls.device ? { deviceInput: true, ...(this.controls.device.imageInput ? { deviceImageInput: true } : {}) } : {}),
         editable: !this.#retired && !this.#disposal && !this.#keep,
@@ -846,7 +874,8 @@ export class QuestionWindow {
         hasPending: !!this.#pending, hasEarlierView: !followTail && contentBelow, rowsBelow: contentBelow ? rowsAbove : 0,
         ...(this.controls.models ? { settings: projectModels(), preference: { ...(appliedModelEdit ? { applied: appliedModelEdit } : {}), busy: selectingModel || this.#busy || this.#retired || !!this.#keep || !!this.#disposal,
           unsettled: false, retryable: false, message: modelNotice } } : {}),
-        ...(this.#attachments ? { attachments: this.#attachments } : {}) }, actions);
+        ...(this.#attachments ? { attachments: this.#attachments } : {}),
+        ...(ghostPrompt ? { ghostPrompt } : {}) }, actions);
     };
 
     const canRetryStop = (): boolean => {
@@ -1002,7 +1031,9 @@ export class QuestionWindow {
       observeKeep();
     };
     this.#changes.addEventListener("change", () => { update(); void showSelectedModel(); void observe(); void inspectExecution(); resumeSaved(); }, { signal });
-    signal.addEventListener("abort", () => { resize.disconnect(); void unmount(transcript); }, { once: true });
+    focus?.changes?.addEventListener("change", () => update(), { signal });
+    document.addEventListener("visibilitychange", () => update(), { signal });
+    signal.addEventListener("abort", () => { promptSuggestions.dispose(); resize.disconnect(); void unmount(transcript); }, { once: true });
     draw();
     update();
     void showSelectedModel();

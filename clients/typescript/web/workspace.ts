@@ -47,7 +47,8 @@ import type { SessionEdition } from "./session-catalog.ts";
 import type { WorkbenchElements } from "./shell-elements.ts";
 import { PreferenceReceipts } from "./preference-editor.ts";
 import { bindDraft, ConversationDrafts, tabStorage, type DraftContent } from "./tab-drafts.ts";
-import { QuestionWindow, questionImageMethod, questionKeepMethods, questionLiveMethod, questionMethods, questionModelMethods, questionRefreshMethods, questionStopMethods } from "./question-window.ts";
+import { QuestionWindow, questionImageMethod, questionKeepMethods, questionLiveMethod, questionMethods, questionModelMethods, questionPromptSuggestionMethod, questionRefreshMethods, questionStopMethods } from "./question-window.ts";
+import { setPromptSuggestionHostSync, syncPromptSuggestionFromHost } from "./prompt-suggestion-display.ts";
 import { QuestionDrafts } from "./question-drafts.ts";
 import { showCutPath } from "./path-cut.ts";
 import { sortControl } from "./rail-sort.ts";
@@ -260,6 +261,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let filePaths = false;
   let commandCompletions = false;
   let coAuthorSupported = false;
+  let promptSuggestionsSupported = false;
+  let promptSuggestionSettingSupported = false;
   let searchHistorySupported = false;
   let goalPanelSupported = false;
   const pendingGoals = new Map<string, Dtos["FlowGoalEdit"]>();
@@ -292,7 +295,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
   let historySupported = false;
   let forkSupported = false;
   let questionsSupported = false;
-  let questionControls = { stop: false, refresh: false, keep: false, models: false, live: false, images: false };
+  let questionControls = { stop: false, refresh: false, keep: false, models: false, live: false, images: false, promptSuggestions: false };
   const questionWindows = new Map<string, QuestionWindow>();
   const questionDrafts = new QuestionDrafts(tabStorage());
   let inbox: InboxControls | undefined;
@@ -2128,7 +2131,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       windowReads.set(key, read);
       selectedQuestion.mount(pane, feedback, read.signal, (snapshot, actions) => input.publish(read, snapshot, actions),
         (answer, available) => bringQuestionAnswer(selectedQuestion, key, read, sourceRead, answer, available),
-        (receipt, draft, reading) => installSavedQuestion(key, read, receipt, draft, reading));
+        (receipt, draft, reading) => installSavedQuestion(key, read, receipt, draft, reading),
+        { active: () => !openingSession && !read.signal.aborted && activeWindow === key, changes: settingsFocus });
       return () => {
         const restore = activeWindow === key;
         read.abort();
@@ -2326,6 +2330,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
           .catch(() => { if (current()) notify("Source conversation is unavailable.", false, true); });
       } } : {}),
       ...(questionsSupported ? { askQuestion: (page) => openQuestionWindow(flow, page, read) } : {}),
+      ...(promptSuggestionsSupported ? { promptSuggestions: true } : {}),
       active: () => !openingSession && !read.signal.aborted &&
         (activeWindow === undefined ? conversationRead : windowReads.get(activeWindow)) === read,
       settingsFocus,
@@ -2738,7 +2743,22 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
       questionControls = { stop: questionsSupported && questionStopMethods.every(available),
         refresh: questionsSupported && questionRefreshMethods.every(available), keep: questionsSupported && questionKeepMethods.every(available),
         models: questionsSupported && questionModelMethods.every(available), live: questionsSupported && available(questionLiveMethod),
-        images: questionsSupported && available(questionImageMethod) };
+        images: questionsSupported && available(questionImageMethod),
+        promptSuggestions: questionsSupported && available(questionPromptSuggestionMethod) };
+      promptSuggestionsSupported = conversationSupported && available("flow.prompt_suggestion");
+      promptSuggestionSettingSupported = ["settings.prompt_suggestion", "settings.prompt_suggestion.set"].every(available);
+      if (promptSuggestionSettingSupported) {
+        setPromptSuggestionHostSync((enabled) => {
+          if (api === source && !connection.signal.aborted) {
+            void source.setPromptSuggestionSetting(enabled, { signal: connection.signal }).catch(() => {});
+          }
+        });
+        void source.promptSuggestionSetting({ signal: connection.signal }).then((setting) => {
+          if (api === source && !connection.signal.aborted) syncPromptSuggestionFromHost(setting.enabled);
+        }).catch(() => {});
+      } else {
+        setPromptSuggestionHostSync(undefined);
+      }
       newSessionCommand.disabled = !available("session.create");
       const hasHostSettings = available("host.settings");
       hostSettingsProbe = hasHostSettings;
@@ -3005,7 +3025,8 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     inboxHistorySupported = false;
     linksSupported = managementSupported = namesSupported = watchersSupported = cancelWatcherSupported = saveWatcherSupported = false;
     terminalStopSupported = timersSupported = cancelTimerSupported = false;
-    coAuthorSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mediaSettings = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    coAuthorSupported = promptSuggestionsSupported = promptSuggestionSettingSupported = filePaths = imagePaths = commandCompletions = suggestSupported = storageSupported = modelTest = providerLogin = providerAccount = providerTest = providers = definitions = mcpConfig = mediaSettings = mcpBrowser = knowledgeOrganize = knowledgeEdit = knowledgeSupported = mcpSupported = searchHistorySupported = goalPanelSupported = false; pendingGoals.clear();
+    setPromptSuggestionHostSync(undefined);
     presentUsage(undefined);
     presentLogs(undefined);
     historySupported = false;
@@ -3051,7 +3072,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     windows.reset();
     questionWindows.clear();
     questionsSupported = false;
-    questionControls = { stop: false, refresh: false, keep: false, models: false, live: false, images: false };
+    questionControls = { stop: false, refresh: false, keep: false, models: false, live: false, images: false, promptSuggestions: false };
     mainSessions.clear();
     draftScope = undefined;
     preferenceScope = undefined;
@@ -3483,7 +3504,7 @@ export function bindWorkbench(elements: WorkbenchElements): () => void {
     }));
     settingsLinks.replaceChildren();
     for (const command of collectCommands(shell)) {
-      if (!["providers", "models", "aliases", "mcp", "media", "storage", "formula", "mode-theme"].includes(command.id)) continue;
+      if (!["providers", "models", "aliases", "mcp", "media", "storage", "formula", "prompt-suggestion", "mode-theme"].includes(command.id)) continue;
       settingsLinks.append(button(command.label, command.label, () => {
         settings.node.close();
         if (usable(shell, command.control)) command.control.click();

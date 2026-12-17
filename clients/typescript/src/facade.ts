@@ -58,6 +58,7 @@ type QuestionKeepStatus = QuestionTarget & Omit<Dtos["QuestionKeepStatusRequest"
 type QuestionKeepInstalled = QuestionTarget & Omit<Dtos["QuestionKeepInstalledRequest"], "question">;
 type QuestionModelCheck = QuestionTarget & Omit<Dtos["QuestionModelCheckRequest"], "question">;
 type QuestionModelOptions = Omit<Dtos["QuestionModelOptionsRequest"], "question" | "flow"> & { question?: QuestionTarget };
+type QuestionPromptSuggestion = QuestionTarget & Omit<Dtos["QuestionPromptSuggestionRequest"], "question">;
 
 function source(condition: boolean, message: string): asserts condition {
   if (!condition) throw new ClientError("source", message);
@@ -288,6 +289,9 @@ const workspaceOpenStatus = checked(methods["project.workspaceOpenStatus"], (req
 
 const gitCoAuthorSet = checked(methods["settings.git_co_author.set"], () => {}, (request, result) => {
   source(result.enabled === request.enabled, "Commit co-author receipt differs from the requested value");
+});
+const promptSuggestionSet = checked(methods["settings.prompt_suggestion.set"], () => {}, (request, result) => {
+  source(result.enabled === request.enabled, "Prompt suggestion setting receipt differs from the requested value");
 });
 const flows = checked(methods["session.flows"], (request) => {
   canonicalUuid(request.session_id);
@@ -1619,6 +1623,25 @@ const questionModelOptions = checked(methods["question.model_options"], (request
   if (result.catalog) source(request.catalog_query != null && result.catalog.rows.length <= 128, "Quick Ask catalog differs from the requested search");
 });
 
+const questionPromptSuggestion = checked(methods["question.prompt_suggestion"], (request) => {
+  questionTarget(request.question);
+  questionPosition(request.question.identity, request.question.host_generation, request.observed);
+}, (request, result) => {
+  sameQuestionTarget(request.question, result.question);
+  questionPosition(request.question.identity, request.question.host_generation, result.observed);
+  source(result.observed.sequence === request.observed.sequence && result.observed.digest === request.observed.digest,
+    "Quick Ask prompt suggestion used another transcript boundary");
+});
+
+const flowPromptSuggestion = checked(methods["flow.prompt_suggestion"], (request) => {
+  flowSource(request.flow);
+  canonicalUuid(request.head.branch);
+}, (request, result) => {
+  sameFlow(request.flow, result.flow);
+  source(sameId(request.head.branch, result.head.branch) && request.head.version === result.head.version,
+    "Prompt suggestion belongs to another conversation head");
+});
+
 const historyActions = {
   stop: checked(methods["flow.history_stop"], historyQuery, historyRecord),
   apply: checked(methods["flow.history_apply"], historyQuery, (query, record) => {
@@ -2381,6 +2404,22 @@ export class FlowClient {
     });
   }
 
+  async promptSuggestion(head: Dtos["HistoryHead"], options: RequestOptions = {}): Promise<FlowResult<Dtos["FlowPromptSuggestionResponse"]>> {
+    return Object.freeze({
+      flow: this.address,
+      result: await this.#transport.request(flowPromptSuggestion, { flow: this.#address, head }, options),
+    });
+  }
+
+  async questionPromptSuggestion(input: QuestionPromptSuggestion, options: RequestOptions = {}): Promise<FlowResult<Dtos["QuestionPromptSuggestionResponse"]>> {
+    const { question_id, request_id, owner_generation, host_generation, observed } = input;
+    const question = { identity: { source: this.#address, question_id, request_id }, owner_generation, host_generation };
+    return Object.freeze({
+      flow: this.address,
+      result: await this.#transport.request(questionPromptSuggestion, { question, observed }, options),
+    });
+  }
+
   async historyRecoverInput(applied: Dtos["HistoryOperationRecord"], input: string,
     options: RequestOptions = {}): Promise<FlowResult<Dtos["HistoryRecoveredInput"]>> {
     const { request, status } = applied;
@@ -2984,6 +3023,14 @@ export class AtmanClient {
 
   setGitCoAuthor(enabled: boolean, options: RequestOptions = {}): Promise<Dtos["GitCoAuthorSetting"]> {
     return this.#transport.request(gitCoAuthorSet, { enabled }, options);
+  }
+
+  promptSuggestionSetting(options: RequestOptions = {}): Promise<Dtos["PromptSuggestionSetting"]> {
+    return this.#transport.request(methods["settings.prompt_suggestion"], {}, options);
+  }
+
+  setPromptSuggestionSetting(enabled: boolean, options: RequestOptions = {}): Promise<Dtos["PromptSuggestionSetting"]> {
+    return this.#transport.request(promptSuggestionSet, { enabled }, options);
   }
 
   session(sessionId: string): SessionClient { return new SessionClient(this.#transport, sessionId); }

@@ -18,7 +18,7 @@
   import type { ConsoleSnapshot } from "./conversation.ts";
 
   let { history, completeFlows, completePaths, openApprovals, inbox, edit, send, checkDelivery, retry, jumpLatest, showHistory, askQuestion, addImages, removeAttachment, editQuote, browseModels,
-    editPreference, checkPreference, retryPreference, discardPreference }: {
+    editPreference, checkPreference, retryPreference, discardPreference, dismissGhostPrompt }: {
     openApprovals: (view: ApprovalView, trigger: HTMLButtonElement) => void;
     inbox: (identity: number, action: InboxAction) => void;
     history: () => string[];
@@ -39,6 +39,7 @@
     checkPreference: (identity: number) => void;
     retryPreference: (identity: number) => void;
     discardPreference: (identity: number) => void;
+    dismissGhostPrompt?: () => void;
   } = $props();
 
   let view: ConsoleSnapshot = $state.raw({
@@ -130,7 +131,7 @@
       workspace.removeEventListener("drop", onWorkspaceDrop);
     };
   });
-  let composing = false;
+  let composing = $state(false);
   type Completion = { token: string; label: string; insert?: string; control?: HTMLButtonElement };
   let completions = $state.raw<Completion[]>([]);
   let completionIndex = $state(0);
@@ -230,6 +231,16 @@
   let draft = new PastedDraft();
   let displayed = $state("");
   let lastFold = $state<number>();
+  let visibleGhost = $derived(
+    view.editable && !displayed && !composing && !view.attachments && !completions.length && !view.hasPending
+      ? (view.ghostPrompt || undefined)
+      : undefined
+  );
+  function acceptGhostPrompt(): void {
+    if (!editor || !visibleGhost) return;
+    replaceText(visibleGhost, 0, 0);
+    editor.focus({ preventScroll: true });
+  }
   let identityKey: object | undefined;
   let beforeEdit: readonly [number, number] | undefined;
   let quoteExpanded = $state(false);
@@ -371,6 +382,17 @@
       return;
     }
     if (event.altKey) return;
+    if (!event.ctrlKey && !event.shiftKey && key === "arrowright" && visibleGhost &&
+        editor.value === "" && editor.selectionStart === 0 && editor.selectionEnd === 0) {
+      event.preventDefault();
+      if (!event.repeat) acceptGhostPrompt();
+      return;
+    }
+    if (!event.ctrlKey && !event.shiftKey && key === "escape" && visibleGhost) {
+      event.preventDefault();
+      dismissGhostPrompt?.();
+      return;
+    }
     if (!event.ctrlKey && !event.shiftKey && key === "f4" && view.attachments?.quote) {
       event.preventDefault();
       if (!event.repeat) quoteExpanded = !quoteExpanded;
@@ -717,19 +739,30 @@
       <input type="file" hidden multiple accept={imageMimeTypes} bind:this={filePicker} data-binding={binding} onchange={chooseFiles} />
     {/key}
   {/if}
-  <textarea bind:this={editor} data-binding={binding} rows="3" aria-label="Message" placeholder="Message…" value={displayed}
-    readonly={!view.editable} enterkeyhint={view.deviceInput ? "send" : undefined}
-    aria-autocomplete="list" aria-haspopup="listbox" aria-controls={completions.length ? completionId : undefined}
-    aria-activedescendant={completions.length ? completionId + "-" + completionIndex : undefined}
-    onblur={closeCompletions} onfocus={completeCommand}
-    onbeforeinput={(event) => { if (current(event)) beforeEdit = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }}
-    oninput={(event) => {
-      if (current(event)) { quiet.edited(); recalled = undefined; publishDraft(draft.input(event.currentTarget.value, beforeEdit)); beforeEdit = undefined; }
-    }}
-    oncopy={(event) => copySelection(event, false)} oncut={(event) => copySelection(event, true)}
-    oncompositionstart={(event) => { if (current(event)) { composing = true; closeCompletions(); } }}
-    oncompositionend={(event) => { if (current(event)) { composing = false; completeCommand(); } }}
-    onkeydown={onKeydown} onpaste={paste}></textarea>
+  <div class="editor-stack" data-has-ghost={visibleGhost ? "true" : undefined}>
+    {#if visibleGhost}
+      <div class="ghost-overlay" aria-hidden="true">
+        <span class="ghost-text">{visibleGhost}</span><span class="ghost-key">→</span>
+      </div>
+    {/if}
+    <textarea bind:this={editor} data-binding={binding} rows="3" aria-label="Message" placeholder={visibleGhost ? "" : "Message…"} value={displayed}
+      readonly={!view.editable} enterkeyhint={view.deviceInput ? "send" : undefined}
+      aria-autocomplete="list" aria-haspopup="listbox" aria-controls={completions.length ? completionId : undefined}
+      aria-activedescendant={completions.length ? completionId + "-" + completionIndex : undefined}
+      onblur={closeCompletions} onfocus={completeCommand}
+      onbeforeinput={(event) => { if (current(event)) beforeEdit = [event.currentTarget.selectionStart, event.currentTarget.selectionEnd]; }}
+      oninput={(event) => {
+        if (current(event)) { quiet.edited(); recalled = undefined; publishDraft(draft.input(event.currentTarget.value, beforeEdit)); beforeEdit = undefined; }
+      }}
+      oncopy={(event) => copySelection(event, false)} oncut={(event) => copySelection(event, true)}
+      oncompositionstart={(event) => { if (current(event)) { composing = true; closeCompletions(); } }}
+      oncompositionend={(event) => { if (current(event)) { composing = false; completeCommand(); } }}
+      onkeydown={onKeydown} onpaste={paste}></textarea>
+    {#if visibleGhost}
+      <button type="button" class="ghost-accept-touch" aria-label="Use suggested prompt" title="Use suggested prompt"
+        data-binding={binding} onclick={(event) => { if (current(event)) acceptGhostPrompt(); }}>→</button>
+    {/if}
+  </div>
 
   {#if completions.length}
     <div class="completion-list" id={completionId} role="listbox" aria-label={displayed.startsWith("@") ? "Path completions" : displayed.startsWith("!") ? "Interjection completions" : "Command completions"}>
@@ -1004,6 +1037,49 @@
     font-weight: bold;
   }
 
+  .editor-stack {
+    display: grid;
+    position: relative;
+  }
+
+  .editor-stack > textarea,
+  .ghost-overlay {
+    grid-area: 1 / 1;
+    --editor-padding: 0.65rem;
+    padding: var(--editor-padding) 0.85rem;
+    font: var(--fs)/1.5 var(--atman-mono);
+  }
+
+  .ghost-overlay {
+    pointer-events: none;
+    user-select: none;
+    color: var(--faint);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    min-inline-size: 0;
+  }
+
+  .ghost-key {
+    margin-inline-start: 0.75ch;
+    opacity: 0.7;
+  }
+
+  .ghost-accept-touch {
+    display: none;
+    position: absolute;
+    inset-block-start: 0.35rem;
+    inset-inline-end: 0.45rem;
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    border: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--surface);
+    color: var(--accent);
+    font: var(--fs-xs)/1 var(--atman-mono);
+    z-index: 2;
+  }
+
   textarea {
     --editor-padding: 0.65rem;
     display: block;
@@ -1130,10 +1206,12 @@
     .console-top, .trust, .top-controls, .model-settings, .composer-buttons { gap: .18rem; }
     .console-target { max-inline-size: 12ch; }
     .top-controls > button, .composer-buttons button { min-inline-size: 2rem; }
-    textarea { padding: 0.55rem 0.65rem; }
+    textarea, .ghost-overlay { padding: 0.55rem 0.65rem; }
   }
   @media (pointer: coarse) {
-    textarea { font-size: max(1rem, 16px); }
+    textarea, .ghost-overlay { font-size: max(1rem, 16px); }
+    .ghost-overlay { padding-inline-end: 3rem; }
+    .ghost-accept-touch { display: inline-flex; align-items: center; justify-content: center; }
     .console-button, .model { min-block-size: 40px; }
     .composer-buttons button { min-inline-size: 42px; }
   }

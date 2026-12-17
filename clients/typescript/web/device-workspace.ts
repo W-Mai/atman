@@ -13,7 +13,7 @@ import { flowWindows } from "./flow-windows.ts";
 import { sameHistoryHead } from "./history-controller.ts";
 import { QuestionDrafts } from "./question-drafts.ts";
 import { QuestionWindow, type QuestionControls, questionImageMethod, questionKeepMethods, questionLiveMethod, questionMethods,
-  questionModelMethods, questionRefreshMethods, questionStopMethods } from "./question-window.ts";
+  questionModelMethods, questionPromptSuggestionMethod, questionRefreshMethods, questionStopMethods } from "./question-window.ts";
 import { showConversation } from "./conversation.ts";
 import type { ConversationDraftView, ConversationMemory, ConversationSeed } from "./conversation.ts";
 import { ConversationReading } from "./conversation-reading.ts";
@@ -105,6 +105,7 @@ type Binding = {
   history?: true;
   images?: true;
   previewBlocks?: true;
+  promptSuggestions?: true;
   inbox?: InboxControls;
   ready?: true;
 };
@@ -218,6 +219,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
   let conversation: ConversationDraftView | undefined;
   let paging = false;
   let activeQuestion: string | undefined;
+  const focusChanges = new EventTarget();
   const questionDrafts = new QuestionDrafts(storage);
   const questionViews = new Map<string, { question: QuestionWindow; read?: AbortController }>();
   const windows = flowWindows(content.parentElement!, content, status, composer, (key) => {
@@ -225,10 +227,12 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
     input?.activate(key === undefined ? read : questionViews.get(key)?.read);
     if (!key) input?.presentApprovals(approvalView);
     if (key) fork.focusChanged();
+    focusChanges.dispatchEvent(new Event("change"));
     syncActivity();
     const pane = windows.activeContent();
     if (pane) showConversationTarget(pane);
   });
+  window.addEventListener("focus", () => focusChanges.dispatchEvent(new Event("change")), listener);
   let renewing: Promise<BrowserDeviceSession> | undefined;
   let foregroundCheck: Promise<void> | undefined;
   let pending: string | undefined;
@@ -669,6 +673,8 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       ...(seed ? { seed } : cached ? { cached } : {}),
       reading: { archive: reading, scope: source.device.id },
       active: () => read === view && binding === source && !activeQuestion,
+      settingsFocus: focusChanges,
+      ...(source.promptSuggestions ? { promptSuggestions: true } : {}),
       ...(source.live ? { live: true } : {}),
       ...source.workDetails,
       ...(source.images ? { images: true } : {}),
@@ -804,7 +810,7 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
           windows.close(key);
           void loadDirectory();
           return true;
-        });
+        }, { active: current, changes: focusChanges });
       return () => {
         reader.abort();
         delete entry.read;
@@ -1066,11 +1072,14 @@ export function bindDeviceWorkbench(elements: WorkbenchElements, native?: {
       if ((permission === "send" || permission === "send_and_approve") && supports("flow.submit") && supports("flow.input_status")) {
         input = sharedConsole(composer, openApprovals);
         const available = (name: string) => supports(name as keyof typeof methods);
+        if (supports("flow.prompt_suggestion")) current.promptSuggestions = true;
         if (device.scope.quick_ask && questionMethods.every(available)) {
           current.questions = {
             stop: questionStopMethods.every(available), refresh: questionRefreshMethods.every(available),
             keep: questionKeepMethods.every(available), models: questionModelMethods.every(available),
-            live: available(questionLiveMethod), images: available(questionImageMethod), device: { imageInput: device.scope.image_input === true },
+            live: available(questionLiveMethod), images: available(questionImageMethod),
+            promptSuggestions: available(questionPromptSuggestionMethod),
+            device: { imageInput: device.scope.image_input === true },
           };
         }
         if (device.scope.model_settings && (["flow.composer", "flow.composer.prepare", "flow.composer.preference.set",
