@@ -49,9 +49,9 @@ fs2        = "0.4"
 vt100       = "0.16"
 
 [profile.release]
-lto = "thin"
+lto = false
 
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
-lto = "thin"
+lto = false
