@@ -18,7 +18,8 @@ use atman_proto::{
     client::{CapabilitySet, decode_response},
     composer::{
         ComposerPreferenceResponse, ComposerPreferenceStatusRequest, FlowComposerRequest,
-        FlowComposerResponse, ImagePathCompletions, ImagePathQuery, SetComposerPreferenceRequest,
+        FlowComposerResponse, FlowPromptSuggestionRequest, FlowPromptSuggestionResponse,
+        ImagePathCompletions, ImagePathQuery, SetComposerPreferenceRequest,
     },
     conversation::{
         ConversationUsageLocator, ReadConversationRequest, ReadConversationResponse,
@@ -85,17 +86,18 @@ use atman_proto::{
         QuestionFollowupStatusRequest, QuestionFollowupStatusResponse,
         QuestionKeepInstalledRequest, QuestionKeepRequest, QuestionKeepResponse,
         QuestionKeepStatusRequest, QuestionModelCheckRequest, QuestionModelCheckResponse,
-        QuestionModelOptionsRequest, QuestionModelOptionsResponse, QuestionRefreshRequest,
-        QuestionRefreshResponse, QuestionStatusRequest, QuestionStatusResponse,
-        QuestionStopRequest, QuestionStopResponse, QuestionTranscriptState,
-        ReadQuestionObservationRequest, ReadQuestionObservationResponse, StartQuestionRequest,
-        StartQuestionResponse,
+        QuestionModelOptionsRequest, QuestionModelOptionsResponse, QuestionPromptSuggestionRequest,
+        QuestionPromptSuggestionResponse, QuestionRefreshRequest, QuestionRefreshResponse,
+        QuestionStatusRequest, QuestionStatusResponse, QuestionStopRequest, QuestionStopResponse,
+        QuestionTranscriptState, ReadQuestionObservationRequest, ReadQuestionObservationResponse,
+        StartQuestionRequest, StartQuestionResponse,
     },
     responses::{
         ControlFlowResponse, FlowEventBatch, FlowEventPage, FlowListPage, HostSessionsPage,
         InputStatusResponse, InvokeFlowResponse, LaunchFlowResponse, ListSessionsRequest,
         ListSessionsResponse, ReadHostSessions, SessionView, SubmitFlowResponse,
     },
+    settings::{PromptSuggestionSetting, ReadPromptSuggestionRequest},
     worktrees::{
         ChangeHostWorktree, ChangeWorktree, HostWorktreeChangeResponse, HostWorktreeDirectoryPage,
         HostWorktreeRegistryView, ReadHostWorktreeDirectory, ReadHostWorktreeRegistry,
@@ -781,6 +783,20 @@ impl HttpClient {
         Ok(response)
     }
 
+    pub async fn question_prompt_suggestion(
+        &self,
+        request: &QuestionPromptSuggestionRequest,
+    ) -> Result<QuestionPromptSuggestionResponse> {
+        flow_identity(&request.question.identity.source)?;
+        let response: QuestionPromptSuggestionResponse = self
+            .typed(Method::QuestionPromptSuggestion, request)
+            .await?;
+        if response.question != request.question || response.observed != request.observed {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
     pub async fn conversation_artifact(
         &self,
         request: &atman_proto::conversation::ReadConversationArtifactRequest,
@@ -1197,6 +1213,48 @@ impl HttpClient {
         flow_identity(&request.flow)?;
         let response: FlowComposerResponse = self.typed(Method::FlowComposer, &request).await?;
         if response.flow != request.flow {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn flow_prompt_suggestion(
+        &self,
+        request: FlowPromptSuggestionRequest,
+    ) -> Result<FlowPromptSuggestionResponse> {
+        flow_identity(&request.flow)?;
+        if request.head.branch.is_nil() {
+            return Err(ClientError::InvalidRequest(
+                "history branch must not be nil",
+            ));
+        }
+        let response: FlowPromptSuggestionResponse =
+            self.typed(Method::FlowPromptSuggestion, &request).await?;
+        if response.flow != request.flow || response.head != request.head {
+            return Err(ClientError::ResponseSource);
+        }
+        Ok(response)
+    }
+
+    pub async fn prompt_suggestion_setting(&self) -> Result<PromptSuggestionSetting> {
+        self.typed(
+            Method::SettingsPromptSuggestion,
+            &ReadPromptSuggestionRequest {},
+        )
+        .await
+    }
+
+    pub async fn set_prompt_suggestion_setting(
+        &self,
+        enabled: bool,
+    ) -> Result<PromptSuggestionSetting> {
+        let response: PromptSuggestionSetting = self
+            .typed(
+                Method::SettingsPromptSuggestionSet,
+                &PromptSuggestionSetting { enabled },
+            )
+            .await?;
+        if response.enabled != enabled {
             return Err(ClientError::ResponseSource);
         }
         Ok(response)

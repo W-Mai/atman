@@ -92,6 +92,9 @@ pub(super) async fn dispatch(
         Request::QuestionKeepStatus(request) => keep_status(state, request, actor.user),
         Request::QuestionModelCheck(request) => check_model(state, request, actor.user).await,
         Request::QuestionModelOptions(request) => model_options(state, request, actor.user).await,
+        Request::QuestionPromptSuggestion(request) => {
+            prompt_suggestion(state, request, actor.user).await
+        }
         Request::QuestionStart(request) => {
             super::service(state)
                 .start_question(state, request, actor)
@@ -145,6 +148,7 @@ impl DeviceQuestion {
                 | Method::QuestionKeepInstalled
                 | Method::QuestionModelCheck
                 | Method::QuestionModelOptions
+                | Method::QuestionPromptSuggestion
         )
     }
 
@@ -550,6 +554,61 @@ async fn model_options(
         question: request.question,
         model: composer::model(snapshot.model),
         catalog: snapshot.catalog.map(composer::catalog),
+    })?)
+}
+
+pub(super) fn validate_prompt_suggestion(
+    request: &QuestionPromptSuggestionRequest,
+) -> Result<(), JsonRpcError> {
+    let question = &request.question;
+    validate_target(question, None)?;
+    if !matches_position(
+        &question.identity,
+        question.host_generation,
+        &request.observed,
+    ) {
+        return Err(JsonRpcError::invalid_params(
+            "invalid Quick Ask prompt suggestion position",
+        ));
+    }
+    Ok(())
+}
+
+async fn prompt_suggestion(
+    state: &Arc<DaemonState>,
+    request: QuestionPromptSuggestionRequest,
+    user: Uuid,
+) -> Result<Value> {
+    let suggestion = if state.is_stopping() {
+        None
+    } else if let Some(service) = state.session_service.get() {
+        if let Some((session, worker)) = service
+            .host
+            .loaded_question(&core_target(&request.question), user)
+            .await?
+        {
+            super::prompt_suggestion::generate_for_loaded(
+                state,
+                service,
+                &session,
+                &worker,
+                atman_runtime::prompt_suggestion::FreshnessKey::Transient(
+                    FlowPosition::Transient {
+                        transient: core_position(request.observed.clone()),
+                    },
+                ),
+            )
+            .await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(serde_json::to_value(QuestionPromptSuggestionResponse {
+        question: request.question,
+        observed: request.observed,
+        suggestion,
     })?)
 }
 

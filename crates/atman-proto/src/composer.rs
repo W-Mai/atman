@@ -188,6 +188,8 @@ pub struct ComposerEscalation {
 pub struct FlowComposerResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics_animation: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestion: Option<bool>,
     pub flow: FlowAddress,
     pub revision: String,
     pub model: ComposerModelState,
@@ -372,4 +374,19 @@ pub struct ComposerModelChoice {
     pub model: String,
     #[schema(min_length = 1, max_length = 512)]
     pub provider: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlowPromptSuggestionRequest {
+    pub flow: FlowAddress,
+    pub head: crate::history::HistoryHead,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct FlowPromptSuggestionResponse {
+    pub flow: FlowAddress,
+    pub head: crate::history::HistoryHead,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
 }

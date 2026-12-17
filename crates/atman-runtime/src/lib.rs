@@ -87,6 +87,7 @@ pub mod presentation;
 pub mod preview_store;
 pub mod project_catalog;
 pub mod projection;
+pub mod prompt_suggestion;
 pub mod provider;
 pub mod provider_lifecycle;
 pub mod providers;

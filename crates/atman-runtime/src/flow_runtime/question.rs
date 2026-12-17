@@ -129,6 +129,15 @@ impl RuntimeHost {
         };
         Ok(Ok((session, worker)))
     }
+
+    /// Observe an already-live temporary Quick Ask owner without opening or mutating it.
+    pub async fn loaded_question(
+        &self,
+        target: &QuestionTarget,
+        user: Uuid,
+    ) -> anyhow::Result<Option<(SessionHandle, FlowWorker)>> {
+        Ok(self.question_owner(target, user).await?.ok())
+    }
 }
 
 /// The host authenticates `user`; source identity is an observation, never an access grant.

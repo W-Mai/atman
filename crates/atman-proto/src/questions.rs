@@ -536,3 +536,18 @@ pub struct QuestionModelOptionsResponse {
     pub model: ComposerModelState,
     pub catalog: Option<ComposerModelCatalog>,
 }
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionPromptSuggestionRequest {
+    pub question: QuestionTarget,
+    pub observed: QuestionPosition,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct QuestionPromptSuggestionResponse {
+    pub question: QuestionTarget,
+    pub observed: QuestionPosition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+}

@@ -242,6 +242,7 @@ pub const LOOP_FINAL_ANSWER_MD: &str = r#"Agent loop control (not a new user req
 pub const AGENT_DELIVERY_AT: &str = include_str!("../templates/flows/agent-delivery.at");
 pub const QUICKASK_AT: &str = include_str!("../templates/commands/quickask.at");
 pub const QUICKASK_MD: &str = include_str!("../templates/prompts/quickask.md");
+pub const PROMPT_SUGGESTION_MD: &str = include_str!("../templates/prompts/prompt-suggestion.md");
 
 pub const AGENT_AT: &str = r#"use "user:agent-delivery.at"::deliver
 
@@ -775,6 +776,12 @@ pub fn write_managed_template(path: &Path, contents: &str) -> Result<bool> {
     replace_template(path, contents, TemplateUpdate::Managed)
 }
 
+/// Seed a user-editable prompt file once without ever overwriting existing user content.
+pub fn ensure_user_prompt_suggestion_template(config_dir: &Path) -> Result<bool> {
+    let path = config_dir.join("prompts").join("prompt-suggestion.md");
+    replace_template(&path, PROMPT_SUGGESTION_MD, TemplateUpdate::Unchanged(None))
+}
+
 fn read_template(path: &Path) -> Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(existing) => Ok(Some(existing)),
@@ -961,6 +968,8 @@ pub fn ensure_managed_agent_at(config_dir: &Path) -> Result<()> {
             .1;
         install_role_prompt(&path, content, hashes)?;
     }
+
+    ensure_user_prompt_suggestion_template(config_dir)?;
 
     Ok(())
 }

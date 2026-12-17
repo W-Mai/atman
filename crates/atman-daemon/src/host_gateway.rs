@@ -403,6 +403,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
                 Some(value.flow.session_id.0)
             })
         }
+        Method::FlowPromptSuggestion => {
+            parsed::<atman_proto::composer::FlowPromptSuggestionRequest>(params, |value| {
+                Some(value.flow.session_id.0)
+            })
+        }
         Method::FlowComposerPrepare => {
             parsed::<FlowRequest>(params, |value| Some(value.flow.session_id.0))
         }
@@ -527,6 +532,11 @@ fn target(method: Method, params: &Value) -> Option<Target> {
         Method::QuestionModelOptions => {
             parsed::<atman_proto::questions::QuestionModelOptionsRequest>(params, |value| {
                 Some(value.flow.session_id.0)
+            })
+        }
+        Method::QuestionPromptSuggestion => {
+            parsed::<atman_proto::questions::QuestionPromptSuggestionRequest>(params, |value| {
+                Some(value.question.identity.source.session_id.0)
             })
         }
         Method::FlowInbox => parsed::<atman_proto::inbox::ReadFlowInboxRequest>(params, |value| {

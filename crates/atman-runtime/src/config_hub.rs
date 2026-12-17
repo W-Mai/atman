@@ -1193,6 +1193,34 @@ impl ConfigHub {
         self.config_boolean("git", "co_author", true)
     }
 
+    pub fn prompt_suggestion_enabled(&self) -> Result<bool, ConfigError> {
+        self.config_boolean("composer", "prompt_suggestion", true)
+    }
+
+    pub fn prompt_suggestion_model(&self) -> Result<Option<String>, ConfigError> {
+        let text = self.read_config_toml()?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        let document = text.parse::<toml_edit::DocumentMut>()?;
+        let Some(composer) = document.get("composer") else {
+            return Ok(None);
+        };
+        let Some(composer) = composer.as_table_like() else {
+            return Err(ConfigError::Invalid("composer is not a table".into()));
+        };
+        let Some(model) = composer.get("prompt_suggestion_model") else {
+            return Ok(None);
+        };
+        let Some(model) = model.as_str() else {
+            return Err(ConfigError::Invalid(
+                "composer.prompt_suggestion_model is not a string".into(),
+            ));
+        };
+        let trimmed = model.trim();
+        Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+    }
+
     fn config_boolean(&self, table: &str, key: &str, default: bool) -> Result<bool, ConfigError> {
         let text = self.read_config_toml()?;
         let document = text.parse::<toml_edit::DocumentMut>()?;
@@ -1216,6 +1244,10 @@ impl ConfigHub {
 
     pub fn set_git_co_author_enabled(&self, enabled: bool) -> Result<(), ConfigError> {
         self.set_config_boolean("git", "co_author", enabled)
+    }
+
+    pub fn set_prompt_suggestion_enabled(&self, enabled: bool) -> Result<(), ConfigError> {
+        self.set_config_boolean("composer", "prompt_suggestion", enabled)
     }
 
     fn set_config_boolean(&self, table: &str, key: &str, enabled: bool) -> Result<(), ConfigError> {

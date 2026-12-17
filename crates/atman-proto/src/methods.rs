@@ -112,6 +112,8 @@ methods! {
     ProjectWorkspaceOpenStatus, PROJECT_WORKSPACE_OPEN_STATUS, "project.workspaceOpenStatus", Query, Some("WorkspaceOpenStatusRequest"), Some("WorkspaceOpenResponse");
     SettingsGitCoAuthor, SETTINGS_GIT_CO_AUTHOR, "settings.git_co_author", Query, Some("ReadGitCoAuthorRequest"), Some("GitCoAuthorSetting");
     SettingsGitCoAuthorSet, SETTINGS_GIT_CO_AUTHOR_SET, "settings.git_co_author.set", Command, Some("GitCoAuthorSetting"), Some("GitCoAuthorSetting");
+    SettingsPromptSuggestion, SETTINGS_PROMPT_SUGGESTION, "settings.prompt_suggestion", Query, Some("ReadPromptSuggestionRequest"), Some("PromptSuggestionSetting");
+    SettingsPromptSuggestionSet, SETTINGS_PROMPT_SUGGESTION_SET, "settings.prompt_suggestion.set", Command, Some("PromptSuggestionSetting"), Some("PromptSuggestionSetting");
     SessionCreate, SESSION_CREATE, "session.create", Command, Some("CreateSessionRequest"), Some("SessionView");
     SessionOpen, SESSION_OPEN, "session.open", Command, Some("SessionRequest"), Some("SessionView");
     SessionAutoName, SESSION_AUTO_NAME, "session.auto_name", Command, Some("NameSessionRequest"), Some("EditSessionResponse");
@@ -163,6 +165,7 @@ methods! {
     FlowOverviewResources, FLOW_OVERVIEW_RESOURCES, "flow.overview_resources", Query, Some("FlowRequest"), Some("FlowOverviewResourcesResponse");
     FlowWorkspace, FLOW_WORKSPACE, "flow.workspace", Query, Some("FlowRequest"), Some("FlowWorkspaceDetails");
     FlowComposer, FLOW_COMPOSER, "flow.composer", Query, Some("FlowComposerRequest"), Some("FlowComposerResponse");
+    FlowPromptSuggestion, FLOW_PROMPT_SUGGESTION, "flow.prompt_suggestion", Query, Some("FlowPromptSuggestionRequest"), Some("FlowPromptSuggestionResponse");
     FlowComposerPrepare, FLOW_COMPOSER_PREPARE, "flow.composer.prepare", Command, Some("FlowRequest"), Some("FlowComposerResponse");
     FlowCommandCompletions, FLOW_COMMAND_COMPLETIONS, "flow.command_completions", Query, Some("CommandCompletionQuery"), Some("CommandCompletions");
     FlowPathCompletions, FLOW_PATH_COMPLETIONS, "flow.path_completions", Query, Some("ImagePathQuery"), Some("ImagePathCompletions");
@@ -198,6 +201,7 @@ methods! {
     QuestionKeepInstalled, QUESTION_KEEP_INSTALLED, "question.keep_installed", Command, Some("QuestionKeepInstalledRequest"), Some("QuestionKeepResponse");
     QuestionModelCheck, QUESTION_MODEL_CHECK, "question.model_check", Query, Some("QuestionModelCheckRequest"), Some("QuestionModelCheckResponse");
     QuestionModelOptions, QUESTION_MODEL_OPTIONS, "question.model_options", Query, Some("QuestionModelOptionsRequest"), Some("QuestionModelOptionsResponse");
+    QuestionPromptSuggestion, QUESTION_PROMPT_SUGGESTION, "question.prompt_suggestion", Query, Some("QuestionPromptSuggestionRequest"), Some("QuestionPromptSuggestionResponse");
     FlowInbox, FLOW_INBOX, "flow.inbox", Query, Some("ReadFlowInboxRequest"), Some("ReadFlowInboxResponse");
     FlowLinks, FLOW_LINKS, "flow.links", Query, Some("ReadLinks"), Some("LinksPage");
     FlowWatchDirectory, FLOW_WATCH_DIRECTORY, "flow.watch_directory", Query, Some("ReadWatchDirectory"), Some("WatchDirectoryPage");

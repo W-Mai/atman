@@ -50,6 +50,12 @@ pub const META_COMMANDS: &[MetaCommand] = &[
         aliases: &[],
     },
     MetaCommand {
+        name: "prompt-suggestion",
+        desc: "toggle next-turn ghost prompt suggestions in the focused composer",
+        usage: ":prompt-suggestion",
+        aliases: &[],
+    },
+    MetaCommand {
         name: "panel",
         desc: "open the command palette (Ctrl+P)",
         usage: ":panel",

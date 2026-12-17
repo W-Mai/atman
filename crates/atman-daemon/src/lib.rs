@@ -543,6 +543,7 @@ async fn dispatch_with_routing(
         | Method::FlowOverviewResources
         | Method::FlowWorkspace
         | Method::FlowComposer
+        | Method::FlowPromptSuggestion
         | Method::FlowComposerPrepare
         | Method::FlowCommandCompletions
         | Method::FlowPathCompletions
@@ -578,6 +579,7 @@ async fn dispatch_with_routing(
         | Method::QuestionKeepInstalled
         | Method::QuestionModelCheck
         | Method::QuestionModelOptions
+        | Method::QuestionPromptSuggestion
         | Method::FlowInbox
         | Method::FlowLinks
         | Method::FlowWatchDirectory
@@ -817,6 +819,19 @@ async fn dispatch_with_routing(
         }
         Method::SettingsGitCoAuthor | Method::SettingsGitCoAuthorSet => {
             match git_co_author_setting(
+                &state,
+                method,
+                req.params.unwrap_or(json!({})),
+                principal_id,
+            )
+            .await
+            {
+                Ok(setting) => typed_response(id, setting),
+                Err(error) => JsonRpcResponse::err(id, error),
+            }
+        }
+        Method::SettingsPromptSuggestion | Method::SettingsPromptSuggestionSet => {
+            match prompt_suggestion_setting(
                 &state,
                 method,
                 req.params.unwrap_or(json!({})),
@@ -1275,6 +1290,45 @@ async fn git_co_author_setting(
     .await
     .map_err(|_| JsonRpcError::application("Settings worker is unavailable"))?
     .map_err(|_| JsonRpcError::application("Unable to access the global Commit Co-author setting"))
+}
+
+async fn prompt_suggestion_setting(
+    state: &DaemonState,
+    method: Method,
+    params: serde_json::Value,
+    principal: &str,
+) -> Result<atman_proto::settings::PromptSuggestionSetting, JsonRpcError> {
+    use atman_proto::settings::{PromptSuggestionSetting, ReadPromptSuggestionRequest};
+    use atman_runtime::config_hub::ConfigHub;
+
+    flow_service::authorize_operator(principal)?;
+    let update = if method == Method::SettingsPromptSuggestionSet {
+        let setting: PromptSuggestionSetting = serde_json::from_value(params)
+            .map_err(|_| JsonRpcError::invalid_params("expected an enabled boolean"))?;
+        let operation = state
+            .runtime_host()
+            .retain_host_operation()
+            .map_err(|_| JsonRpcError::application("Settings host is stopping"))?;
+        Some((setting, operation))
+    } else {
+        serde_json::from_value::<ReadPromptSuggestionRequest>(params)
+            .map_err(|_| JsonRpcError::invalid_params("expected empty settings parameters"))?;
+        None
+    };
+    tokio::task::spawn_blocking(move || {
+        let config = ConfigHub::global()?;
+        if let Some((setting, _operation)) = update {
+            config.set_prompt_suggestion_enabled(setting.enabled)?;
+            Ok(setting)
+        } else {
+            config
+                .prompt_suggestion_enabled()
+                .map(|enabled| PromptSuggestionSetting { enabled })
+        }
+    })
+    .await
+    .map_err(|_| JsonRpcError::application("Settings worker is unavailable"))?
+    .map_err(|_| JsonRpcError::application("Unable to access the global Prompt Suggestion setting"))
 }
 
 fn typed_response(id: Option<serde_json::Value>, result: impl serde::Serialize) -> JsonRpcResponse {

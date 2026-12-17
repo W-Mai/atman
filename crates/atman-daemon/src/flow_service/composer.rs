@@ -455,6 +455,7 @@ async fn snapshot_worker(
     );
     Ok(serde_json::to_value(FlowComposerResponse {
         metrics_animation: settings.metrics_animation,
+        prompt_suggestion: settings.prompt_suggestion,
         flow: request.flow,
         revision: settings.revision,
         model: model(settings.model),

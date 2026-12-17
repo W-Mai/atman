@@ -35,6 +35,7 @@ pub struct InputControlSource {
 #[derive(Debug, Serialize)]
 pub struct InputControlsSnapshot {
     pub metrics_animation: Option<bool>,
+    pub prompt_suggestion: Option<bool>,
     pub revision: String,
     pub model: InputModelControl,
     pub trust: TrustConfig,
@@ -222,34 +223,37 @@ impl InputControlSource {
         }
         crate::read_work::capture(move || {
             let source = self;
-            let (model, catalog, edit_revisions, metrics_animation) = match source.model_source() {
-                Ok((config, models)) => {
-                    let edit_revisions = source.writable.as_ref().and_then(|(binding, sparse)| {
-                        let observed = source.preferences.as_ref()?;
-                        let (reasoning, trust) = config.input_defaults().ok()?;
-                        // An inactive Session retains its effective defaults until activated again.
-                        // Do not attach a write seal for newer defaults to an older display.
-                        if sparse.resolve(reasoning.clone(), trust.clone()) != *observed {
-                            return None;
-                        }
-                        revisions(*binding, sparse, &models, &reasoning, &trust).ok()
-                    });
-                    let catalog = catalog_query.as_deref().and_then(|query| {
-                        if !independent {
-                            source.preferences.as_ref()?;
-                        }
-                        let auth = config.load_auth().ok()?;
-                        Some(source.project_catalog(&models, &auth, query))
-                    });
-                    (
-                        source.project_model(&models, key, requested),
-                        catalog,
-                        edit_revisions,
-                        config.metrics_animation_enabled().ok(),
-                    )
-                }
-                Err(model) => (model, None, None, None),
-            };
+            let (model, catalog, edit_revisions, metrics_animation, prompt_suggestion) =
+                match source.model_source() {
+                    Ok((config, models)) => {
+                        let edit_revisions =
+                            source.writable.as_ref().and_then(|(binding, sparse)| {
+                                let observed = source.preferences.as_ref()?;
+                                let (reasoning, trust) = config.input_defaults().ok()?;
+                                // An inactive Session retains its effective defaults until activated again.
+                                // Do not attach a write seal for newer defaults to an older display.
+                                if sparse.resolve(reasoning.clone(), trust.clone()) != *observed {
+                                    return None;
+                                }
+                                revisions(*binding, sparse, &models, &reasoning, &trust).ok()
+                            });
+                        let catalog = catalog_query.as_deref().and_then(|query| {
+                            if !independent {
+                                source.preferences.as_ref()?;
+                            }
+                            let auth = config.load_auth().ok()?;
+                            Some(source.project_catalog(&models, &auth, query))
+                        });
+                        (
+                            source.project_model(&models, key, requested),
+                            catalog,
+                            edit_revisions,
+                            config.metrics_animation_enabled().ok(),
+                            config.prompt_suggestion_enabled().ok(),
+                        )
+                    }
+                    Err(model) => (model, None, None, None, None),
+                };
             let origins = source.preferences.as_ref().map(|value| value.origins);
             let encoded = serde_json::to_vec(&(
                 &source.configuration,
@@ -261,6 +265,7 @@ impl InputControlSource {
             .map_err(io::Error::other)?;
             Ok(InputControlsSnapshot {
                 metrics_animation,
+                prompt_suggestion,
                 revision: blake3::hash(&encoded).to_hex().to_string(),
                 model,
                 trust: source.trust,

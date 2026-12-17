@@ -62,6 +62,7 @@ pub(crate) mod overview;
 mod preview;
 pub(crate) mod preview_artifact;
 pub(crate) mod project_storage;
+pub(crate) mod prompt_suggestion;
 pub(crate) mod provider_login;
 mod providers;
 pub(crate) mod questions;
@@ -373,6 +374,11 @@ pub(crate) async fn dispatch(
     }
     if let Request::Composer(request) = request {
         return composer::snapshot(&state, request)
+            .await
+            .map_err(wire::application_error);
+    }
+    if let Request::PromptSuggestion(request) = request {
+        return prompt_suggestion::flow(&state, request)
             .await
             .map_err(wire::application_error);
     }
@@ -693,6 +699,7 @@ enum Request {
     Get(FlowRequest),
     ExecutionControl(atman_proto::execution::FlowExecutionRequest),
     Composer(FlowComposerRequest),
+    PromptSuggestion(atman_proto::composer::FlowPromptSuggestionRequest),
     CommandCompletions(atman_proto::composer::CommandCompletionQuery),
     PathCompletions(atman_proto::composer::ImagePathQuery, bool),
     PrepareComposer(FlowRequest),
@@ -759,6 +766,7 @@ enum Request {
     QuestionKeepInstalled(atman_proto::questions::QuestionKeepInstalledRequest),
     QuestionModelCheck(atman_proto::questions::QuestionModelCheckRequest),
     QuestionModelOptions(atman_proto::questions::QuestionModelOptionsRequest),
+    QuestionPromptSuggestion(atman_proto::questions::QuestionPromptSuggestionRequest),
     InputStatus(InputStatusRequest),
     Inbox(atman_proto::inbox::ReadFlowInboxRequest),
     Links(atman_proto::directories::ReadLinks),
@@ -825,6 +833,7 @@ impl Request {
             Self::QuestionKeepStatus(request) => &request.question.identity.source,
             Self::QuestionModelCheck(request) => &request.question.identity.source,
             Self::QuestionModelOptions(request) => &request.flow,
+            Self::QuestionPromptSuggestion(request) => &request.question.identity.source,
             Self::QuestionStart(request) => &request.identity.source,
             Self::QuestionFollowup(request) => &request.question.identity.source,
             Self::QuestionStop(request) => &request.question.identity.source,
@@ -935,6 +944,7 @@ impl Request {
             Method::FlowOverviewResources => Self::OverviewResources(decode(params)?),
             Method::FlowWorkspace => Self::Workspace(decode(params)?),
             Method::FlowComposer => Self::Composer(decode(params)?),
+            Method::FlowPromptSuggestion => Self::PromptSuggestion(decode(params)?),
             Method::FlowComposerPrepare => Self::PrepareComposer(decode(params)?),
             Method::FlowComposerPreferenceSet => Self::SetComposerPreference(decode(params)?),
             Method::FlowComposerPreferenceStatus => Self::ComposerPreferenceStatus(decode(params)?),
@@ -968,6 +978,7 @@ impl Request {
             Method::QuestionKeepInstalled => Self::QuestionKeepInstalled(decode(params)?),
             Method::QuestionModelCheck => Self::QuestionModelCheck(decode(params)?),
             Method::QuestionModelOptions => Self::QuestionModelOptions(decode(params)?),
+            Method::QuestionPromptSuggestion => Self::QuestionPromptSuggestion(decode(params)?),
             Method::FlowInbox => Self::Inbox(decode(params)?),
             Method::FlowLinks => Self::Links(decode(params)?),
             Method::FlowWatchDirectory => Self::WatchDirectory(decode(params)?),
@@ -1356,6 +1367,10 @@ impl Request {
                 composer::validate(request)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
             }
+            Self::PromptSuggestion(request) => {
+                controls::validate_identity(request.head.branch)?;
+                (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
             Self::SetComposerPreference(request) => {
                 controls::validate_identity(request.request_id)?;
                 composer::validate_edit(request)?;
@@ -1480,6 +1495,11 @@ impl Request {
             Self::QuestionModelOptions(request) => {
                 questions::validate_model_options(request)?;
                 (request.flow.session_id.0, Some(request.flow.instance_id))
+            }
+            Self::QuestionPromptSuggestion(request) => {
+                questions::validate_prompt_suggestion(request)?;
+                let flow = &request.question.identity.source;
+                (flow.session_id.0, Some(flow.instance_id))
             }
             Self::Inbox(request) => (request.flow.session_id.0, Some(request.flow.instance_id)),
             Self::Links(request) => {
@@ -1856,6 +1876,7 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         | Request::QuestionKeepStatus(_)
         | Request::QuestionModelCheck(_)
         | Request::QuestionModelOptions(_)
+        | Request::QuestionPromptSuggestion(_)
         | Request::QuestionStart(_)
         | Request::QuestionFollowup(_)
         | Request::QuestionStop(_)
@@ -1865,7 +1886,10 @@ async fn dispatch_owned(state: &Arc<DaemonState>, request: Request) -> Result<Va
         | Request::QuestionKeepInstalled(_) => unreachable!("Quick Ask has its own dispatch"),
         Request::Bootstrap(request) => service.bootstrap(state, request).await,
         Request::NewFlow(request) => service.new_flow(state, request).await,
-        Request::Composer(_) | Request::CommandCompletions(_) | Request::PathCompletions(..) => {
+        Request::Composer(_)
+        | Request::PromptSuggestion(_)
+        | Request::CommandCompletions(_)
+        | Request::PathCompletions(..) => {
             unreachable!("read-only composer settings are dispatched without ownership")
         }
         Request::SetComposerPreference(request) => {

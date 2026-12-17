@@ -5,7 +5,7 @@ use atman_proto::{
     approvals::{ApplyFlowApprovalRequest, FlowApprovalOperation, ReadFlowApprovalQueueRequest},
     composer::{
         ComposerPreferenceEdit, ComposerPreferenceStatusRequest, FlowComposerRequest,
-        SetComposerPreferenceRequest,
+        FlowPromptSuggestionRequest, SetComposerPreferenceRequest,
     },
     execution::FlowExecutionRequest,
     flows::{
@@ -58,6 +58,7 @@ enum DeviceRequest {
     OverviewDetails(FlowRequest),
     SelectDefault(FlowRequest),
     Composer(FlowComposerRequest),
+    PromptSuggestion(FlowPromptSuggestionRequest),
     PrepareComposer(FlowRequest),
     SetComposerPreference(SetComposerPreferenceRequest),
     ComposerPreferenceStatus(ComposerPreferenceStatusRequest),
@@ -99,7 +100,8 @@ pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
         Method::FlowSubmit
         | Method::FlowInputStatus
         | Method::FlowInbox
-        | Method::FlowInboxEdit => Some(Permission::Send.into()),
+        | Method::FlowInboxEdit
+        | Method::FlowPromptSuggestion => Some(Permission::Send.into()),
         Method::FlowApprovalQueue | Method::FlowApprovalApply | Method::FlowApprovalStatus => {
             Some(Permission::Approve.into())
         }
@@ -171,6 +173,16 @@ impl DeviceRequest {
                 let request = serde_json::from_value(params).map_err(invalid)?;
                 composer::validate(&request)?;
                 Ok(Self::Composer(request))
+            }
+            Method::FlowPromptSuggestion => {
+                let request: FlowPromptSuggestionRequest =
+                    serde_json::from_value(params).map_err(invalid)?;
+                if request.head.branch.is_nil() {
+                    return Err(JsonRpcError::invalid_params(
+                        "expected an observed history head",
+                    ));
+                }
+                Ok(Self::PromptSuggestion(request))
             }
             Method::FlowComposerPreferenceSet => {
                 let request: SetComposerPreferenceRequest =
@@ -299,6 +311,7 @@ impl DeviceRequest {
             | Self::OverviewDetails(request)
             | Self::SelectDefault(request) => &request.flow,
             Self::Composer(request) => &request.flow,
+            Self::PromptSuggestion(request) => &request.flow,
             Self::PrepareComposer(request) => &request.flow,
             Self::SetComposerPreference(request) => &request.flow,
             Self::ComposerPreferenceStatus(request) => &request.flow,
@@ -492,6 +505,11 @@ async fn route(
             let result = composer::snapshot(&state, request).await;
             check(authority, data, session, required).await?;
             result.map_err(|_| JsonRpcError::application("model settings are unavailable"))
+        }
+        DeviceRequest::PromptSuggestion(request) => {
+            let result = flow_service::prompt_suggestion::flow(&state, request).await;
+            check(authority, data, session, required).await?;
+            result.map_err(|_| JsonRpcError::application("prompt suggestion is unavailable"))
         }
         DeviceRequest::SetComposerPreference(request) => {
             let slot = PREFERENCE_SLOTS
