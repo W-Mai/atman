@@ -6,9 +6,22 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 jobs:
-  windows:
+  windows-unit:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Test Windows executable replacement
@@ -20,11 +33,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Test native workspace file discovery
-        if: ${{ !cancelled() }}
-        run: cargo test -p atman-runtime --lib --locked -- project_catalog::workspace_windows user_input::image_paths
+      - name: Test native runtime checks
+        run: >-
+          cargo test -p atman-runtime --lib --locked --
+          project_catalog::workspace_windows
+          user_input::image_paths
+          file_lock::tests
+          event_log::journal::tests
+          peer_authority::
+          flow_runtime::peer::
+          flow_runtime::host::handoff::tests
+          platform::tests
+          tools::term::tests::terminal_completion_closes_native_owner_while_output_drains
+          tools::term::tests::cursor_replies_follow_framed_queries_and_the_virtual_screen
+          shell::tests
+          storage::tests
+          mcp_config::tests
+      - name: Test native terminal resource ownership
+        run: cargo test -p atman-runtime --lib --locked -- tools::term::windows_tests --nocapture --test-threads=1
       - name: Test native paste delivery
-        if: ${{ !cancelled() }}
         run: |
           cargo test -p atman-tui --test windows_input --locked -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP "atman-native-input.log")
           exit $LASTEXITCODE
@@ -35,31 +62,33 @@ jobs:
           name: windows-native-input
           path: ${{ runner.temp }}/atman-native-input.log
           retention-days: 7
-      - name: Test native terminal resource ownership
-        if: ${{ !cancelled() }}
-        run: cargo test -p atman-runtime --lib --locked -- tools::term::windows_tests --nocapture --test-threads=1
-      - name: Check daemon
-        run: cargo check -p atman-daemon --locked
-      - name: Check CLI
-        run: cargo check -p atman-cli --locked
-      - name: Test upgrade CLI
-        run: cargo test -p atman-cli --test upgrade_cli --locked
-      - name: Test advisory ownership and journal snapshots
-        run: cargo test -p atman-runtime --lib --locked -- file_lock::tests event_log::journal::tests
-      - name: Test shared host authority and handoff
-        run: >-
-          cargo test -p atman-runtime --lib --locked -- peer_authority:: flow_runtime::peer:: flow_runtime::host::handoff::tests
-      - name: Test native launcher channel ownership
-        run: cargo test -p atman-cli --bin atman --locked -- host_process::tests
-      - name: Build daemon for native host lifecycle checks
-        if: ${{ !cancelled() }}
-        run: cargo build -p atman-daemon --locked
-      - name: Test native Job, console and terminal retirement
-        run: cargo test -p atman-cli --test host_process_windows --locked -- --nocapture --test-threads=1
       - name: Test native paste framing
         run: cargo test -p atman-tui --lib --locked -- terminal_input::windows::event::tests
+      - name: Test daemon host directory
+        run: cargo test -p atman-daemon --lib --locked -- host_directory::tests
+      - name: Test daemon RPC contract
+        run: cargo test -p atman-daemon --test capabilities --locked
+
+  windows-product:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build native products
+        run: cargo build -p atman-daemon -p atman-cli --locked
+      - name: Test upgrade CLI
+        run: cargo test -p atman-cli --test upgrade_cli --locked
+      - name: Test CLI launcher and recovery checks
+        run: cargo test -p atman-cli --bin atman --locked -- host_process::tests continuation_replay_errors
+      - name: Test native Job, console and terminal retirement
+        run: cargo test -p atman-cli --test host_process_windows --locked -- --nocapture --test-threads=1
       - name: Test first launch in a native terminal
-        if: ${{ !cancelled() }}
         run: |
           cargo test -p atman-cli --test startup_pty --locked 2>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP "atman-native-product.log")
           exit $LASTEXITCODE
@@ -72,24 +101,19 @@ jobs:
           retention-days: 7
       - name: Test startup session lifecycle
         run: cargo test -p atman-cli --test peer_repl --locked -- automatic_startup_session_cleanup unused_session_discard
+
+  windows-release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Build release binaries
-        if: ${{ !cancelled() }}
         run: cargo build --release -p atman-daemon -p atman-cli --locked
       - name: Test release first launch in a native terminal
-        if: ${{ !cancelled() }}
         run: cargo test --release -p atman-cli --test startup_pty --locked
-      - name: Test platform primitives
-        run: cargo test -p atman-runtime platform::tests --lib --locked
-      - name: Test terminal resource retirement
-        run: >-
-          cargo test -p atman-runtime --lib --locked -- tools::term::tests::terminal_completion_closes_native_owner_while_output_drains tools::term::tests::cursor_replies_follow_framed_queries_and_the_virtual_screen
-      - name: Test shell resolver
-        run: cargo test -p atman-runtime shell::tests --lib --locked
-      - name: Test Windows storage
-        run: cargo test -p atman-runtime storage::tests --lib --locked
-      - name: Test MCP paths
-        run: cargo test -p atman-runtime mcp_config::tests --lib --locked
-      - name: Test CLI recovery diagnostics
-        run: cargo test -p atman-cli --bin atman continuation_replay_errors --locked
-      - name: Test daemon RPC contract
-        run: cargo test -p atman-daemon --test capabilities --locked

@@ -5,6 +5,13 @@ name: Portable runtime embedding
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   embed:
     strategy:

@@ -19,9 +19,9 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
-  linux:
+  lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -38,8 +38,16 @@ jobs:
       - name: Report remaining lint diagnostics
         if: ${{ failure() && steps.product_clippy.outcome == 'failure' }}
         run: cargo clippy -p atman-runtime -p atman-client -p atman-daemon -p atman-cli -p atman-tui --all-targets --locked -- -W warnings
-      - name: Build native products
-        run: cargo build -p atman-daemon -p atman-cli --locked
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Test VM lifecycle
         run: >-
           cargo test -p atman-rt --lib --locked -- instance:: lifecycle::
@@ -52,16 +60,28 @@ jobs:
         run: >-
           cargo test -p atman-runtime --lib --locked -- peer_authority:: flow_runtime::peer:: flow_runtime::host::handoff::tests
       - name: Test peer transport and observation lifetimes
-        run: cargo test -p atman-daemon --lib --locked -- peer_transport::tests http::transport::tests
+        run: cargo test -p atman-daemon --lib --locked -- peer_transport::tests http::transport::tests host_directory::tests
       - name: Test shared native and HTTP contracts
         run: cargo test -p atman-daemon --test embedded_host --test host_gateway --locked
+      - name: Test bounded terminal reads
+        run: >-
+          cargo test -p atman-tui --lib --locked -- terminal_input::unix::tests::
+
+  product:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build native products
+        run: cargo build -p atman-daemon -p atman-cli --locked
       - name: Test retained native interaction services
         run: >-
           cargo test -p atman-cli --bin atman --locked -- host_process::tests peer_repl::prompts::tests peer_repl::tui::interactions::tests peer_repl::tui::question::tests
       - name: Test startup Session cleanup
         run: cargo test -p atman-cli --test peer_repl --locked -- automatic_startup_session_cleanup unused_session_discard
-      - name: Test bounded terminal reads
-        run: >-
-          cargo test -p atman-tui --lib --locked -- terminal_input::unix::tests::
       - name: Test native terminal and detached host lifecycle
         run: cargo test -p atman-cli --test startup_pty --locked -- --test-threads=1
