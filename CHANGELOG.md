@@ -6,6 +6,26 @@ All notable changes to atman are documented in this file.
 
 ## [Unreleased]
 
+## [1.28.0] — 2026-12-17
+
+### Cross-session and cross-host collaboration
+
+- Collaborate across Sessions, Projects, and configured remote Hosts with symmetric tool parity. Discover Sessions beyond 50 with cursor pagination (`flow.sessions`), list Flows (`flow.instances`), inspect live or detached status (`flow.status`), read published output (`flow.output`), open or create a Session for a project directory (`flow.open`), and send interjections with automatic final-answer reply watches (`flow.interject`).
+- Read, count, and search conversation history (`memory.history.read`, `memory.history.count`, `memory.history.search` across `session`, `project`, and `host` scopes) and inspect Goals (`memory.goal.get`) on local and remote Sessions without waking detached execution owners or upgrading existing remote daemons.
+- Review cross-session, cross-project, and cross-host access requests interactively in TUI, Web, and Mobile with target or host remembering, `:links` revocation, and separate context-read authorization for private transcripts. Cross-host actions ask once by default even under `eager / allow`, while concurrent batches isolate permits and busy targets' `next_turn` reply watchers match the turn that consumes the message.
+- Register configured peer Hosts directly with `host.add` after explicit approval and optional connection verification.
+
+### TUI multi-host sidebar and approvals
+
+- Unify local and remote pinned Projects, multi-host Project Hub, and Project Picker in the TUI sidebar with live background Session tracking, collapsed-project status roll-up, automatic expanded-project refresh, and target Session summary cards for `flow.interject` and `flow.open`.
+- Redesign the TUI approval review into an Atman surface card aligned with the submission queue layout, with a wider clickable review banner and one-key remember controls.
+- Reconstruct remote Workflow graphs from outlines, fold late Workflows into Work, and improve compatibility when connecting to mixed-version remote daemons.
+
+### Web Workbench, Mobile, and inline previews
+
+- Render `preview.push` artifacts inline in the conversation stream and browse project previews in a dedicated Previews panel. Upgrade Mermaid diagrams to an interactive themed sandbox with zoom, pan, and SVG export, and upgrade math rendering to KaTeX with bundled fonts.
+- Overhaul Web and Mobile document scrolling with tail anchoring and elastic overscroll, add a chat-first landing console with host-level provider setup before opening a Session, refine the inset console composer, and polish iOS and Android mobile layouts.
+
 ## [1.27.1] — 2026-12-15
 
 - Resume or load an ACP Session already open in the local TUI or daemon through its authenticated host. The working directory must match, and the Session keeps its existing MCP configuration.
