@@ -134,7 +134,7 @@ pub async fn dispatch_as(
     req: JsonRpcRequest,
     principal_id: &str,
 ) -> JsonRpcResponse {
-    dispatch_with_routing(state, req, principal_id, false).await
+    Box::pin(dispatch_with_routing(state, req, principal_id, false)).await
 }
 
 pub(crate) async fn dispatch_forwarded_as(
@@ -142,7 +142,7 @@ pub(crate) async fn dispatch_forwarded_as(
     req: JsonRpcRequest,
     principal_id: &str,
 ) -> JsonRpcResponse {
-    dispatch_with_routing(state, req, principal_id, true).await
+    Box::pin(dispatch_with_routing(state, req, principal_id, true)).await
 }
 
 async fn dispatch_with_routing(
