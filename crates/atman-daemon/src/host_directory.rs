@@ -185,6 +185,65 @@ impl HostRegistration {
     }
 }
 
+fn lease_is_held(lock_path: &Path) -> io::Result<bool> {
+    let lock = match lease_options().open(lock_path) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match ExclusiveFileLease::try_acquire(lock) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_live_record(
+    root: &Path,
+    generation: Uuid,
+    lock_path: &Path,
+) -> io::Result<Option<HostRecord>> {
+    let json_path = root.join(format!("{generation}.json"));
+    // On Windows, ReplaceFileW briefly moves the destination aside before installing the
+    // replacement, and a fresh HostRegistration::register holds its lock briefly before
+    // installing its JSON snapshot. Retry while the generation lease remains held.
+    const MAX_ATTEMPTS: usize = 16;
+    let mut attempt = 0;
+    let file = loop {
+        match atman_runtime::platform::open_replaceable_file(&json_path) {
+            Ok(file) => break file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                attempt += 1;
+                if attempt >= MAX_ATTEMPTS || !lease_is_held(lock_path)? {
+                    return Ok(None);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let metadata = file.metadata()?;
+    const MAX_RECORD: u64 = 1024 * 1024;
+    if !metadata.is_file() || metadata.len() > MAX_RECORD {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD {
+        return Ok(None);
+    }
+    let Ok(record) = serde_json::from_slice::<HostRecord>(&bytes) else {
+        return Ok(None);
+    };
+    if record.generation != generation || record.validate().is_err() {
+        return Ok(None);
+    }
+    if !lease_is_held(lock_path)? {
+        return Ok(None);
+    }
+    Ok(Some(record))
+}
+
 /// Observe retained registrations without opening Sessions or trusting process IDs.
 pub fn discover(data: &Path) -> io::Result<Vec<HostRecord>> {
     let root = directory(data);
@@ -197,7 +256,7 @@ pub fn discover(data: &Path) -> io::Result<Vec<HostRecord>> {
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "json")
+        if path.extension().is_none_or(|extension| extension != "lock")
             || !entry.file_type()?.is_file()
         {
             continue;
@@ -209,36 +268,11 @@ pub fn discover(data: &Path) -> io::Result<Vec<HostRecord>> {
         else {
             continue;
         };
-        let file = match atman_runtime::platform::open_replaceable_file(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        let metadata = file.metadata()?;
-        const MAX_RECORD: u64 = 1024 * 1024;
-        if !metadata.is_file() || metadata.len() > MAX_RECORD {
+        if !lease_is_held(&path)? {
             continue;
         }
-        let mut bytes = Vec::new();
-        file.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_RECORD {
-            continue;
-        }
-        let Ok(record) = serde_json::from_slice::<HostRecord>(&bytes) else {
-            continue;
-        };
-        if record.generation != generation || record.validate().is_err() {
-            continue;
-        }
-        let lock = match lease_options().open(root.join(format!("{generation}.lock"))) {
-            Ok(lock) => lock,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        match ExclusiveFileLease::try_acquire(lock) {
-            Ok(_) => continue,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => records.push(record),
-            Err(error) => return Err(error),
+        if let Some(record) = read_live_record(&root, generation, &path)? {
+            records.push(record);
         }
     }
     records.sort_unstable_by_key(|record| record.generation);
@@ -292,5 +326,26 @@ mod tests {
             record.endpoint = endpoint.parse().unwrap();
             assert!(HostRegistration::register(data.path(), record).is_err());
         }
+    }
+
+    #[test]
+    fn discovery_recovers_when_live_json_is_transiently_absent_during_replacement() {
+        let data = tempfile::tempdir().unwrap();
+        let record = record();
+        let registration = HostRegistration::register(data.path(), record.clone()).unwrap();
+        let json_path = registration.path.clone();
+        let snapshot = fs::read(&json_path).unwrap();
+        // Simulate Windows ReplaceFileW moving the destination aside while the lease stays held.
+        fs::remove_file(&json_path).unwrap();
+        let restore_path = json_path.clone();
+        let restorer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            atman_runtime::platform::atomic_replace(&restore_path, &snapshot).unwrap();
+        });
+        let discovered = discover(data.path()).unwrap();
+        restorer.join().unwrap();
+        assert_eq!(discovered.as_slice(), std::slice::from_ref(&record));
+        drop(registration);
+        assert!(discover(data.path()).unwrap().is_empty());
     }
 }

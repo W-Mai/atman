@@ -1865,7 +1865,14 @@ fn held_native_turn_scenario(
             let record = records
                 .iter()
                 .find(|record| record.process_id == daemon.child.id())
-                .unwrap();
+                .unwrap_or_else(|| {
+                    panic!(
+                        "daemon record missing during handoff recovery: pid={}, status={:?}, records={records:?}\ndaemon.log:\n{}",
+                        daemon.child.id(),
+                        daemon.child.try_wait(),
+                        std::fs::read_to_string(root.join("daemon.log")).unwrap_or_default()
+                    )
+                });
             let description = runtime.block_on(describe(root, record)).unwrap();
             if description
                 .sessions

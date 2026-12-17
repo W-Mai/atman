@@ -88,6 +88,7 @@ impl Binding {
 
 impl Store {
     pub(super) fn open(directory: &Path) -> anyhow::Result<Self> {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {

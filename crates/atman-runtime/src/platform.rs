@@ -139,14 +139,16 @@ pub fn open_replaceable_file(path: &Path) -> io::Result<std::fs::File> {
 
 #[cfg(windows)]
 fn retry_file_contention<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
 
     for _ in 1..8 {
         match operation() {
             Err(error)
                 if matches!(
                     error.raw_os_error().map(|code| code as u32),
-                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_ACCESS_DENIED)
                 ) =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(10))
