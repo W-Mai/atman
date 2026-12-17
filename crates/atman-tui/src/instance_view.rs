@@ -444,6 +444,7 @@ impl TuiHandle {
             live_output: None,
             activity: None,
             project_session: None,
+            host_directory: None,
             initial_items: Vec::new(),
             goal_rx: None,
             context_rx: None,
@@ -501,6 +502,7 @@ impl TuiHandle {
         handle.settings = config.into();
         handle.activity = Some(worker.subscribe_activity().await?);
         handle.project_session = worker.observe_session_directory().ok();
+        handle.host_directory = worker.observe_host_directory().ok();
         handle.task_registry = Some(worker.resources().tasks().clone());
         handle.live_output = Some(worker.subscribe_live_output());
         handle.flow_view = Some(FlowViewSource::live(
@@ -690,6 +692,8 @@ impl AppState {
         self.items.sync_content(view, output.as_deref())?;
         let replaced = source != self.items.identity();
         if replaced {
+            self.observed_cross_session_events.clear();
+            self.cross_session_events_seeded = false;
             self.retire_document_interactions();
             if let Some(reading) = reading {
                 self.pause_tail_following();

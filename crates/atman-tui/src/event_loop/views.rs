@@ -366,6 +366,10 @@ pub(super) struct Workspace {
     sidebar: std::sync::Arc<std::sync::Mutex<crate::project_sidebar::ProjectSidebar>>,
     previews: HashMap<uuid::Uuid, PreviewObserver>,
     session_activity: HashMap<uuid::Uuid, session_activity::SessionActivity>,
+    host_directory: Option<(
+        atman_runtime::flow_runtime::host::WeakRuntimeHost,
+        tokio::sync::watch::Receiver<()>,
+    )>,
     focus_history: Vec<ViewKey>,
     geometry: Option<Geometry>,
     background_start: usize,
@@ -409,6 +413,11 @@ impl Workspace {
                     },
                 );
             }
+            if let Some((weak_host, rx)) = &handle.host_directory
+                && self.host_directory.is_none()
+            {
+                self.host_directory = Some((weak_host.clone(), rx.clone()));
+            }
             if let Some((owner, directory)) = &handle.project_session
                 && binding.flow.instance().is_some()
                 && session == owner.id()
@@ -429,6 +438,7 @@ impl Workspace {
                     .unwrap()
                     .observe_status(session, activity.snapshot());
             }
+            self.sync_host_sessions();
             if let Some(output) = output {
                 self.previews.insert(
                     session,
@@ -442,6 +452,53 @@ impl Workspace {
             }
         }
         self.sidebar.lock().unwrap().focused(handle, snapshot);
+    }
+
+    /// Synchronize live activity observers for ALL attached Sessions on the local RuntimeHost
+    /// (without ever cold-opening detached sessions), so background peer sessions woken or
+    /// created by `flow.interject` / `flow.open` immediately update the left sidebar.
+    fn sync_host_sessions(&mut self) {
+        let Some((weak_host, rx)) = self.host_directory.as_mut() else {
+            return;
+        };
+        rx.borrow_and_update();
+        let Ok(host) = weak_host.upgrade() else {
+            return;
+        };
+        let attached_ids = host.sessions();
+        let attached_set: std::collections::HashSet<uuid::Uuid> =
+            attached_ids.iter().copied().collect();
+        let detached: Vec<uuid::Uuid> = self
+            .session_activity
+            .keys()
+            .copied()
+            .filter(|id| !attached_set.contains(id))
+            .collect();
+        let mut sidebar = self.sidebar.lock().unwrap();
+        for sid in detached {
+            self.session_activity.remove(&sid);
+            sidebar.observe_status(sid, (false, false, None));
+        }
+        let mut refresh_needed = false;
+        for sid in attached_ids {
+            let Ok(owner) = host.session(sid) else {
+                continue;
+            };
+            let existing = self.session_activity.get(&sid);
+            let needs_insert = existing.is_none_or(|act| !act.owner.same_owner(&owner));
+            if needs_insert {
+                let mut activity =
+                    session_activity::SessionActivity::new(owner, host.subscribe_changes(), None);
+                sidebar.observe_status(sid, activity.snapshot());
+                self.session_activity.insert(sid, activity);
+            }
+            if !sidebar.knows_local_session(sid) {
+                refresh_needed = true;
+            }
+        }
+        if refresh_needed {
+            sidebar.mark_refresh_needed();
+        }
     }
 
     pub fn active_placement(&self) -> FlowPlacement {
@@ -484,6 +541,7 @@ impl Workspace {
             sidebar: Default::default(),
             previews: HashMap::new(),
             session_activity: HashMap::new(),
+            host_directory: None,
             focus_history: vec![],
             geometry: None,
             background_start: 0,
@@ -1312,7 +1370,11 @@ impl Workspace {
 
     /// Observe every retained reply mailbox; only eligible views project source updates.
     pub async fn next_background(&mut self) {
-        let delivery = {
+        enum BackgroundWake {
+            Delivery(Option<ViewDelivery>),
+            HostChanged,
+        }
+        let wake = {
             let mut pending: Vec<Observation<'_>> = self
             .views
             .iter_mut()
@@ -1430,32 +1492,49 @@ impl Workspace {
                     None
                 }));
             }
+            let active_session = self
+                .active_binding
+                .as_ref()
+                .and_then(|binding| binding.flow.session_id());
             for (&session, activity) in &mut self.session_activity {
                 let sidebar = self.sidebar.clone();
+                let is_background = active_session != Some(session);
                 pending.push(Box::pin(async move {
                     activity.changed().await;
-                    sidebar
-                        .lock()
-                        .unwrap()
-                        .observe_status(session, activity.snapshot());
+                    let snapshot = activity.snapshot();
+                    let mut sidebar = sidebar.lock().unwrap();
+                    sidebar.observe_status(session, snapshot);
+                    if is_background && snapshot.2.is_some() {
+                        // Refresh local catalog so updated title/preview of the finished peer
+                        // session appears in the sidebar without requiring a manual `R`.
+                        sidebar.mark_refresh_needed();
+                    }
                     None
                 }));
             }
             self.questions.observe(&mut pending);
-            if pending.is_empty() {
-                std::future::pending().await
-            } else {
-                let count = pending.len();
-                let start = self.background_start % count;
-                pending.rotate_left(start);
-                let (delivery, selected, remaining) = futures::future::select_all(pending).await;
-                drop(remaining);
-                self.background_start = (start + selected + 1) % count;
-                delivery
+            let host_rx = self.host_directory.as_mut().map(|(_, rx)| rx);
+            tokio::select! {
+                _ = changed(host_rx) => BackgroundWake::HostChanged,
+                delivery = async {
+                    if pending.is_empty() {
+                        std::future::pending().await
+                    } else {
+                        let count = pending.len();
+                        let start = self.background_start % count;
+                        pending.rotate_left(start);
+                        let (delivery, selected, remaining) = futures::future::select_all(pending).await;
+                        drop(remaining);
+                        self.background_start = (start + selected + 1) % count;
+                        delivery
+                    }
+                } => BackgroundWake::Delivery(delivery),
             }
         };
-        if let Some(delivery) = delivery {
-            self.apply_background_delivery(delivery);
+        match wake {
+            BackgroundWake::HostChanged => self.sync_host_sessions(),
+            BackgroundWake::Delivery(Some(delivery)) => self.apply_background_delivery(delivery),
+            BackgroundWake::Delivery(None) => {}
         }
     }
 
@@ -3136,6 +3215,7 @@ mod tests {
             sidebar: Default::default(),
             previews: HashMap::new(),
             session_activity: HashMap::new(),
+            host_directory: None,
             focus_history: vec![],
             geometry: None,
             background_start: 0,
@@ -3220,6 +3300,7 @@ mod tests {
             sidebar: Default::default(),
             previews: HashMap::new(),
             session_activity: HashMap::new(),
+            host_directory: None,
             focus_history: vec![],
             geometry: None,
             background_start: 0,
@@ -3330,6 +3411,7 @@ mod tests {
             sidebar: Default::default(),
             previews: HashMap::new(),
             session_activity: HashMap::new(),
+            host_directory: None,
             focus_history: vec![],
             geometry: None,
             background_start: 0,
@@ -3481,6 +3563,7 @@ mod tests {
                 sidebar: Default::default(),
                 previews: HashMap::new(),
                 session_activity: HashMap::new(),
+            host_directory: None,
                 focus_history: vec![],
                 geometry: None,
                 background_start: 0,
@@ -3545,6 +3628,7 @@ mod tests {
                 sidebar: Default::default(),
                 previews: HashMap::new(),
                 session_activity: HashMap::new(),
+            host_directory: None,
                 focus_history: vec![],
                 geometry: None,
                 background_start: 0,

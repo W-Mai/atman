@@ -934,6 +934,10 @@ pub struct TuiHandle {
         atman_runtime::flow_runtime::host::SessionHandle,
         tokio::sync::watch::Receiver<()>,
     )>,
+    pub(crate) host_directory: Option<(
+        atman_runtime::flow_runtime::host::WeakRuntimeHost,
+        tokio::sync::watch::Receiver<()>,
+    )>,
     pub submit_tx: Option<mpsc::UnboundedSender<TuiSubmission>>,
     pub note_rx: Option<mpsc::UnboundedReceiver<TuiNote>>,
     pub shutdown_rx: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -1004,6 +1008,7 @@ impl TuiHandle {
             task_event_rx: None,
             activity: None,
             project_session: None,
+            host_directory: None,
             submit_tx: None,
             note_rx: None,
             shutdown_rx: None,

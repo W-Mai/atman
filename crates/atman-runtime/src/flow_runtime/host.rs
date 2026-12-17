@@ -190,9 +190,9 @@ impl Default for Directory {
     }
 }
 
-/// Workers do not keep their owning directory alive through a reference cycle.
+/// Workers and UI observers do not keep their owning directory alive through a reference cycle.
 #[derive(Clone)]
-pub(crate) struct WeakRuntimeHost(Weak<Directory>);
+pub struct WeakRuntimeHost(Weak<Directory>);
 
 impl WeakRuntimeHost {
     pub fn upgrade(&self) -> io::Result<RuntimeHost> {

@@ -233,6 +233,23 @@ impl FlowWorker {
         ))
     }
 
+    /// Weakly observe all attached Sessions on this worker's RuntimeHost without preventing host
+    /// shutdown or cold-opening detached sessions.
+    pub fn observe_host_directory(
+        &self,
+    ) -> io::Result<(
+        crate::flow_runtime::host::WeakRuntimeHost,
+        watch::Receiver<()>,
+    )> {
+        let weak = self
+            .host
+            .as_ref()
+            .ok_or_else(|| io::Error::other("flow has no attached session host"))?
+            .clone();
+        let host = weak.upgrade()?;
+        Ok((weak, host.changes()))
+    }
+
     /// Observe sibling flow states and this flow's processes without loading inactive execution owners.
     pub async fn subscribe_activity(&self) -> io::Result<ActivityReader> {
         let host = self.host.as_ref().map(|host| host.upgrade()).transpose()?;

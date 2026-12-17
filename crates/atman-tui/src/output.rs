@@ -4030,6 +4030,10 @@ fn preferred_tool_input_fields(tool: &str) -> &'static [&'static str] {
         &["path", "file", "target"]
     } else if tool.starts_with("bash.") || tool.starts_with("term.") || tool == "terminal" {
         &["cmd", "cwd"]
+    } else if tool == "flow.open" {
+        &["project_path", "host", "title", "prompt"]
+    } else if tool == "flow.interject" {
+        &["handle", "host", "text"]
     } else if tool.starts_with("flow.") || tool.starts_with("agent.") {
         &["goal", "handle", "flow", "name"]
     } else if tool.starts_with("web.") || tool.starts_with("search.") {
@@ -4221,8 +4225,9 @@ fn fallback_tool_call_intent(call: &ToolCallView) -> Option<String> {
         tool if tool.starts_with("bash.") => "run command".into(),
         tool if tool.starts_with("term.") || tool == "terminal" => "run terminal".into(),
         "flow.spawn" => "start flow".into(),
+        "flow.open" => "open session".into(),
         "flow.status" => "inspect flow".into(),
-        "flow.interject" => "guide flow".into(),
+        "flow.interject" => "send to session".into(),
         "flow.kill" => "stop flow".into(),
         tool => tool
             .rsplit_once('.')

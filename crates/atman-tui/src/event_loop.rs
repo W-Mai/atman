@@ -462,6 +462,7 @@ fn update_flow_view(
         Ok(()) => {
             ui.app.sync_history_draft(editor);
             observe_document_history(ui, handle);
+            sync_cross_session_sidebar_activity(&mut ui.app, handle.control_tx.as_ref());
             update_live_output(ui, handle);
             if let Some(snapshot) = ui.app.items.snapshot() {
                 ui.wm.flow_snapshot(snapshot.clone());
@@ -488,6 +489,108 @@ fn observe_document_history(ui: &UiState, handle: &TuiHandle) {
     {
         controls.observe_history(flow, ui.app.items.remote.head.as_ref());
     }
+}
+
+/// Mirror newly completed cross-session `flow.interject` / `flow.open` tool calls and
+/// `remote_final_answer` reply arrivals into the left `ProjectSidebar` so remote hosts refresh
+/// their session lists and show live `Running` / `Completed` status markers without manual `R`.
+fn sync_cross_session_sidebar_activity(
+    app: &mut crate::app::AppState,
+    control_tx: Option<&crate::ControlSender>,
+) {
+    let seeding = !app.cross_session_events_seeded;
+    let mut actions: Vec<(Option<String>, Option<uuid::Uuid>, bool, bool, bool)> = Vec::new();
+    let mut local_refresh = false;
+
+    for (item_idx, item) in app.items.iter().enumerate() {
+        match item {
+            crate::app::OutputItem::ToolDispatch { calls } => {
+                for call in calls {
+                    if call.status != crate::app::ToolCallStatus::Ok {
+                        continue;
+                    }
+                    let (tool, input) = crate::history::presented_tool_use(&call.tool, &call.input);
+                    if tool != "flow.interject" && tool != "flow.open" {
+                        continue;
+                    }
+                    let key = format!("call:{}", call.id);
+                    if !app.observed_cross_session_events.insert(key) || seeding {
+                        continue;
+                    }
+                    let explicit_host = input
+                        .get("host")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|h| !h.is_empty() && *h != "local");
+                    let parsed_handle = input
+                        .get("handle")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|raw| {
+                            atman_runtime::remote_host::parse_remote_handle(raw, explicit_host)
+                                .ok()
+                                .flatten()
+                        });
+                    if let Some((host, sid, _)) = parsed_handle {
+                        actions.push((Some(host), Some(sid), true, false, false));
+                    } else if let Some(host) = explicit_host {
+                        let has_prompt = input
+                            .get("prompt")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|p| !p.trim().is_empty());
+                        actions.push((Some(host.to_owned()), None, has_prompt, false, true));
+                    } else if tool == "flow.open" {
+                        local_refresh = true;
+                    }
+                }
+            }
+            crate::app::OutputItem::Interjection { text, .. } => {
+                if !text.contains("remote_final_answer") {
+                    continue;
+                }
+                let key = format!("reply:{item_idx}:{}", text.len());
+                if !app.observed_cross_session_events.insert(key) || seeding {
+                    continue;
+                }
+                if let Some((host, sid)) = parse_remote_reply_target(text) {
+                    actions.push((Some(host), Some(sid), false, true, false));
+                }
+            }
+            _ => {}
+        }
+    }
+    app.cross_session_events_seeded = true;
+
+    if actions.is_empty() && !local_refresh {
+        return;
+    }
+    let mut sidebar = app.project_sidebar.lock().unwrap();
+    if local_refresh {
+        sidebar.mark_refresh_needed();
+    }
+    for (host, sid, running, completed, refresh_dir) in actions {
+        if let Some(alias) = host {
+            sidebar.note_remote_session_activity(
+                &alias,
+                sid,
+                running,
+                completed,
+                refresh_dir,
+                control_tx,
+            );
+        }
+    }
+}
+
+fn parse_remote_reply_target(text: &str) -> Option<(String, uuid::Uuid)> {
+    // Handles JSON payloads or formatted watcher text containing `"handle": "<host>:<sid>[/<iid>]"`
+    let marker = "\"handle\"";
+    let start = text.find(marker)? + marker.len();
+    let rest = text[start..].trim_start().strip_prefix(':')?.trim_start();
+    let quoted = rest.strip_prefix('"')?;
+    let end = quoted.find('"')?;
+    let handle = &quoted[..end];
+    let (host, sid, _) = atman_runtime::remote_host::parse_remote_handle(handle, None).ok()??;
+    Some((host, sid))
 }
 
 fn refresh_flow_progress(app: &mut AppState, source: Option<&FlowViewSource>) {
@@ -3305,6 +3408,7 @@ fn apply_view_command(
                 alias,
                 registration.as_ref(),
                 result,
+                control_tx,
             );
             let current = control_tx
                 .and_then(|tx| tx.binding())

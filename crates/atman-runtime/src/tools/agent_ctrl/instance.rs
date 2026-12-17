@@ -119,7 +119,7 @@ impl Target<'_> {
         ))
     }
 
-    pub async fn interject(self, args: &ToolArgs, text: String) -> ToolResult {
+    pub async fn interject(self, args: &ToolArgs, ctx: &ToolCtx, text: String) -> ToolResult {
         let scope = crate::tools::task_scope::reference(args)?;
         match args.named("level") {
             None => (),
@@ -179,12 +179,21 @@ impl Target<'_> {
         } else {
             None
         };
+        let target_sid = self.address.session_id.0;
+        let target_handle = format!("{target_sid}/{}", self.address.instance_id.0.0);
+        let data_hint = ctx.runtime_data_dir.as_deref().or(ctx.data_root.as_deref());
+        let (target_title, target_project_root) =
+            self.client.peek_session_metadata(target_sid, data_hint);
         let attempt = self
             .client
             .send(self.address, request_id, text, delivery, scope)
             .await
             .map_err(failed)?;
         Ok(Value::from_json(serde_json::json!({
+            "handle": target_handle,
+            "session_id": target_sid,
+            "title": target_title,
+            "project_root": target_project_root,
             "request_id": request_id,
             "delivery": attempt.record.status,
             "scope": attempt.record.intent.request.scope,

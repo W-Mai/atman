@@ -519,6 +519,22 @@ impl ProjectSidebar {
         }
     }
 
+    pub(crate) fn mark_refresh_needed(&mut self) {
+        self.refresh_needed = true;
+    }
+
+    pub(crate) fn knows_local_session(&self, id: Uuid) -> bool {
+        let target = SessionTarget::Persistent(id);
+        self.opened
+            .iter()
+            .any(|open| open.flow.session_target().as_ref() == Some(&target))
+            || self
+                .directory
+                .sessions
+                .values()
+                .any(|rows| rows.iter().any(|row| row.target == target))
+    }
+
     pub(crate) fn observe_status(
         &mut self,
         id: Uuid,
@@ -535,12 +551,26 @@ impl ProjectSidebar {
         }
     }
 
+    fn has_live_marker(&self, target: &SessionTarget) -> bool {
+        match target {
+            SessionTarget::Remote { host, session } => self
+                .remote_status
+                .get(&(host.clone(), *session))
+                .is_some_and(remote_status::Status::has_live_marker),
+            SessionTarget::Persistent(id) => self
+                .session_status
+                .get(id)
+                .is_some_and(|status| status.waiting || status.running || status.unread.is_some()),
+            _ => false,
+        }
+    }
+
     fn session_marker(&self, target: &SessionTarget, current: bool) -> Option<SessionMarker> {
         if let SessionTarget::Remote { host, session } = target
             && let Some(marker) = self
                 .remote_status
                 .get(&(host.clone(), *session))
-                .and_then(remote_status::Status::marker)
+                .and_then(|status| status.marker(current))
         {
             return Some(marker);
         }
@@ -553,7 +583,9 @@ impl ProjectSidebar {
             if status.running {
                 return Some(SessionMarker::Running);
             }
-            if let Some(outcome) = status.unread {
+            if !current
+                && let Some(outcome) = status.unread
+            {
                 return Some(SessionMarker::Finished(outcome));
             }
         }
@@ -561,6 +593,66 @@ impl ProjectSidebar {
             return Some(SessionMarker::Current);
         }
         self.open_flow(target).map(|_| SessionMarker::Open)
+    }
+
+    /// Roll up child session activity (`Waiting` > `Running` > `Finished`) onto a collapsed project
+    /// header so background cross-session work is visible even while the project is folded.
+    fn collapsed_project_marker(
+        &self,
+        action: &Action,
+        current: Option<&SessionTarget>,
+    ) -> Option<SessionMarker> {
+        let mut best: Option<SessionMarker> = None;
+        let mut merge = |target: &SessionTarget| {
+            let marker = self.session_marker(target, current == Some(target));
+            let priority = |m: Option<SessionMarker>| match m {
+                Some(SessionMarker::Waiting) => 3,
+                Some(SessionMarker::Running) => 2,
+                Some(SessionMarker::Finished(_)) => 1,
+                _ => 0,
+            };
+            if priority(marker) > priority(best) {
+                best = marker;
+            }
+        };
+        match action {
+            Action::Expand(id) if !self.expanded.contains(id) => {
+                if let Some(sessions) = self.directory.sessions.get(id) {
+                    for session in sessions {
+                        merge(&session.target);
+                    }
+                }
+            }
+            Action::RemoteProject(host, project_root)
+                if !self
+                    .expanded_remote
+                    .contains(&(host.clone(), project_root.clone())) =>
+            {
+                let selected = (host.clone(), project_root.clone());
+                if let Some(page) = self.remote_sessions.get(&selected) {
+                    for session in &page.entries {
+                        merge(&SessionTarget::Remote {
+                            host: host.clone(),
+                            session: session.id.0,
+                        });
+                    }
+                } else if let Some(Some(Ok(groups))) = self.hosts.get(host.alias.as_ref())
+                    && let Some(group) = groups
+                        .groups
+                        .iter()
+                        .find(|g| g.project_root == *project_root)
+                {
+                    for session in &group.preview {
+                        merge(&SessionTarget::Remote {
+                            host: host.clone(),
+                            session: session.id.0,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        best
     }
 
     fn resolve_opened(&mut self) {
@@ -687,8 +779,15 @@ impl ProjectSidebar {
             && !self.area.is_empty()
             && (self.has_pending()
                 || self.indexed_pending
-                || self.hits.iter().any(|(_, row)| {
-                    matches!(&row.action, Action::Session(_, target) if self.session_marker(target, false) == Some(SessionMarker::Running))
+                || self.hits.iter().any(|(_, row)| match &row.action {
+                    Action::Session(_, target) => {
+                        self.session_marker(target, false) == Some(SessionMarker::Running)
+                    }
+                    Action::Expand(_) | Action::RemoteProject(..) => {
+                        self.collapsed_project_marker(&row.action, None)
+                            == Some(SessionMarker::Running)
+                    }
+                    _ => false,
                 }))
     }
 
@@ -968,10 +1067,12 @@ impl ProjectSidebar {
         alias: String,
         registration: Option<&HostRegistration>,
         result: Result<crate::project_hub::RemoteProjects, String>,
+        tx: Option<&ControlSender>,
     ) {
         if registration.is_some() && registration != self.registrations.get(&alias) {
             return;
         }
+        let refreshed_host = result.as_ref().ok().map(|projects| projects.host.clone());
         if let Some(state) = self.hosts.get_mut(&alias) {
             *state = Some(result);
         }
@@ -981,6 +1082,24 @@ impl ProjectSidebar {
             .retain(|request| request.host.alias.as_ref() != alias);
         self.remote_errors
             .retain(|(request, _)| request.host.alias.as_ref() != alias);
+        // Re-fetch session lists for any remote projects that are already expanded so refreshing
+        // a remote host never leaves expanded projects empty or stale.
+        if let Some(host) = refreshed_host {
+            let expanded_roots: Vec<Option<String>> = self
+                .expanded_remote
+                .iter()
+                .filter(|(expanded_host, _)| expanded_host.alias.as_ref() == alias)
+                .map(|(_, root)| root.clone())
+                .collect();
+            for project_root in expanded_roots {
+                self.read_remote_directory(
+                    tx,
+                    host.clone(),
+                    ProjectDirectoryTarget::Sessions { project_root },
+                    None,
+                );
+            }
+        }
     }
 
     fn read_remote_directory(
@@ -1244,30 +1363,23 @@ impl ProjectSidebar {
             });
         }
         let push_local_projects = |rows: &mut Vec<Row>| {
+            let project_has_active = |fingerprint: &str| {
+                self.directory.sessions.get(fingerprint).is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        self.open_flow(&row.target).is_some()
+                            || self.has_live_marker(&row.target)
+                    })
+                })
+            };
             let mut projects: Vec<_> = self
                 .directory
                 .projects
                 .iter()
-                .filter(|p| {
-                    p.pinned
-                        || self
-                            .directory
-                            .sessions
-                            .get(&p.fingerprint)
-                            .is_some_and(|rows| {
-                                rows.iter().any(|row| self.open_flow(&row.target).is_some())
-                            })
-                })
+                .filter(|p| p.pinned || project_has_active(&p.fingerprint))
                 .collect();
             projects.sort_by_key(|p| {
                 (
-                    !self
-                        .directory
-                        .sessions
-                        .get(&p.fingerprint)
-                        .is_some_and(|rows| {
-                            rows.iter().any(|row| self.open_flow(&row.target).is_some())
-                        }),
+                    !project_has_active(&p.fingerprint),
                     p.display_name.to_lowercase(),
                     &p.fingerprint,
                 )
@@ -1300,11 +1412,17 @@ impl ProjectSidebar {
                 if let Some(sessions) = self.directory.sessions.get(id) {
                     let ordered = sessions
                         .iter()
-                        .filter(|row| self.open_flow(&row.target).is_some())
+                        .filter(|row| {
+                            self.open_flow(&row.target).is_some()
+                                || self.has_live_marker(&row.target)
+                        })
                         .chain(
                             sessions
                                 .iter()
-                                .filter(|row| self.open_flow(&row.target).is_none())
+                                .filter(|row| {
+                                    self.open_flow(&row.target).is_none()
+                                        && !self.has_live_marker(&row.target)
+                                })
                                 .take(5),
                         );
                     for session in ordered {
@@ -1389,7 +1507,7 @@ impl ProjectSidebar {
                         host: groups.host.clone(),
                         session: session.id.0,
                     };
-                    self.open_flow(&target).is_some()
+                    self.open_flow(&target).is_some() || self.has_live_marker(&target)
                 });
                 if in_entries {
                     return true;
@@ -1489,7 +1607,8 @@ impl ProjectSidebar {
                         .opened
                         .iter()
                         .find(|open| open.flow.session_target().as_ref() == Some(&target));
-                    if opened.is_none() {
+                    let live = self.has_live_marker(&target);
+                    if opened.is_none() && !live {
                         if unopened_count >= 5 {
                             continue;
                         }
@@ -1722,9 +1841,14 @@ impl ProjectSidebar {
             } else {
                 style
             };
-            if let Action::Session(_, target) = &row.action
-                && let Some(marker) = self.session_marker(target, current_session)
-            {
+            let row_marker = match &row.action {
+                Action::Session(_, target) => self.session_marker(target, current_session),
+                Action::Expand(_) | Action::RemoteProject(..) => {
+                    self.collapsed_project_marker(&row.action, current)
+                }
+                _ => None,
+            };
+            if let Some(marker) = row_marker {
                 for y in rect.y..rect.bottom() {
                     let row = y - rect.y;
                     let color = match marker {
@@ -3446,5 +3570,140 @@ mod tests {
         assert!(!painted.contains("unpinned-scratch"));
         assert!(!painted.contains("Folders"));
         assert!(painted.contains("atman"));
+    }
+
+    #[test]
+    fn background_session_status_promotes_past_five_rolls_up_when_collapsed_and_reloads_expanded_remote()
+    {
+        use crate::project_hub::ProjectSession;
+
+        let mut sidebar = ProjectSidebar::default();
+        sidebar.directory.projects = vec![project("alpha", "Alpha")];
+        // Seed 7 idle sessions; session #6 (index 6) would normally be cut off by `take(5)`.
+        let mut sessions = Vec::new();
+        let mut ids = Vec::new();
+        for i in 0..7 {
+            let sid = Uuid::now_v7();
+            ids.push(sid);
+            sessions.push(ProjectSession {
+                target: SessionTarget::Persistent(sid),
+                title: format!("Session {i}"),
+                preview: None,
+                activity: String::new(),
+                updated_at: String::new(),
+                updated_time: None,
+                goal: None,
+                is_current: false,
+            });
+        }
+        sidebar.directory.sessions.insert("alpha".into(), sessions);
+
+        // Background session #6 wakes up via `flow.interject`:
+        let woken = ids[6];
+        sidebar.observe_status(woken, (true, false, None));
+
+        // 1. Even while project `alpha` is COLLAPSED, collapsed project marker rolls up Running
+        // and drives `has_active_animation()`!
+        assert_eq!(
+            sidebar.collapsed_project_marker(&Action::Expand("alpha".into()), None),
+            Some(SessionMarker::Running)
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 44)).unwrap();
+        terminal
+            .draw(|frame| {
+                sidebar.layout(frame.area());
+                sidebar.render(frame, None, 0, false);
+            })
+            .unwrap();
+        assert!(
+            sidebar.has_active_animation(),
+            "collapsed project with a running background session must animate"
+        );
+
+        // 2. When expanded, woken session #6 is promoted into the visible rows (not hidden past 5).
+        sidebar.expanded.insert("alpha".into());
+        let rows = sidebar.rows();
+        assert!(
+            rows.iter()
+                .any(|row| row.action == Action::Session("alpha".into(), SessionTarget::Persistent(woken))),
+            "running background session beyond top-5 must be promoted into visible rows"
+        );
+
+        // 3. Finishing sets unread on background (`current = false`) but NOT on focused (`current = true`).
+        sidebar.observe_status(woken, (false, false, Some(TurnOutcome::Completed)));
+        assert_eq!(
+            sidebar.session_marker(&SessionTarget::Persistent(woken), false),
+            Some(SessionMarker::Finished(TurnOutcome::Completed))
+        );
+        assert_eq!(
+            sidebar.session_marker(&SessionTarget::Persistent(woken), true),
+            Some(SessionMarker::Current)
+        );
+
+        // 4. Remote host refresh (`host_result`) auto-reloads already-expanded remote projects,
+        // and `note_remote_session_activity` flips Running -> Completed cleanly.
+        let remote_host = RemoteHost {
+            alias: "peer".into(),
+            profile: Uuid::now_v7(),
+        };
+        let remote_sid = Uuid::now_v7();
+        let remote_proj = Some("/srv/app".to_string());
+        sidebar.hosts.insert("peer".into(), None);
+        sidebar
+            .expanded_remote
+            .push((remote_host.clone(), remote_proj.clone()));
+        let (tx, mut rx) = ControlSender::channel();
+        sidebar.host_result(
+            "peer".into(),
+            None,
+            Ok(crate::project_hub::RemoteProjects {
+                host: remote_host.clone(),
+                groups: vec![atman_proto::projects::ProjectDirectoryGroup {
+                    project_root: remote_proj.clone(),
+                    label: "app".into(),
+                    record: Some(atman_proto::projects::ProjectListEntry {
+                        fingerprint: "fp-app".into(),
+                        project_root: "/srv/app".into(),
+                        display_name: "app".into(),
+                        pinned: true,
+                        archived: false,
+                        last_opened: chrono::Utc::now(),
+                        path_available: Some(true),
+                        storage_scope: None,
+                    }),
+                    preview: vec![],
+                    session_count: 1,
+                }],
+                next: None,
+                catalog_revision: "rev1".into(),
+            }),
+            Some(&tx),
+        );
+        // Must immediately enqueue ReadRemoteDirectory(Sessions { project_root: "/srv/app" })!
+        let cmd = rx
+            .try_recv()
+            .expect("expanded remote project must auto-reload on host_result");
+        assert!(matches!(
+            cmd,
+            TuiControl::ReadRemoteDirectory(req)
+                if req.host == remote_host
+                    && req.target == ProjectDirectoryTarget::Sessions { project_root: remote_proj.clone() }
+        ));
+
+        let remote_target = SessionTarget::Remote {
+            host: remote_host.clone(),
+            session: remote_sid,
+        };
+        sidebar.note_remote_session_activity("peer", Some(remote_sid), true, false, false, Some(&tx));
+        assert_eq!(
+            sidebar.session_marker(&remote_target, false),
+            Some(SessionMarker::Running)
+        );
+        sidebar.note_remote_session_activity("peer", Some(remote_sid), false, true, false, Some(&tx));
+        assert_eq!(
+            sidebar.session_marker(&remote_target, false),
+            Some(SessionMarker::Finished(TurnOutcome::Completed))
+        );
     }
 }

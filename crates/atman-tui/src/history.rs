@@ -66,6 +66,8 @@ impl ToolDisplayMeta {
                 | "help.show"
                 | "anchor.read"
                 | "flow.spawn"
+                | "flow.interject"
+                | "flow.open"
                 | "memory.spec.read"
                 | "output.read"
         )

@@ -370,6 +370,8 @@ pub(in crate::history) fn json_text_card(
         "flow.output" => flow_output_card(parsed),
         "flow.result" => flow_result_card(parsed),
         "flow.spawn" => spawn_answer_card(parsed).or_else(|| spawned_card(input, parsed)),
+        "flow.interject" => flow_session_card(input, parsed, false),
+        "flow.open" => flow_session_card(input, parsed, true),
         _ => None,
     }
 }
@@ -809,4 +811,277 @@ fn flow_result_card(parsed: &Value) -> Option<OutputItem> {
             rows
         },
     ))
+}
+
+fn clean_delivery_label(value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    match value {
+        Value::String(s) if !s.trim().is_empty() => Some(clean_text(s)),
+        Value::Object(map) => {
+            if let Some(state) = map.get("state").and_then(Value::as_str) {
+                Some(clean_text(state))
+            } else if map.len() == 1 {
+                map.keys().next().map(|k| clean_text(k))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn short_session_id(parsed: &Value, input: Option<&Value>) -> String {
+    let raw = parsed
+        .get("session_id")
+        .and_then(Value::as_str)
+        .or_else(|| parsed.get("handle").and_then(Value::as_str))
+        .or_else(|| {
+            input
+                .and_then(|v| v.get("handle"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("");
+    let without_host = raw.split_once(':').map_or(raw, |(_, rest)| rest);
+    let sid_part = without_host
+        .split_once('/')
+        .map_or(without_host, |(sid, _)| sid)
+        .trim();
+    clean_text(&sid_part.chars().take(8).collect::<String>())
+}
+
+/// Unified summary card for `flow.interject` and `flow.open` so the user can immediately tell
+/// which host, project, and session received a cross-session message or open request.
+fn flow_session_card(
+    input: Option<&Value>,
+    parsed: &Value,
+    is_open: bool,
+) -> Option<OutputItem> {
+    let host = parsed
+        .get("host")
+        .and_then(Value::as_str)
+        .filter(|h| !h.trim().is_empty() && *h != "local")
+        .map(clean_text);
+    let title = parsed
+        .get("title")
+        .and_then(Value::as_str)
+        .map(clean_text)
+        .filter(|t| !t.is_empty());
+    let project_root = parsed
+        .get("project_root")
+        .and_then(Value::as_str)
+        .or_else(|| input.and_then(|v| v.get("project_path")).and_then(Value::as_str))
+        .map(clean_text)
+        .filter(|p| !p.is_empty());
+    let short_id = short_session_id(parsed, input);
+    let delivery_status = clean_delivery_label(parsed.get("delivery"));
+    let delivery_mode = input
+        .and_then(|v| v.get("delivery"))
+        .and_then(Value::as_str)
+        .map(clean_text)
+        .filter(|m| !m.is_empty());
+    let watching = parsed
+        .get("reply_watcher_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    let created = parsed.get("created").and_then(Value::as_bool) == Some(true);
+    let prompt_sent = parsed.get("prompt_sent").and_then(Value::as_bool) == Some(true);
+    let message_text = input
+        .and_then(|v| v.get(if is_open { "prompt" } else { "text" }))
+        .and_then(Value::as_str)
+        .map(|s| value_label(&Value::String(s.to_owned())))
+        .filter(|s| !s.is_empty());
+
+    // Require at least one identifying field so unrelated error/legacy payloads keep their fallback.
+    if title.is_none() && short_id.is_empty() && project_root.is_none() && delivery_status.is_none()
+    {
+        return None;
+    }
+
+    let project_basename = project_root.as_deref().and_then(|p| {
+        std::path::Path::new(p)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|name| !name.is_empty())
+            .map(clean_text)
+    });
+    let primary_name = title
+        .clone()
+        .or(project_basename)
+        .unwrap_or_else(|| short_id.clone());
+    let subject = match &host {
+        Some(alias) if !primary_name.is_empty() => format!("@{alias} · {primary_name}"),
+        Some(alias) => format!("@{alias}"),
+        None => primary_name.clone(),
+    };
+    let heading = if is_open {
+        if created { "created" } else { "opened" }
+    } else {
+        "sent"
+    };
+
+    let mut right = Vec::new();
+    if !short_id.is_empty() && primary_name != short_id {
+        right.push(meta(short_id.clone()));
+    }
+    if is_open && prompt_sent {
+        if !right.is_empty() {
+            right.push(meta(" · "));
+        }
+        right.push(segment("sent", SummaryTone::Accent));
+    } else if let Some(ref status) = delivery_status {
+        if !right.is_empty() {
+            right.push(meta(" · "));
+        }
+        right.push(meta(status.clone()));
+    }
+    if watching {
+        if !right.is_empty() {
+            right.push(meta(" · "));
+        }
+        right.push(segment("watching reply", SummaryTone::Accent));
+    }
+
+    let mut pairs: Vec<(&str, String)> = Vec::new();
+    let session_line = match (&title, !short_id.is_empty()) {
+        (Some(name), true) if name != &short_id => format!("{name} ({short_id})"),
+        (Some(name), _) => name.clone(),
+        (None, true) => short_id,
+        (None, false) => String::new(),
+    };
+    if !session_line.is_empty() {
+        pairs.push(("session", session_line));
+    }
+    if let Some(alias) = host {
+        pairs.push(("host", format!("@{alias}")));
+    }
+    if let Some(root) = project_root {
+        pairs.push(("project", root));
+    }
+    if let Some(msg) = message_text {
+        pairs.push(("message", msg));
+    }
+    let mut delivery_parts = Vec::new();
+    if let Some(status) = delivery_status {
+        delivery_parts.push(status);
+    }
+    if let Some(mode) = delivery_mode {
+        delivery_parts.push(mode);
+    }
+    if watching {
+        delivery_parts.push("watching reply".into());
+    }
+    if !delivery_parts.is_empty() {
+        pairs.push(("delivery", delivery_parts.join(" · ")));
+    }
+    if let Some(reason) = parsed
+        .get("pending_reason")
+        .and_then(Value::as_str)
+        .map(clean_text)
+        .filter(|r| !r.is_empty())
+    {
+        pairs.push(("pending", reason));
+    }
+
+    let width = pairs
+        .iter()
+        .map(|(k, _)| k.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(4, 12);
+    let rows = pairs
+        .into_iter()
+        .map(|(k, v)| vec![meta(format!("{k:<width$}  ")), segment(v, SummaryTone::Value)])
+        .collect();
+    Some(summary_item(
+        "◇",
+        heading,
+        subject,
+        SummaryTone::Accent,
+        right,
+        rows,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::FsDetail;
+    use serde_json::json;
+
+    #[test]
+    fn flow_interject_and_open_cards_display_target_host_title_and_watch_state() {
+        let sid = "01a27f36-1d29-7a52-9cbd-2fc3509d81e8";
+        let interject_input = json!({
+            "handle": format!("peer:{sid}"),
+            "text": "Please run cargo check",
+            "delivery": "next_turn"
+        });
+        let interject_res = json!({
+            "host": "peer",
+            "handle": format!("peer:{sid}/{sid}"),
+            "session_id": sid,
+            "title": "Build Runner",
+            "project_root": "/srv/app",
+            "delivery": "accepted",
+            "reply_watcher_id": "w_abc123"
+        });
+        let OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    heading,
+                    subject,
+                    right,
+                    rows,
+                    ..
+                },
+            ..
+        } = json_text_card("flow.interject", Some(&interject_input), &interject_res)
+            .expect("flow.interject must produce a summary card")
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(heading, "sent");
+        assert_eq!(subject, "@peer · Build Runner");
+        let right_text: String = right.iter().map(|s| s.text.as_str()).collect();
+        assert!(right_text.contains("01a27f36"), "{right_text}");
+        assert!(right_text.contains("watching reply"), "{right_text}");
+        let body: String = rows
+            .iter()
+            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(body.contains("Build Runner (01a27f36)"), "{body}");
+        assert!(body.contains("/srv/app"), "{body}");
+        assert!(body.contains("Please run cargo check"), "{body}");
+
+        let open_input = json!({
+            "host": "peer",
+            "project_path": "/srv/new-service",
+            "prompt": "Initialize workspace"
+        });
+        let open_res = json!({
+            "host": "peer",
+            "handle": format!("peer:{sid}/{sid}"),
+            "session_id": sid,
+            "title": "New Service",
+            "project_root": "/srv/new-service",
+            "created": true,
+            "prompt_sent": true,
+            "delivery": "pending",
+            "reply_watcher_id": "w_def456"
+        });
+        let OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    heading, subject, ..
+                },
+            ..
+        } = json_text_card("flow.open", Some(&open_input), &open_res)
+            .expect("flow.open must produce a summary card")
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(heading, "created");
+        assert_eq!(subject, "@peer · New Service");
+    }
 }

@@ -826,6 +826,46 @@ impl RemoteHostClient {
         })
     }
 
+    /// Best-effort read-only `(title, project_root)` lookup for one remote session so tool results
+    /// and UI cards identify the target session in human terms. Never opens an execution owner.
+    pub async fn peek_session_metadata(
+        &self,
+        session_id: Uuid,
+        instance_id: Uuid,
+    ) -> (Option<String>, Option<String>) {
+        let sid_str = session_id.to_string();
+        if let Ok(page) = self.list_sessions(None, 50).await
+            && let Some(found) = page.sessions.into_iter().find(|s| s.session_id == sid_str)
+        {
+            let title = (!found.title.trim().is_empty()).then_some(found.title);
+            return (title, found.project_root);
+        }
+        let project_root = self
+            .rpc(
+                "flow.overview",
+                serde_json::json!({
+                    "flow": { "session_id": session_id, "instance_id": instance_id },
+                }),
+            )
+            .await
+            .ok()
+            .and_then(|raw| serde_json::from_value::<WireFlowOverviewResponse>(raw).ok())
+            .and_then(|overview| overview.project_root.map(|p| p.text))
+            .filter(|s| !s.trim().is_empty());
+        let title = self
+            .list_instances(session_id, None, 10)
+            .await
+            .ok()
+            .and_then(|page| {
+                page.instances
+                    .into_iter()
+                    .find(|i| i.instance_id == instance_id)
+                    .and_then(|i| i.name)
+            })
+            .filter(|s| !s.trim().is_empty());
+        (title, project_root)
+    }
+
     /// Read-only goal snapshot via `flow.overview` + `flow.execution`.
     /// Works on BOTH cold/detached and live/attached remote sessions without opening an execution owner
     /// or requiring a remote daemon upgrade.

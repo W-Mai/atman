@@ -948,6 +948,9 @@ pub struct AppState {
     pub waiting_for_llm: bool,
     pub session_activity: ActivityTotals,
     pub turn_activity: ActivityTotals,
+    /// Deduplication set for live cross-session tool/reply events already mirrored to the sidebar.
+    pub(crate) observed_cross_session_events: std::collections::HashSet<String>,
+    pub(crate) cross_session_events_seeded: bool,
     pub goal: Option<String>,
     pub session_id: String,
     pub session_dir: String,

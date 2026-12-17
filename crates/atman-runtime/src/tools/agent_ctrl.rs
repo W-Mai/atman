@@ -2365,6 +2365,8 @@ impl Tool for FlowInterject {
                         .await
                         .map_err(|e| failed(format!("{e:#}")))?,
                 };
+                let (target_title, target_project_root) =
+                    remote.peek_session_metadata(sid, iid).await;
                 let receipt = remote
                     .interject(sid, iid, &text, delivery, request_id)
                     .await
@@ -2394,13 +2396,16 @@ impl Tool for FlowInterject {
                 return Ok(Value::from_json(serde_json::json!({
                     "host": receipt.host,
                     "handle": receipt.handle,
+                    "session_id": sid,
+                    "title": target_title,
+                    "project_root": target_project_root,
                     "request_id": receipt.request_id,
                     "delivery": receipt.status,
                     "reply_watcher_id": reply_watcher_id,
                 })));
             }
             if let Some(target) = instance::resolve(&handle, ctx)? {
-                return target.interject(&args, text).await;
+                return target.interject(&args, ctx, text).await;
             }
             if args.named("scope").is_some() {
                 return Err(RuntimeError::ToolFailed(
