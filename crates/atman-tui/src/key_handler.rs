@@ -985,14 +985,31 @@ pub(crate) fn handle_key(
         handle_submission_queue_key(&action, app, control_tx);
         return;
     }
-    if matches!(action, KeyAction::BackTab)
-        && (!app.queued_submissions.is_empty() || app.queued_submission_edit.is_some())
+    if app.focused_inline_control.is_some()
+        && !app.wm.any_modal_open()
+        && app.wm.focused_id().is_none()
     {
-        app.submission_focus = true;
-        let selected = app.selected_submission;
-        app.select_submission(selected);
-        app.popup.close();
+        handle_inline_widget_key(&action, app, control_tx);
         return;
+    }
+    if matches!(action, KeyAction::FocusInlineWidget) {
+        if focus_first_inline_widget(&mut app.app) {
+            app.popup.close();
+        }
+        return;
+    }
+    if matches!(action, KeyAction::BackTab) {
+        if !app.queued_submissions.is_empty() || app.queued_submission_edit.is_some() {
+            app.submission_focus = true;
+            let selected = app.selected_submission;
+            app.select_submission(selected);
+            app.popup.close();
+            return;
+        }
+        if focus_first_inline_widget(&mut app.app) {
+            app.popup.close();
+            return;
+        }
     }
     app.wm.sync_modals();
     if let KeyAction::OpenCommandPalette = action {
@@ -1682,6 +1699,7 @@ pub(crate) fn handle_key(
             app.wm
                 .dispatch_meta_command(":activity", &mut app.app, control_tx);
         }
+        KeyAction::FocusInlineWidget => {}
     }
     if edited {
         app.prune_composer_images(editor);
@@ -1694,6 +1712,300 @@ pub(crate) fn input_has_focus(app: &UiState) -> bool {
         && !app.wm.any_modal_open()
         && app.modal_notification.is_none()
         && !app.submission_focus
+        && app.focused_inline_control.is_none()
+}
+
+fn visible_inline_controls(app: &AppState) -> Vec<(usize, String)> {
+    app.last_node_regions
+        .iter()
+        .filter(|r| {
+            r.path_key
+                .starts_with(crate::output::INLINE_WIDGET_REGION_PREFIX)
+        })
+        .map(|r| (r.panel_item_index, r.path_key.clone()))
+        .collect()
+}
+
+fn focus_first_inline_widget(app: &mut AppState) -> bool {
+    let controls = visible_inline_controls(app);
+    // Prefer the first control of the newest (bottom-most) visible InteractiveCard so pressing Alt+I
+    // lands directly on the latest widget the agent pushed.
+    let Some(last_item) = controls.last().map(|(idx, _)| *idx) else {
+        return false;
+    };
+    let target = controls.into_iter().find(|(idx, _)| *idx == last_item);
+    app.set_focused_inline_control(target);
+    app.focused_inline_control.is_some()
+}
+
+pub(crate) fn activate_inline_widget(
+    ui: &mut UiState,
+    item_index: usize,
+    path_key: &str,
+    control_tx: Option<&crate::ControlSender>,
+) -> bool {
+    let Some(action) = crate::inline_widget::InlineControlAction::parse(path_key) else {
+        return false;
+    };
+    let Some(crate::app::OutputItem::InteractiveCard(spec)) = ui.app.items.get(item_index).cloned()
+    else {
+        return false;
+    };
+    use crate::inline_widget::InlineControlAction;
+    match action {
+        InlineControlAction::OpenForm => {
+            if let Err(err) = ui
+                .wm
+                .modals
+                .form_modal
+                .open_preview_controls_for_card(&spec)
+            {
+                ui.app.push_note(err, crate::app::NoteLevel::Warn);
+            } else {
+                ui.wm.sync_modals();
+            }
+            true
+        }
+        InlineControlAction::SelectTab { ctrl_idx } => {
+            ui.app.inline_widgets.select_tab(&spec, ctrl_idx);
+            ui.app
+                .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+            true
+        }
+        InlineControlAction::ToggleConfirm {
+            ctrl_idx,
+            field_idx,
+        } => {
+            if ui
+                .app
+                .inline_widgets
+                .toggle_confirm(&spec, ctrl_idx, field_idx)
+            {
+                ui.app
+                    .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+            }
+            true
+        }
+        InlineControlAction::SelectSingle {
+            ctrl_idx,
+            field_idx,
+            opt_idx,
+        } => {
+            if ui
+                .app
+                .inline_widgets
+                .select_single(&spec, ctrl_idx, field_idx, opt_idx)
+            {
+                ui.app
+                    .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+            }
+            true
+        }
+        InlineControlAction::ToggleMulti {
+            ctrl_idx,
+            field_idx,
+            opt_idx,
+        } => {
+            if ui
+                .app
+                .inline_widgets
+                .toggle_multi(&spec, ctrl_idx, field_idx, opt_idx)
+            {
+                ui.app
+                    .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+            }
+            true
+        }
+        InlineControlAction::StepNumber {
+            ctrl_idx,
+            field_idx,
+            delta_sign,
+        } => {
+            if ui
+                .app
+                .inline_widgets
+                .step_number(&spec, ctrl_idx, field_idx, delta_sign)
+            {
+                ui.app
+                    .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+            }
+            true
+        }
+        InlineControlAction::EditText {
+            ctrl_idx,
+            field_idx,
+        } => {
+            let current = spec
+                .controls
+                .get(ctrl_idx)
+                .and_then(|c| c.fields.get(field_idx))
+                .map(|field| {
+                    ui.app
+                        .inline_widgets
+                        .field_value(&spec, ctrl_idx, field)
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned()
+                })
+                .unwrap_or_default();
+            if let Err(err) = ui
+                .wm
+                .modals
+                .form_modal
+                .open_inline_text_edit(&spec, ctrl_idx, field_idx, current)
+            {
+                ui.app.push_note(err, crate::app::NoteLevel::Warn);
+            } else {
+                ui.wm.sync_modals();
+            }
+            true
+        }
+        InlineControlAction::QuickSubmit { ctrl_idx }
+        | InlineControlAction::SubmitForm { ctrl_idx } => {
+            let Some(ctrl) = spec.controls.get(ctrl_idx) else {
+                return false;
+            };
+            let card_key = spec.card_key();
+            if matches!(
+                ui.app
+                    .inline_widgets
+                    .card_state(&card_key)
+                    .and_then(|s| s.status.as_ref()),
+                Some(crate::inline_widget::InlineSubmitStatus::Sending { .. })
+            ) {
+                return true;
+            }
+            let payload = match ui.app.inline_widgets.build_payload(&spec, ctrl_idx) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    ui.app
+                        .inline_widgets
+                        .mark_failed(card_key, ctrl.action.clone(), error);
+                    ui.app
+                        .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+                    return true;
+                }
+            };
+            let Some(tx) = control_tx else {
+                ui.app.inline_widgets.mark_failed(
+                    card_key,
+                    ctrl.action.clone(),
+                    "Session submission channel is unavailable".into(),
+                );
+                ui.app
+                    .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+                return true;
+            };
+            let submission = crate::form_modal::preview_controls::format_interaction_submission(
+                &spec.topic_id,
+                spec.block_id.as_deref(),
+                &spec.title,
+                ctrl,
+                payload,
+            );
+            match tx.send_tracked(crate::TuiControl::Submit(submission)) {
+                Ok(Some(ticket)) => {
+                    ui.app
+                        .inline_widgets
+                        .mark_sending(card_key, ctrl.action.clone(), ticket);
+                }
+                Ok(None) => {
+                    ui.app
+                        .inline_widgets
+                        .mark_sent(card_key, ctrl.action.clone());
+                }
+                Err(_) => {
+                    ui.app.inline_widgets.mark_failed(
+                        card_key,
+                        ctrl.action.clone(),
+                        "Submission channel closed".into(),
+                    );
+                }
+            }
+            ui.app
+                .touch_item(item_index, crate::flow_view::OutputMutation::Semantic);
+            true
+        }
+    }
+}
+
+fn handle_inline_widget_key(
+    action: &KeyAction,
+    ui: &mut UiState,
+    control_tx: Option<&crate::ControlSender>,
+) {
+    let controls = visible_inline_controls(&ui.app);
+    if controls.is_empty() {
+        ui.app.set_focused_inline_control(None);
+        return;
+    }
+    let current = ui.app.focused_inline_control.clone();
+    let pos = current
+        .as_ref()
+        .and_then(|cur| controls.iter().position(|entry| entry == cur))
+        .unwrap_or(0);
+    match action {
+        KeyAction::Escape | KeyAction::FocusInlineWidget => {
+            ui.app.set_focused_inline_control(None);
+        }
+        KeyAction::Tab | KeyAction::HistoryDown => {
+            let next = (pos + 1) % controls.len();
+            ui.app
+                .set_focused_inline_control(Some(controls[next].clone()));
+        }
+        KeyAction::BackTab | KeyAction::HistoryUp => {
+            let prev = (pos + controls.len() - 1) % controls.len();
+            ui.app
+                .set_focused_inline_control(Some(controls[prev].clone()));
+        }
+        KeyAction::Submit | KeyAction::Char(' ') => {
+            let (item_index, path_key) = controls[pos].clone();
+            activate_inline_widget(ui, item_index, &path_key, control_tx);
+        }
+        KeyAction::CursorLeft | KeyAction::Char('-') => {
+            let (item_index, path_key) = controls[pos].clone();
+            if let Some(crate::inline_widget::InlineControlAction::StepNumber {
+                ctrl_idx,
+                field_idx,
+                ..
+            }) = crate::inline_widget::InlineControlAction::parse(&path_key)
+            {
+                let dec_key = crate::inline_widget::InlineControlAction::StepNumber {
+                    ctrl_idx,
+                    field_idx,
+                    delta_sign: -1,
+                }
+                .to_region_key();
+                activate_inline_widget(ui, item_index, &dec_key, control_tx);
+            } else {
+                let prev = (pos + controls.len() - 1) % controls.len();
+                ui.app
+                    .set_focused_inline_control(Some(controls[prev].clone()));
+            }
+        }
+        KeyAction::CursorRight | KeyAction::Char('+') | KeyAction::Char('=') => {
+            let (item_index, path_key) = controls[pos].clone();
+            if let Some(crate::inline_widget::InlineControlAction::StepNumber {
+                ctrl_idx,
+                field_idx,
+                ..
+            }) = crate::inline_widget::InlineControlAction::parse(&path_key)
+            {
+                let inc_key = crate::inline_widget::InlineControlAction::StepNumber {
+                    ctrl_idx,
+                    field_idx,
+                    delta_sign: 1,
+                }
+                .to_region_key();
+                activate_inline_widget(ui, item_index, &inc_key, control_tx);
+            } else {
+                let next = (pos + 1) % controls.len();
+                ui.app
+                    .set_focused_inline_control(Some(controls[next].clone()));
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn dispatch_submission_queue_action(
@@ -3624,5 +3936,128 @@ mod tests {
         assert_eq!(decision.action, PermissionAction::Approve);
         assert_eq!(decision.grant_scope, Some(GrantScope::SessionFlowAccess));
         assert_eq!(decision.expected_revision, 4);
+    }
+
+    #[test]
+    fn inline_widget_keyboard_focus_and_tracked_submit_preserve_composer_draft() {
+        let mut ui = UiState::new(AppState::new("session".into(), None));
+        let mut editor = InputEditor::default();
+        editor.insert_str("keep my unsent draft");
+        let spec = crate::inline_widget::InteractiveCardSpec {
+            project_id: Some("p".into()),
+            topic_id: "deploy".into(),
+            block_id: Some("b1".into()),
+            call_id: None,
+            title: "Deploy Controls".into(),
+            kind: "markdown".into(),
+            widgets: Vec::new(),
+            controls: atman_runtime::preview_store::parse_preview_controls(&serde_json::json!([
+                {
+                    "action": "rollout",
+                    "label": "Start Rollout",
+                    "fields": [
+                        { "name": "canary", "kind": "confirm", "default": false }
+                    ]
+                }
+            ]))
+            .unwrap(),
+        };
+        let card_key = spec.card_key();
+        ui.app.items.push(crate::app::OutputItem::InteractiveCard(
+            std::sync::Arc::new(spec),
+        ));
+        // Project regions into last_node_regions just like render::draw does.
+        let (_, regions) = crate::output::render_item_with_regions(
+            &ui.app.items[0],
+            &crate::output::RenderCtx::empty(),
+            0,
+        );
+        ui.app.last_node_regions = regions;
+
+        let (bound_tx, mut bound_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut replies_rx) = crate::ControlSender::for_flow(
+            crate::control::ViewBinding {
+                view_id: uuid::Uuid::now_v7(),
+                revision: 1,
+                flow: crate::control::ViewAddress::Directory {
+                    host: std::sync::Arc::from("local"),
+                },
+            },
+            bound_tx,
+        );
+        let mut interrupt = None;
+        // Alt+I focuses the inline widget and takes focus away from the composer.
+        handle_key(
+            KeyAction::FocusInlineWidget,
+            &mut ui,
+            &mut editor,
+            &mut interrupt,
+            None,
+            Some(&tx),
+        );
+        assert!(!input_has_focus(&ui));
+        assert!(ui.app.focused_inline_control.is_some());
+
+        // Toggle confirm inline, then submit via tracked control channel.
+        let toggle_key = crate::inline_widget::InlineControlAction::ToggleConfirm {
+            ctrl_idx: 0,
+            field_idx: 0,
+        }
+        .to_region_key();
+        assert!(activate_inline_widget(&mut ui, 0, &toggle_key, Some(&tx)));
+        let submit_key =
+            crate::inline_widget::InlineControlAction::SubmitForm { ctrl_idx: 0 }.to_region_key();
+        assert!(activate_inline_widget(&mut ui, 0, &submit_key, Some(&tx)));
+
+        let bound = bound_rx.try_recv().unwrap();
+        let TuiControl::Submit(submission) = bound.command else {
+            panic!("expected TuiControl::Submit");
+        };
+        assert!(submission.text.contains("\"action\":\"rollout\""));
+        assert!(submission.text.contains("\"canary\":true"));
+        // Unsent composer draft & pending_submission remain completely untouched!
+        assert_eq!(editor.buf(), "keep my unsent draft");
+        assert!(ui.app.pending_submission.is_none());
+        assert!(ui.app.inline_widgets.has_pending());
+        assert!(matches!(
+            ui.app
+                .inline_widgets
+                .card_state(&card_key)
+                .and_then(|s| s.status.as_ref()),
+            Some(crate::inline_widget::InlineSubmitStatus::Sending { action }) if action == "rollout"
+        ));
+
+        // Tracked receipt arrives on the replies mailbox and resolves inline card status without touching composer state.
+        let _ = bound
+            .replies
+            .send(crate::TuiCommand::SubmissionResult { result: Ok(()) });
+        let reply = replies_rx.try_recv().unwrap();
+        let crate::TuiCommand::SubmissionResult { result } = reply.command else {
+            panic!("expected SubmissionResult reply");
+        };
+        assert!(
+            ui.app
+                .inline_widget_submission_result(Some(&reply.ticket), &result)
+        );
+        assert!(!ui.app.inline_widgets.has_pending());
+        assert_eq!(editor.buf(), "keep my unsent draft");
+        assert!(matches!(
+            ui.app
+                .inline_widgets
+                .card_state(&card_key)
+                .and_then(|s| s.status.as_ref()),
+            Some(crate::inline_widget::InlineSubmitStatus::Sent { action }) if action == "rollout"
+        ));
+
+        // Esc returns focus cleanly to the composer.
+        handle_key(
+            KeyAction::Escape,
+            &mut ui,
+            &mut editor,
+            &mut interrupt,
+            None,
+            Some(&tx),
+        );
+        assert!(input_has_focus(&ui));
     }
 }

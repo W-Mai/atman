@@ -23,6 +23,11 @@ pub(super) struct InteractivePreviewTarget {
 pub(super) enum PreviewFormStep {
     SelectAction,
     FillControl(usize),
+    EditInlineText {
+        card_key: String,
+        ctrl_idx: usize,
+        field_name: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +116,16 @@ fn extract_preview_summary_meta(
 
 fn find_latest_interactive_preview(app: &AppState) -> Option<InteractivePreviewTarget> {
     for item in app.items.iter().rev() {
+        if let OutputItem::InteractiveCard(spec) = item
+            && !spec.controls.is_empty()
+        {
+            return Some(InteractivePreviewTarget {
+                topic_id: spec.topic_id.clone(),
+                block_id: spec.block_id.clone(),
+                title: spec.title.clone(),
+                controls: spec.controls.clone(),
+            });
+        }
         let OutputItem::ToolDispatch { calls } = item else {
             continue;
         };
@@ -252,16 +267,18 @@ fn build_field_question(field: &PreviewControlField) -> (FormQuestion, Option<Fo
     }
 }
 
-fn format_interaction_submission(
-    target: &InteractivePreviewTarget,
+pub(crate) fn format_interaction_submission(
+    topic_id: &str,
+    block_id: Option<&str>,
+    title: &str,
     spec: &PreviewControlSpec,
     payload: Value,
 ) -> TuiSubmission {
     let envelope = json!({
         "type": "preview_interaction",
-        "topic_id": target.topic_id,
-        "block_id": target.block_id,
-        "title": target.title,
+        "topic_id": topic_id,
+        "block_id": block_id,
+        "title": title,
         "action": spec.action,
         "payload": payload,
     });
@@ -286,6 +303,67 @@ impl FormModal {
         let target = find_latest_interactive_preview(app).ok_or_else(|| {
             "No interactive preview.push controls found in this conversation".to_owned()
         })?;
+        self.open_preview_target(target);
+        Ok(())
+    }
+
+    pub(crate) fn open_preview_controls_for_card(
+        &mut self,
+        spec: &crate::inline_widget::InteractiveCardSpec,
+    ) -> Result<(), String> {
+        if self.open {
+            return Err("Finish or close the current form first".into());
+        }
+        if spec.controls.is_empty() {
+            return Err("This preview card has no interactive controls".into());
+        }
+        self.open_preview_target(InteractivePreviewTarget {
+            topic_id: spec.topic_id.clone(),
+            block_id: spec.block_id.clone(),
+            title: spec.title.clone(),
+            controls: spec.controls.clone(),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn open_inline_text_edit(
+        &mut self,
+        spec: &crate::inline_widget::InteractiveCardSpec,
+        ctrl_idx: usize,
+        field_idx: usize,
+        current_text: String,
+    ) -> Result<(), String> {
+        if self.open {
+            return Err("Finish or close the current form first".into());
+        }
+        let field = spec
+            .controls
+            .get(ctrl_idx)
+            .and_then(|c| c.fields.get(field_idx))
+            .ok_or_else(|| "Inline text field not found".to_owned())?;
+        let (question, _) = build_field_question(field);
+        self.attach_content(uuid::Uuid::now_v7().to_string(), vec![question]);
+        if let Some(slot) = self.draft_answers.first_mut() {
+            *slot = Some(FormAnswer::TextEntered { text: current_text });
+        }
+        self.reset_question_state();
+        self.preview_controls = Some(PreviewControlsForm {
+            target: InteractivePreviewTarget {
+                topic_id: spec.topic_id.clone(),
+                block_id: spec.block_id.clone(),
+                title: spec.title.clone(),
+                controls: spec.controls.clone(),
+            },
+            step: PreviewFormStep::EditInlineText {
+                card_key: spec.card_key(),
+                ctrl_idx,
+                field_name: field.name.clone(),
+            },
+        });
+        Ok(())
+    }
+
+    fn open_preview_target(&mut self, target: InteractivePreviewTarget) {
         if target.controls.len() == 1 {
             self.install_preview_control_fields(target, 0);
         } else {
@@ -307,7 +385,6 @@ impl FormModal {
                 step: PreviewFormStep::SelectAction,
             });
         }
-        Ok(())
     }
 
     fn install_preview_control_fields(
@@ -380,7 +457,9 @@ impl FormModal {
                         return;
                     };
                     let _ = tx.send(TuiControl::Submit(format_interaction_submission(
-                        &state.target,
+                        &state.target.topic_id,
+                        state.target.block_id.as_deref(),
+                        &state.target.title,
                         spec,
                         json!({}),
                     )));
@@ -388,6 +467,18 @@ impl FormModal {
                 } else {
                     self.install_preview_control_fields(state.target, *index);
                 }
+            }
+            PreviewFormStep::EditInlineText {
+                card_key,
+                ctrl_idx,
+                field_name,
+            } => {
+                let text = match answers.first() {
+                    Some(FormAnswer::TextEntered { text }) => text.clone(),
+                    _ => String::new(),
+                };
+                self.inline_text_result = Some((card_key, ctrl_idx, field_name, text));
+                self.close();
             }
             PreviewFormStep::FillControl(idx) => {
                 let Some(spec) = state.target.controls.get(idx) else {
@@ -465,7 +556,9 @@ impl FormModal {
                     return;
                 };
                 let _ = tx.send(TuiControl::Submit(format_interaction_submission(
-                    &state.target,
+                    &state.target.topic_id,
+                    state.target.block_id.as_deref(),
+                    &state.target.title,
                     spec,
                     payload_val,
                 )));

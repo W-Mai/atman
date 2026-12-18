@@ -36,6 +36,7 @@ pub enum DeliveryKind {
     Watcher,
     Process,
     Child,
+    Preview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -604,6 +605,8 @@ pub enum OutputItem {
     MermaidDiagram {
         source: String,
     },
+    /// Embedded document-stream interactive widget / preview control card pinned outside WorkFolds.
+    InteractiveCard(std::sync::Arc<crate::inline_widget::InteractiveCardSpec>),
     SubAgentActivity {
         handle: String,
         goal: String,
@@ -622,6 +625,10 @@ pub enum OutputItem {
 }
 
 impl OutputItem {
+    pub(crate) fn is_pinned_inline(&self) -> bool {
+        matches!(self, Self::InteractiveCard(_))
+    }
+
     pub fn handle(&self) -> Option<&str> {
         match self {
             OutputItem::Terminal { handle, .. }
@@ -1033,6 +1040,8 @@ pub struct AppState {
     pub(crate) input_scroll_row: u32,
     pub hovered_thinking_idx: Option<usize>,
     pub hovered_output_node: Option<(usize, String)>,
+    pub(crate) inline_widgets: crate::inline_widget::InlineWidgetStore,
+    pub(crate) focused_inline_control: Option<(usize, String)>,
     pub hovered_history_action: Option<(usize, crate::output::HistoryAction)>,
     pub hovered_task_id: Option<atman_runtime::TaskId>,
     pub hovered_kill_id: Option<atman_runtime::TaskId>,
@@ -1765,6 +1774,7 @@ impl AppState {
         self.thinking_click_origin = None;
         self.hovered_thinking_idx = None;
         self.hovered_output_node = None;
+        self.focused_inline_control = None;
         self.hovered_history_action = None;
         self.yank_mode = false;
         self.yank_index = 0;
@@ -2473,6 +2483,70 @@ impl AppState {
         {
             self.touch_item(item_index, OutputMutation::Paint);
         }
+    }
+
+    pub(crate) fn set_focused_inline_control(&mut self, node: Option<(usize, String)>) {
+        if self.focused_inline_control == node {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.focused_inline_control, node);
+        if let Some((item_index, _)) = previous {
+            self.touch_item(item_index, OutputMutation::Paint);
+        }
+        if let Some(item_index) = self
+            .focused_inline_control
+            .as_ref()
+            .map(|(item_index, _)| *item_index)
+        {
+            self.touch_item(item_index, OutputMutation::Paint);
+        }
+    }
+
+    pub(crate) fn touch_interactive_card_by_key(&mut self, card_key: &str) {
+        let indices: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| match item {
+                OutputItem::InteractiveCard(spec) if spec.card_key() == card_key => Some(idx),
+                _ => None,
+            })
+            .collect();
+        for idx in indices {
+            self.touch_item(idx, OutputMutation::Semantic);
+        }
+    }
+
+    pub(crate) fn inline_widget_submission_result(
+        &mut self,
+        ticket: Option<&crate::control::ControlTicket>,
+        result: &Result<(), String>,
+    ) -> bool {
+        let Some(card_key) = self.inline_widgets.handle_submission_result(ticket, result) else {
+            return false;
+        };
+        self.touch_interactive_card_by_key(&card_key);
+        true
+    }
+
+    pub(crate) fn upsert_interactive_card(
+        &mut self,
+        spec: crate::inline_widget::InteractiveCardSpec,
+    ) {
+        let key = spec.card_key();
+        if let Some(existing_idx) = self.items.iter().position(|item| {
+            matches!(item, OutputItem::InteractiveCard(existing) if existing.card_key() == key)
+        }) {
+            let shared = std::sync::Arc::new(spec);
+            self.items
+                .mutate(existing_idx, OutputMutation::Semantic, |item| {
+                    *item = OutputItem::InteractiveCard(shared.clone());
+                    true
+                });
+            return;
+        }
+        self.items
+            .push(OutputItem::InteractiveCard(std::sync::Arc::new(spec)));
     }
 
     pub fn set_hovered_task(&mut self, id: Option<atman_runtime::TaskId>) {
@@ -3357,7 +3431,7 @@ impl AppState {
         }
     }
 
-    fn touch_item(&mut self, index: usize, impact: OutputMutation) -> bool {
+    pub(crate) fn touch_item(&mut self, index: usize, impact: OutputMutation) -> bool {
         let changed = self.items.touch(index, impact);
         if changed && matches!(impact, OutputMutation::Interaction) {
             self.expanded_version = self.expanded_version.wrapping_add(1);
@@ -4164,6 +4238,15 @@ impl AppState {
                 }
                 true
             });
+            if let Some(spec) = crate::history::build_interactive_card(
+                meta.as_ref(),
+                Some(tool_use_id),
+                content,
+                failed,
+                false,
+            ) {
+                self.upsert_interactive_card(spec);
+            }
         }
     }
 

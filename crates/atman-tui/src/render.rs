@@ -584,7 +584,11 @@ pub(crate) fn render_flow(
                 viewport_rows: effective_viewport,
                 follow_tail_rows: None,
             };
-            let metrics = cache.update_dirty(cache_key, &app.items, &ctx, request);
+            let metrics = crate::inline_widget::with_render_state(
+                &app.inline_widgets,
+                app.focused_inline_control.as_ref(),
+                || cache.update_dirty(cache_key, &app.items, &ctx, request),
+            );
             let header_offset = anchor_fold.and_then(|(key, start_index)| {
                 Some(
                     (i64::from(cache.item_row_start(start_index)?)
@@ -615,12 +619,18 @@ pub(crate) fn render_flow(
                     hovered_thinking_idx: app.hovered_thinking_idx,
                     hovered_output_node: app.hovered_output_node.as_ref(),
                 };
-                cache.prepare_viewport(
-                    &app.items,
-                    &ctx,
-                    output::LayoutRequest {
-                        scroll_offset: app.scroll_offset,
-                        ..request
+                crate::inline_widget::with_render_state(
+                    &app.inline_widgets,
+                    app.focused_inline_control.as_ref(),
+                    || {
+                        cache.prepare_viewport(
+                            &app.items,
+                            &ctx,
+                            output::LayoutRequest {
+                                scroll_offset: app.scroll_offset,
+                                ..request
+                            },
+                        );
                     },
                 );
             }

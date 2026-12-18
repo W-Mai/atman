@@ -227,49 +227,83 @@ impl Tool for PreviewPush {
     }
 
     fn input_schema(&self) -> serde_json::Value {
+        let controls_schema = serde_json::json!({
+            "type": "array",
+            "description": "Optional declarative interactive controls enabling bidirectional events back into this Flow's durable inbox (inline clickable/keyboard cards in native TUI and Web/Mobile, plus `:interact`). For kind=html, every `action` passed to `window.atman.send(action, payload)` MUST be listed here; `payload` must be a plain object containing all declared `fields` (extra keys are permitted), and `window.atman.send` returns a Promise resolving to `{ accepted, delivery, message_id, request_id }`. For kind=mermaid, declare action `node_click` to enable node clicks.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "Action identifier (letters, digits, _, -, .). Use `node_click` on kind=mermaid to enable interactive diagram node clicks."},
+                    "label": {"type": "string", "description": "Human-readable action button title."},
+                    "delivery": {"type": "string", "enum": ["next_turn", "at_boundary"], "default": "next_turn"},
+                    "fields": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "prompt": {"type": "string"},
+                                "required": {"type": "boolean", "default": true},
+                                "kind": {"type": "string", "enum": ["confirm", "single_select", "multi_select", "text", "number"]},
+                                "options": {"type": "array", "items": {"type": "string"}},
+                                "min": {"type": "number"},
+                                "max": {"type": "number"},
+                                "placeholder": {"type": "string"},
+                                "multiline": {"type": "boolean"}
+                            },
+                            "required": ["name", "kind"]
+                        }
+                    }
+                },
+                "required": ["action", "label"]
+            }
+        });
+        let widgets_schema = serde_json::json!({
+            "type": "array",
+            "description": "Optional declarative inline widgets rendered natively inside the TUI and Web UI document stream (kpi metrics, progress gauges, checklists). When widgets or controls are provided with kind='markdown', content may be omitted.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["kpi", "progress", "checklist"]},
+                    "title": {"type": "string"},
+                    "label": {"type": "string"},
+                    "value": {"type": "number"},
+                    "max": {"type": "number"},
+                    "tone": {"type": "string", "enum": ["neutral", "accent", "success", "warn", "error"]},
+                    "note": {"type": "string"},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {"type": "string"},
+                                "value": {"type": "string"},
+                                "status": {"type": "string", "enum": ["pending", "running", "done", "warn", "error"]},
+                                "tone": {"type": "string", "enum": ["neutral", "accent", "success", "warn", "error"]},
+                                "note": {"type": "string"}
+                            },
+                            "required": ["label"]
+                        }
+                    }
+                },
+                "required": ["kind"]
+            }
+        });
         serde_json::json!({
             "type": "object",
             "properties": {
                 "topic": {"type": "string", "description": "Preview topic id to group related blocks."},
                 "title": {"type": "string", "description": "Human-readable topic title."},
                 "kind": {"type": "string", "enum": ["markdown", "mermaid", "html", "image", "diff"], "default": "markdown", "description": "Block type to render."},
-                "content": {"type": "string", "description": "Block content. Required for markdown, mermaid, and HTML; optional for image and diff when their specific fields are supplied."},
+                "content": {"type": "string", "description": "Block content. Required for mermaid and HTML; optional for markdown when widgets/controls are supplied, and optional for image/diff when their specific fields are supplied."},
                 "image_base64": {"type": "string", "description": "Base64 image data for kind=image."},
                 "image_path": {"type": "string", "description": "Local image path for kind=image."},
                 "media_type": {"type": "string", "description": "Optional MIME type for image_base64, such as image/png."},
                 "raw_diff": {"type": "string", "description": "Raw patch text for kind=diff."},
                 "commit_sha": {"type": "string", "description": "Commit SHA for kind=diff commit mode. Requires repo_path."},
                 "repo_path": {"type": "string", "description": "Repository path for kind=diff commit mode. Requires commit_sha."},
-                "controls": {
-                    "type": "array",
-                    "description": "Optional declarative interactive controls enabling bidirectional events back into this Flow's durable inbox (inline in Web/Mobile and via `:interact` in TUI). For kind=html, every `action` passed to `window.atman.send(action, payload)` MUST be listed here; `payload` must be a plain object containing all declared `fields` (extra keys are permitted), and `window.atman.send` returns a Promise resolving to `{ accepted, delivery, message_id, request_id }`. For kind=mermaid, declare action `node_click` to enable node clicks.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "action": {"type": "string", "description": "Action identifier (letters, digits, _, -, .). Use `node_click` on kind=mermaid to enable interactive diagram node clicks."},
-                            "label": {"type": "string", "description": "Human-readable action button title."},
-                            "delivery": {"type": "string", "enum": ["next_turn", "at_boundary"], "default": "next_turn"},
-                            "fields": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "name": {"type": "string"},
-                                        "prompt": {"type": "string"},
-                                        "kind": {"type": "string", "enum": ["confirm", "single_select", "multi_select", "text", "number"]},
-                                        "options": {"type": "array", "items": {"type": "string"}},
-                                        "min": {"type": "number"},
-                                        "max": {"type": "number"},
-                                        "placeholder": {"type": "string"},
-                                        "multiline": {"type": "boolean"}
-                                    },
-                                    "required": ["name", "kind"]
-                                }
-                            }
-                        },
-                        "required": ["action", "label"]
-                    }
-                }
+                "controls": controls_schema,
+                "widgets": widgets_schema
             },
             "required": ["topic", "title"]
         })
@@ -280,8 +314,13 @@ impl Tool for PreviewPush {
             let topic = extract_string(&args, "topic", 0)?;
             let title = extract_string(&args, "title", 1)?;
             let kind = extract_optional_string(&args, "kind").unwrap_or_else(|| "markdown".into());
+            let has_inline_components =
+                args.named("controls").is_some() || args.named("widgets").is_some();
             let content = match kind.as_str() {
                 "image" | "diff" => extract_optional_string(&args, "content").unwrap_or_default(),
+                "markdown" if has_inline_components => {
+                    extract_optional_string(&args, "content").unwrap_or_default()
+                }
                 _ => extract_string(&args, "content", 2)?,
             };
 
@@ -294,13 +333,13 @@ impl Tool for PreviewPush {
             }
 
             let block = build_block(&kind, &content, &args, self.config.max_body_bytes)?;
+            let parsed_controls = crate::preview_store::extract_block_controls(&block);
+            let parsed_widgets = crate::preview_store::extract_block_widgets(&block);
             let declared_actions: Vec<String> =
-                crate::preview_store::extract_block_controls(&block)
-                    .into_iter()
-                    .map(|c| c.action)
-                    .collect();
+                parsed_controls.iter().map(|c| c.action.clone()).collect();
             let actions: Vec<Value> = declared_actions.iter().cloned().map(Value::Str).collect();
             let interactive = !actions.is_empty();
+            let has_widgets = !parsed_widgets.is_empty();
             let html_warnings = if kind == "html" {
                 find_undeclared_html_actions(&content, &declared_actions)
             } else {
@@ -326,10 +365,12 @@ impl Tool for PreviewPush {
                 });
                 let hint = if interactive {
                     if web_ui_url.is_some() {
-                        "Rendered inline in Atman Web UI/Mobile (open web_ui_url) or run :interact in TUI. Do not use legacy port 65097."
+                        "Rendered inline as an interactive card in both native TUI (click or Alt+I / :interact) and Atman Web UI/Mobile (open web_ui_url). Do not use legacy port 65097."
                     } else {
-                        "Rendered inline in Atman Web UI/Mobile; in TUI run :interact. Do not use legacy port 65097."
+                        "Rendered inline as an interactive card in native TUI (click or Alt+I / :interact) and Atman Web UI/Mobile. Do not use legacy port 65097."
                     }
+                } else if has_widgets {
+                    "Rendered inline as a widget card in native TUI and Atman Web UI/Mobile."
                 } else {
                     "Rendered inline in Atman Web UI/Mobile and stored in PreviewStore."
                 };
@@ -345,6 +386,18 @@ impl Tool for PreviewPush {
                     ("interactive".into(), Value::Bool(interactive)),
                     ("actions".into(), Value::List(actions)),
                 ];
+                if !parsed_controls.is_empty()
+                    && let Ok(val) = serde_json::to_value(&parsed_controls)
+                    && serde_json::to_string(&val).is_ok_and(|s| s.len() <= 4096)
+                {
+                    fields.push(("controls".into(), Value::from_json(val)));
+                }
+                if !parsed_widgets.is_empty()
+                    && let Ok(val) = serde_json::to_value(&parsed_widgets)
+                    && serde_json::to_string(&val).is_ok_and(|s| s.len() <= 4096)
+                {
+                    fields.push(("widgets".into(), Value::from_json(val)));
+                }
                 if let Some(web_url) = web_ui_url {
                     fields.push(("web_ui_url".into(), Value::Str(web_url)));
                 }
@@ -618,6 +671,25 @@ fn build_block(
                     "controls".into(),
                     serde_json::to_value(&parsed).map_err(|e| {
                         RuntimeError::ToolFailed(format!("preview.push controls: {e}"))
+                    })?,
+                );
+            }
+        }
+    }
+    if let Some(raw_widgets) = args.named("widgets") {
+        let json_widgets = raw_widgets
+            .to_json()
+            .map_err(|e| RuntimeError::ToolFailed(format!("preview.push widgets: {e}")))?;
+        if !json_widgets.is_null() {
+            let parsed = crate::preview_store::parse_preview_widgets(&json_widgets)
+                .map_err(|e| RuntimeError::ToolFailed(format!("preview.push widgets: {e}")))?;
+            if !parsed.is_empty()
+                && let Some(obj) = block.as_object_mut()
+            {
+                obj.insert(
+                    "widgets".into(),
+                    serde_json::to_value(&parsed).map_err(|e| {
+                        RuntimeError::ToolFailed(format!("preview.push widgets: {e}"))
                     })?,
                 );
             }
@@ -1301,5 +1373,46 @@ mod tests {
         };
         assert_eq!(warnings.len(), 1);
         assert!(matches!(&warnings[0], Value::Str(s) if s.contains("undeclared_ping")));
+    }
+
+    #[tokio::test]
+    async fn local_push_with_widgets_and_controls_allows_empty_markdown_and_echoes_inline_specs() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let tool = PreviewPush::new(PreviewConfig::default());
+        let mut ctx = ToolCtx::new();
+        ctx.runtime_data_dir = Some(data_dir.path().to_path_buf());
+        ctx.fs_access.workspace = Some(workspace.path().to_path_buf());
+
+        let args = ToolArgs {
+            positional: vec![
+                Value::Str("status".into()),
+                Value::Str("Build Status".into()),
+            ],
+            named: vec![
+                (
+                    "widgets".into(),
+                    Value::from_json(serde_json::json!([
+                        {
+                            "kind": "kpi",
+                            "items": [{ "label": "Pass", "value": "10/10", "tone": "success" }]
+                        },
+                        { "kind": "progress", "label": "Rollout", "value": 50, "max": 100 }
+                    ])),
+                ),
+                (
+                    "controls".into(),
+                    Value::from_json(serde_json::json!([
+                        { "action": "promote", "label": "Promote" }
+                    ])),
+                ),
+            ],
+        };
+        let result = tool.call(args, &ctx).await.unwrap();
+        let json = result.to_json().unwrap();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["controls"][0]["action"], "promote");
+        assert_eq!(json["widgets"][0]["kind"], "kpi");
+        assert_eq!(json["widgets"][1]["kind"], "progress");
     }
 }

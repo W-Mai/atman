@@ -16,11 +16,14 @@ use crate::app::{
 };
 
 mod disclosure;
+mod interactive;
 mod metrics;
 mod preparation;
 mod table;
 mod tool_input;
 mod workflow;
+
+pub use crate::inline_widget::INLINE_WIDGET_REGION_PREFIX;
 
 pub(crate) use metrics::{MetricMotion, MetricSnapshot, patch as patch_metric_lines};
 pub use table::{Align, Cell, Column, Field, Row, Seg, Sizing, TableData, Tone};
@@ -520,6 +523,10 @@ fn render_item_with_regions_min_workflow_rows(
     } else if let OutputItem::ToolDispatch { calls } = item {
         let (lines, regions) = render_tool_dispatch(calls, ctx, item_index);
         (lines, regions, None)
+    } else if let OutputItem::InteractiveCard(spec) = item {
+        let (lines, regions) =
+            interactive::render_interactive_card(spec, ctx, item_index, ctx.panel_width);
+        (lines, regions, None)
     } else {
         let lines = render_item(item, ctx);
         let regions = match item {
@@ -752,6 +759,7 @@ impl ItemCacheEntry {
                             .nodes
                             .clamp(1, MAX_COLLAPSED_BODY_ROWS),
                     ) as u32,
+                OutputItem::InteractiveCard(spec) => interactive::estimated_rows(spec, width),
                 _ => 1,
             }
         };
@@ -3817,6 +3825,9 @@ pub fn render_item(item: &OutputItem, ctx: &RenderCtx<'_>) -> Vec<Line<'static>>
             retried,
         } => render_assistant(md, *streaming, *retried, ctx.panel_width),
         OutputItem::ToolDispatch { calls } => render_tool_dispatch(calls, ctx, 0).0,
+        OutputItem::InteractiveCard(spec) => {
+            interactive::render_interactive_card(spec, ctx, 0, ctx.panel_width).0
+        }
         OutputItem::ActivitySummary { turn, .. } => render_activity_summary(turn, ctx.panel_width),
         OutputItem::SystemNote { text, level } => render_system_note(text, *level, ctx.panel_width),
         OutputItem::WorkFoldMarker { .. } => Vec::new(),
@@ -16047,10 +16058,16 @@ fn render_delivery(
     let glyph_style = Style::default()
         .fg(match kind {
             DeliveryKind::Child => t.success.into(),
-            DeliveryKind::Watcher | DeliveryKind::Process => t.accent.into(),
+            DeliveryKind::Watcher | DeliveryKind::Process | DeliveryKind::Preview => {
+                t.accent.into()
+            }
         })
         .bg(bg)
         .add_modifier(Modifier::BOLD);
+    let glyph = match kind {
+        DeliveryKind::Preview => "▣",
+        _ => "⣿",
+    };
     let hint_style = Style::default()
         .fg(t.work_meta_fg.into())
         .bg(bg)
@@ -16059,7 +16076,7 @@ fn render_delivery(
         text: &crate::history::delivery_markdown(kind, body),
         disclosure,
         header_prefix: vec![
-            Span::styled(format!("⣿{DOCUMENT_PAD}"), glyph_style),
+            Span::styled(format!("{glyph}{DOCUMENT_PAD}"), glyph_style),
             Span::styled(
                 label.to_owned(),
                 Style::default().fg(t.work_title_fg.into()).bg(bg),

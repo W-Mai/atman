@@ -393,7 +393,8 @@ impl LayoutCache {
             OutputItem::Delivery { body, .. } => body.len() > 1024 || body.contains("```"),
             OutputItem::ActivitySummary { .. }
             | OutputItem::WorkFoldMarker { .. }
-            | OutputItem::Divider => false,
+            | OutputItem::Divider
+            | OutputItem::InteractiveCard(_) => false,
             _ => true,
         };
         if hidden || !heavy {

@@ -1105,6 +1105,22 @@ impl FlowViewModel {
                     )
                 })
                 .unwrap_or(false);
+            if let Some(raw_preview) = preview.as_deref()
+                && let Some(spec) = crate::history::build_interactive_card(
+                    tool_meta.as_ref(),
+                    call_key.as_deref(),
+                    raw_preview,
+                    *failed,
+                    false,
+                )
+            {
+                let key = spec.card_key();
+                if !self.document.iter().any(|existing| {
+                    matches!(existing, OutputItem::InteractiveCard(card) if card.card_key() == key)
+                }) {
+                    self.push(OutputItem::InteractiveCard(Arc::new(spec)));
+                }
+            }
             if let Some(target) = target {
                 let key = if attached {
                     call_key.clone().expect("linked tool result")

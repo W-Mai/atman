@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 mod host_registration;
-mod preview_controls;
+pub(crate) mod preview_controls;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FormPhase {
@@ -39,6 +39,7 @@ pub struct FormModal {
     new_session: Option<SessionForm>,
     host_registration: Option<host_registration::RegistrationForm>,
     preview_controls: Option<preview_controls::PreviewControlsForm>,
+    inline_text_result: Option<(String, usize, String, String)>,
     activity_sort: bool,
     question_bring: Option<uuid::Uuid>,
     question_bring_result: Option<(uuid::Uuid, bool)>,
@@ -337,6 +338,10 @@ impl FormModal {
         &mut self,
     ) -> Option<crate::quick_ask::presentation::Action> {
         self.question_action_result.take()
+    }
+
+    pub(crate) fn take_inline_text_result(&mut self) -> Option<(String, usize, String, String)> {
+        self.inline_text_result.take()
     }
 
     pub(crate) fn open_question_bring(

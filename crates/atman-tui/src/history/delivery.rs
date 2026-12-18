@@ -45,7 +45,7 @@ pub(crate) fn delivery_item(origin: MessageOrigin, text: &str) -> OutputItem {
 }
 
 /// Convert a native runtime inbox delivery envelope into a Delivery card if it carries a user-visible
-/// delivery (watcher, process, or child-agent result); returns `None` for internal-only deliveries.
+/// delivery (watcher, process, preview interaction, or child-agent result); returns `None` for internal-only deliveries.
 pub(crate) fn native_delivery_item(text: &str) -> Option<OutputItem> {
     let card = card(text)?;
     Some(OutputItem::Delivery {
@@ -53,6 +53,49 @@ pub(crate) fn native_delivery_item(text: &str) -> Option<OutputItem> {
         label: card.label,
         time: card.time,
         body: card.body,
+        disclosure: Disclosure::Summary,
+    })
+}
+
+/// Convert a TUI `:interact` or inline widget JSON submission (`{"type":"preview_interaction",...}`)
+/// into a clean Preview delivery card so transcripts never display raw envelope JSON.
+pub(crate) fn preview_interaction_delivery(text: &str) -> Option<OutputItem> {
+    let trimmed = text.trim();
+    let json_part = trimmed.strip_prefix("!nudge ").unwrap_or(trimmed).trim();
+    if !json_part.starts_with('{') || !json_part.contains("\"preview_interaction\"") {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(json_part).ok()?;
+    if parsed.get("type").and_then(Value::as_str) != Some("preview_interaction") {
+        return None;
+    }
+    let action = parsed
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("interact");
+    let topic = parsed
+        .get("title")
+        .or_else(|| parsed.get("topic_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let payload = parsed
+        .get("payload")
+        .and_then(|v| serde_json::to_string_pretty(v).ok())
+        .unwrap_or_else(|| "{}".into());
+    let body = if payload == "{}" {
+        if topic.is_empty() {
+            action.to_owned()
+        } else {
+            format!("Topic: {topic}")
+        }
+    } else {
+        payload
+    };
+    Some(OutputItem::Delivery {
+        kind: DeliveryKind::Preview,
+        label: one_line(&joined(&["preview", action, topic])),
+        time: String::new(),
+        body: trim_body(&clean_text(&body)),
         disclosure: Disclosure::Summary,
     })
 }
@@ -286,6 +329,97 @@ fn native(envelope: &Value) -> Option<Card> {
                 time,
                 body,
             })
+        }
+        "internal" => {
+            let content = data.get("content").unwrap_or(data);
+            if content.get("kind").and_then(Value::as_str) != Some("preview_interaction") {
+                return None;
+            }
+            let action = content
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("interact");
+            let topic = content
+                .get("topic_title")
+                .or_else(|| content.get("topic_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let payload = content
+                .get("payload")
+                .and_then(|v| serde_json::to_string_pretty(v).ok())
+                .unwrap_or_else(|| "{}".into());
+            let body = if payload == "{}" {
+                if topic.is_empty() {
+                    action.to_owned()
+                } else {
+                    format!("Topic: {topic}")
+                }
+            } else {
+                payload
+            };
+            Some(Card {
+                kind: DeliveryKind::Preview,
+                label: joined(&["preview", action, topic]),
+                time: accepted,
+                body,
+            })
+        }
+        "watcher" => {
+            let content = data.get("content")?;
+            let kind = content.get("kind").and_then(Value::as_str).unwrap_or("");
+            let host = content
+                .get("host")
+                .and_then(Value::as_str)
+                .map(|h| format!("@{h}"))
+                .unwrap_or_default();
+            let handle_tail = content
+                .get("handle")
+                .and_then(Value::as_str)
+                .and_then(|h| h.rsplit('/').next())
+                .map(|id| id.chars().take(8).collect::<String>())
+                .unwrap_or_default();
+            match kind {
+                "remote_final_answer" => Some(Card {
+                    kind: DeliveryKind::Child,
+                    label: joined(&["remote reply", &host, &handle_tail]),
+                    time: accepted,
+                    body: content
+                        .get("answer")
+                        .and_then(Value::as_str)
+                        .unwrap_or("(empty reply)")
+                        .to_owned(),
+                }),
+                "remote_interaction_waiting" => Some(Card {
+                    kind: DeliveryKind::Watcher,
+                    label: joined(&["remote waiting", &host, &handle_tail]),
+                    time: accepted,
+                    body: content
+                        .get("hint")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Remote flow is waiting for approval or form input.")
+                        .to_owned(),
+                }),
+                _ => {
+                    let body = content
+                        .get("summary")
+                        .or_else(|| content.get("text"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| serde_json::to_string_pretty(content).ok())
+                        .unwrap_or_default();
+                    let label_kind = if kind.is_empty() {
+                        "event".to_owned()
+                    } else {
+                        kind.replace('_', " ")
+                    };
+                    Some(Card {
+                        kind: DeliveryKind::Watcher,
+                        label: joined(&["watch", &label_kind, &host]),
+                        time: accepted,
+                        body,
+                    })
+                }
+            }
         }
         _ => None,
     }
@@ -535,5 +669,65 @@ pub(crate) mod tests {
                 OutputItem::SystemNote { text, level: NoteLevel::Info } if text == note
             ));
         }
+    }
+
+    #[test]
+    fn preview_interaction_and_remote_watcher_deliveries_render_as_cards() {
+        let tui_card = preview_interaction_delivery(
+            r#"!nudge {"type":"preview_interaction","topic_id":"release","title":"Release Panel","action":"ship","payload":{"canary":true}}"#,
+        )
+        .expect("tui preview interaction card");
+        let (kind, label, _, body) = parts(tui_card);
+        assert_eq!(kind, DeliveryKind::Preview);
+        assert_eq!(label, "preview · ship · Release Panel");
+        assert!(body.contains("\"canary\": true"));
+
+        let internal_env = format!(
+            "Runtime inbox delivery.\n{}",
+            serde_json::json!({
+                "accepted_at": "2026-12-18T00:00:00Z",
+                "request": {
+                    "payload": {
+                        "kind": "internal",
+                        "data": {
+                            "content": {
+                                "kind": "preview_interaction",
+                                "topic_title": "Tuning",
+                                "action": "apply",
+                                "payload": {"temp": 0.8}
+                            }
+                        }
+                    }
+                }
+            })
+        );
+        let (kind, label, _, body) = parts(native_delivery_item(&internal_env).unwrap());
+        assert_eq!(kind, DeliveryKind::Preview);
+        assert_eq!(label, "preview · apply · Tuning");
+        assert!(body.contains("0.8"));
+
+        let watcher_env = format!(
+            "Runtime inbox delivery.\n{}",
+            serde_json::json!({
+                "accepted_at": "2026-12-18T00:00:00Z",
+                "request": {
+                    "payload": {
+                        "kind": "watcher",
+                        "data": {
+                            "content": {
+                                "kind": "remote_final_answer",
+                                "host": "gpu-box",
+                                "handle": "gpu-box:11111111/22222222",
+                                "answer": "All benchmarks green."
+                            }
+                        }
+                    }
+                }
+            })
+        );
+        let (kind, label, _, body) = parts(native_delivery_item(&watcher_env).unwrap());
+        assert_eq!(kind, DeliveryKind::Child);
+        assert!(label.contains("remote reply") && label.contains("@gpu-box"));
+        assert_eq!(body, "All benchmarks green.");
     }
 }

@@ -334,6 +334,7 @@ pub fn cheatsheet_lines() -> Vec<Line<'static>> {
         kv("Ctrl+O", "toggle last tool expansion"),
         kv("Alt+O", "toggle latest work section"),
         kv("Alt+T", "cycle the latest visible card"),
+        kv("Alt+I", "focus inline interactive widget"),
         Line::from(""),
         Line::from(section("Windows")),
         kv("F1", "this cheatsheet"),

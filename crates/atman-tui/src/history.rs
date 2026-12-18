@@ -1016,17 +1016,31 @@ pub(crate) fn flatten_message_with_sources(
             if !text.trim().is_empty() || !images.is_empty() {
                 // Origin classifies transcript content; role is the model protocol role.
                 match msg.origin {
-                    MessageOrigin::User => out.push(OutputItem::UserTurn {
-                        text,
-                        presentation,
-                        images,
-                    }),
+                    MessageOrigin::User => {
+                        if images.is_empty()
+                            && let Some(card) = delivery::preview_interaction_delivery(&text)
+                        {
+                            out.push(card);
+                        } else {
+                            out.push(OutputItem::UserTurn {
+                                text,
+                                presentation,
+                                images,
+                            });
+                        }
+                    }
                     MessageOrigin::Interjection => {
-                        out.push(OutputItem::Interjection {
-                            text,
-                            presentation,
-                            images,
-                        });
+                        if images.is_empty()
+                            && let Some(card) = delivery::preview_interaction_delivery(&text)
+                        {
+                            out.push(card);
+                        } else {
+                            out.push(OutputItem::Interjection {
+                                text,
+                                presentation,
+                                images,
+                            });
+                        }
                     }
                     MessageOrigin::Peer => {
                         let body = msg.parts.iter().find_map(|part| match part {
@@ -1136,22 +1150,33 @@ pub(crate) fn flatten_message_with_sources(
                         output_store,
                         materialized,
                     );
-                    if !finish_restored_call(
-                        out.as_mut_slice(),
-                        tool_use_id,
-                        result_failed(
-                            tool_map
-                                .get(tool_use_id)
-                                .map_or("", |meta| meta.name.as_str()),
-                            content,
-                            *is_error,
-                            output_store,
-                            materialized,
-                        ),
-                        &mut detail,
-                    ) && let Some(item) = detail
+                    let failed = result_failed(
+                        tool_map
+                            .get(tool_use_id)
+                            .map_or("", |meta| meta.name.as_str()),
+                        content,
+                        *is_error,
+                        output_store,
+                        materialized,
+                    );
+                    if !finish_restored_call(out.as_mut_slice(), tool_use_id, failed, &mut detail)
+                        && let Some(item) = detail
                     {
                         out.push(item);
+                    }
+                    if let Some(spec) = build_interactive_card(
+                        tool_map.get(tool_use_id),
+                        Some(tool_use_id),
+                        content,
+                        failed,
+                        true,
+                    ) {
+                        let key = spec.card_key();
+                        if !out.iter().any(|existing| {
+                            matches!(existing, OutputItem::InteractiveCard(card) if card.card_key() == key)
+                        }) {
+                            out.push(OutputItem::InteractiveCard(std::sync::Arc::new(spec)));
+                        }
                     }
                 }
             }
@@ -1213,6 +1238,134 @@ pub(crate) fn finish_restored_call_shared(
         }
     }
     false
+}
+
+/// Build an inline document-stream `InteractiveCardSpec` from a completed `preview.push` call
+/// when the block carries declarative `controls` and/or inline `widgets`.
+///
+/// Works identically across local live streaming, durable history reopen, and remote TUI (where
+/// `tool_input` is omitted, so `controls`/`widgets` are read directly from the ToolResult JSON).
+pub(crate) fn build_interactive_card(
+    meta: Option<&ToolDisplayMeta>,
+    call_id: Option<&str>,
+    result_text: &str,
+    is_error: bool,
+    load_local_store: bool,
+) -> Option<crate::inline_widget::InteractiveCardSpec> {
+    if is_error {
+        return None;
+    }
+    if let Some(m) = meta
+        && m.name != "preview.push"
+    {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(result_text).ok()?;
+    if parsed.get("status").and_then(serde_json::Value::as_str) != Some("ok") {
+        return None;
+    }
+    let project_id = parsed
+        .get("project_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let topic_id = parsed
+        .get("topic_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            meta.and_then(|m| {
+                m.input
+                    .as_ref()
+                    .and_then(|v| v.get("topic"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+        })?;
+    let block_id = parsed
+        .get("block_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    if meta.is_none() && (project_id.is_none() || block_id.is_none()) {
+        return None;
+    }
+    let title = parsed
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            meta.and_then(|m| {
+                m.input
+                    .as_ref()
+                    .and_then(|v| v.get("title"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+        .unwrap_or_else(|| topic_id.clone());
+    let kind = parsed
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "markdown".into());
+
+    let mut controls = parsed
+        .get("controls")
+        .and_then(|raw| atman_runtime::preview_store::parse_preview_controls(raw).ok())
+        .unwrap_or_default();
+    let mut widgets = parsed
+        .get("widgets")
+        .and_then(|raw| atman_runtime::preview_store::parse_preview_widgets(raw).ok())
+        .unwrap_or_default();
+
+    if controls.is_empty()
+        && let Some(raw) = meta.and_then(|m| m.input.as_ref().and_then(|v| v.get("controls")))
+        && let Ok(parsed_controls) = atman_runtime::preview_store::parse_preview_controls(raw)
+    {
+        controls = parsed_controls;
+    }
+    if widgets.is_empty()
+        && let Some(raw) = meta.and_then(|m| m.input.as_ref().and_then(|v| v.get("widgets")))
+        && let Ok(parsed_widgets) = atman_runtime::preview_store::parse_preview_widgets(raw)
+    {
+        widgets = parsed_widgets;
+    }
+
+    if load_local_store
+        && (controls.is_empty() || widgets.is_empty())
+        && let (Some(pid), Some(bid)) = (&project_id, &block_id)
+        && let Ok(data_dir) = atman_runtime::storage::data_dir()
+        && let Ok(Some((_topic, block))) =
+            atman_runtime::preview_store::PreviewStore::from_data_dir(data_dir)
+                .read_block(pid, &topic_id, bid)
+    {
+        if controls.is_empty() {
+            controls = atman_runtime::preview_store::extract_block_controls(&block.payload);
+        }
+        if widgets.is_empty() {
+            widgets = atman_runtime::preview_store::extract_block_widgets(&block.payload);
+        }
+    }
+
+    if controls.is_empty() && widgets.is_empty() {
+        return None;
+    }
+
+    Some(crate::inline_widget::InteractiveCardSpec {
+        project_id,
+        topic_id,
+        block_id,
+        call_id: call_id.map(str::to_owned),
+        title,
+        kind,
+        widgets,
+        controls,
+    })
 }
 
 /// Strips the `[out] ` / `[err] ` framing of a Bash log and lists the byte offsets where

@@ -104,6 +104,8 @@ fn replace_attachment(
     ui.app.task_registry = replacement.task_registry.take();
     ui.app.continued_session = replacement.continued_session.clone();
     ui.app.input_preference_refresh = None;
+    ui.app.inline_widgets.clear();
+    ui.app.focused_inline_control = None;
     *handle = *replacement;
     refresh_instance_live(ui, editor, handle);
     Ok(())
@@ -115,6 +117,7 @@ fn attachment_can_replace(ui: &UiState, accepted: Option<&crate::control::Contro
         .as_ref()
         .is_none_or(|pending| accepted == Some(&pending.ticket))
         && !ui.app.history_drafts.retains_submission()
+        && !ui.app.inline_widgets.has_pending()
         && !ui.app.conversation_history.pending.running
         && ui.app.queue_recovery_ticket.is_none()
         && !ui.app.approval_decisions.is_waiting()

@@ -419,7 +419,23 @@ fn validate_block(
 ) -> PreviewStoreResult<()> {
     match kind {
         "markdown" => {
-            require_text(payload, "content")?;
+            let has_rich = payload
+                .get("widgets")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+                || payload
+                    .get("controls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+            if has_rich {
+                if payload.get("content").is_none_or(Value::is_null) {
+                    payload["content"] = Value::String(String::new());
+                } else {
+                    require_text(payload, "content")?;
+                }
+            } else {
+                require_text(payload, "content")?;
+            }
         }
         "mermaid" => {
             require_text(payload, "source")?;
@@ -491,6 +507,13 @@ fn validate_block(
     {
         let parsed = parse_preview_controls(raw_controls)?;
         payload["controls"] =
+            serde_json::to_value(&parsed).map_err(|e| PreviewStoreError::invalid(e.to_string()))?;
+    }
+    if let Some(raw_widgets) = payload.get("widgets")
+        && !raw_widgets.is_null()
+    {
+        let parsed = parse_preview_widgets(raw_widgets)?;
+        payload["widgets"] =
             serde_json::to_value(&parsed).map_err(|e| PreviewStoreError::invalid(e.to_string()))?;
     }
     Ok(())
@@ -611,6 +634,207 @@ pub struct PreviewControlSpec {
     pub delivery: PreviewInteractionDelivery,
     #[serde(default)]
     pub fields: Vec<PreviewControlField>,
+}
+
+fn default_hundred() -> f64 {
+    100.0
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewWidgetTone {
+    #[default]
+    Neutral,
+    Accent,
+    Success,
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreviewKpiItem {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub tone: PreviewWidgetTone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewChecklistStatus {
+    #[default]
+    Pending,
+    Running,
+    Done,
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreviewChecklistItem {
+    pub label: String,
+    #[serde(default)]
+    pub status: PreviewChecklistStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Declarative inline document-stream widgets rendered natively in TUI and Web UI.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PreviewWidgetSpec {
+    Kpi {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        items: Vec<PreviewKpiItem>,
+    },
+    Progress {
+        label: String,
+        value: f64,
+        #[serde(default = "default_hundred")]
+        max: f64,
+        #[serde(default)]
+        tone: PreviewWidgetTone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    Checklist {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        items: Vec<PreviewChecklistItem>,
+    },
+}
+
+pub fn parse_preview_widgets(raw: &Value) -> PreviewStoreResult<Vec<PreviewWidgetSpec>> {
+    let Some(arr) = raw.as_array() else {
+        return Err(PreviewStoreError::invalid("widgets must be an array"));
+    };
+    if arr.len() > 12 {
+        return Err(PreviewStoreError::invalid(
+            "widgets may contain at most 12 entries",
+        ));
+    }
+    let mut specs = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let mut spec: PreviewWidgetSpec = serde_json::from_value(entry.clone())
+            .map_err(|e| PreviewStoreError::invalid(format!("invalid widget spec: {e}")))?;
+        match &mut spec {
+            PreviewWidgetSpec::Kpi { title, items } => {
+                if let Some(t) = title {
+                    let trimmed = t.trim();
+                    if trimmed.is_empty() {
+                        *title = None;
+                    } else if trimmed.len() > 120 {
+                        return Err(PreviewStoreError::invalid(
+                            "kpi widget title must be <= 120 bytes",
+                        ));
+                    } else {
+                        *t = trimmed.to_owned();
+                    }
+                }
+                if items.is_empty() || items.len() > 12 {
+                    return Err(PreviewStoreError::invalid(
+                        "kpi widget must have 1..=12 items",
+                    ));
+                }
+                for item in items.iter_mut() {
+                    item.label = item.label.trim().to_owned();
+                    item.value = item.value.trim().to_owned();
+                    if item.label.is_empty() || item.value.is_empty() {
+                        return Err(PreviewStoreError::invalid(
+                            "kpi item label and value must be non-empty",
+                        ));
+                    }
+                    if item.label.len() > 80 || item.value.len() > 80 {
+                        return Err(PreviewStoreError::invalid(
+                            "kpi item label/value must be <= 80 bytes",
+                        ));
+                    }
+                    if let Some(note) = &mut item.note {
+                        let trimmed = note.trim();
+                        if trimmed.is_empty() {
+                            item.note = None;
+                        } else {
+                            *note = trimmed.chars().take(120).collect();
+                        }
+                    }
+                }
+            }
+            PreviewWidgetSpec::Progress {
+                label,
+                value,
+                max,
+                note,
+                ..
+            } => {
+                *label = label.trim().to_owned();
+                if label.is_empty() || label.len() > 120 {
+                    return Err(PreviewStoreError::invalid(
+                        "progress widget label must be 1..=120 bytes",
+                    ));
+                }
+                if !value.is_finite() || !max.is_finite() || *max <= 0.0 || *value < 0.0 {
+                    return Err(PreviewStoreError::invalid(
+                        "progress widget requires finite value >= 0 and max > 0",
+                    ));
+                }
+                if let Some(n) = note {
+                    let trimmed = n.trim();
+                    if trimmed.is_empty() {
+                        *note = None;
+                    } else {
+                        *n = trimmed.chars().take(120).collect();
+                    }
+                }
+            }
+            PreviewWidgetSpec::Checklist { title, items } => {
+                if let Some(t) = title {
+                    let trimmed = t.trim();
+                    if trimmed.is_empty() {
+                        *title = None;
+                    } else if trimmed.len() > 120 {
+                        return Err(PreviewStoreError::invalid(
+                            "checklist widget title must be <= 120 bytes",
+                        ));
+                    } else {
+                        *t = trimmed.to_owned();
+                    }
+                }
+                if items.is_empty() || items.len() > 12 {
+                    return Err(PreviewStoreError::invalid(
+                        "checklist widget must have 1..=12 items",
+                    ));
+                }
+                for item in items.iter_mut() {
+                    item.label = item.label.trim().to_owned();
+                    if item.label.is_empty() || item.label.len() > 160 {
+                        return Err(PreviewStoreError::invalid(
+                            "checklist item label must be 1..=160 bytes",
+                        ));
+                    }
+                    if let Some(n) = &mut item.note {
+                        let trimmed = n.trim();
+                        if trimmed.is_empty() {
+                            item.note = None;
+                        } else {
+                            *n = trimmed.chars().take(120).collect();
+                        }
+                    }
+                }
+            }
+        }
+        specs.push(spec);
+    }
+    Ok(specs)
+}
+
+pub fn extract_block_widgets(payload: &Value) -> Vec<PreviewWidgetSpec> {
+    payload
+        .get("widgets")
+        .and_then(|v| parse_preview_widgets(v).ok())
+        .unwrap_or_default()
 }
 
 fn valid_control_ident(raw: &str) -> bool {
@@ -1100,6 +1324,33 @@ mod interaction_tests {
                 &serde_json::json!({ "env": "prod", "note": null })
             )
             .is_ok()
+        );
+
+        let widgets = parse_preview_widgets(&serde_json::json!([
+            {
+                "kind": "kpi",
+                "title": "Build",
+                "items": [
+                    { "label": "Pass", "value": "42/42", "tone": "success" },
+                    { "label": "P95", "value": "18ms", "tone": "accent" }
+                ]
+            },
+            { "kind": "progress", "label": "Rollout", "value": 75, "max": 100, "tone": "accent" },
+            {
+                "kind": "checklist",
+                "items": [
+                    { "label": "Unit tests", "status": "done" },
+                    { "label": "Canary deploy", "status": "running", "note": "us-east" }
+                ]
+            }
+        ]))
+        .unwrap();
+        assert_eq!(widgets.len(), 3);
+        assert!(
+            parse_preview_widgets(
+                &serde_json::json!([{"kind": "progress", "label": "bad", "value": -1, "max": 10}])
+            )
+            .is_err()
         );
     }
 }

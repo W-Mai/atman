@@ -51,6 +51,89 @@ export type PreviewControlSpec = Readonly<{
   fields: readonly PreviewControlField[];
 }>;
 
+export type PreviewWidgetTone = "neutral" | "accent" | "success" | "warn" | "error";
+
+export type PreviewKpiItem = Readonly<{
+  label: string;
+  value: string;
+  tone: PreviewWidgetTone;
+  note?: string;
+}>;
+
+export type PreviewChecklistStatus = "pending" | "running" | "done" | "warn" | "error";
+
+export type PreviewChecklistItem = Readonly<{
+  label: string;
+  status: PreviewChecklistStatus;
+  note?: string;
+}>;
+
+export type PreviewWidgetSpec =
+  | Readonly<{ kind: "kpi"; title?: string; items: readonly PreviewKpiItem[] }>
+  | Readonly<{ kind: "progress"; label: string; value: number; max: number; tone: PreviewWidgetTone; note?: string }>
+  | Readonly<{ kind: "checklist"; title?: string; items: readonly PreviewChecklistItem[] }>;
+
+const ALLOWED_TONES = new Set<PreviewWidgetTone>(["neutral", "accent", "success", "warn", "error"]);
+const ALLOWED_CHECKLIST_STATUS = new Set<PreviewChecklistStatus>(["pending", "running", "done", "warn", "error"]);
+
+/** Extract validated declarative `widgets` (`kpi`, `progress`, `checklist`) from a `PreviewBlockDto.payload`. */
+export function parseBlockWidgets(payload: Record<string, unknown> | null | undefined): PreviewWidgetSpec[] {
+  if (!payload || !Array.isArray(payload.widgets)) return [];
+  const out: PreviewWidgetSpec[] = [];
+  for (const raw of payload.widgets.slice(0, 12)) {
+    if (!raw || typeof raw !== "object") continue;
+    const obj = raw as Record<string, unknown>;
+    const tone = typeof obj.tone === "string" && ALLOWED_TONES.has(obj.tone as PreviewWidgetTone)
+      ? (obj.tone as PreviewWidgetTone)
+      : "neutral";
+    if (obj.kind === "kpi" && Array.isArray(obj.items)) {
+      const items: PreviewKpiItem[] = [];
+      for (const entry of obj.items.slice(0, 12)) {
+        if (!entry || typeof entry !== "object") continue;
+        const item = entry as Record<string, unknown>;
+        const label = typeof item.label === "string" ? item.label.trim() : "";
+        const value = typeof item.value === "string" ? item.value.trim() : "";
+        if (!label || !value) continue;
+        const itemTone = typeof item.tone === "string" && ALLOWED_TONES.has(item.tone as PreviewWidgetTone)
+          ? (item.tone as PreviewWidgetTone)
+          : "neutral";
+        const note = typeof item.note === "string" && item.note.trim() ? item.note.trim() : undefined;
+        items.push({ label, value, tone: itemTone, ...(note ? { note } : {}) });
+      }
+      if (items.length > 0) {
+        const title = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : undefined;
+        out.push({ kind: "kpi", ...(title ? { title } : {}), items });
+      }
+    } else if (obj.kind === "progress") {
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const value = typeof obj.value === "number" && Number.isFinite(obj.value) && obj.value >= 0 ? obj.value : undefined;
+      const max = typeof obj.max === "number" && Number.isFinite(obj.max) && obj.max > 0 ? obj.max : 100;
+      if (label && value !== undefined) {
+        const note = typeof obj.note === "string" && obj.note.trim() ? obj.note.trim() : undefined;
+        out.push({ kind: "progress", label, value, max, tone, ...(note ? { note } : {}) });
+      }
+    } else if (obj.kind === "checklist" && Array.isArray(obj.items)) {
+      const items: PreviewChecklistItem[] = [];
+      for (const entry of obj.items.slice(0, 12)) {
+        if (!entry || typeof entry !== "object") continue;
+        const item = entry as Record<string, unknown>;
+        const label = typeof item.label === "string" ? item.label.trim() : "";
+        if (!label) continue;
+        const status = typeof item.status === "string" && ALLOWED_CHECKLIST_STATUS.has(item.status as PreviewChecklistStatus)
+          ? (item.status as PreviewChecklistStatus)
+          : "pending";
+        const note = typeof item.note === "string" && item.note.trim() ? item.note.trim() : undefined;
+        items.push({ label, status, ...(note ? { note } : {}) });
+      }
+      if (items.length > 0) {
+        const title = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : undefined;
+        out.push({ kind: "checklist", ...(title ? { title } : {}), items });
+      }
+    }
+  }
+  return out;
+}
+
 const VALID_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const VALID_ACTION = /^[A-Za-z0-9_.-]{1,64}$/;
 const ALLOWED_FIELD_KINDS = new Set<PreviewFieldKind>(["confirm", "single_select", "multi_select", "text", "number"]);

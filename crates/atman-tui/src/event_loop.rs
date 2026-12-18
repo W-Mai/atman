@@ -786,6 +786,14 @@ pub(crate) async fn run_frames(
     loop {
         views.question_intent(&mut app, &mut editor, &mut handle);
         crate::conversation_history::update(&mut app, &mut editor, handle.control_tx.as_ref());
+        if let Some((card_key, ctrl_idx, field_name, text)) =
+            app.wm.modals.form_modal.take_inline_text_result()
+        {
+            app.app
+                .inline_widgets
+                .set_text(&card_key, ctrl_idx, &field_name, text);
+            app.app.touch_interactive_card_by_key(&card_key);
+        }
         views.install_question_handoffs(&mut app, &mut editor, &mut handle, hub.as_ref());
         let close = app.app.project_sidebar.lock().unwrap().take_close();
         if let Some(target) = close
@@ -1437,7 +1445,9 @@ pub(crate) async fn run_frames(
                                     app.app.conversation_history.intent = Some(crate::conversation_history::Intent::Turn(turn));
                                     break;
                                 }
-                                if handle_goal_card_mouse(&mut app, &me, handle.control_tx.as_ref()) {
+                                if handle_goal_card_mouse(&mut app, &me, handle.control_tx.as_ref())
+                                    || handle_inline_widget_mouse(&mut app, &me, handle.control_tx.as_ref())
+                                {
                                     interrupt_prompt = None;
                                     break;
                                 }
@@ -3080,12 +3090,23 @@ fn apply_view_command(
             app.app.queue_result(ticket, request_id, result)
         }
         TuiCommand::SubmissionResult { result } => {
-            if !app.app.queue_recovery_result(ticket, &result) {
+            if !app.app.inline_widget_submission_result(ticket, &result)
+                && !app.app.queue_recovery_result(ticket, &result)
+            {
                 app.app.submission_result(editor, ticket, result);
             }
         }
         TuiCommand::SubmissionContinued { flow, .. } => {
-            if app
+            if app.app.inline_widget_submission_result(ticket, &Ok(())) {
+                if let Some(session) = flow.session_id() {
+                    app.app.push_toast(
+                        format!("Preview action accepted in continued session {session}"),
+                        crate::app::NoteLevel::Info,
+                        Duration::from_secs(10),
+                        crate::app::ToastPosition::BottomRight,
+                    );
+                }
+            } else if app
                 .app
                 .pending_submission
                 .as_ref()
@@ -4192,6 +4213,32 @@ pub(crate) async fn poll_update_check(
     handle: &mut tokio::task::JoinHandle<Option<String>>,
 ) -> Option<String> {
     handle.await.ok().flatten()
+}
+
+fn handle_inline_widget_mouse(
+    ui: &mut crate::ui_state::UiState,
+    event: &crossterm::event::MouseEvent,
+    tx: Option<&crate::ControlSender>,
+) -> bool {
+    if !matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return false;
+    }
+    let blocked = ui.wm.any_modal_open()
+        || ui.app.modal_notification.is_some()
+        || ui.wm.hit_test_panel(event.column, event.row).is_some()
+        || ui.wm.interaction.drag_target.is_some()
+        || ui.wm.interaction.resize_target.is_some();
+    if blocked {
+        return false;
+    }
+    let Some((item_index, path_key)) = ui.app.hit_test_node(event.column, event.row) else {
+        return false;
+    };
+    if !path_key.starts_with(crate::output::INLINE_WIDGET_REGION_PREFIX) {
+        return false;
+    }
+    ui.app.selection = None;
+    crate::key_handler::activate_inline_widget(ui, item_index, &path_key, tx)
 }
 
 fn handle_goal_card_mouse(

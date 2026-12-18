@@ -156,6 +156,47 @@ impl FlowViewModel {
         summary: Option<&str>,
         restored: bool,
     ) -> Option<u64> {
+        if work.start >= work.end {
+            return None;
+        }
+        // Split around pinned inline interactive cards so they stay visible and clickable
+        // directly in the document stream instead of being hidden inside a collapsed WorkFold.
+        let mut first_id = None;
+        let mut seg_start: Option<usize> = None;
+        let end = work.end.min(self.document.len());
+        for idx in work.start..end {
+            let pinned = self
+                .document
+                .get(idx)
+                .is_some_and(OutputItem::is_pinned_inline);
+            if pinned {
+                if let Some(start) = seg_start.take() {
+                    if let Some(id) = self.upsert_work_fold_segment(start..idx, summary, restored)
+                        && first_id.is_none()
+                    {
+                        first_id = Some(id);
+                    }
+                }
+            } else if seg_start.is_none() {
+                seg_start = Some(idx);
+            }
+        }
+        if let Some(start) = seg_start {
+            if let Some(id) = self.upsert_work_fold_segment(start..end, summary, restored)
+                && first_id.is_none()
+            {
+                first_id = Some(id);
+            }
+        }
+        first_id
+    }
+
+    fn upsert_work_fold_segment(
+        &mut self,
+        work: std::ops::Range<usize>,
+        summary: Option<&str>,
+        restored: bool,
+    ) -> Option<u64> {
         let start_index = work.start;
         let end_index = work.end.checked_sub(1)?;
         if start_index > end_index {
@@ -390,5 +431,45 @@ mod tests {
         let projection = &model.work_fold_projections_at(None, start + duration)[0];
         assert_eq!(projection.visible_members, 0);
         assert_eq!(projection.boundary_member, None);
+    }
+
+    #[test]
+    fn work_fold_splits_around_pinned_interactive_card() {
+        let mut model = FlowViewModel::default();
+        model.document.push(OutputItem::AssistantMd {
+            md: "Step 1".into(),
+            streaming: false,
+            retried: false,
+        });
+        model
+            .document
+            .push(OutputItem::InteractiveCard(std::sync::Arc::new(
+                crate::inline_widget::InteractiveCardSpec {
+                    project_id: Some("p".into()),
+                    topic_id: "t".into(),
+                    block_id: Some("b".into()),
+                    call_id: None,
+                    title: "Control".into(),
+                    kind: "markdown".into(),
+                    widgets: Vec::new(),
+                    controls: Vec::new(),
+                },
+            )));
+        model.document.push(OutputItem::AssistantMd {
+            md: "Step 2".into(),
+            streaming: false,
+            retried: false,
+        });
+        model.upsert_work_fold(0..3, Some("Work"), true).unwrap();
+        let projections = model.work_fold_projections(None);
+        assert_eq!(projections.len(), 2);
+        assert_eq!(
+            (projections[0].start_index, projections[0].end_index),
+            (0, 0)
+        );
+        assert_eq!(
+            (projections[1].start_index, projections[1].end_index),
+            (2, 2)
+        );
     }
 }

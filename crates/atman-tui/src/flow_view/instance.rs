@@ -892,6 +892,20 @@ impl InstanceDocument {
                         &mut detail,
                     )
                 });
+                if let Some(spec) = crate::history::build_interactive_card(
+                    Some(meta),
+                    Some(tool_use_id),
+                    content,
+                    failed,
+                    false,
+                ) {
+                    let key = spec.card_key();
+                    if !document.iter().any(|existing| {
+                        matches!(existing, OutputItem::InteractiveCard(card) if card.card_key() == key)
+                    }) {
+                        document.push(OutputItem::InteractiveCard(Arc::new(spec)));
+                    }
+                }
             }
             return Ok(());
         }

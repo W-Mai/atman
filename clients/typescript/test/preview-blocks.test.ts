@@ -9,6 +9,7 @@ import {
   invalidateCachedPreviewBlock,
   mountHtmlPreviewStage,
   parseBlockControls,
+  parseBlockWidgets,
   previewBlockRef,
   setCachedPreviewBlock,
   splitUnifiedDiff,
@@ -367,4 +368,32 @@ test("classifyRuntimeUserMessage renders preview_interaction and remote watcher 
     expect(tuiCard.card.kind).toBe("preview");
     expect(tuiCard.card.label).toBe("preview · approve · release");
   }
+});
+
+test("parseBlockWidgets validates kpi, progress, and checklist declarative widgets", () => {
+  const widgets = parseBlockWidgets({
+    widgets: [
+      {
+        kind: "kpi",
+        title: "Summary",
+        items: [
+          { label: "Pass", value: "42/42", tone: "success" },
+          { label: "Bad", value: "" },
+        ],
+      },
+      { kind: "progress", label: "Deploy", value: 60, max: 100, tone: "accent", note: "canary" },
+      { kind: "progress", label: "Invalid", value: -5, max: 100 },
+      {
+        kind: "checklist",
+        items: [
+          { label: "Build", status: "done" },
+          { label: "Smoke", status: "running", note: "2/3" },
+        ],
+      },
+    ],
+  });
+  expect(widgets).toHaveLength(3);
+  expect(widgets[0]?.kind).toBe("kpi");
+  expect(widgets[1]?.kind).toBe("progress");
+  expect(widgets[2]?.kind).toBe("checklist");
 });

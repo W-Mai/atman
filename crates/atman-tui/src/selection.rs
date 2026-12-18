@@ -1559,6 +1559,62 @@ pub fn item_semantic_source(
             }],
             ..Default::default()
         },
+        OutputItem::InteractiveCard(spec) => {
+            let mut summary_lines = vec![format!("▣ {} ({})", spec.title, spec.kind)];
+            for widget in &spec.widgets {
+                match widget {
+                    atman_runtime::preview_store::PreviewWidgetSpec::Kpi { title, items } => {
+                        if let Some(t) = title {
+                            summary_lines.push(t.clone());
+                        }
+                        let row: Vec<String> = items
+                            .iter()
+                            .map(|i| format!("{}: {}", i.label, i.value))
+                            .collect();
+                        summary_lines.push(row.join(" · "));
+                    }
+                    atman_runtime::preview_store::PreviewWidgetSpec::Progress {
+                        label,
+                        value,
+                        max,
+                        note,
+                        ..
+                    } => {
+                        let pct = if *max > 0.0 {
+                            ((*value / *max).clamp(0.0, 1.0) * 100.0).round() as u32
+                        } else {
+                            0
+                        };
+                        let extra = note
+                            .as_deref()
+                            .map(|n| format!(" · {n}"))
+                            .unwrap_or_default();
+                        summary_lines.push(format!("{label}: {pct}%{extra}"));
+                    }
+                    atman_runtime::preview_store::PreviewWidgetSpec::Checklist { title, items } => {
+                        if let Some(t) = title {
+                            summary_lines.push(t.clone());
+                        }
+                        for item in items {
+                            summary_lines.push(format!("- {}", item.label));
+                        }
+                    }
+                }
+            }
+            let text = summary_lines.join("\n");
+            ItemSemanticSource {
+                owner_revision: revision,
+                source: text.clone(),
+                isolated: vec![IsolatedSource {
+                    domain: SelectionDomain::RawOutput {
+                        item_id: revision.id,
+                        output: "interactive-card".into(),
+                    },
+                    fragments: vec![CopyFragment::plain_text(text)],
+                }],
+                ..Default::default()
+            }
+        }
         OutputItem::SubAgentActivity { handle, output, .. } => ItemSemanticSource {
             owner_revision: revision,
             source: output.clone(),

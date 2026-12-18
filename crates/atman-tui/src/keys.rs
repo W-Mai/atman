@@ -50,6 +50,7 @@ pub enum KeyAction {
     RemoveAttachment,
     ToggleQuote,
     CycleReasoning,
+    FocusInlineWidget,
     Ignore,
 }
 
@@ -80,6 +81,7 @@ pub fn map(ev: KeyEvent) -> KeyAction {
         (Char('o'), true, _, _) => KeyAction::ToggleLastTool,
         (Char('o'), false, _, true) => KeyAction::ToggleLastWork,
         (Char('t'), false, _, true) => KeyAction::ToggleLastCard,
+        (Char('i' | 'I'), false, _, true) => KeyAction::FocusInlineWidget,
         (Char('p'), true, _, _) => KeyAction::OpenCommandPalette,
         (Char('l'), true, _, _) => KeyAction::OpenProjectHub,
         (Char('y'), true, _, _) => KeyAction::ToggleGoal,

@@ -10,6 +10,7 @@
     decodePreviewImageBlob,
     mountHtmlPreviewStage,
     parseBlockControls,
+    parseBlockWidgets,
     splitUnifiedDiff,
     type HtmlPreviewStageHandle,
     type PreviewControlField,
@@ -70,6 +71,7 @@
   const diffFiles = $derived(diffPatch ? splitUnifiedDiff(diffPatch) : []);
   const activeDiff = $derived(diffFiles[Math.min(diffFileIndex, Math.max(0, diffFiles.length - 1))]);
   const controls = $derived(parseBlockControls(payload));
+  const widgets = $derived(parseBlockWidgets(payload));
   const interactive = $derived(controls.length > 0 && Boolean(interactionToken) && Boolean(oninteract));
   const mermaidNodeClick = $derived(interactive && controls.some((ctrl) => ctrl.action === "node_click"));
   const quickControls = $derived(
@@ -330,10 +332,56 @@
 </script>
 
 <div class="preview-block" data-kind={block.kind}>
-  {#if block.kind === "markdown"}
-    <div class="preview-markdown">
-      <AnswerText text={markdownText} />
+  {#if widgets.length > 0}
+    <div class="preview-widgets" role="region" aria-label="Inline preview widgets">
+      {#each widgets as widget, idx (idx)}
+        {#if widget.kind === "kpi"}
+          <div class="widget-section">
+            {#if widget.title}<div class="widget-title">{widget.title}</div>{/if}
+            <div class="widget-kpi-grid">
+              {#each widget.items as item (item.label)}
+                <div class="widget-kpi" data-tone={item.tone}>
+                  <span class="kpi-label">{item.label}</span>
+                  <strong class="kpi-value">{item.value}</strong>
+                  {#if item.note}<span class="kpi-note">{item.note}</span>{/if}
+                </div>
+              {/each}
+            </div>
+          </div>
+        {:else if widget.kind === "progress"}
+          {@const pct = Math.max(0, Math.min(100, Math.round((widget.value / widget.max) * 100)))}
+          <div class="widget-progress" data-tone={widget.tone}>
+            <div class="progress-head">
+              <span>{widget.label}</span>
+              <span>{pct}%{#if widget.note} · {widget.note}{/if}</span>
+            </div>
+            <div class="progress-track" role="progressbar" aria-valuenow={widget.value} aria-valuemin={0} aria-valuemax={widget.max} aria-label={widget.label}>
+              <div class="progress-fill" style={`width:${pct}%`}></div>
+            </div>
+          </div>
+        {:else if widget.kind === "checklist"}
+          <div class="widget-section">
+            {#if widget.title}<div class="widget-title">{widget.title}</div>{/if}
+            <ul class="widget-checklist">
+              {#each widget.items as item (item.label)}
+                <li data-status={item.status}>
+                  <span class="check-glyph" aria-hidden="true">{item.status === "done" ? "✓" : item.status === "running" ? "◐" : item.status === "warn" ? "!" : item.status === "error" ? "✗" : "○"}</span>
+                  <span class="check-label">{item.label}</span>
+                  {#if item.note}<span class="check-note">{item.note}</span>{/if}
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+      {/each}
     </div>
+  {/if}
+  {#if block.kind === "markdown"}
+    {#if markdownText.trim()}
+      <div class="preview-markdown">
+        <AnswerText text={markdownText} />
+      </div>
+    {/if}
   {:else if block.kind === "mermaid"}
     <MermaidViewer
       source={mermaidSource}
@@ -720,4 +768,30 @@
   .control-submit:disabled { opacity: .55; cursor: default; }
   .controls-receipt { color: var(--success); margin-inline-start: auto; }
   .controls-receipt[data-tone="error"] { color: var(--danger); }
+
+  .preview-widgets { display: flex; flex-direction: column; gap: .55lh; padding: .55lh 1.2ch; border-bottom: 1px solid var(--line); background: var(--surface); font-size: var(--fs-xs); }
+  .widget-section { display: flex; flex-direction: column; gap: .3lh; }
+  .widget-title { color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .widget-kpi-grid { display: flex; flex-wrap: wrap; gap: .45lh .8ch; }
+  .widget-kpi { display: flex; flex-direction: column; gap: .1lh; padding: .3lh .9ch; border: 1px solid var(--line); background: var(--band); min-inline-size: 11ch; }
+  .kpi-label, .kpi-note, .check-note { color: var(--muted); }
+  .kpi-value { color: var(--heading); font-size: var(--fs); }
+  .widget-kpi[data-tone="accent"] .kpi-value { color: var(--accent); }
+  .widget-kpi[data-tone="success"] .kpi-value { color: var(--success); }
+  .widget-kpi[data-tone="warn"] .kpi-value { color: var(--warn); }
+  .widget-kpi[data-tone="error"] .kpi-value { color: var(--danger); }
+  .widget-progress { display: flex; flex-direction: column; gap: .25lh; }
+  .progress-head { display: flex; justify-content: space-between; gap: 1ch; color: var(--fg); }
+  .progress-track { height: .45rem; background: var(--band); border: 1px solid var(--line); overflow: hidden; }
+  .progress-fill { height: 100%; background: var(--accent); }
+  .widget-progress[data-tone="success"] .progress-fill { background: var(--success); }
+  .widget-progress[data-tone="warn"] .progress-fill { background: var(--warn); }
+  .widget-progress[data-tone="error"] .progress-fill { background: var(--danger); }
+  .widget-checklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .2lh; }
+  .widget-checklist li { display: flex; align-items: baseline; gap: .7ch; color: var(--fg); }
+  .check-glyph { width: 1.5ch; text-align: center; color: var(--muted); }
+  .widget-checklist li[data-status="done"] .check-glyph { color: var(--success); }
+  .widget-checklist li[data-status="running"] .check-glyph { color: var(--accent); }
+  .widget-checklist li[data-status="warn"] .check-glyph { color: var(--warn); }
+  .widget-checklist li[data-status="error"] .check-glyph { color: var(--danger); }
 </style>
