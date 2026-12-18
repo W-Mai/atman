@@ -216,12 +216,10 @@ pub(super) async fn watchers(state: &DaemonState, request: ReadFlowWatchers) -> 
         })
         .take(WATCHER_LIMIT + 1)
         .collect();
-    let next = if page.len() > WATCHER_LIMIT {
+    let local_has_more = page.len() > WATCHER_LIMIT;
+    if local_has_more {
         page.pop();
-        page.last().map(|row| row.registration.id())
-    } else {
-        None
-    };
+    }
     let flow_session_uuid = flow.session_id.0;
     let flow_instance_uuid = flow.instance_id.0.0;
     let processes = match state
@@ -246,20 +244,31 @@ pub(super) async fn watchers(state: &DaemonState, request: ReadFlowWatchers) -> 
         .join("runtime-v1")
         .join("sessions")
         .join(flow_session_uuid.to_string());
-    for mesh in atman_runtime::remote_host::list_remote_mesh_watchers(
-        &session_dir,
-        flow_instance_uuid,
-        false,
-    ) {
+    let mesh_records = tokio::task::spawn_blocking(move || {
+        atman_runtime::remote_host::list_remote_mesh_watchers(
+            &session_dir,
+            flow_instance_uuid,
+            false,
+        )
+    })
+    .await
+    .unwrap_or_default();
+    for mesh in mesh_records {
         if request.before.is_some_and(|before| mesh.watch_id >= before) {
             continue;
         }
         records.push(mesh_watcher_row(mesh));
     }
     records.sort_by_key(|a| std::cmp::Reverse(a.definition.id));
-    if records.len() > WATCHER_LIMIT {
+    let merged_has_more = records.len() > WATCHER_LIMIT;
+    if merged_has_more {
         records.truncate(WATCHER_LIMIT);
     }
+    let next = if local_has_more || merged_has_more {
+        records.last().map(|row| row.definition.id)
+    } else {
+        None
+    };
     Ok(serde_json::to_value(FlowWatchersPage {
         flow: request.flow,
         next,

@@ -35,13 +35,26 @@ pub use handle::{
 pub(crate) use handle::{
     derive_deterministic_uuid, parse_delivery_mode, parse_request_id, remote_host_arg,
 };
-pub(crate) use mesh_watch::resume_persisted_remote_mesh_watchers;
 pub use mesh_watch::{
     MeshFlowWatchEvent, MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher,
     RegisterMeshWatcherArgs, cancel_remote_mesh_watcher, list_remote_mesh_watchers,
     register_remote_mesh_watcher,
 };
-pub(crate) use reply_watch::{resume_persisted_remote_reply_watchers, spawn_remote_reply_watcher};
+pub(crate) use mesh_watch::{
+    has_active_remote_mesh_watchers, resume_persisted_remote_mesh_watchers,
+};
+pub(crate) use reply_watch::{
+    has_active_remote_reply_watchers, resume_persisted_remote_reply_watchers,
+    spawn_remote_reply_watcher,
+};
+
+pub(crate) fn has_active_remote_watchers(
+    session_dir: &std::path::Path,
+    instance_id: uuid::Uuid,
+) -> bool {
+    has_active_remote_mesh_watchers(session_dir, instance_id)
+        || has_active_remote_reply_watchers(session_dir, instance_id)
+}
 pub use wire::PublishedOutputItem;
 
 /// Unified entry point for every remote-capable tool: enforces `AccessTarget::RemoteHost(host)`

@@ -109,8 +109,29 @@ fn inspect_flow_prefix(
     Ok(journal)
 }
 
+fn record_preview_push_call_ids(
+    message: &Message,
+    saw_any_tool_use: &mut bool,
+    preview_call_ids: &mut std::collections::HashSet<String>,
+) {
+    use crate::message::{MessagePart, MessageRole};
+    if message.role != MessageRole::Assistant {
+        return;
+    }
+    for part in &message.parts {
+        if let MessagePart::ToolUse { id, name, .. } = part {
+            *saw_any_tool_use = true;
+            if name == "preview.push" {
+                preview_call_ids.insert(id.clone());
+            }
+        }
+    }
+}
+
 fn message_references_preview_block(
     message: &Message,
+    saw_any_tool_use: bool,
+    preview_call_ids: &std::collections::HashSet<String>,
     project_id: &str,
     topic_id: &str,
     block_id: &str,
@@ -121,12 +142,19 @@ fn message_references_preview_block(
     }
     message.parts.iter().any(|part| {
         let MessagePart::ToolResult {
-            content, is_error, ..
+            tool_use_id,
+            content,
+            is_error,
         } = part
         else {
             return false;
         };
         if *is_error {
+            return false;
+        }
+        // When Assistant ToolUse records exist in this flow, require the result to belong
+        // to an actual `preview.push` call so other tools cannot spoof preview block scope.
+        if saw_any_tool_use && !preview_call_ids.contains(tool_use_id) {
             return false;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
@@ -173,6 +201,8 @@ impl super::SessionInspection {
         block_id: &str,
     ) -> io::Result<bool> {
         let mut matched = false;
+        let mut saw_any_tool_use = false;
+        let mut preview_call_ids = std::collections::HashSet::new();
         inspect_flow_journal(
             &self.dir,
             &self.projection,
@@ -183,9 +213,36 @@ impl super::SessionInspection {
                 }
                 for fact in facts {
                     match fact {
+                        FlowFact::Activated(activation) => {
+                            for msg in &activation.input.inherited_context {
+                                record_preview_push_call_ids(
+                                    msg,
+                                    &mut saw_any_tool_use,
+                                    &mut preview_call_ids,
+                                );
+                                if message_references_preview_block(
+                                    msg,
+                                    saw_any_tool_use,
+                                    &preview_call_ids,
+                                    project_id,
+                                    topic_id,
+                                    block_id,
+                                ) {
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
                         FlowFact::MessagePublished(publication) => {
+                            record_preview_push_call_ids(
+                                &publication.message,
+                                &mut saw_any_tool_use,
+                                &mut preview_call_ids,
+                            );
                             if message_references_preview_block(
                                 &publication.message,
+                                saw_any_tool_use,
+                                &preview_call_ids,
                                 project_id,
                                 topic_id,
                                 block_id,
@@ -196,14 +253,29 @@ impl super::SessionInspection {
                         }
                         FlowFact::LegacyRecords(records) => {
                             for record in records {
-                                if let Some(crate::event::Event::ToolResultMsg { message, .. }) =
-                                    record.project_event()?
-                                    && message_references_preview_block(
-                                        &message, project_id, topic_id, block_id,
-                                    )
-                                {
-                                    matched = true;
-                                    break;
+                                match record.project_event()? {
+                                    Some(crate::event::Event::AssistantMsg { message, .. }) => {
+                                        record_preview_push_call_ids(
+                                            &message,
+                                            &mut saw_any_tool_use,
+                                            &mut preview_call_ids,
+                                        );
+                                    }
+                                    Some(crate::event::Event::ToolResultMsg {
+                                        message, ..
+                                    }) if message_references_preview_block(
+                                        &message,
+                                        saw_any_tool_use,
+                                        &preview_call_ids,
+                                        project_id,
+                                        topic_id,
+                                        block_id,
+                                    ) =>
+                                    {
+                                        matched = true;
+                                        break;
+                                    }
+                                    _ => {}
                                 }
                             }
                         }

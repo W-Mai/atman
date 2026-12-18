@@ -202,6 +202,8 @@ pub struct PersistedMeshWatcher {
     #[serde(default)]
     pub last_flow_active: Option<bool>,
     #[serde(default)]
+    pub last_active_turn: Option<Uuid>,
+    #[serde(default)]
     pub notified_interaction_fingerprint: Option<String>,
     #[serde(default)]
     pub last_terminal_revision: Option<String>,
@@ -430,6 +432,7 @@ pub fn register_remote_mesh_watcher(args: RegisterMeshWatcherArgs) -> Result<Uui
         last_publication_id: args.baseline_publication_id,
         last_flow_revision: args.baseline_flow_revision,
         last_flow_active: args.baseline_flow_active,
+        last_active_turn: None,
         notified_interaction_fingerprint: None,
         last_terminal_revision: None,
         seen_terminal_lines: Vec::new(),
@@ -469,6 +472,15 @@ fn extract_matching_line(text: &str, byte_idx: usize) -> String {
     } else {
         line.to_owned()
     }
+}
+
+pub(crate) fn has_active_remote_mesh_watchers(session_dir: &Path, instance_id: Uuid) -> bool {
+    let now_ms = now_unix_ms();
+    load_all_persisted(session_dir).into_iter().any(|r| {
+        r.local_instance_id == instance_id
+            && r.status.is_active()
+            && r.expires_at_unix_ms.is_none_or(|exp| now_ms < exp)
+    })
 }
 
 fn is_currently_cancelled_on_disk(storage_dir: &Path, watch_id: Uuid) -> bool {
@@ -532,12 +544,13 @@ fn spawn_mesh_watcher_loop(
             if let Some(exp) = record.expires_at_unix_ms
                 && now_ms >= exp
             {
-                let _ = deliver_mesh_event(
+                let _ = deliver_mesh_event_with_domain(
                     &local_host,
                     &local_recipient,
                     &remote_flow,
                     record.watch_id,
                     record.fires_count.saturating_add(1),
+                    b"atman:remote-mesh-watch-expired:v1:",
                     serde_json::json!({
                         "kind": "remote_watch_expired",
                         "host": entry.alias,
@@ -695,10 +708,18 @@ async fn poll_remote_flow(
                 .await
                 .map_err(|_| ())?;
             let was_active = record.last_flow_active.unwrap_or(false);
+            let prev_turn = record.last_active_turn;
             let now_active = exec.is_active_turn_phase();
             let rev_changed = record.last_flow_revision != Some(exec.revision);
             record.last_flow_active = Some(now_active);
             record.last_flow_revision = Some(exec.revision);
+            if now_active {
+                if exec.active_turn.is_some() {
+                    record.last_active_turn = exec.active_turn;
+                }
+            } else {
+                record.last_active_turn = None;
+            }
 
             if matches!(event, MeshFlowWatchEvent::InstanceClosed) && exec.phase == "closed" {
                 record.matched_total = record.matched_total.saturating_add(1);
@@ -719,16 +740,20 @@ async fn poll_remote_flow(
                 let _ = save_record(storage_dir, record);
                 return Ok(true);
             }
-            if matches!(event, MeshFlowWatchEvent::TurnCompleted { .. })
-                && was_active
-                && !now_active
-                && rev_changed
-            {
-                record.matched_total = record.matched_total.saturating_add(1);
-                record
-                    .pending_coalesced
-                    .record(format!("remote turn finished (phase={})", exec.phase), None);
-                let _ = save_record(storage_dir, record);
+            if let MeshFlowWatchEvent::TurnCompleted { turn: target_turn } = event {
+                let became_idle = was_active && !now_active && rev_changed;
+                let advanced_turn = prev_turn.is_some()
+                    && exec.active_turn.is_some()
+                    && exec.active_turn != prev_turn;
+                let turn_matches =
+                    target_turn.is_none() || prev_turn.is_none_or(|t| *target_turn == Some(t));
+                if (became_idle || advanced_turn) && turn_matches {
+                    record.matched_total = record.matched_total.saturating_add(1);
+                    record
+                        .pending_coalesced
+                        .record(format!("remote turn finished (phase={})", exec.phase), None);
+                    let _ = save_record(storage_dir, record);
+                }
             }
         }
     }
@@ -803,15 +828,27 @@ async fn poll_remote_terminal(
         .map_err(|_| ())?;
 
     if let Some(lines) = snap.lines {
+        let is_initial_baseline = record.last_terminal_revision.is_none();
         record.last_terminal_revision = Some(snap.revision);
         let mut new_seen = Vec::with_capacity(lines.len());
+        let mut prev_counts: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for old in &record.seen_terminal_lines {
+            *prev_counts.entry(old.as_str()).or_insert(0) += 1;
+        }
         for line in lines {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
             new_seen.push(trimmed.to_owned());
-            if record.seen_terminal_lines.iter().any(|old| old == trimmed) {
+            if is_initial_baseline {
+                continue;
+            }
+            if let Some(rem) = prev_counts.get_mut(trimmed)
+                && *rem > 0
+            {
+                *rem -= 1;
                 continue;
             }
             let matched = match &record.pattern {
@@ -949,6 +986,27 @@ async fn deliver_mesh_event(
     fire_seq: u64,
     content: serde_json::Value,
 ) -> bool {
+    deliver_mesh_event_with_domain(
+        local_host,
+        local_recipient,
+        remote_flow,
+        watch_id,
+        fire_seq,
+        b"atman:remote-mesh-watch:v1:",
+        content,
+    )
+    .await
+}
+
+async fn deliver_mesh_event_with_domain(
+    local_host: &WeakRuntimeHost,
+    local_recipient: &FlowRef,
+    remote_flow: &FlowRef,
+    watch_id: Uuid,
+    fire_seq: u64,
+    domain: &[u8],
+    content: serde_json::Value,
+) -> bool {
     let Ok(host) = local_host.upgrade() else {
         return false;
     };
@@ -956,10 +1014,7 @@ async fn deliver_mesh_event(
         return false;
     };
     let seq_bytes = fire_seq.to_le_bytes();
-    let delivery_request_id = derive_deterministic_uuid(
-        b"atman:remote-mesh-watch:v1:",
-        &[watch_id.as_bytes(), &seq_bytes],
-    );
+    let delivery_request_id = derive_deterministic_uuid(domain, &[watch_id.as_bytes(), &seq_bytes]);
     let request = DeliveryRequest {
         expected_head: None,
         request_id: delivery_request_id,
@@ -979,7 +1034,11 @@ async fn deliver_mesh_event(
             content,
         },
     };
-    worker.accept_input(request, |_| Ok(())).await.is_ok()
+    let ok = worker.accept_input(request, |_| Ok(())).await.is_ok();
+    if ok {
+        host.ensure_local_target_awake(local_recipient).await;
+    }
+    ok
 }
 
 async fn deliver_mesh_blocking_interaction(
@@ -1034,7 +1093,11 @@ async fn deliver_mesh_blocking_interaction(
             }),
         },
     };
-    worker.accept_input(request, |_| Ok(())).await.is_ok()
+    let ok = worker.accept_input(request, |_| Ok(())).await.is_ok();
+    if ok {
+        host.ensure_local_target_awake(local_recipient).await;
+    }
+    ok
 }
 
 #[cfg(test)]

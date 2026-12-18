@@ -95,6 +95,9 @@ pub fn context_message(
         (_, InboxPayload::FlowEvent { event, .. }) if event == "final_answer" => {
             MessageOrigin::Watcher
         }
+        (_, InboxPayload::Internal { kind, .. }) if kind == "preview_interaction" => {
+            MessageOrigin::Watcher
+        }
         (SenderIdentity::User(_), InboxPayload::Interjection { text }) => {
             message.parts = vec![MessagePart::Text { text: text.clone() }];
             MessageOrigin::Interjection

@@ -51,15 +51,27 @@ flow crystallize(name: string = "") -> string {
     when choice.index == 1 {
         chosen_scope = "user"
     }
+    allow_overwrite = false
+    when draft.already_exists {
+        confirm = form.ask(
+            kind: "confirm",
+            prompt: "Skill `/" + draft.name + "` already exists. Overwrite the existing file?",
+        )
+        when confirm.kind != "confirmed" || !confirm.value {
+            return final.answer(message: "Kept existing skill `/" + draft.name + "` unchanged.")
+        }
+        allow_overwrite = true
+    }
     saved = flow.crystallize(
         name: draft.name,
         scope: chosen_scope,
         dry_run: false,
-        overwrite: true,
+        overwrite: allow_overwrite,
+        custom_source: draft.source,
     )
     return final.answer(
         message: "Installed `" + saved.scope + "` skill `/" + saved.name + "` at `" + saved.path + "` (`"
-            + to_json_string(saved.effective_steps) + "` steps, `"
-            + to_json_string(saved.confessions_guarded) + "` confession guards).",
+            + to_json_string(draft.effective_steps) + "` steps, `"
+            + to_json_string(draft.confessions_guarded) + "` confession guards).",
     )
 }

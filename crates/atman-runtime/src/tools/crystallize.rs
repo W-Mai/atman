@@ -368,6 +368,12 @@ impl Tool for FlowCrystallize {
             };
 
             if !dry_run {
+                if ctx.fs_access.mode == crate::fs_access::FsAccessMode::ReadOnly {
+                    return Err(RuntimeError::ToolFailed(
+                        "flow.crystallize: cannot write skill file under read-only filesystem policy"
+                            .into(),
+                    ));
+                }
                 let path_for_write = target_path.clone();
                 let src_for_write = source.clone();
                 tokio::task::spawn_blocking(move || {

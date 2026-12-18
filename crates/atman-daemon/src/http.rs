@@ -56,7 +56,10 @@ pub(crate) fn remote_operator_router(
     Router::new()
         .merge(local)
         .merge(crate::remote_hosts::routes())
-        .route("/rpc", post(rpc_handler))
+        .route(
+            "/rpc",
+            post(rpc_handler).layer(axum::extract::DefaultBodyLimit::max(96 * 1024 * 1024)),
+        )
         .route("/rpc/receipts", post(flow_events::rpc_receipts))
         .route(
             crate::remote::notification_source::PATH,

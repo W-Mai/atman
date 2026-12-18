@@ -587,11 +587,18 @@ pub enum PreviewFieldKind {
     },
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PreviewControlField {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "label")]
     pub prompt: Option<String>,
+    /// Defaults to `true` for backwards compatibility; set `required: false` for optional fields.
+    #[serde(default = "default_true")]
+    pub required: bool,
     #[serde(flatten)]
     pub kind: PreviewFieldKind,
 }
@@ -668,12 +675,14 @@ pub fn parse_preview_controls(raw: &Value) -> PreviewStoreResult<Vec<PreviewCont
                     field.name, spec.action
                 )));
             }
-            match &field.kind {
+            match &mut field.kind {
                 PreviewFieldKind::SingleSelect { options, .. }
                 | PreviewFieldKind::MultiSelect { options, .. } => {
+                    let mut seen_opts = std::collections::HashSet::new();
+                    options.retain(|opt| !opt.is_empty() && seen_opts.insert(opt.clone()));
                     if options.is_empty() || options.len() > 48 {
                         return Err(PreviewStoreError::invalid(format!(
-                            "field `{}` options must contain 1..=48 entries",
+                            "field `{}` options must contain 1..=48 unique non-empty entries",
                             field.name
                         )));
                     }
@@ -884,12 +893,15 @@ pub fn validate_preview_interaction(
         PreviewStoreError::invalid("Preview interaction payload must be a JSON object")
     })?;
     for field in &spec.fields {
-        let val = obj.get(&field.name).ok_or_else(|| {
-            PreviewStoreError::invalid(format!(
+        let Some(val) = obj.get(&field.name).filter(|v| !v.is_null()) else {
+            if !field.required {
+                continue;
+            }
+            return Err(PreviewStoreError::invalid(format!(
                 "Missing required field `{}` for action `{}`",
                 field.name, spec.action
-            ))
-        })?;
+            )));
+        };
         match &field.kind {
             PreviewFieldKind::Confirm { .. } => {
                 if !val.is_boolean() {
@@ -1053,6 +1065,41 @@ mod interaction_tests {
                 &serde_json::json!({ "stiffness": 9999.0, "target": "web" })
             )
             .is_err()
+        );
+
+        // Optional fields can be omitted/null and duplicate select options are deduplicated:
+        let optional_controls = parse_preview_controls(&serde_json::json!([
+            {
+                "action": "deploy",
+                "label": "Deploy",
+                "fields": [
+                    { "name": "env", "kind": "single_select", "options": ["staging", "staging", "prod"] },
+                    { "name": "note", "kind": "text", "required": false }
+                ]
+            }
+        ]))
+        .unwrap();
+        match &optional_controls[0].fields[0].kind {
+            PreviewFieldKind::SingleSelect { options, .. } => {
+                assert_eq!(options, &["staging", "prod"]);
+            }
+            other => panic!("expected SingleSelect, got {other:?}"),
+        }
+        assert!(
+            validate_preview_interaction(
+                &optional_controls,
+                "deploy",
+                &serde_json::json!({ "env": "staging" })
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_preview_interaction(
+                &optional_controls,
+                "deploy",
+                &serde_json::json!({ "env": "prod", "note": null })
+            )
+            .is_ok()
         );
     }
 }

@@ -244,11 +244,22 @@ impl Tool for WorkspaceOffload {
                 timeout_ms,
             };
 
-            // 3. Execute on remote Host; if the transport drops mid-build, invalidate any dead SSH
-            // tunnel and retry with the exact `request_id` to join/fetch the finished receipt!
+            // 3. Execute on remote Host; only invalidate a potentially dead SSH tunnel and retry on
+            // transport/connection drops (not HTTP 4xx or JSON-RPC application/validation errors!).
             let outcome = match remote.teleport_exec(&spec).await {
                 Ok(res) => res,
                 Err(first_err) => {
+                    let msg = format!("{first_err:#}").to_ascii_lowercase();
+                    let is_transport = msg.contains("connect")
+                        || msg.contains("broken pipe")
+                        || msg.contains("connection reset")
+                        || msg.contains("unexpected eof")
+                        || msg.contains("channel closed")
+                        || msg.contains("error sending request")
+                        || msg.contains("timed out");
+                    if !is_transport {
+                        return Err(failed(format!("{first_err:#}")));
+                    }
                     remote.invalidate_tunnel();
                     tokio::time::sleep(Duration::from_millis(500)).await;
                     match RemoteHostClient::connect(&entry).await {

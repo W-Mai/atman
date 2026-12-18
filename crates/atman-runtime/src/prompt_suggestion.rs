@@ -115,7 +115,10 @@ impl Drop for InFlightGuard<'_> {
             let mut inner = self.cache.inner.lock().unwrap();
             inner.in_flight.remove(&self.key);
             drop(inner);
-            let _ = sender.send(Some(None));
+            // Dropping `sender` without sending `Some(None)` signals waiters that the leader
+            // aborted/cancelled so non-cancelled waiters can retry as leader instead of getting
+            // poisoned with `None`.
+            drop(sender);
         }
     }
 }
@@ -204,13 +207,24 @@ pub async fn generate_for_worker(
             match executor.providers.resolve_call(&cheap) {
                 Ok(Some(provider)) => (cheap, provider),
                 _ => {
-                    let fallback = context
-                        .input_preferences()
-                        .and_then(|prefs| prefs.model)
-                        .unwrap_or_else(|| "smart".to_owned());
-                    let cfg = executor.providers.models().model_call_config(&fallback);
-                    let provider = executor.providers.resolve_call(&cfg).ok()??;
-                    (cfg, provider)
+                    let preferred = context.input_preferences().and_then(|prefs| prefs.model);
+                    let preferred_resolved = preferred.as_deref().and_then(|alias| {
+                        let cfg = executor.providers.models().model_call_config(alias);
+                        executor
+                            .providers
+                            .resolve_call(&cfg)
+                            .ok()
+                            .flatten()
+                            .map(|p| (cfg, p))
+                    });
+                    match preferred_resolved {
+                        Some(pair) => pair,
+                        None => {
+                            let smart = executor.providers.models().model_call_config("smart");
+                            let provider = executor.providers.resolve_call(&smart).ok()??;
+                            (smart, provider)
+                        }
+                    }
                 }
             }
         }
@@ -224,27 +238,38 @@ pub async fn generate_for_worker(
     };
 
     let cache = &context.prompt_suggestions;
-    let guard = match cache.lookup_or_lead(cache_key.clone()) {
-        CacheLookup::Hit(value) => return value,
-        CacheLookup::Wait(mut rx) => loop {
-            if let Some(value) = rx.borrow_and_update().clone() {
-                return value;
-            }
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return None,
-                changed = rx.changed() => {
-                    if changed.is_err() {
-                        return None;
+    let mut attempts = 0u8;
+    let guard = loop {
+        match cache.lookup_or_lead(cache_key.clone()) {
+            CacheLookup::Hit(value) => return value,
+            CacheLookup::Wait(mut rx) => {
+                let waited = loop {
+                    if let Some(value) = rx.borrow_and_update().clone() {
+                        return value;
                     }
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return None,
+                        changed = rx.changed() => {
+                            if changed.is_err() {
+                                break false;
+                            }
+                        }
+                    }
+                };
+                if waited || attempts >= 1 {
+                    return None;
                 }
+                attempts += 1;
             }
-        },
-        CacheLookup::Lead(sender) => InFlightGuard {
-            cache,
-            key: cache_key,
-            sender: Some(sender),
-        },
+            CacheLookup::Lead(sender) => {
+                break InFlightGuard {
+                    cache,
+                    key: cache_key,
+                    sender: Some(sender),
+                };
+            }
+        }
     };
 
     let req = LlmRequest {
@@ -515,9 +540,26 @@ pub fn extract_context(
     Some(out)
 }
 
+fn strip_think_blocks(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("<think>") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "<think>".len()..];
+        if let Some(end) = after.find("</think>") {
+            rest = &after[end + "</think>".len()..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Sanitize model output into a single concise user-voiced line, or `None` if empty/invalid.
 pub fn sanitize_suggestion(raw: &str) -> Option<String> {
-    let mut line = raw
+    let cleaned_raw = strip_think_blocks(raw);
+    let mut line = cleaned_raw
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with("```"))?;
@@ -620,7 +662,15 @@ pub fn sanitize_suggestion(raw: &str) -> Option<String> {
     if char_count <= MAX_SUGGESTION_CHARS {
         Some(collapsed)
     } else {
-        Some(collapsed.chars().take(MAX_SUGGESTION_CHARS).collect())
+        let clipped: String = collapsed.chars().take(MAX_SUGGESTION_CHARS).collect();
+        // Avoid slicing ASCII words in half when whitespace is available near the end.
+        if let Some(idx) = clipped.rfind(' ')
+            && idx >= clipped.len() / 2
+        {
+            Some(clipped[..idx].trim_end().to_owned())
+        } else {
+            Some(clipped)
+        }
     }
 }
 
@@ -682,6 +732,11 @@ mod tests {
         );
         assert_eq!(sanitize_suggestion("我可以帮你跑一下测试"), None);
         assert_eq!(sanitize_suggestion("要不要我直接提交代码？"), None);
+        assert_eq!(
+            sanitize_suggestion("<think>let me check what user wants</think>\nRun cargo test now"),
+            Some("Run cargo test now".into())
+        );
+        assert_eq!(sanitize_suggestion("<think>unterminated reasoning"), None);
     }
 
     #[test]

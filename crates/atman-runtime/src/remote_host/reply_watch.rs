@@ -34,6 +34,13 @@ const PERSISTED_FILE_NAME: &str = "remote_reply_watchers.json";
 static ACTIVE_WATCHERS: OnceLock<Mutex<HashSet<(Uuid, Uuid)>>> = OnceLock::new();
 static PERSIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+pub(crate) fn has_active_remote_reply_watchers(session_dir: &Path, instance_id: Uuid) -> bool {
+    let now_ms = now_unix_ms();
+    load_persisted(session_dir)
+        .into_iter()
+        .any(|r| r.local_instance_id == instance_id && !r.is_expired(now_ms))
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -520,6 +527,7 @@ async fn deliver_remote_reply(
         },
     };
     if worker.accept_input(request, |_| Ok(())).await.is_ok() {
+        host.ensure_local_target_awake(local_recipient).await;
         DeliveryAttempt::Delivered
     } else if let Ok(state) = worker.state().await
         && *state.state() == atman_rt::InstanceState::Closed
@@ -582,5 +590,9 @@ async fn deliver_remote_interaction_waiting(
             }),
         },
     };
-    worker.accept_input(request, |_| Ok(())).await.is_ok()
+    let ok = worker.accept_input(request, |_| Ok(())).await.is_ok();
+    if ok {
+        host.ensure_local_target_awake(local_recipient).await;
+    }
+    ok
 }

@@ -120,6 +120,8 @@ pub(crate) struct WireFlowExecution {
     #[serde(default)]
     pub phase: String,
     #[serde(default)]
+    pub active_turn: Option<Uuid>,
+    #[serde(default)]
     pub interruption: Option<serde_json::Value>,
 }
 

@@ -284,9 +284,20 @@ impl FlowWorker {
             let expected = lease.clone();
             let waiting = self.request(move |store| {
                 if !matches!(store.state().state(), atman_rt::InstanceState::Open(atman_rt::InstanceActivity::Active(active)) if active.lease == expected && active.phase == atman_rt::TurnPhase::Running) { return Ok(false); }
+                let has_remote_watch = store
+                    .directory()
+                    .and_then(|d| d.parent())
+                    .and_then(|p| p.parent())
+                    .is_some_and(|session_dir| {
+                        crate::remote_host::has_active_remote_watchers(
+                            session_dir,
+                            store.descriptor().address.instance_id.0.0,
+                        )
+                    });
                 Ok(store.process_watches().any(|record| record.status == crate::flow_store::process_watch::ProcessWatchStatus::Active)
                     || store.flow_subscriptions().any(|record| record.status == crate::flow_store::subscription::SubscriptionStatus::Active && record.subscription.purpose == crate::flow_store::subscription::SubscriptionPurpose::Watcher)
-                    || store.pending_inputs().any(|input| input.is_watcher_notification))
+                    || store.pending_inputs().any(|input| input.is_watcher_notification)
+                    || has_remote_watch)
             }).await?;
             if !waiting {
                 return Ok(0);

@@ -59,6 +59,8 @@ enum DeviceRequest {
     SelectDefault(FlowRequest),
     Composer(FlowComposerRequest),
     PromptSuggestion(FlowPromptSuggestionRequest),
+    PreviewBlock(atman_proto::preview_artifact::ReadFlowPreviewBlock),
+    PreviewInteract(atman_proto::preview_artifact::InteractFlowPreviewBlock),
     PrepareComposer(FlowRequest),
     SetComposerPreference(SetComposerPreferenceRequest),
     ComposerPreferenceStatus(ComposerPreferenceStatusRequest),
@@ -79,7 +81,7 @@ enum DeviceRequest {
 
 pub(super) fn required_scope(method: Method) -> Option<RequiredScope> {
     match method {
-        Method::FlowExecution => Some(Permission::Read.into()),
+        Method::FlowExecution | Method::FlowPreviewBlock => Some(Permission::Read.into()),
         Method::FlowOverviewResources => Some(RequiredScope::Overview),
         Method::FlowOverview => Some(RequiredScope::OverviewDetails),
         Method::SessionSelectFlow => Some(RequiredScope::DefaultFlow),
@@ -184,6 +186,18 @@ impl DeviceRequest {
                     ));
                 }
                 Ok(Self::PromptSuggestion(request))
+            }
+            Method::FlowPreviewBlock => {
+                let request: atman_proto::preview_artifact::ReadFlowPreviewBlock =
+                    serde_json::from_value(params).map_err(invalid)?;
+                flow_service::preview_artifact::validate_block(&request)?;
+                Ok(Self::PreviewBlock(request))
+            }
+            Method::FlowPreviewInteract => {
+                let request: atman_proto::preview_artifact::InteractFlowPreviewBlock =
+                    serde_json::from_value(params).map_err(invalid)?;
+                flow_service::preview_artifact::validate_interact(&request)?;
+                Ok(Self::PreviewInteract(request))
             }
             Method::FlowComposerPreferenceSet => {
                 let request: SetComposerPreferenceRequest =
@@ -313,6 +327,8 @@ impl DeviceRequest {
             | Self::SelectDefault(request) => &request.flow,
             Self::Composer(request) => &request.flow,
             Self::PromptSuggestion(request) => &request.flow,
+            Self::PreviewBlock(request) => &request.flow,
+            Self::PreviewInteract(request) => &request.flow,
             Self::PrepareComposer(request) => &request.flow,
             Self::SetComposerPreference(request) => &request.flow,
             Self::ComposerPreferenceStatus(request) => &request.flow,
@@ -511,6 +527,30 @@ async fn route(
             let result = flow_service::prompt_suggestion::flow(&state, request).await;
             check(authority, data, session, required).await?;
             result.map_err(|_| JsonRpcError::application("prompt suggestion is unavailable"))
+        }
+        DeviceRequest::PreviewBlock(request) => {
+            let result =
+                flow_service::preview_artifact::read_block_for_device(&state, request).await;
+            check(authority, data, session, required).await?;
+            result
+        }
+        DeviceRequest::PreviewInteract(request) => {
+            let slot = SUBMISSION_SLOTS
+                .try_acquire()
+                .map_err(|_| JsonRpcError::application("device submissions are busy"))?;
+            tokio::spawn(async move {
+                let _slot = slot;
+                check(authority, data.clone(), session, required).await?;
+                let result =
+                    flow_service::preview_artifact::interact_block_for_device(&state, request)
+                        .await;
+                check(authority, data, session, required).await?;
+                result
+            })
+            .await
+            .map_err(|_| {
+                JsonRpcError::application("device preview interaction outcome is unknown")
+            })?
         }
         DeviceRequest::SetComposerPreference(request) => {
             let slot = PREFERENCE_SLOTS

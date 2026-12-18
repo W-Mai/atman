@@ -1406,6 +1406,9 @@ async fn handle_teleport_exec(
         .map_err(|_| JsonRpcError::application("Teleport host is stopping"))?;
     let req: TeleportExecRequest =
         serde_json::from_value(params).map_err(|e| JsonRpcError::invalid_params(e.to_string()))?;
+    if req.request_id.is_nil() {
+        return Err(JsonRpcError::invalid_params("request_id must not be nil"));
+    }
 
     let spec = TeleportExecSpec {
         request_id: req.request_id,

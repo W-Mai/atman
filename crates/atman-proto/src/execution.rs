@@ -70,6 +70,8 @@ pub struct FlowExecutionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_keys: Option<Vec<Uuid>>,
     pub phase: FlowExecutionPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_turn: Option<Uuid>,
     pub interruption: Option<FlowInterruption>,
     pub allowed_actions: Vec<FlowControl>,
     pub request_id: Option<Uuid>,

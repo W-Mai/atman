@@ -174,6 +174,10 @@ fn history_row(item: &InboxHistoryItem) -> InboxHistoryRow {
         InboxPayload::Watcher { .. } => ("Watcher", ""),
         InboxPayload::ProcessEvent { .. } => ("Process event", ""),
         InboxPayload::Timer { .. } => ("Timer", ""),
+        InboxPayload::Internal { kind, content } if kind == "preview_interaction" => (
+            "Preview interaction",
+            content.get("action").and_then(|v| v.as_str()).unwrap_or(""),
+        ),
         InboxPayload::Internal { .. } => ("Internal", ""),
     };
     let end = super::floor_char_boundary(text, 2048);

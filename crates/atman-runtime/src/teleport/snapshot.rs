@@ -229,6 +229,20 @@ pub fn build_workspace_snapshot(
         let size = meta.len();
         total_bytes = total_bytes.saturating_add(size);
         sized_files.push((size, rel_slash.clone()));
+        if total_bytes > max_workspace_bytes {
+            sized_files.sort_by_key(|(sz, _)| std::cmp::Reverse(*sz));
+            let top5 = sized_files
+                .into_iter()
+                .take(5)
+                .map(|(sz, p)| format!("{p} ({:.2} MiB)", sz as f64 / (1024.0 * 1024.0)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
+                "workspace size >= {:.2} MiB exceeds teleport budget {:.2} MiB; add large artifacts to .gitignore. Top files so far: {top5}",
+                total_bytes as f64 / (1024.0 * 1024.0),
+                max_workspace_bytes as f64 / (1024.0 * 1024.0),
+            );
+        }
 
         let bytes =
             std::fs::read(abs_path).with_context(|| format!("read `{}`", abs_path.display()))?;
@@ -244,21 +258,6 @@ pub fn build_workspace_snapshot(
             size: bytes.len() as u64,
             executable,
         });
-    }
-
-    if total_bytes > max_workspace_bytes {
-        sized_files.sort_by_key(|(sz, _)| std::cmp::Reverse(*sz));
-        let top5 = sized_files
-            .into_iter()
-            .take(5)
-            .map(|(sz, p)| format!("{p} ({:.2} MiB)", sz as f64 / (1024.0 * 1024.0)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        bail!(
-            "workspace size {:.2} MiB exceeds teleport budget {:.2} MiB; add large artifacts to .gitignore. Top files: {top5}",
-            total_bytes as f64 / (1024.0 * 1024.0),
-            max_workspace_bytes as f64 / (1024.0 * 1024.0),
-        );
     }
 
     manifest.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -330,5 +329,13 @@ mod tests {
         assert!(!is_sensitive_teleport_path(".env.example"));
         assert!(!is_sensitive_teleport_path("src/main.rs"));
         assert!(!is_sensitive_teleport_path("keys/id_ed25519.pub"));
+    }
+
+    #[test]
+    fn snapshot_rejects_oversized_workspace_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("big.bin"), vec![0u8; 4096]).unwrap();
+        let err = build_workspace_snapshot(dir.path(), 1024).unwrap_err();
+        assert!(err.to_string().contains("exceeds teleport budget"));
     }
 }

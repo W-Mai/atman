@@ -36,14 +36,14 @@ fn block_dto(block: PreviewBlockRecord) -> PreviewBlockDto {
     }
 }
 
-pub(super) fn validate_block(request: &ReadFlowPreviewBlock) -> Result<(), JsonRpcError> {
+pub(crate) fn validate_block(request: &ReadFlowPreviewBlock) -> Result<(), JsonRpcError> {
     valid_id(&request.project_id).map_err(map_store_error)?;
     valid_id(&request.topic_id).map_err(map_store_error)?;
     valid_id(&request.block_id).map_err(map_store_error)?;
     Ok(())
 }
 
-pub(super) fn validate_interact(request: &InteractFlowPreviewBlock) -> Result<(), JsonRpcError> {
+pub(crate) fn validate_interact(request: &InteractFlowPreviewBlock) -> Result<(), JsonRpcError> {
     valid_id(&request.project_id).map_err(map_store_error)?;
     valid_id(&request.topic_id).map_err(map_store_error)?;
     valid_id(&request.block_id).map_err(map_store_error)?;
@@ -204,10 +204,18 @@ pub(super) async fn interact_block(
         PreviewInteractionDelivery::AtBoundary => DeliveryMode::AtBoundary,
     };
 
+    let _host_op = service
+        .host
+        .retain_host_operation()
+        .map_err(|e| JsonRpcError::application(e.to_string()))?;
     service.ensure_target_waker(state);
-    service
+    let session = service
         .host
         .open_session(state.data_dir(), flow.session_id.0)
+        .await
+        .map_err(|e| JsonRpcError::application(e.to_string()))?;
+    let _session_op = session
+        .retain_operation()
         .await
         .map_err(|e| JsonRpcError::application(e.to_string()))?;
     let worker = service
@@ -255,6 +263,15 @@ pub(super) async fn interact_block(
         .accept_input(delivery, |_| Ok(()))
         .await
         .map_err(|e| JsonRpcError::application(e.to_string()))?;
+
+    // Ensure an idle or freshly loaded Flow has a running scheduler so the accepted interaction
+    // actually starts a turn instead of sitting stranded in pending_inputs.
+    if let Err(err) = service.ensure_flow_scheduled(state, flow).await {
+        eprintln!(
+            "[atman-daemon] preview interaction accepted for {}/{} but scheduler wakeup failed: {err:#}",
+            request.flow.session_id.0, request.flow.instance_id
+        );
+    }
 
     serde_json::to_value(FlowPreviewInteractResponse {
         flow: request.flow,

@@ -82,7 +82,20 @@ fn load_active_branch_messages(
                     .or_else(|| read.projection.default_flow.clone())
                     .or_else(|| read.projection.flows.first().map(|entry| entry.id.clone()));
                 if let Some(flow_id) = flow_id {
-                    read.inspect_flow_updates(&flow_id, |_, facts| {
+                    let active_spans = read
+                        .inspect_history_branches(&flow_id)
+                        .ok()
+                        .and_then(|history| history.ancestry(history.head.branch).ok());
+                    read.inspect_flow_updates(&flow_id, |pos, facts| {
+                        if let Some(spans) = &active_spans {
+                            let seq = pos.sequence();
+                            let on_active_branch = spans.iter().any(|span| {
+                                span.first_sequence <= seq && seq <= span.last_sequence
+                            });
+                            if !on_active_branch {
+                                return Ok(());
+                            }
+                        }
                         for update in facts {
                             for msg in update.shared_messages() {
                                 if msg.origin != MessageOrigin::Internal {
@@ -293,7 +306,9 @@ pub fn extract_causal_workflow(
                 // Skip uncompleted/cancelled tool calls.
                 continue;
             };
-            if *is_error {
+            let soft_failed =
+                !*is_error && crate::tools::result_shape::tool_result_failed(name, result_text);
+            if *is_error || soft_failed {
                 let (scrubbed_err, hits) = redactor.redact(result_text);
                 redacted_hits += hits.len();
                 let excerpt = truncate_clean_single_line(&scrubbed_err, 140);
@@ -324,9 +339,12 @@ pub fn extract_causal_workflow(
             } else {
                 sanitized_first
             };
-            let Value::Object(args_map) = sanitized else {
+            let Value::Object(mut args_map) = sanitized else {
                 continue;
             };
+            // Strip ephemeral per-call idempotency tokens so crystallized skills never replay stale receipts.
+            args_map.remove("request_id");
+            args_map.remove("spawn_token");
 
             // Deduplicate consecutive identical tool calls.
             if raw_effective

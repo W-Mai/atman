@@ -216,7 +216,7 @@ fn write_receipt(root: &Path, outcome: &TeleportExecOutcome) {
 
 enum FlightSlot {
     Leader(InFlightLeaderGuard),
-    Follower(Arc<Notify>),
+    Follower(std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>),
 }
 
 struct InFlightLeaderGuard {
@@ -237,7 +237,11 @@ fn acquire_flight_slot(request_id: Uuid) -> FlightSlot {
     let map = IN_FLIGHT_EXECS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap();
     if let Some(existing) = guard.get(&request_id) {
-        return FlightSlot::Follower(Arc::clone(existing));
+        // Register the waiter BEFORE releasing `IN_FLIGHT_EXECS` so `notify_waiters()` on leader
+        // drop can never race ahead of `.await` and cause a lost-wakeup hang.
+        let mut notified = Box::pin(Arc::clone(existing).notified_owned());
+        notified.as_mut().enable();
+        return FlightSlot::Follower(notified);
     }
     let notify = Arc::new(Notify::new());
     guard.insert(request_id, Arc::clone(&notify));
@@ -260,8 +264,8 @@ pub async fn execute_teleport(
     }
 
     match acquire_flight_slot(spec.request_id) {
-        FlightSlot::Follower(notify) => {
-            notify.notified().await;
+        FlightSlot::Follower(notified) => {
+            notified.await;
             if let Some(done) = read_existing_receipt(&root, spec.request_id) {
                 return Ok(done);
             }
@@ -388,6 +392,8 @@ async fn run_teleport_leader(root: PathBuf, spec: TeleportExecSpec) -> Result<Te
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     if !spec.env.contains_key("CARGO_TARGET_DIR") {
         cmd.env("CARGO_TARGET_DIR", &cargo_target);
     }
@@ -397,6 +403,8 @@ async fn run_teleport_leader(root: PathBuf, spec: TeleportExecSpec) -> Result<Te
 
     let child = crate::platform::with_process_creation(|| cmd.spawn())
         .with_context(|| format!("spawn teleport command `{}`", spec.command))?;
+    #[cfg(unix)]
+    let child_pid = child.id();
 
     let mut timed_out = false;
     let (exit_code, stdout, stderr) =
@@ -409,6 +417,13 @@ async fn run_teleport_leader(root: PathBuf, spec: TeleportExecSpec) -> Result<Te
             Ok(Err(err)) => bail!("wait for teleport command failed: {err}"),
             Err(_) => {
                 timed_out = true;
+                #[cfg(unix)]
+                if let Some(pid) = child_pid {
+                    // Kill the full process group so grandchild builds (`cargo`/`rustc`) don't leak.
+                    unsafe {
+                        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                    }
+                }
                 (
                     None,
                     String::new(),

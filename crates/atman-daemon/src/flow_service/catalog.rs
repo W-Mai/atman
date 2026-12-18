@@ -113,12 +113,14 @@ pub(crate) async fn execution_control_for(
         service.is_some_and(|service| service.host.session(request.flow.session_id.0).is_ok());
     let mut allowed_actions = Vec::new();
     let mut interruption = None;
+    let mut active_turn = None;
     let phase = FlowExecutionPhase::observe(observed.execution.state(), observed.loaded);
     match observed.execution.state() {
-        InstanceState::Open(InstanceActivity::Active(active))
-            if observed.loaded && !state.is_stopping() && active.phase != TurnPhase::Cancelling =>
-        {
-            allowed_actions.push(FlowControl::CancelTurn);
+        InstanceState::Open(InstanceActivity::Active(active)) => {
+            active_turn = Some(active.lease.turn.0.0);
+            if observed.loaded && !state.is_stopping() && active.phase != TurnPhase::Cancelling {
+                allowed_actions.push(FlowControl::CancelTurn);
+            }
         }
         InstanceState::Open(InstanceActivity::Interrupted { reason, .. }) => {
             if !state.is_stopping() && attached {
@@ -165,6 +167,7 @@ pub(crate) async fn execution_control_for(
                 .collect()
         }),
         phase,
+        active_turn,
         interruption,
         allowed_actions,
         request_id: request.request_id,

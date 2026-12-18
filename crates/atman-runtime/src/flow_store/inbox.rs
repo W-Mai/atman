@@ -233,9 +233,10 @@ impl DeliveryRequest {
         self.validate_source()
     }
 
-    /// Authenticated authored input can resume an interrupted conversation, but notifications cannot.
+    /// Authenticated authored input (and user-triggered preview controls) can resume an interrupted conversation,
+    /// while passive background notifications cannot.
     pub(super) fn resumes_interruption(&self) -> bool {
-        matches!(self.sender, SenderIdentity::User(_))
+        (matches!(self.sender, SenderIdentity::User(_))
             && self.scope.is_none()
             && matches!(
                 self.payload,
@@ -243,7 +244,13 @@ impl DeliveryRequest {
                     | InboxPayload::Command { user: Some(_), .. }
                     | InboxPayload::Invocation { user: Some(_), .. }
                     | InboxPayload::Interjection { .. }
-            )
+            ))
+            || (matches!(self.sender, SenderIdentity::Host(_))
+                && self.scope.is_none()
+                && matches!(
+                    &self.payload,
+                    InboxPayload::Internal { kind, .. } if kind == "preview_interaction"
+                ))
     }
 
     pub(crate) fn validate_source(&self) -> io::Result<()> {
