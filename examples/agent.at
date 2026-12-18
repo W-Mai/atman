@@ -38,10 +38,9 @@ flow agent_loop(tools_called: bool, empty_wait_ms: int = 0) -> string {
             "timer.schedule", "timer.cancel", "timer.list",
             "flow.scope.create", "flow.scope.list", "flow.scope.cancel",
             "mcp.status", "mcp.tools", "mcp.await", "mcp.call",
-            "host.list"
+            "host.list", "host.add", "flow.open", "workspace.offload", "flow.crystallize"
         ],
         deferred_tools: [
-            "host.add", "flow.open", "workspace.offload", "flow.crystallize",
             "flow.sessions", "flow.instances", "flow.status", "flow.result", "flow.output",
             "flow.interject", "flow.kill", "flow.close", "flow.control_batch", "flow.control_status",
             "watch", "watcher.list", "watcher.unwatch"

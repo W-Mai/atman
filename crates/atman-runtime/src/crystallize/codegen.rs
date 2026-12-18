@@ -317,10 +317,17 @@ pub fn emit_verified_skill(
     }
 
     let mut out = String::new();
-    out.push_str(&format!(
-        "// Crystallized skill `/{}` from session {}\n",
-        plan.skill_name, plan.session_id
-    ));
+    if plan.session_id.is_nil() {
+        out.push_str(&format!(
+            "// Crystallized skill `/{}` from live session\n",
+            plan.skill_name
+        ));
+    } else {
+        out.push_str(&format!(
+            "// Crystallized skill `/{}` from session {}\n",
+            plan.skill_name, plan.session_id
+        ));
+    }
     for guard in &plan.confession_guards {
         out.push_str(&format!(
             "// Confession Guard [{}]: {} -> {}\n",

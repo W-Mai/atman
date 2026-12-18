@@ -68,52 +68,101 @@ fn truncate_clean_single_line(raw: &str, max_chars: usize) -> String {
 }
 
 fn load_active_branch_messages(
-    data_dir: &Path,
+    data_dir: Option<&Path>,
     session_id: Uuid,
     preferred_flow: Option<FlowInstanceId>,
+    fallback_messages: &[Message],
 ) -> Result<Vec<Message>, RuntimeError> {
-    let read = RuntimeStore::inspect_session(data_dir, session_id).map_err(|err| {
-        RuntimeError::ToolFailed(format!(
-            "flow.crystallize: inspect session {session_id}: {err}"
-        ))
-    })?;
-    let flow_id = preferred_flow
-        .filter(|id| read.projection.flows.iter().any(|entry| entry.id == *id))
-        .or_else(|| read.projection.default_flow.clone())
-        .or_else(|| read.projection.flows.first().map(|entry| entry.id.clone()));
-    let Some(flow_id) = flow_id else {
-        return Ok(Vec::new());
-    };
-
     let mut messages = Vec::new();
-    read.inspect_flow_updates(&flow_id, |_, facts| {
-        for update in facts {
-            for msg in update.shared_messages() {
-                if msg.origin != MessageOrigin::Internal {
-                    messages.push(msg.clone());
+    if let Some(dir) = data_dir {
+        match RuntimeStore::inspect_session(dir, session_id) {
+            Ok(read) => {
+                let flow_id = preferred_flow
+                    .filter(|id| read.projection.flows.iter().any(|entry| entry.id == *id))
+                    .or_else(|| read.projection.default_flow.clone())
+                    .or_else(|| read.projection.flows.first().map(|entry| entry.id.clone()));
+                if let Some(flow_id) = flow_id {
+                    read.inspect_flow_updates(&flow_id, |_, facts| {
+                        for update in facts {
+                            for msg in update.shared_messages() {
+                                if msg.origin != MessageOrigin::Internal {
+                                    messages.push(msg.clone());
+                                }
+                            }
+                            if let crate::flow_store::view::FlowUpdate::LegacyRecords(records) =
+                                update
+                            {
+                                for record in records {
+                                    if let Some(
+                                        crate::event::Event::UserMsg { message, .. }
+                                        | crate::event::Event::AssistantMsg { message, .. }
+                                        | crate::event::Event::ToolResultMsg { message, .. },
+                                    ) = record.project_event()?
+                                        && message.origin != MessageOrigin::Internal
+                                    {
+                                        messages.push(message);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    })
+                    .map_err(|err| {
+                        RuntimeError::ToolFailed(format!(
+                            "flow.crystallize: inspect active branch {session_id}/{flow_id}: {err}"
+                        ))
+                    })?;
                 }
             }
-            if let crate::flow_store::view::FlowUpdate::LegacyRecords(records) = update {
-                for record in records {
-                    if let Some(
-                        crate::event::Event::UserMsg { message, .. }
-                        | crate::event::Event::AssistantMsg { message, .. }
-                        | crate::event::Event::ToolResultMsg { message, .. },
-                    ) = record.project_event()?
-                        && message.origin != MessageOrigin::Internal
-                    {
-                        messages.push(message);
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound && !fallback_messages.is_empty() => {}
+            Err(err) => {
+                return Err(RuntimeError::ToolFailed(format!(
+                    "flow.crystallize: inspect session {session_id}: {err}"
+                )));
+            }
+        }
+    }
+
+    if messages.is_empty() {
+        messages.extend(
+            fallback_messages
+                .iter()
+                .filter(|m| m.origin != MessageOrigin::Internal)
+                .cloned(),
+        );
+    } else if !fallback_messages.is_empty() {
+        // Append any in-flight current-turn tool calls/results not yet reflected in disk facts.
+        let mut seen_ids = HashSet::new();
+        for msg in &messages {
+            for part in &msg.parts {
+                match part {
+                    MessagePart::ToolUse { id, .. } => {
+                        seen_ids.insert(format!("use:{id}"));
                     }
+                    MessagePart::ToolResult { tool_use_id, .. } => {
+                        seen_ids.insert(format!("res:{tool_use_id}"));
+                    }
+                    _ => {}
                 }
             }
         }
-        Ok(())
-    })
-    .map_err(|err| {
-        RuntimeError::ToolFailed(format!(
-            "flow.crystallize: inspect active branch {session_id}/{flow_id}: {err}"
-        ))
-    })?;
+        for msg in fallback_messages {
+            if msg.origin == MessageOrigin::Internal {
+                continue;
+            }
+            let has_unseen_tool_fact = msg.parts.iter().any(|part| match part {
+                MessagePart::ToolUse { id, .. } => !seen_ids.contains(&format!("use:{id}")),
+                MessagePart::ToolResult { tool_use_id, .. } => {
+                    !seen_ids.contains(&format!("res:{tool_use_id}"))
+                }
+                _ => false,
+            });
+            if has_unseen_tool_fact {
+                messages.push(msg.clone());
+            }
+        }
+    }
     Ok(messages)
 }
 
@@ -172,9 +221,10 @@ fn sanitize_and_parameterize_value(
 
 pub struct ExtractWorkflowInput<'a> {
     pub raw_name: &'a str,
-    pub data_dir: &'a Path,
+    pub data_dir: Option<&'a Path>,
     pub session_id: Uuid,
     pub preferred_flow: Option<FlowInstanceId>,
+    pub fallback_messages: &'a [Message],
     pub project_root: Option<&'a Path>,
     pub confessions: &'a [Confession],
     pub registry: &'a ToolRegistry,
@@ -189,6 +239,7 @@ pub fn extract_causal_workflow(
         data_dir,
         session_id,
         preferred_flow,
+        fallback_messages,
         project_root,
         confessions,
         registry,
@@ -196,7 +247,8 @@ pub fn extract_causal_workflow(
     } = input;
     let skill_name = normalize_skill_name(raw_name)?;
     let max_steps = max_steps.clamp(1, 32);
-    let messages = load_active_branch_messages(data_dir, session_id, preferred_flow)?;
+    let messages =
+        load_active_branch_messages(data_dir, session_id, preferred_flow, fallback_messages)?;
     let redactor = Redactor::builtin();
 
     let canonical_root = project_root.map(|root| {

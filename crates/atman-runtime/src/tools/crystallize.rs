@@ -83,10 +83,38 @@ fn resolve_target_path(
     }
 }
 
+fn collect_live_session_messages(ctx: &ToolCtx) -> Vec<crate::message::Message> {
+    if let Some(session) = ctx.session_runtime.as_ref() {
+        let msgs = session.messages_full();
+        if !msgs.is_empty() {
+            return std::sync::Arc::unwrap_or_clone(msgs);
+        }
+    }
+    if let Some(handle) = ctx.session_messages_handle.as_ref()
+        && let Ok(guard) = handle.lock()
+        && !guard.is_empty()
+    {
+        return guard.clone();
+    }
+    if let Some(msgs) = ctx.session_messages.as_ref() {
+        return (**msgs).clone();
+    }
+    Vec::new()
+}
+
 fn resolve_session_and_data_dir(
     args: &ToolArgs,
     ctx: &ToolCtx,
-) -> Result<(Uuid, Option<crate::flow_store::FlowInstanceId>, PathBuf), RuntimeError> {
+    has_live_fallback: bool,
+) -> Result<
+    (
+        Uuid,
+        Option<crate::flow_store::FlowInstanceId>,
+        Option<PathBuf>,
+        bool,
+    ),
+    RuntimeError,
+> {
     let explicit_sid = optional_str(args, "session_id");
     if let Ok(Some(client)) = ctx.instance_client() {
         let target_uuid = match explicit_sid {
@@ -108,33 +136,41 @@ fn resolve_session_and_data_dir(
         let data_hint = ctx.runtime_data_dir.as_deref().or(ctx.data_root.as_deref());
         let data_dir = client
             .resolve_data_dir(data_hint)
-            .or_else(|| crate::storage::data_dir().ok())
-            .ok_or_else(|| {
-                RuntimeError::ToolFailed("flow.crystallize: runtime data_dir is unavailable".into())
-            })?;
+            .or_else(|| crate::storage::data_dir().ok());
+        if data_dir.is_none() && !(is_self && has_live_fallback) {
+            return Err(RuntimeError::ToolFailed(
+                "flow.crystallize: runtime data_dir is unavailable".into(),
+            ));
+        }
         let preferred_flow = is_self.then(|| client.source().instance_id.clone());
-        return Ok((target_uuid, preferred_flow, data_dir));
+        return Ok((target_uuid, preferred_flow, data_dir, is_self));
     }
 
-    let sid_raw = explicit_sid.or(ctx.session_id.as_deref()).ok_or_else(|| {
-        RuntimeError::ToolFailed(
-            "flow.crystallize: no active session_id on context (pass `session_id`)".into(),
-        )
-    })?;
-    let target_uuid = Uuid::parse_str(sid_raw).map_err(|_| {
-        RuntimeError::ToolFailed(format!(
-            "flow.crystallize: invalid session_id UUID `{sid_raw}`"
-        ))
-    })?;
+    let is_self = explicit_sid.is_none();
+    let target_uuid = match explicit_sid.or(ctx.session_id.as_deref()) {
+        Some(sid_raw) => Uuid::parse_str(sid_raw).map_err(|_| {
+            RuntimeError::ToolFailed(format!(
+                "flow.crystallize: invalid session_id UUID `{sid_raw}`"
+            ))
+        })?,
+        None if has_live_fallback => Uuid::nil(),
+        None => {
+            return Err(RuntimeError::ToolFailed(
+                "flow.crystallize: no active session_id on context (pass `session_id`)".into(),
+            ));
+        }
+    };
     let data_dir = ctx
         .runtime_data_dir
         .clone()
         .or_else(|| ctx.data_root.clone())
-        .or_else(|| crate::storage::data_dir().ok())
-        .ok_or_else(|| {
-            RuntimeError::ToolFailed("flow.crystallize: runtime data_dir is unavailable".into())
-        })?;
-    Ok((target_uuid, None, data_dir))
+        .or_else(|| crate::storage::data_dir().ok());
+    if data_dir.is_none() && !(is_self && has_live_fallback) {
+        return Err(RuntimeError::ToolFailed(
+            "flow.crystallize: runtime data_dir is unavailable".into(),
+        ));
+    }
+    Ok((target_uuid, None, data_dir, is_self))
 }
 
 async fn load_relevant_confessions(ctx: &ToolCtx) -> Vec<crate::memory::Confession> {
@@ -278,6 +314,7 @@ impl Tool for FlowCrystallize {
                 _ => 16,
             };
             let target_path = resolve_target_path(&skill_name, scope, ctx)?;
+            let already_existed = target_path.exists();
             let registry = ctx.registry.clone().ok_or_else(|| {
                 RuntimeError::ToolFailed("flow.crystallize: no tool registry".into())
             })?;
@@ -296,17 +333,20 @@ impl Tool for FlowCrystallize {
                 let warnings = validate_and_lint_at_source(&custom, &skill_name, &registry)?;
                 (custom, warnings, 0usize, 0usize, 0usize, 0usize)
             } else {
-                let (session_id, preferred_flow, data_dir) =
-                    resolve_session_and_data_dir(&args, ctx)?;
+                let live_messages = collect_live_session_messages(ctx);
+                let (session_id, preferred_flow, data_dir, is_self) =
+                    resolve_session_and_data_dir(&args, ctx, !live_messages.is_empty())?;
+                let fallback_for_extract = if is_self { live_messages } else { Vec::new() };
                 let confessions = load_relevant_confessions(ctx).await;
                 let reg_for_block = registry.clone();
                 let name_for_block = skill_name.clone();
                 let artifact = tokio::task::spawn_blocking(move || {
                     let plan = extract_causal_workflow(ExtractWorkflowInput {
                         raw_name: &name_for_block,
-                        data_dir: &data_dir,
+                        data_dir: data_dir.as_deref(),
                         session_id,
                         preferred_flow,
+                        fallback_messages: &fallback_for_extract,
                         project_root: project_root.as_deref(),
                         confessions: &confessions,
                         registry: &reg_for_block,
@@ -348,6 +388,7 @@ impl Tool for FlowCrystallize {
                     "path".into(),
                     Value::Str(target_path.to_string_lossy().into_owned()),
                 ),
+                ("already_exists".into(), Value::Bool(already_existed)),
                 ("valid".into(), Value::Bool(true)),
                 ("effective_steps".into(), Value::Int(effective_count as i64)),
                 (
@@ -723,5 +764,124 @@ mod tests {
         )
         .unwrap_err();
         assert!(bad_hardcoded_effort.to_string().contains("env(\"effort\")"));
+    }
+
+    #[tokio::test]
+    async fn crystallizes_same_turn_in_memory_session_and_reports_already_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project_root = tmp.path().join("ephemeral-project");
+        std::fs::create_dir_all(&project_root).unwrap();
+
+        let turn = atman_rt::TurnId(Uuid::now_v7().into());
+        let live_msgs = vec![
+            Message {
+                role: MessageRole::Assistant,
+                parts: vec![
+                    MessagePart::ToolUse {
+                        id: "live_1".into(),
+                        name: "git.status".into(),
+                        input: json!({}),
+                        intent: None,
+                    },
+                    MessagePart::ToolUse {
+                        id: "live_2".into(),
+                        name: "test.run".into(),
+                        input: json!({ "filter": "smoke" }),
+                        intent: None,
+                    },
+                ],
+                ..Message::user_text(turn.clone(), "")
+            },
+            Message {
+                role: MessageRole::Tool,
+                parts: vec![
+                    MessagePart::ToolResult {
+                        tool_use_id: "live_1".into(),
+                        content: "clean".into(),
+                        is_error: false,
+                    },
+                    MessagePart::ToolResult {
+                        tool_use_id: "live_2".into(),
+                        content: "ok".into(),
+                        is_error: false,
+                    },
+                ],
+                ..Message::user_text(turn, "")
+            },
+        ];
+
+        let mut ctx = ToolCtx::default();
+        ctx.registry = Some(full_registry());
+        ctx.session_messages = Some(Arc::new(live_msgs));
+        ctx.fs_access.workspace = Some(project_root.clone());
+
+        // 1. Proactive dry_run during the same turn succeeds without touching disk and reports already_exists=false.
+        let dry = FlowCrystallize
+            .call(
+                ToolArgs {
+                    positional: Vec::new(),
+                    named: vec![
+                        ("name".into(), Value::Str("smoke_verify".into())),
+                        ("dry_run".into(), Value::Bool(true)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                },
+                &ctx,
+            )
+            .await
+            .expect("same-turn dry_run must succeed");
+        let expected_path = project_root
+            .join(".atman")
+            .join("commands")
+            .join("smoke_verify.at");
+        assert!(!expected_path.exists(), "dry_run must not write to disk");
+        let Value::Struct(dry_fields) = dry else {
+            panic!("expected struct");
+        };
+        assert!(
+            dry_fields
+                .iter()
+                .any(|(k, v)| k == "already_exists" && matches!(v, Value::Bool(false)))
+        );
+
+        // 2. Installing writes `.atman/commands/smoke_verify.at`, and a subsequent dry_run reports already_exists=true.
+        FlowCrystallize
+            .call(
+                ToolArgs {
+                    positional: Vec::new(),
+                    named: vec![("name".into(), Value::Str("smoke_verify".into()))]
+                        .into_iter()
+                        .collect(),
+                },
+                &ctx,
+            )
+            .await
+            .expect("install must succeed");
+        assert!(expected_path.is_file());
+
+        let second_dry = FlowCrystallize
+            .call(
+                ToolArgs {
+                    positional: Vec::new(),
+                    named: vec![
+                        ("name".into(), Value::Str("smoke_verify".into())),
+                        ("dry_run".into(), Value::Bool(true)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                },
+                &ctx,
+            )
+            .await
+            .expect("second dry_run must succeed");
+        let Value::Struct(second_fields) = second_dry else {
+            panic!("expected struct");
+        };
+        assert!(
+            second_fields
+                .iter()
+                .any(|(k, v)| k == "already_exists" && matches!(v, Value::Bool(true)))
+        );
     }
 }
