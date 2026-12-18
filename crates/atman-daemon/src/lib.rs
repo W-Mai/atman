@@ -1396,11 +1396,11 @@ async fn handle_teleport_exec(
 ) -> Result<atman_proto::teleport::TeleportExecResponse, JsonRpcError> {
     use atman_proto::teleport::{TeleportArtifactDto, TeleportExecRequest, TeleportExecResponse};
     use atman_runtime::teleport::{
-        TeleportBlobPayload, TeleportExecSpec, TeleportFileEntry, execute_teleport,
+        TeleportBlobPayload, TeleportExecSpec, TeleportFileEntry, execute_teleport_with_operation,
     };
 
     flow_service::authorize_operator(principal)?;
-    let _operation = state
+    let operation = state
         .runtime_host()
         .retain_host_operation()
         .map_err(|_| JsonRpcError::application("Teleport host is stopping"))?;
@@ -1439,9 +1439,10 @@ async fn handle_teleport_exec(
         timeout_ms: req.timeout_ms,
     };
 
-    let outcome = execute_teleport(state.data_dir().to_path_buf(), spec)
-        .await
-        .map_err(|e| JsonRpcError::application(format!("{e:#}")))?;
+    let outcome =
+        execute_teleport_with_operation(state.data_dir().to_path_buf(), spec, Some(operation))
+            .await
+            .map_err(|e| JsonRpcError::application(format!("{e:#}")))?;
 
     Ok(TeleportExecResponse {
         request_id: outcome.request_id,
@@ -1461,6 +1462,7 @@ async fn handle_teleport_exec(
                 content_b64: a.content_b64,
             })
             .collect(),
+        artifact_warnings: outcome.artifact_warnings,
         reused_receipt: outcome.reused_receipt,
     })
 }

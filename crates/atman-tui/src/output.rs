@@ -4052,6 +4052,8 @@ fn preferred_tool_input_fields(tool: &str) -> &'static [&'static str] {
         &["handle", "host", "text"]
     } else if tool == "flow.crystallize" {
         &["name", "scope"]
+    } else if tool == "workspace.offload" {
+        &["host", "command"]
     } else if tool.starts_with("flow.") || tool.starts_with("agent.") {
         &["goal", "handle", "flow", "name"]
     } else if tool.starts_with("web.") || tool.starts_with("search.") {
@@ -4233,7 +4235,7 @@ fn fallback_tool_call_intent(call: &ToolCallView) -> Option<String> {
             .and_then(std::ffi::OsStr::to_str)
             .map(str::to_owned)
     });
-    let (tool, _) = crate::history::presented_tool_use(&call.tool, &call.input);
+    let (tool, input) = crate::history::presented_tool_use(&call.tool, &call.input);
     let label = match tool {
         "fs.read" => format!("read {}", file_name.unwrap_or_else(|| "file".into())),
         "fs.write" => format!("write {}", file_name.unwrap_or_else(|| "file".into())),
@@ -4251,6 +4253,33 @@ fn fallback_tool_call_intent(call: &ToolCallView) -> Option<String> {
             || "crystallize skill".into(),
             |name| format!("crystallize /{}", name.trim_start_matches('/')),
         ),
+        "workspace.offload" => {
+            let draft = call.draft_preview.arguments();
+            let draft_field = |key: &str| {
+                (!tool_input::draft_names_secret(draft))
+                    .then(|| decode_partial_json_string(draft, key))
+                    .flatten()
+                    .map(|v| crate::history::summary::url_safe_text(&v))
+            };
+            let host = input
+                .get("host")
+                .and_then(scalar_preview)
+                .or_else(|| draft_field("host"))
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty());
+            let cmd = input
+                .get("command")
+                .and_then(scalar_preview)
+                .or_else(|| draft_field("command"))
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty());
+            match (host, cmd) {
+                (Some(h), Some(c)) => format!("offload @{h}: {c}"),
+                (Some(h), None) => format!("offload @{h}"),
+                (None, Some(c)) => format!("offload: {c}"),
+                (None, None) => "offload".into(),
+            }
+        }
         tool => tool
             .rsplit_once('.')
             .map(|(_, action)| action.replace('_', " "))
@@ -15795,6 +15824,33 @@ mod tests {
         );
         let tail = tool_input_summary(&call).unwrap();
         assert_eq!(tail, "https://x.test/a?api_key=••••••••&page=2");
+    }
+
+    #[test]
+    fn workspace_offload_fallback_intent_and_preferred_fields_show_host_and_command() {
+        assert_eq!(
+            preferred_tool_input_fields("workspace.offload"),
+            &["host", "command"]
+        );
+        let call = call_of(
+            "workspace.offload",
+            serde_json::json!({
+                "host": "gpu-box",
+                "command": "cargo test -p atman-runtime"
+            }),
+        );
+        assert_eq!(
+            fallback_tool_call_intent(&call).as_deref(),
+            Some("offload @gpu-box: cargo test -p atman-runtime")
+        );
+        let host_only = call_of(
+            "workspace.offload",
+            serde_json::json!({ "host": "gpu-box" }),
+        );
+        assert_eq!(
+            fallback_tool_call_intent(&host_only).as_deref(),
+            Some("offload @gpu-box")
+        );
     }
 
     #[test]

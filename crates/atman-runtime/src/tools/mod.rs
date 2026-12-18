@@ -79,6 +79,8 @@ pub fn register_tier_zero_with_rules(reg: &ToolRegistry, rule_fetch: memory_stub
     reg.register(Arc::new(fs::FsGrep));
     reg.register(Arc::new(rule_fetch));
     reg.register(Arc::new(stdlib::ShellQuote));
+    reg.register(Arc::new(stdlib::MarkdownCodeBlock));
+    reg.register(Arc::new(stdlib::MarkdownInlineCode));
     reg.register(Arc::new(stdlib::ToJsonString));
     reg.register(Arc::new(stdlib::ComposeEmailPreview));
     reg.register(Arc::new(stdlib::RenderPromptXml));

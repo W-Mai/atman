@@ -1416,8 +1416,21 @@ impl RemoteHostClient {
         &self,
         spec: &crate::teleport::TeleportExecSpec,
     ) -> Result<crate::teleport::TeleportExecOutcome> {
+        self.teleport_exec_with_blobs(spec, true).await
+    }
+
+    pub async fn teleport_exec_with_blobs(
+        &self,
+        spec: &crate::teleport::TeleportExecSpec,
+        include_blobs: bool,
+    ) -> Result<crate::teleport::TeleportExecOutcome> {
         let rpc_timeout =
             Duration::from_millis(spec.timeout_ms.saturating_add(30_000)).max(RPC_TIMEOUT);
+        let blobs = if include_blobs {
+            spec.blobs.as_slice()
+        } else {
+            &[]
+        };
         let raw = self
             .rpc_with_timeout(
                 "workspace.teleport_exec",
@@ -1426,7 +1439,7 @@ impl RemoteHostClient {
                     "project_slug": spec.project_slug,
                     "reuse_cache_key": spec.reuse_cache_key,
                     "manifest": spec.manifest,
-                    "blobs": spec.blobs,
+                    "blobs": blobs,
                     "command": spec.command,
                     "cwd_rel": spec.cwd_rel,
                     "env": spec.env,

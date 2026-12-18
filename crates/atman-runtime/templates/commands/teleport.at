@@ -7,11 +7,62 @@ flow teleport(host: string, command: string) -> string {
         capabilities { shell: true }
     }
     res = workspace.offload(host: host, command: command)
-    summary = "### Compute Teleport (`" + host + "`)\n"
-        + "- **Command**: `" + command + "`\n"
-        + "- **Exit Code**: `" + to_json_string(res.exit_code) + "` (`" + to_json_string(res.duration_ms) + " ms`, uploaded `"
-        + to_json_string(res.uploaded_delta_blobs) + "/" + to_json_string(res.synced_files_total) + "` files)\n\n"
-        + "#### stdout\n```\n" + res.stdout + "\n```\n"
-        + "#### stderr\n```\n" + res.stderr + "\n```"
+    exit_str = to_json_string(res.exit_code)
+    status_line = "exit `" + exit_str + "`"
+    when res.timed_out {
+        status_line = "timed out (`exit_code: null`)"
+    }
+    when !res.timed_out && exit_str == "null" {
+        status_line = "terminated without exit code (`null`)"
+    }
+    reused_note = ""
+    when res.reused_receipt {
+        reused_note = ", reused receipt"
+    }
+    details = ""
+    when !is_empty(res.excluded_sensitive_paths) {
+        excluded_bullets = list.reduce(
+            res.excluded_sensitive_paths,
+            |acc, path| acc + "  - " + markdown_inline_code(path) + "\n",
+            "",
+        )
+        details = details
+            + "- **Excluded Sensitive Paths** (`" + to_json_string(len(res.excluded_sensitive_paths)) + "`):\n"
+            + excluded_bullets
+    }
+    when !is_empty(res.pulled_artifacts) {
+        artifact_bullets = list.reduce(
+            res.pulled_artifacts,
+            |acc, art| acc + "  - " + markdown_inline_code(art.rel_path)
+                + " (`" + to_json_string(art.size) + " B`) -> "
+                + markdown_inline_code(art.local_path) + "\n",
+            "",
+        )
+        details = details + "- **Pulled Artifacts**:\n" + artifact_bullets
+    }
+    when !is_empty(res.artifact_warnings) {
+        warning_bullets = list.reduce(
+            res.artifact_warnings,
+            |acc, warn| acc + "  - " + warn + "\n",
+            "",
+        )
+        details = details + "- **Artifact Warnings**:\n" + warning_bullets
+    }
+    output_sections = ""
+    when !is_empty(res.stdout) {
+        output_sections = output_sections + "\n#### stdout\n" + markdown_code_block(res.stdout) + "\n"
+    }
+    when !is_empty(res.stderr) {
+        output_sections = output_sections + "\n#### stderr\n" + markdown_code_block(res.stderr) + "\n"
+    }
+    when is_empty(res.stdout) && is_empty(res.stderr) {
+        output_sections = "\n_(no output)_"
+    }
+    summary = "### Compute Teleport (" + markdown_inline_code(host) + ")\n"
+        + "- **Command**: " + markdown_inline_code(command, lang: "sh") + "\n"
+        + "- **Status**: " + status_line + " (`" + to_json_string(res.duration_ms) + " ms`, uploaded `"
+        + to_json_string(res.uploaded_delta_blobs) + "/" + to_json_string(res.synced_files_total) + "` files" + reused_note + ")\n"
+        + details
+        + output_sections
     return final.answer(message: summary)
 }

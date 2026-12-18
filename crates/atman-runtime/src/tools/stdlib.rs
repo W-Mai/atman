@@ -38,6 +38,111 @@ pub fn shell_quote(s: &str) -> String {
     out
 }
 
+fn max_backtick_run(text: &str) -> usize {
+    let mut best = 0usize;
+    let mut cur = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            cur += 1;
+            best = best.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    best
+}
+
+pub fn markdown_code_block(text: &str, lang: Option<&str>) -> String {
+    let fence_len = max_backtick_run(text).saturating_add(1).max(4);
+    let fence = "`".repeat(fence_len);
+    let lang = lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('`') && !s.contains(['\n', '\r']))
+        .unwrap_or("");
+    if text.ends_with('\n') {
+        format!("{fence}{lang}\n{text}{fence}")
+    } else {
+        format!("{fence}{lang}\n{text}\n{fence}")
+    }
+}
+
+pub fn markdown_inline_code(text: &str, multiline_lang: Option<&str>) -> String {
+    if text.contains(['\n', '\r']) {
+        return format!("\n{}", markdown_code_block(text, multiline_lang));
+    }
+    let tick_len = max_backtick_run(text).saturating_add(1);
+    let ticks = "`".repeat(tick_len);
+    let needs_pad = text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' ') && text.chars().any(|c| c != ' '));
+    if needs_pad {
+        format!("{ticks} {text} {ticks}")
+    } else {
+        format!("{ticks}{text}{ticks}")
+    }
+}
+
+pub struct MarkdownCodeBlock;
+
+impl Tool for MarkdownCodeBlock {
+    fn name(&self) -> &str {
+        "markdown_code_block"
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Zero
+    }
+
+    fn call<'a>(&'a self, args: ToolArgs, _ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
+        Box::pin(async move {
+            let text = extract_string(&args, "text", 0)?;
+            let lang = match args.named("lang") {
+                Some(Value::Str(s)) => Some(s.as_str()),
+                Some(Value::Unit) | None => match args.positional(1) {
+                    Ok(Value::Str(s)) => Some(s.as_str()),
+                    _ => None,
+                },
+                Some(other) => {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "string (lang)".into(),
+                        actual: other.kind_name().into(),
+                    });
+                }
+            };
+            Ok(Value::Str(markdown_code_block(&text, lang)))
+        })
+    }
+}
+
+pub struct MarkdownInlineCode;
+
+impl Tool for MarkdownInlineCode {
+    fn name(&self) -> &str {
+        "markdown_inline_code"
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Zero
+    }
+
+    fn call<'a>(&'a self, args: ToolArgs, _ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
+        Box::pin(async move {
+            let text = extract_string(&args, "text", 0)?;
+            let lang = match args.named("lang") {
+                Some(Value::Str(s)) => Some(s.as_str()),
+                Some(Value::Unit) | None => None,
+                Some(other) => {
+                    return Err(RuntimeError::TypeMismatch {
+                        expected: "string (lang)".into(),
+                        actual: other.kind_name().into(),
+                    });
+                }
+            };
+            Ok(Value::Str(markdown_inline_code(&text, lang)))
+        })
+    }
+}
+
 pub struct EstimateTokens;
 
 impl Tool for EstimateTokens {
@@ -893,6 +998,24 @@ mod tests {
         assert_eq!(shell_quote("It's fine"), "'It'\\''s fine'");
         assert_eq!(shell_quote(""), "''");
         assert_eq!(shell_quote("a'b'c"), "'a'\\''b'\\''c'");
+    }
+
+    #[test]
+    fn markdown_code_helpers_handle_backticks_and_newlines_safely() {
+        assert_eq!(markdown_code_block("hello", None), "````\nhello\n````");
+        assert_eq!(
+            markdown_code_block("before\n````\nafter\n", None),
+            "`````\nbefore\n````\nafter\n`````"
+        );
+        assert_eq!(markdown_inline_code("cargo test", None), "`cargo test`");
+        assert_eq!(
+            markdown_inline_code("echo `date`", None),
+            "`` echo `date` ``"
+        );
+        assert_eq!(
+            markdown_inline_code("echo a\necho b", Some("sh")),
+            "\n````sh\necho a\necho b\n````"
+        );
     }
 
     #[test]

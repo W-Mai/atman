@@ -47,32 +47,48 @@ impl ToolDisplayMeta {
                 .get("cmd")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            "workspace.offload" => input
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             _ => None,
         };
-        let input = matches!(
-            name,
-            "fs.read"
-                | "fs.list"
-                | "fs.grep"
-                | "git.log"
-                | "capability.search"
-                | "web.search"
-                | "flow.search"
-                | "memory.history.search"
-                | "web.fetch"
-                | "form.ask"
-                | "plan.write"
-                | "rule.fetch"
-                | "help.show"
-                | "anchor.read"
-                | "flow.spawn"
-                | "flow.interject"
-                | "flow.open"
-                | "flow.crystallize"
-                | "memory.spec.read"
-                | "output.read"
-        )
-        .then(|| input.clone());
+        let input = if name == "workspace.offload" {
+            input.as_object().map(|obj| {
+                let mut kept = serde_json::Map::new();
+                for key in ["host", "command", "cwd_rel"] {
+                    if let Some(val) = obj.get(key) {
+                        kept.insert(key.to_owned(), val.clone());
+                    }
+                }
+                serde_json::Value::Object(kept)
+            })
+        } else {
+            matches!(
+                name,
+                "fs.read"
+                    | "fs.list"
+                    | "fs.grep"
+                    | "git.log"
+                    | "capability.search"
+                    | "web.search"
+                    | "flow.search"
+                    | "memory.history.search"
+                    | "web.fetch"
+                    | "form.ask"
+                    | "plan.write"
+                    | "rule.fetch"
+                    | "help.show"
+                    | "anchor.read"
+                    | "flow.spawn"
+                    | "flow.interject"
+                    | "flow.open"
+                    | "flow.crystallize"
+                    | "memory.spec.read"
+                    | "output.read"
+            )
+            .then(|| input.clone())
+        };
         Self {
             name: name.to_owned(),
             call_intent: intent.map(|intent| intent.as_str().to_owned()),
@@ -1737,6 +1753,14 @@ pub(crate) fn restore_tool_item_with_sources(
     {
         return Some(card);
     }
+    if tool_name == "workspace.offload"
+        && let Some(card) = summary::workspace_offload_card(
+            tool_meta.and_then(|meta| meta.input.as_ref()),
+            &parsed,
+        )
+    {
+        return Some(card);
+    }
     if !is_error
         && let Some(card) = summary::result_card(
             tool_name,
@@ -2553,6 +2577,87 @@ mod tests {
             restore_tool_item(Some(&meta), failed, false),
             Some(OutputItem::FsDetail { view: FsDetail::Raw { is_error: true, content, .. }, .. })
                 if content == "rate limit exceeded"
+        ));
+    }
+
+    #[test]
+    fn workspace_offload_failed_and_timed_out_results_render_card_even_when_is_error_true() {
+        let input = serde_json::json!({
+            "host": "gpu-box",
+            "command": "cargo test -p atman-runtime",
+        });
+        let meta = ToolDisplayMeta::from_tool_use("workspace.offload", &input, None);
+
+        for (payload, expected_badge) in [
+            (
+                serde_json::json!({
+                    "host": "gpu-box",
+                    "exit_code": 101,
+                    "timed_out": false,
+                    "duration_ms": 1200,
+                    "stdout": "failing test",
+                    "stderr": "error[E0308]: mismatched types",
+                }),
+                "exit 101",
+            ),
+            (
+                serde_json::json!({
+                    "host": "gpu-box",
+                    "exit_code": null,
+                    "timed_out": true,
+                    "duration_ms": 5000,
+                    "stdout": "partial line",
+                    "stderr": "Command timed out after 5000 ms",
+                }),
+                "timed out",
+            ),
+        ] {
+            let item = restore_tool_item_with_output_store(
+                Some(&meta),
+                &payload.to_string(),
+                true,
+                None,
+            )
+            .expect("failed/timed-out workspace.offload must render card when is_error=true");
+            let OutputItem::FsDetail {
+                view:
+                    FsDetail::Summary {
+                        glyph,
+                        heading,
+                        subject,
+                        tone,
+                        right,
+                        ..
+                    },
+                ..
+            } = item
+            else {
+                panic!("expected FsDetail::Summary, got {item:?}");
+            };
+            assert_eq!(glyph, "✗");
+            assert_eq!(heading, "offload");
+            assert_eq!(subject, "@gpu-box");
+            assert_eq!(tone, crate::app::SummaryTone::Error);
+            let right_text: String = right.iter().map(|s| s.text.as_str()).collect();
+            assert!(
+                right_text.contains(expected_badge),
+                "expected `{expected_badge}` in `{right_text}`"
+            );
+        }
+
+        // Plain-text tool error still produces the red raw error card.
+        let plain_err = restore_tool_item_with_output_store(
+            Some(&meta),
+            "workspace.offload: host `gpu-box` unreachable",
+            true,
+            None,
+        );
+        assert!(matches!(
+            plain_err,
+            Some(OutputItem::FsDetail {
+                view: FsDetail::Raw { is_error: true, .. },
+                ..
+            })
         ));
     }
 

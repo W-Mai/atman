@@ -362,6 +362,7 @@ pub(super) fn result_card(tool: &str, input: Option<&Value>, parsed: &Value) -> 
         "form.ask" => form_ask_card(input, parsed),
         "preview.push" => preview_push_card(input, parsed),
         "flow.crystallize" => flow_crystallize_card(input, parsed),
+        "workspace.offload" => workspace_offload_card(input, parsed),
         _ => None,
     }
 }
@@ -659,6 +660,246 @@ fn flow_crystallize_card(input: Option<&Value>, parsed: &Value) -> Option<Output
     } else {
         summary_item("◇", "crystallize draft", subject, SummaryTone::Accent, right, rows)
     })
+}
+
+fn append_bounded_stream_rows(
+    rows: &mut Vec<Row>,
+    label: &str,
+    label_tone: SummaryTone,
+    line_tone: SummaryTone,
+    raw: &str,
+) {
+    const MAX_STREAM_LINES: usize = 12;
+    const HEAD_LINES: usize = 4;
+    const TAIL_LINES: usize = MAX_STREAM_LINES - HEAD_LINES;
+    const MAX_LINE_CHARS: usize = 200;
+
+    let cleaned = clean_text(raw);
+    let trimmed = cleaned.trim_end_matches(['\n', '\r']);
+    if trimmed.is_empty() {
+        return;
+    }
+    let all_lines: Vec<&str> = trimmed.lines().collect();
+    rows.push(vec![segment(label, label_tone)]);
+    let format_line = |line: &str| {
+        let normalized = line.trim_end().replace('\t', "  ");
+        if normalized.chars().count() > MAX_LINE_CHARS {
+            format!(
+                "  {}…",
+                normalized.chars().take(MAX_LINE_CHARS).collect::<String>()
+            )
+        } else {
+            format!("  {normalized}")
+        }
+    };
+    if all_lines.len() <= MAX_STREAM_LINES {
+        for line in all_lines {
+            rows.push(vec![segment(format_line(line), line_tone)]);
+        }
+    } else {
+        for line in all_lines.iter().take(HEAD_LINES) {
+            rows.push(vec![segment(format_line(line), line_tone)]);
+        }
+        let omitted = all_lines.len() - HEAD_LINES - TAIL_LINES;
+        rows.push(vec![segment(
+            format!(
+                "  … {omitted} {} omitted …",
+                if omitted == 1 { "line" } else { "lines" }
+            ),
+            SummaryTone::Meta,
+        )]);
+        for line in all_lines.iter().skip(all_lines.len() - TAIL_LINES) {
+            rows.push(vec![segment(format_line(line), line_tone)]);
+        }
+    }
+}
+
+pub(super) fn workspace_offload_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
+    let host = parsed
+        .get("host")
+        .and_then(Value::as_str)
+        .or_else(|| input.and_then(|v| v.get("host")).and_then(Value::as_str))
+        .map(|s| clean_text(s).replace(['\n', '\r', '\t'], " "))
+        .filter(|s| !s.is_empty())?;
+    if parsed.get("exit_code").is_none()
+        && parsed.get("timed_out").is_none()
+        && parsed.get("duration_ms").is_none()
+    {
+        return None;
+    }
+
+    let timed_out = parsed.get("timed_out").and_then(Value::as_bool) == Some(true);
+    let exit_code = parsed.get("exit_code").and_then(Value::as_i64);
+    let failed = timed_out || exit_code.is_some_and(|code| code != 0);
+    let reused_receipt = parsed.get("reused_receipt").and_then(Value::as_bool) == Some(true);
+    let tone = if failed {
+        SummaryTone::Error
+    } else {
+        SummaryTone::Success
+    };
+
+    let mut right = vec![if timed_out {
+        segment("timed out", SummaryTone::Error).bold()
+    } else if let Some(0) = exit_code {
+        segment("ok", SummaryTone::Success).bold()
+    } else if let Some(code) = exit_code {
+        segment(format!("exit {code}"), SummaryTone::Error).bold()
+    } else {
+        segment("exit ?", SummaryTone::Warn).bold()
+    }];
+    if let Some(ms) = parsed.get("duration_ms").and_then(Value::as_i64) {
+        right.push(segment(format!(" · {}", duration_label(ms)), SummaryTone::Meta));
+    }
+    if reused_receipt {
+        right.push(segment(" · cached receipt", SummaryTone::Meta));
+    }
+
+    let mut rows: Vec<Row> = Vec::new();
+    let command = input
+        .and_then(|v| v.get("command"))
+        .and_then(Value::as_str)
+        .map(|s| clean_text(s).replace(['\n', '\r', '\t'], " "))
+        .unwrap_or_default();
+    let cwd_rel = input
+        .and_then(|v| v.get("cwd_rel"))
+        .and_then(Value::as_str)
+        .map(|s| clean_text(s).replace(['\n', '\r', '\t'], " "))
+        .unwrap_or_default();
+    if !command.is_empty() {
+        let mut cmd_row = vec![
+            segment("$  ", SummaryTone::Meta),
+            segment(command, SummaryTone::Value),
+        ];
+        if !cwd_rel.is_empty() {
+            cmd_row.push(segment(format!("  (in {cwd_rel})"), SummaryTone::Meta));
+        }
+        rows.push(cmd_row);
+    }
+
+    if let Some(total) = parsed.get("synced_files_total").and_then(Value::as_u64) {
+        let uploaded = parsed
+            .get("uploaded_delta_blobs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cached = total.saturating_sub(uploaded);
+        let excluded_count = parsed
+            .get("excluded_sensitive_paths")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let mut sync_row = vec![
+            segment("sync     ", SummaryTone::Meta),
+            segment(plural(total as usize, "file", "files"), SummaryTone::Value),
+            segment(" · ", SummaryTone::Meta),
+            segment(format!("{uploaded} uploaded"), SummaryTone::Accent),
+            segment(" · ", SummaryTone::Meta),
+            segment(format!("{cached} cached"), SummaryTone::Meta),
+        ];
+        if excluded_count > 0 {
+            sync_row.push(segment(" · ", SummaryTone::Meta));
+            sync_row.push(segment(
+                format!("{excluded_count} sensitive excluded"),
+                SummaryTone::Warn,
+            ));
+        }
+        rows.push(sync_row);
+    }
+
+    if let Some(artifacts) = parsed.get("pulled_artifacts").and_then(Value::as_array)
+        && !artifacts.is_empty()
+    {
+        const MAX_ARTIFACTS: usize = 5;
+        for (idx, artifact) in artifacts.iter().take(MAX_ARTIFACTS).enumerate() {
+            let rel = artifact
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .map(|s| clean_text(s).replace(['\n', '\r', '\t'], " "))
+                .unwrap_or_default();
+            let local_path = artifact
+                .get("local_path")
+                .and_then(Value::as_str)
+                .map(|s| clean_text(s).replace(['\n', '\r', '\t'], " "))
+                .unwrap_or_default();
+            let size = artifact
+                .get("size")
+                .and_then(Value::as_u64)
+                .map(|n| size_label(n as usize));
+            let prefix = if idx == 0 { "artifacts " } else { "          " };
+            let mut row = vec![segment(prefix, SummaryTone::Meta)];
+            if !rel.is_empty() {
+                row.push(segment(rel, SummaryTone::Value));
+            }
+            if let Some(sz) = size {
+                row.push(segment(format!(" ({sz})"), SummaryTone::Meta));
+            }
+            if !local_path.is_empty() {
+                row.push(segment(format!(" → {local_path}"), SummaryTone::Meta));
+            }
+            rows.push(row);
+        }
+        if artifacts.len() > MAX_ARTIFACTS {
+            rows.push(vec![segment(
+                format!("          … +{} more artifacts", artifacts.len() - MAX_ARTIFACTS),
+                SummaryTone::Meta,
+            )]);
+        }
+    }
+
+    if let Some(warnings) = parsed.get("artifact_warnings").and_then(Value::as_array) {
+        let clean_warnings: Vec<String> = warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|w| clean_text(w).replace(['\n', '\r', '\t'], " "))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for warning in clean_warnings.iter().take(4) {
+            rows.push(vec![
+                segment("⚠  ", SummaryTone::Warn),
+                segment(warning.clone(), SummaryTone::Warn),
+            ]);
+        }
+        if clean_warnings.len() > 4 {
+            rows.push(vec![segment(
+                format!("… +{} more warnings", clean_warnings.len() - 4),
+                SummaryTone::Meta,
+            )]);
+        }
+    }
+
+    if let Some(stdout) = parsed.get("stdout").and_then(Value::as_str) {
+        append_bounded_stream_rows(
+            &mut rows,
+            "stdout",
+            SummaryTone::Meta,
+            SummaryTone::Value,
+            stdout,
+        );
+    }
+    if let Some(stderr) = parsed.get("stderr").and_then(Value::as_str) {
+        append_bounded_stream_rows(
+            &mut rows,
+            "stderr",
+            if failed {
+                SummaryTone::Error
+            } else {
+                SummaryTone::Warn
+            },
+            if failed {
+                SummaryTone::Error
+            } else {
+                SummaryTone::Meta
+            },
+            stderr,
+        );
+    }
+
+    Some(summary_item(
+        if failed { "✗" } else { "✓" },
+        "offload",
+        format!("@{host}"),
+        tone,
+        right,
+        rows,
+    ))
 }
 
 /// The line tone of git's push output: `error:`/`fatal:`/rejected refs are errors, `hint:` is dim.
@@ -1286,6 +1527,140 @@ mod tests {
         assert_eq!(
             atman_runtime::message::tool_action_label("flow.crystallize"),
             "crystallize skill"
+        );
+    }
+
+    #[test]
+    fn workspace_offload_card_renders_success_failure_timeout_and_metadata() {
+        let many_stdout = (1..=20)
+            .map(|i| format!("stdout line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let input = json!({
+            "host": "gpu-box",
+            "command": "cargo test -p atman-runtime",
+            "cwd_rel": "crates/atman-runtime",
+            "env": { "RUST_BACKTRACE": "1" },
+        });
+
+        let ok_payload = json!({
+            "host": "gpu-box",
+            "exit_code": 0,
+            "timed_out": false,
+            "duration_ms": 1450,
+            "synced_files_total": 12,
+            "uploaded_delta_blobs": 2,
+            "excluded_sensitive_paths": [".env", "keys/id_ed25519"],
+            "pulled_artifacts": [
+                {
+                    "rel_path": "dist/report.json",
+                    "local_path": "/repo/.atman/teleport-artifacts/abc/dist/report.json",
+                    "size": 2048
+                }
+            ],
+            "artifact_warnings": [],
+            "stdout": many_stdout,
+            "stderr": "warning: unused var",
+            "reused_receipt": false,
+        });
+        let ok_card = result_card("workspace.offload", Some(&input), &ok_payload)
+            .expect("workspace.offload must render dedicated summary card");
+        let OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    glyph,
+                    heading,
+                    subject,
+                    tone,
+                    right,
+                    rows,
+                },
+            ..
+        } = ok_card
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(glyph, "✓");
+        assert_eq!(heading, "offload");
+        assert_eq!(subject, "@gpu-box");
+        assert_eq!(tone, SummaryTone::Success);
+        let right_text: String = right.iter().map(|s| s.text.as_str()).collect();
+        assert!(right_text.contains("ok"));
+        assert!(right_text.contains("1.4s") || right_text.contains("1.5s"));
+        let body: Vec<String> = rows
+            .iter()
+            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert!(body.iter().any(|l| {
+            l.contains("cargo test -p atman-runtime") && l.contains("crates/atman-runtime")
+        }));
+        assert!(body.iter().any(|l| {
+            l.contains("12 files")
+                && l.contains("2 uploaded")
+                && l.contains("10 cached")
+                && l.contains("2 sensitive excluded")
+        }));
+        assert!(body.iter().any(|l| l.contains("dist/report.json") && l.contains("2 KB")));
+        assert!(body.iter().any(|l| l.contains("stdout line 1")));
+        assert!(body.iter().any(|l| l.contains("lines omitted")));
+        assert!(body.iter().any(|l| l.contains("stdout line 20")));
+        assert!(body.iter().any(|l| l.contains("warning: unused var")));
+
+        // Timeout with artifact warnings and reused receipt.
+        let timeout_payload = json!({
+            "host": "gpu-box",
+            "exit_code": null,
+            "timed_out": true,
+            "duration_ms": 5000,
+            "synced_files_total": 4,
+            "uploaded_delta_blobs": 0,
+            "excluded_sensitive_paths": [],
+            "pulled_artifacts": [],
+            "artifact_warnings": ["artifact `dist/huge.bin` skipped: exceeds 16 MiB"],
+            "stdout": "partial stdout",
+            "stderr": "Command timed out after 5000 ms",
+            "reused_receipt": true,
+        });
+        let timeout_card = result_card("workspace.offload", Some(&input), &timeout_payload)
+            .expect("timeout must render dedicated card");
+        let OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    glyph: tg,
+                    tone: tt,
+                    right: tr,
+                    rows: trows,
+                    ..
+                },
+            ..
+        } = timeout_card
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(tg, "✗");
+        assert_eq!(tt, SummaryTone::Error);
+        let tr_text: String = tr.iter().map(|s| s.text.as_str()).collect();
+        assert!(tr_text.contains("timed out"));
+        assert!(tr_text.contains("cached receipt"));
+        let tbody: Vec<String> = trows
+            .iter()
+            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert!(tbody.iter().any(|l| l.contains("exceeds 16 MiB")));
+        assert!(tbody.iter().any(|l| l.contains("partial stdout")));
+
+        // Verify ToolDisplayMeta retains only host/command/cwd_rel and action label is `offload`.
+        let meta = crate::history::ToolDisplayMeta::from_tool_use("workspace.offload", &input, None);
+        assert_eq!(meta.name, "workspace.offload");
+        assert_eq!(meta.command.as_deref(), Some("cargo test -p atman-runtime"));
+        let retained = meta.input.expect("retained input");
+        assert_eq!(retained["host"], "gpu-box");
+        assert_eq!(retained["command"], "cargo test -p atman-runtime");
+        assert_eq!(retained["cwd_rel"], "crates/atman-runtime");
+        assert!(retained.get("env").is_none());
+        assert_eq!(
+            atman_runtime::message::tool_action_label("workspace.offload"),
+            "offload"
         );
     }
 }

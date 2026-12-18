@@ -81,5 +81,7 @@ pub struct TeleportExecResponse {
     pub cache_dir: String,
     #[serde(default)]
     pub artifacts: Vec<TeleportArtifactDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifact_warnings: Vec<String>,
     pub reused_receipt: bool,
 }

@@ -6,8 +6,9 @@ pub mod server;
 pub mod snapshot;
 
 pub use server::{
-    TeleportArtifactPayload, TeleportBlobPayload, TeleportExecOutcome, TeleportExecSpec,
-    TeleportProbeOutcome, execute_teleport, probe_teleport_blobs,
+    MAX_PULL_ARTIFACT_TOTAL_BYTES, TeleportArtifactPayload, TeleportBlobPayload,
+    TeleportExecOutcome, TeleportExecSpec, TeleportProbeOutcome, execute_teleport,
+    execute_teleport_with_operation, probe_teleport_blobs,
 };
 pub use snapshot::{
     MAX_TELEPORT_WORKSPACE_BYTES, TeleportFileEntry, WorkspaceSnapshot, build_workspace_snapshot,

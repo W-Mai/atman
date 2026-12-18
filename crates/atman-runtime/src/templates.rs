@@ -1004,7 +1004,37 @@ mod tests {
             !crate::flow_authority::contract_allows_shell(sentinel_entry.contract.as_ref()),
             "sentinel.at must stay strictly read-only (shell: false)"
         );
-        parse_file(TELEPORT_AT).expect("TELEPORT_AT must parse");
+        let teleport = parse_file(TELEPORT_AT).expect("TELEPORT_AT must parse");
+        let teleport_entry = teleport
+            .flows
+            .iter()
+            .find(|f| f.name.name == "teleport")
+            .expect("teleport flow must exist");
+        assert!(
+            crate::flow_authority::contract_allows_shell(teleport_entry.contract.as_ref()),
+            "teleport.at must declare shell: true for Tier::Four workspace.offload"
+        );
+        let tools = crate::tool::ToolRegistry::new();
+        crate::tools::register_tier_zero(&tools);
+        crate::validate::validate(teleport_entry, &tools)
+            .expect("TELEPORT_AT must pass runtime validation");
+        let lint_hits = atman_rt::lint::lint_file(&teleport);
+        assert!(
+            lint_hits.is_empty(),
+            "TELEPORT_AT must pass lint_file cleanly: {lint_hits:?}"
+        );
+        assert!(
+            TELEPORT_AT.contains("markdown_code_block"),
+            "TELEPORT_AT must use dynamic markdown_code_block fencing"
+        );
+        assert!(
+            TELEPORT_AT.contains("markdown_inline_code"),
+            "TELEPORT_AT must use safe markdown_inline_code formatting"
+        );
+        assert!(TELEPORT_AT.contains("res.timed_out"));
+        assert!(TELEPORT_AT.contains("res.excluded_sensitive_paths"));
+        assert!(TELEPORT_AT.contains("res.pulled_artifacts"));
+        assert!(TELEPORT_AT.contains("res.artifact_warnings"));
         let crystallize = parse_file(CRYSTALLIZE_AT).expect("CRYSTALLIZE_AT must parse");
         let crystallize_entry = crystallize
             .flows
@@ -1469,5 +1499,119 @@ mod tests {
             assert!(implement.contains(&format!("\"{required}\"")));
             assert!(!review.contains(&format!("\"{required}\"")));
         }
+    }
+
+    #[tokio::test]
+    async fn teleport_template_renders_safe_markdown_for_backticks_newlines_timeout_and_lists() {
+        use std::sync::Arc;
+        use crate::{
+            tool::{BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult},
+            value::{Value, ValueJson},
+        };
+
+        struct StubOffload;
+        impl Tool for StubOffload {
+            fn name(&self) -> &str {
+                "workspace.offload"
+            }
+            fn tier(&self) -> Tier {
+                Tier::Four
+            }
+            fn call<'a>(&'a self, _args: ToolArgs, _ctx: &'a ToolCtx) -> BoxFut<'a, ToolResult> {
+                Box::pin(async {
+                    Ok(Value::from_json(serde_json::json!({
+                        "host": "gpu-box",
+                        "request_id": "req-1",
+                        "exit_code": null,
+                        "timed_out": true,
+                        "duration_ms": 1234,
+                        "stdout": "header\n````\nfour backticks inside stdout\n````\n",
+                        "stderr": "```\nthree backticks in stderr\n```",
+                        "remote_workspace": "/tmp/ws",
+                        "remote_cache": "/tmp/cache",
+                        "synced_files_total": 5,
+                        "uploaded_delta_blobs": 2,
+                        "excluded_sensitive_paths": [".env", "keys/id_ed25519"],
+                        "pulled_artifacts": [
+                            {
+                                "rel_path": "dist/out.json",
+                                "local_path": "/repo/.atman/teleport-artifacts/req1/dist/out.json",
+                                "size": 42
+                            }
+                        ],
+                        "artifact_warnings": ["artifact `dist/huge.bin` skipped: exceeds 16 MiB"],
+                        "reused_receipt": true,
+                    })))
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tp_path = dir.path().join("teleport.at");
+        std::fs::write(&tp_path, TELEPORT_AT).unwrap();
+        let program = crate::source_program::load_program(
+            &tp_path,
+            &crate::source_program::SourceRoots::default(),
+        )
+        .unwrap();
+
+        let ex = crate::Executor::new();
+        ex.tools.register(Arc::new(StubOffload));
+        let session = Arc::new(crate::Session::open_ephemeral());
+        session
+            .update_trust(
+                crate::trust::TrustConfig {
+                    mode: crate::trust::TrustMode::Reckless,
+                    ..Default::default()
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+
+        // Multiline command containing backticks must render safely as a fenced block.
+        let out = ex
+            .run_linked_with_invocation(
+                &program,
+                "teleport",
+                vec![
+                    ("host".into(), Value::Str("gpu-box".into())),
+                    ("command".into(), Value::Str("echo `date`\ncargo test".into())),
+                ],
+                crate::RootInvocation {
+                    session: Some(session),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("teleport.at execution must succeed");
+
+        let rendered = match out {
+            Value::Str(s) => s,
+            other => panic!("expected string final answer, got {other:?}"),
+        };
+        assert!(rendered.contains("timed out (`exit_code: null`)"), "{rendered}");
+        assert!(rendered.contains("reused receipt"), "{rendered}");
+        // 4-backtick stdout must be wrapped in a 5-backtick fence!
+        assert!(
+            rendered.contains("`````\nheader\n````\nfour backticks inside stdout\n````\n`````"),
+            "stdout with 4 backticks must use a 5-backtick fence:\n{rendered}"
+        );
+        // Multiline command must be wrapped in a fenced sh block (not broken inline backticks).
+        assert!(
+            rendered.contains("- **Command**: \n````sh\necho `date`\ncargo test\n````"),
+            "multiline command must render as fenced sh block:\n{rendered}"
+        );
+        // Lists must render as proper indented bullets, NOT raw pretty-printed JSON arrays/objects.
+        assert!(rendered.contains("  - `.env`\n"), "{rendered}");
+        assert!(rendered.contains("  - `keys/id_ed25519`\n"), "{rendered}");
+        assert!(
+            rendered.contains("  - `dist/out.json` (`42 B`) -> `/repo/.atman/teleport-artifacts/req1/dist/out.json`\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("  - artifact `dist/huge.bin` skipped: exceeds 16 MiB\n"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("[\n"), "must not dump raw multi-line JSON array:\n{rendered}");
     }
 }

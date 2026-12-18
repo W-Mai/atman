@@ -2563,3 +2563,350 @@ async fn real_daemon_compute_teleport_offloads_dirty_workspace_excludes_secrets_
 
     remote.shutdown().await;
 }
+
+/// Batch C (#4) real-daemon E2E verification:
+/// 1. Non-zero exit code is flagged by `tool_result_failed("workspace.offload", ...)`.
+/// 2. Timeout preserves partial captured `stdout` and `stderr` AND kills/reaps the entire child
+///    process group (no surviving grandchild background processes).
+/// 3. Glob artifact pulls (`dist/*.txt`) + `target/release/*.bin` from `$CARGO_TARGET_DIR` +
+///    over-budget (>16 MiB) artifact produce `artifact_warnings` without losing the receipt.
+/// 4. `remote_repo_hint` rejects sensitive paths (`.env`) and symlinks while seeding valid blobs.
+/// 5. `/teleport` slash command parses unquoted multi-word commands & `RUST_BACKTRACE=1` cleanly.
+/// 6. Mid-flight HTTP disconnect leaves the detached leader running (retaining `HostOperationToken`)
+///    and recovers the receipt with `request_id` and EMPTY `blobs: []` without re-uploading.
+#[cfg(unix)]
+#[tokio::test]
+async fn real_daemon_compute_teleport_hardening_timeout_artifacts_hint_and_disconnect_recovery() {
+    use atman_runtime::{
+        remote_host::{RemoteHostClient, load_host_entry_at},
+        teleport::{TeleportExecSpec, TeleportFileEntry, build_workspace_snapshot, pack_missing_blobs},
+        tools::{result_shape::tool_result_failed, teleport::WorkspaceOffload},
+        user_input::resolve_slash_command,
+    };
+
+    let remote = RealRemoteDaemon::start("teleport_hardening").await;
+    let local = build_local_caller(eager_allow_trust()).await;
+    local
+        .ctx
+        .registry
+        .as_ref()
+        .unwrap()
+        .register(Arc::new(WorkspaceOffload));
+
+    register_and_remember_peer(&local, &remote, "gpu-box").await;
+
+    let project_root = local.ctx.project().unwrap().root().to_path_buf();
+    std::fs::create_dir_all(project_root.join("src")).unwrap();
+    std::fs::write(project_root.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    // 1. Non-zero exit code -> `tool_result_failed` returns true while stdout/stderr are preserved.
+    let fail_res = WorkspaceOffload
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("host".into(), Value::Str("gpu-box".into())),
+                    (
+                        "command".into(),
+                        Value::Str("echo out-before-fail && echo err-before-fail >&2 && exit 42".into()),
+                    ),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    assert_eq!(fail_res["exit_code"], 42, "{fail_res}");
+    assert_eq!(fail_res["timed_out"], false);
+    assert!(fail_res["stdout"].as_str().unwrap().contains("out-before-fail"));
+    assert!(fail_res["stderr"].as_str().unwrap().contains("err-before-fail"));
+    assert!(
+        tool_result_failed("workspace.offload", &fail_res.to_string()),
+        "non-zero exit_code must mark workspace.offload as failed"
+    );
+    assert!(
+        !std::path::Path::new(fail_res["remote_workspace"].as_str().unwrap()).exists(),
+        "ephemeral remote workspace must be cleaned immediately after write_receipt"
+    );
+
+    // 2. Timeout preserves partial stdout/stderr AND kills/reaps child process group.
+    let zombie_marker = remote._dir.path().join("grandchild-survived.marker");
+    let timeout_cmd = format!(
+        "echo partial-stdout-line; echo partial-stderr-line >&2; (sleep 1.2 && echo leaked > '{}') & sleep 10",
+        zombie_marker.display()
+    );
+    let timeout_res = WorkspaceOffload
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("host".into(), Value::Str("gpu-box".into())),
+                    ("command".into(), Value::Str(timeout_cmd)),
+                    ("timeout_ms".into(), Value::Int(600)),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    assert_eq!(timeout_res["timed_out"], true, "{timeout_res}");
+    assert!(timeout_res["exit_code"].is_null(), "{timeout_res}");
+    assert!(
+        timeout_res["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("partial-stdout-line"),
+        "timeout must preserve captured partial stdout: {timeout_res}"
+    );
+    assert!(
+        timeout_res["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("partial-stderr-line"),
+        "timeout must preserve captured partial stderr: {timeout_res}"
+    );
+    assert!(
+        timeout_res["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("timed out"),
+        "timeout must note timeout in stderr: {timeout_res}"
+    );
+    assert!(
+        tool_result_failed("workspace.offload", &timeout_res.to_string()),
+        "timed_out=true must mark workspace.offload as failed"
+    );
+    // Wait past grandchild sleep duration to prove process-group kill reaped the entire tree.
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+    assert!(
+        !zombie_marker.exists(),
+        "grandchild background process must be killed with the process group on timeout"
+    );
+
+    // 3. Glob artifact pull (`dist/*.txt`) + `target/release/*.bin` from `$CARGO_TARGET_DIR` +
+    //    over-budget (>16 MiB) artifact producing `artifact_warnings` without losing receipt!
+    let artifact_cmd = concat!(
+        "mkdir -p dist \"$CARGO_TARGET_DIR/release\" && ",
+        "printf 'alpha' > dist/a.txt && ",
+        "printf 'beta' > dist/b.txt && ",
+        "printf 'ignored' > dist/skip.log && ",
+        "printf 'ELF-BIN' > \"$CARGO_TARGET_DIR/release/demo.bin\" && ",
+        "dd if=/dev/zero of=dist/giant.bin bs=1048576 count=0 seek=17 2>/dev/null && ",
+        "echo build-receipt-intact"
+    );
+    let art_res = WorkspaceOffload
+        .call(
+            ToolArgs {
+                positional: vec![],
+                named: [
+                    ("host".into(), Value::Str("gpu-box".into())),
+                    ("command".into(), Value::Str(artifact_cmd.into())),
+                    (
+                        "pull_artifacts".into(),
+                        Value::List(vec![
+                            Value::Str("dist/*.txt".into()),
+                            Value::Str("target/release/*.bin".into()),
+                            Value::Str("dist/giant.bin".into()),
+                            Value::Str("dist/nonexistent.json".into()),
+                        ]),
+                    ),
+                ]
+                .into(),
+            },
+            &local.ctx,
+        )
+        .await
+        .unwrap()
+        .to_json()
+        .unwrap();
+    assert_eq!(art_res["exit_code"], 0, "{art_res}");
+    assert_eq!(art_res["stdout"].as_str().unwrap().trim(), "build-receipt-intact");
+    let pulled: Vec<(&str, &str)> = art_res["pulled_artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["rel_path"].as_str().unwrap(),
+                a["local_path"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let pulled_rels: Vec<&str> = pulled.iter().map(|(r, _)| *r).collect();
+    assert_eq!(
+        pulled_rels,
+        vec!["dist/a.txt", "dist/b.txt", "target/release/demo.bin"],
+        "unexpected pulled_artifacts: {art_res}"
+    );
+    assert_eq!(std::fs::read_to_string(pulled[0].1).unwrap(), "alpha");
+    assert_eq!(std::fs::read_to_string(pulled[1].1).unwrap(), "beta");
+    assert_eq!(std::fs::read_to_string(pulled[2].1).unwrap(), "ELF-BIN");
+    let warnings: Vec<&str> = art_res["artifact_warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("dist/giant.bin") && w.contains("16 MiB")),
+        "missing over-budget artifact warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("dist/nonexistent.json") && w.contains("not found")),
+        "missing not-found artifact warning: {warnings:?}"
+    );
+
+    // 4. `remote_repo_hint` against real daemon: seeds normal file, rejects `.env` and symlink.
+    let hint_repo = remote._dir.path().join("hint-repo");
+    let outside = remote._dir.path().join("outside-secret");
+    std::fs::create_dir_all(&hint_repo).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let seed_bytes = b"pub const SEEDED: u32 = 99;\n";
+    let env_bytes = b"REMOTE_SECRET=do-not-seed\n";
+    let outside_bytes = b"OUTSIDE_SYMLINK_SECRET\n";
+    std::fs::write(hint_repo.join("seeded.rs"), seed_bytes).unwrap();
+    std::fs::write(hint_repo.join(".env"), env_bytes).unwrap();
+    std::fs::write(outside.join("secret.txt"), outside_bytes).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.join("secret.txt"), hint_repo.join("link.txt")).unwrap();
+
+    let host_entry = load_host_entry_at(&local.hosts_path, "gpu-box").unwrap();
+    let remote_client = RemoteHostClient::connect(&host_entry).await.unwrap();
+    let mut probe_manifest = vec![
+        TeleportFileEntry {
+            rel_path: "seeded.rs".into(),
+            blake3: blake3::hash(seed_bytes).to_hex().to_string(),
+            size: seed_bytes.len() as u64,
+            executable: false,
+        },
+        TeleportFileEntry {
+            rel_path: ".env".into(),
+            blake3: blake3::hash(env_bytes).to_hex().to_string(),
+            size: env_bytes.len() as u64,
+            executable: false,
+        },
+    ];
+    #[cfg(unix)]
+    probe_manifest.push(TeleportFileEntry {
+        rel_path: "link.txt".into(),
+        blake3: blake3::hash(outside_bytes).to_hex().to_string(),
+        size: outside_bytes.len() as u64,
+        executable: false,
+    });
+    let missing = remote_client
+        .teleport_probe("hint-test", Some(hint_repo.to_str().unwrap()), &probe_manifest)
+        .await
+        .unwrap();
+    assert!(
+        !missing.contains(&blake3::hash(seed_bytes).to_hex().to_string()),
+        "normal matching file under remote_repo_hint must be seeded: {missing:?}"
+    );
+    assert!(
+        missing.contains(&blake3::hash(env_bytes).to_hex().to_string()),
+        ".env under remote_repo_hint must be rejected: {missing:?}"
+    );
+    #[cfg(unix)]
+    assert!(
+        missing.contains(&blake3::hash(outside_bytes).to_hex().to_string()),
+        "symlink under remote_repo_hint must be rejected: {missing:?}"
+    );
+
+    // 5. `/teleport` slash command ergonomics (unquoted multi-word + RUST_BACKTRACE=1).
+    let (_, flow_name, args_nocapture, _) = resolve_slash_command(
+        "/teleport gpu-box cargo test -p atman-runtime -- --nocapture",
+        &remote.config_dir,
+        Some(&project_root),
+    )
+    .unwrap();
+    assert_eq!(flow_name, "teleport");
+    assert!(matches!(
+        &args_nocapture[..],
+        [(k1, Value::Str(h)), (k2, Value::Str(c))]
+            if k1 == "host" && h == "gpu-box"
+                && k2 == "command" && c == "cargo test -p atman-runtime -- --nocapture"
+    ));
+    let (_, _, args_env, _) = resolve_slash_command(
+        "/teleport gpu-box RUST_BACKTRACE=1 cargo test",
+        &remote.config_dir,
+        Some(&project_root),
+    )
+    .unwrap();
+    assert!(matches!(
+        &args_env[..],
+        [(k1, Value::Str(h)), (k2, Value::Str(c))]
+            if k1 == "host" && h == "gpu-box"
+                && k2 == "command" && c == "RUST_BACKTRACE=1 cargo test"
+    ));
+
+    // 6. Mid-flight HTTP disconnect recovery via `request_id` with EMPTY `blobs: []` (no re-upload!).
+    std::fs::write(project_root.join("disconnect.txt"), "payload-before-drop").unwrap();
+    let snap = build_workspace_snapshot(&project_root, 1024 * 1024).unwrap();
+    let missing_for_disc = remote_client
+        .teleport_probe(&snap.project_slug, None, &snap.manifest)
+        .await
+        .unwrap();
+    let blobs_for_disc = pack_missing_blobs(&snap, &missing_for_disc).unwrap();
+    let req_disc = Uuid::now_v7();
+    let disc_spec = TeleportExecSpec {
+        request_id: req_disc,
+        project_slug: snap.project_slug.clone(),
+        reuse_cache_key: None,
+        manifest: snap.manifest.clone(),
+        blobs: blobs_for_disc,
+        command: "sleep 1.0 && cat disconnect.txt".into(),
+        cwd_rel: None,
+        env: Default::default(),
+        pull_artifacts: vec![],
+        timeout_ms: 10_000,
+    };
+
+    // Launch RPC over real HTTP, subscribe to host operations, then abort the client future mid-flight after 250ms!
+    let mut host_ops_rx = remote.daemon.runtime_host().subscribe_host_operations();
+    let client_for_drop = RemoteHostClient::connect(&host_entry).await.unwrap();
+    let spec_for_drop = disc_spec.clone();
+    let dropped_call = tokio::spawn(async move {
+        let _ = client_for_drop
+            .teleport_exec_with_blobs(&spec_for_drop, true)
+            .await;
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    dropped_call.abort();
+    let _ = dropped_call.await;
+    // Give axum a brief moment to drop the cancelled HTTP handler future.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !host_ops_rx.has_changed().unwrap(),
+        "HostOperationToken must stay held by the detached teleport leader after HTTP client disconnect"
+    );
+
+    // Recover using EMPTY `blobs: []`! Joins in-flight leader (or reads finished receipt) with zero re-upload.
+    let recovered = remote_client
+        .teleport_exec_with_blobs(&disc_spec, false)
+        .await
+        .expect("mid-flight disconnect recovery with empty blobs must succeed");
+    assert_eq!(recovered.request_id, req_disc);
+    assert_eq!(recovered.exit_code, Some(0));
+    assert!(recovered.reused_receipt);
+    assert_eq!(recovered.stdout.trim(), "payload-before-drop");
+    assert!(
+        !std::path::Path::new(&recovered.workspace_dir).exists(),
+        "detached leader must still clean up single-use workspace after disconnect recovery"
+    );
+    // Once the detached leader finishes, its HostOperationToken drops and notifies host operations watch.
+    tokio::time::timeout(Duration::from_secs(2), host_ops_rx.changed())
+        .await
+        .expect("HostOperationToken must release once detached teleport leader completes")
+        .unwrap();
+
+    remote.shutdown().await;
+}

@@ -119,6 +119,45 @@ pub fn resolve_command(
         return Ok((program, flow_name, kv, source_dir));
     }
 
+    // `/teleport <host> <command...>` keeps the remote shell command verbatim so
+    // unquoted multi-word commands, quotes, and `ENV=1` prefixes work naturally,
+    // while leading `host=...` / `command=...` still opts into named argument syntax.
+    let is_teleport_host_cmd = flow_name == "teleport"
+        && flow.params.len() == 2
+        && flow.params[0].name.name == "host"
+        && flow.params[1].name.name == "command"
+        && flow.params.iter().all(|param| {
+            matches!(&param.ty, TypeExpr::Named(ty) if ty.name.eq_ignore_ascii_case("string"))
+        });
+    if is_teleport_host_cmd && (routed_text || !named) {
+        let trimmed = rest_raw.trim();
+        if !trimmed.is_empty() {
+            match trimmed.split_once(char::is_whitespace) {
+                Some((host, cmd)) => {
+                    let cmd_tail = cmd.trim_start();
+                    let command_value = if routed_text {
+                        cmd_tail.to_owned()
+                    } else {
+                        unwrap_single_quoted_teleport_command(cmd_tail)
+                    };
+                    kv.push(("host".to_owned(), decode_flow_argument(flow, "host", host)?));
+                    kv.push((
+                        "command".to_owned(),
+                        decode_flow_argument(flow, "command", &command_value)?,
+                    ));
+                }
+                None => {
+                    kv.push((
+                        "host".to_owned(),
+                        decode_flow_argument(flow, "host", trimmed)?,
+                    ));
+                }
+            }
+        }
+        let source_dir = path.parent().map(|p| p.to_path_buf());
+        return Ok((program, flow_name, kv, source_dir));
+    }
+
     let mut positional_index = 0usize;
     for (key, value) in split_quoted_args(rest_raw)? {
         if let Some(name) = key {
@@ -144,6 +183,47 @@ pub fn resolve_command(
     }
     let source_dir = path.parent().map(|p| p.to_path_buf());
     Ok((program, flow_name, kv, source_dir))
+}
+
+fn unwrap_single_quoted_teleport_command(raw: &str) -> String {
+    let mut chars = raw.chars().peekable();
+    let Some(quote @ ('"' | '\'')) = chars.next() else {
+        return raw.to_owned();
+    };
+    let mut unwrapped = String::with_capacity(raw.len());
+    let mut closed = false;
+    while let Some(c) = chars.next() {
+        if quote == '"' && c == '\\' {
+            if let Some(next @ ('"' | '\\')) = chars.peek().copied() {
+                unwrapped.push(next);
+                chars.next();
+            } else {
+                unwrapped.push(c);
+            }
+        } else if c == quote {
+            closed = true;
+            break;
+        } else {
+            unwrapped.push(c);
+        }
+    }
+    // Only unwrap when the opening quote closes at the very last character,
+    // the inner text contains whitespace, and it isn't a quoted executable path.
+    if !closed || chars.peek().is_some() || !unwrapped.chars().any(char::is_whitespace) {
+        return raw.to_owned();
+    }
+    let looks_like_path = unwrapped.starts_with('/')
+        || unwrapped.starts_with("./")
+        || unwrapped.starts_with("../")
+        || unwrapped.starts_with("~/")
+        || (unwrapped.len() >= 3
+            && unwrapped.as_bytes()[0].is_ascii_alphabetic()
+            && unwrapped.as_bytes()[1] == b':'
+            && matches!(unwrapped.as_bytes()[2], b'\\' | b'/'));
+    if looks_like_path {
+        return raw.to_owned();
+    }
+    unwrapped
 }
 
 fn split_quoted_args(input: &str) -> Result<Vec<(Option<String>, String)>> {
@@ -402,5 +482,95 @@ mod tests {
             [(name, Value::Str(value))]
                 if name == "user_prompt" && value == "discuss project goals"
         ));
+    }
+
+    #[test]
+    fn teleport_slash_command_keeps_unquoted_commands_and_env_assignments_verbatim() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+
+        for (line, expected_host, expected_cmd) in [
+            (
+                "/teleport gpu-box cargo test -p atman-runtime -- --nocapture",
+                "gpu-box",
+                "cargo test -p atman-runtime -- --nocapture",
+            ),
+            (
+                "/teleport gpu-box RUST_BACKTRACE=1 cargo test",
+                "gpu-box",
+                "RUST_BACKTRACE=1 cargo test",
+            ),
+            (
+                r#"/teleport gpu-box echo "hello 'world'" && FOO=bar printf '%s\n' ok"#,
+                "gpu-box",
+                r#"echo "hello 'world'" && FOO=bar printf '%s\n' ok"#,
+            ),
+            (
+                r#"/teleport host=gpu-box command="RUST_BACKTRACE=1 cargo test -p atman-runtime""#,
+                "gpu-box",
+                "RUST_BACKTRACE=1 cargo test -p atman-runtime",
+            ),
+            (
+                r#"/teleport command="cargo check" host=gpu-box"#,
+                "gpu-box",
+                "cargo check",
+            ),
+            (
+                r#"/teleport gpu-box "cargo test --release""#,
+                "gpu-box",
+                "cargo test --release",
+            ),
+            (
+                "/teleport gpu-box 'cargo test -p foo'",
+                "gpu-box",
+                "cargo test -p foo",
+            ),
+            (
+                r#"/teleport gpu-box "/path with space/bin""#,
+                "gpu-box",
+                r#""/path with space/bin""#,
+            ),
+            (
+                r#"/teleport gpu-box "echo" hi && pwd"#,
+                "gpu-box",
+                r#""echo" hi && pwd"#,
+            ),
+            (
+                "/teleport gpu-box cargo test -p foo",
+                "gpu-box",
+                "cargo test -p foo",
+            ),
+        ] {
+            let (_, flow_name, args, _) =
+                resolve_slash_command(line, &config, None).expect(line);
+            assert_eq!(flow_name, "teleport", "{line}");
+            let host = args
+                .iter()
+                .find(|(k, _)| k == "host")
+                .map(|(_, v)| v)
+                .expect("host arg");
+            let cmd = args
+                .iter()
+                .find(|(k, _)| k == "command")
+                .map(|(_, v)| v)
+                .expect("command arg");
+            assert!(
+                matches!(host, Value::Str(s) if s == expected_host),
+                "line={line} host={host:?}"
+            );
+            assert!(
+                matches!(cmd, Value::Str(s) if s == expected_cmd),
+                "line={line} cmd={cmd:?}"
+            );
+        }
+
+        // Missing command binds only `host` so command validation reports `missing command argument: command`.
+        let (_, _, only_host, _) = resolve_slash_command("/teleport gpu-box", &config, None).unwrap();
+        assert_eq!(only_host.len(), 1);
+        assert!(matches!(&only_host[0], (k, Value::Str(v)) if k == "host" && v == "gpu-box"));
+
+        // Empty `/teleport` produces empty args so validation reports `missing command argument: host`.
+        let (_, _, empty, _) = resolve_slash_command("/teleport", &config, None).unwrap();
+        assert!(empty.is_empty());
     }
 }
