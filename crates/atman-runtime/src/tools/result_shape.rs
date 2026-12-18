@@ -157,10 +157,26 @@ mod tests {
             ("test.run", r#"{"exit":-1,"timed_out":true}"#, true),
             ("test.run", r#"{"exit":0,"timed_out":false}"#, false),
             // workspace.offload
-            ("workspace.offload", r#"{"exit_code":1,"timed_out":false}"#, true),
-            ("workspace.offload", r#"{"exit_code":null,"timed_out":true}"#, true),
-            ("workspace.offload", r#"{"exit_code":0,"timed_out":false}"#, false),
-            ("workspace.offload", r#"{"exit_code":null,"timed_out":false}"#, false),
+            (
+                "workspace.offload",
+                r#"{"exit_code":1,"timed_out":false}"#,
+                true,
+            ),
+            (
+                "workspace.offload",
+                r#"{"exit_code":null,"timed_out":true}"#,
+                true,
+            ),
+            (
+                "workspace.offload",
+                r#"{"exit_code":0,"timed_out":false}"#,
+                false,
+            ),
+            (
+                "workspace.offload",
+                r#"{"exit_code":null,"timed_out":false}"#,
+                false,
+            ),
             // git.push
             ("git.push", r#"{"ok":false,"stderr":"rejected"}"#, true),
             ("git.push", r#"{"ok":true}"#, false),

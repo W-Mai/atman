@@ -3158,15 +3158,17 @@ fn handoff_conflict_for_tui(
             pending_records: report
                 .pending_records
                 .into_iter()
-                .map(|record| atman_tui::handoff_conflict_modal::HandoffRecordDiagnostic {
-                    request_id: record.request_id,
-                    phase: record.phase,
-                    source: map_handoff_peer(record.source),
-                    destination: map_handoff_peer(record.destination),
-                    has_receipt: record.has_receipt,
-                    supersedes: record.supersedes,
-                    stale_cleanable: record.stale_cleanable,
-                })
+                .map(
+                    |record| atman_tui::handoff_conflict_modal::HandoffRecordDiagnostic {
+                        request_id: record.request_id,
+                        phase: record.phase,
+                        source: map_handoff_peer(record.source),
+                        destination: map_handoff_peer(record.destination),
+                        has_receipt: record.has_receipt,
+                        supersedes: record.supersedes,
+                        stale_cleanable: record.stale_cleanable,
+                    },
+                )
                 .collect(),
         },
         None => atman_tui::handoff_conflict_modal::HandoffConflict {

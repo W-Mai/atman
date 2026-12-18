@@ -173,9 +173,7 @@ pub async fn read_host_watch_directory(
                     let active_local = snapshot
                         .records
                         .iter()
-                        .filter(|row| {
-                            watcher_status(&row.registration) == WatcherStatus::Active
-                        })
+                        .filter(|row| watcher_status(&row.registration) == WatcherStatus::Active)
                         .count();
                     let active_mesh = snapshot
                         .remote_mesh
@@ -335,7 +333,10 @@ fn mesh_watcher_row(mesh: atman_runtime::remote_host::PersistedMeshWatcher) -> W
                     handle,
                     incarnation: *task_id,
                 },
-                pattern: mesh.pattern.clone().unwrap_or_else(|| "Terminal exit".into()),
+                pattern: mesh
+                    .pattern
+                    .clone()
+                    .unwrap_or_else(|| "Terminal exit".into()),
             },
         ),
     };

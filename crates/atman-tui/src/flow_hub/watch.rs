@@ -700,8 +700,8 @@ fn remote_summary(row: &WatcherRow) -> (&'static str, &'static str, String, Stri
             _ => None,
         };
         let condition = if meta.target_kind == "flow" {
-            let explicit_pattern = raw_pattern
-                .filter(|p| clean_event.as_deref() != Some(p.as_str()));
+            let explicit_pattern =
+                raw_pattern.filter(|p| clean_event.as_deref() != Some(p.as_str()));
             match clean_event.as_deref() {
                 Some("final_answer") => match explicit_pattern {
                     Some(pat) => format!("Answer contains: {pat}"),
@@ -1223,7 +1223,10 @@ impl Details {
             text.push(format!("Pattern: {pattern}"));
         }
         text.extend([
-            format!("Registered: {}", format_unix_ms_local(mesh.registered_at_unix_ms)),
+            format!(
+                "Registered: {}",
+                format_unix_ms_local(mesh.registered_at_unix_ms)
+            ),
             format!(
                 "Expires: {}",
                 mesh.expires_at_unix_ms
@@ -2014,11 +2017,11 @@ mod tests {
 
     #[test]
     fn local_and_remote_mesh_watchers_render_cleanly_are_cancelable_and_disable_edit() {
+        use atman_proto::SessionId;
         use atman_proto::directories::{
             FlowWatchersPage, RemoteMeshWatcherMeta, WatcherDefinition, WatcherProcess,
             WatcherProcessKind, WatcherRow, WatcherSource, WatcherStatus,
         };
-        use atman_proto::SessionId;
         use atman_proto::flows::FlowAddress;
         use atman_runtime::remote_host::{
             MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher,
@@ -2277,7 +2280,11 @@ mod tests {
         assert!(local_rows[0].title.contains("@gpu-box injected"));
         assert!(!local_rows[0].detail.contains('\x1b'));
         assert!(!local_rows[0].detail.contains('\n'));
-        assert!(local_rows[0].detail.contains("Terminal exit (train loop line)"));
+        assert!(
+            local_rows[0]
+                .detail
+                .contains("Terminal exit (train loop line)")
+        );
         assert!(!local_rows[0].detail.contains("Exit != 0"));
         assert!(local_rows[0].detail.contains("error: boom second line"));
 

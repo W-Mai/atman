@@ -201,7 +201,9 @@ fn remote_mesh_watcher_row(mesh: &atman_runtime::remote_host::PersistedMeshWatch
     }
     .to_owned();
     let condition = match (&mesh.target, &mesh.pattern) {
-        (MeshWatchTarget::Flow { .. }, Some(pat)) => format!("@{} · {}", mesh.display_handle(), pat),
+        (MeshWatchTarget::Flow { .. }, Some(pat)) => {
+            format!("@{} · {}", mesh.display_handle(), pat)
+        }
         (MeshWatchTarget::Flow { event, .. }, None) => {
             let ev = match event {
                 MeshFlowWatchEvent::FinalAnswer => "Final answers",
@@ -221,8 +223,8 @@ fn remote_mesh_watcher_row(mesh: &atman_runtime::remote_host::PersistedMeshWatch
             }
         }
     };
-    let registered_at = DateTime::from_timestamp_millis(mesh.registered_at_unix_ms as i64)
-        .unwrap_or_else(Utc::now);
+    let registered_at =
+        DateTime::from_timestamp_millis(mesh.registered_at_unix_ms as i64).unwrap_or_else(Utc::now);
     WatcherRow {
         id: mesh.watch_id,
         kind: match &mesh.target {
@@ -337,7 +339,11 @@ mod tests {
             MeshWatchTarget, MeshWatcherStatus, PersistedMeshWatcher,
         };
 
-        let make_mesh = |rev: &str, lines: &[&str], status: MeshWatcherStatus, matched: u64| -> PersistedMeshWatcher {
+        let make_mesh = |rev: &str,
+                         lines: &[&str],
+                         status: MeshWatcherStatus,
+                         matched: u64|
+         -> PersistedMeshWatcher {
             serde_json::from_value(serde_json::json!({
                 "watch_id": "0194f2c1-0000-7000-8000-0000000000aa",
                 "local_session_id": "0194f2c1-0000-7000-8000-000000000001",
@@ -369,7 +375,12 @@ mod tests {
 
         let before = ActivitySnapshot {
             timers: Some(Vec::new()),
-            remote_mesh_watchers: vec![make_mesh("rev-1", &["epoch 1"], MeshWatcherStatus::Active, 0)],
+            remote_mesh_watchers: vec![make_mesh(
+                "rev-1",
+                &["epoch 1"],
+                MeshWatcherStatus::Active,
+                0,
+            )],
             ..ActivitySnapshot::default()
         };
         let viewport_only_churn = ActivitySnapshot {

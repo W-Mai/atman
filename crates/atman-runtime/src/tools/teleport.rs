@@ -56,7 +56,11 @@ pub(crate) fn is_transport_error(err: &anyhow::Error) -> bool {
     crate::remote_host::is_transport_error(err)
 }
 
-fn ensure_real_dir_component(parent: &Path, name: &OsStr, req_str: &str) -> Result<PathBuf, String> {
+fn ensure_real_dir_component(
+    parent: &Path,
+    name: &OsStr,
+    req_str: &str,
+) -> Result<PathBuf, String> {
     let next = parent.join(name);
     match std::fs::symlink_metadata(&next) {
         Ok(meta) => {
@@ -74,8 +78,12 @@ fn ensure_real_dir_component(parent: &Path, name: &OsStr, req_str: &str) -> Resu
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&next)
-                .map_err(|e| format!("create dir `{}`: {e} (request_id={req_str})", next.display()))?;
+            std::fs::create_dir(&next).map_err(|e| {
+                format!(
+                    "create dir `{}`: {e} (request_id={req_str})",
+                    next.display()
+                )
+            })?;
         }
         Err(err) => {
             return Err(format!(
@@ -87,7 +95,12 @@ fn ensure_real_dir_component(parent: &Path, name: &OsStr, req_str: &str) -> Resu
     Ok(next)
 }
 
-fn write_artifact_no_symlink(dst: &Path, bytes: &[u8], raw_rel: &str, req_str: &str) -> Result<(), String> {
+fn write_artifact_no_symlink(
+    dst: &Path,
+    bytes: &[u8],
+    raw_rel: &str,
+    req_str: &str,
+) -> Result<(), String> {
     match std::fs::symlink_metadata(dst) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -153,8 +166,7 @@ pub(crate) async fn materialize_pulled_artifacts(
     let req_simple = request_id.simple().to_string();
     let local_root = local_root.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<Vec<serde_json::Value>, String> {
-        let mut decoded_items: Vec<(String, PathBuf, Vec<u8>)> =
-            Vec::with_capacity(payloads.len());
+        let mut decoded_items: Vec<(String, PathBuf, Vec<u8>)> = Vec::with_capacity(payloads.len());
         let mut total_decoded: u64 = 0;
 
         for art in payloads {
@@ -635,7 +647,6 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_offload_respects_shell_false_and_process_spawn_deny() {
-        use std::sync::Arc;
         use crate::{
             approval::{ApprovalOutcome, request_approval},
             flow_authority::EffectiveAuthority,
@@ -643,6 +654,7 @@ mod tests {
             tools::agent_ctrl::FlowRegistry,
             trust::{PolicyAction, RiskPolicyConfig, RiskPolicyOverrides, TrustConfig, TrustMode},
         };
+        use std::sync::Arc;
 
         let deny_spawn = TrustConfig {
             mode: TrustMode::Eager,
@@ -800,7 +812,10 @@ mod tests {
             .unwrap();
         assert_eq!(saved.len(), 1);
         let local_path = saved[0]["local_path"].as_str().unwrap();
-        assert_eq!(std::fs::read_to_string(local_path).unwrap(), "{\"ok\":true}");
+        assert_eq!(
+            std::fs::read_to_string(local_path).unwrap(),
+            "{\"ok\":true}"
+        );
     }
 
     #[cfg(unix)]

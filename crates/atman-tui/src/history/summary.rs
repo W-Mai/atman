@@ -542,15 +542,17 @@ fn flow_crystallize_card(input: Option<&Value>, parsed: &Value) -> Option<Output
     let installed = status == "installed";
     let custom_source_only =
         effective_steps == 0 && dead_ends == 0 && confessions == 0 && redacted == 0;
-    let mut right = vec![segment(
-        if installed { "installed" } else { "dry_run" },
-        if installed {
-            SummaryTone::Success
-        } else {
-            SummaryTone::Accent
-        },
-    )
-    .bold()];
+    let mut right = vec![
+        segment(
+            if installed { "installed" } else { "dry_run" },
+            if installed {
+                SummaryTone::Success
+            } else {
+                SummaryTone::Accent
+            },
+        )
+        .bold(),
+    ];
     if !scope.is_empty() {
         right.push(segment(" · ", SummaryTone::Meta));
         right.push(segment(scope, SummaryTone::Meta));
@@ -627,13 +629,19 @@ fn flow_crystallize_card(input: Option<&Value>, parsed: &Value) -> Option<Output
         const EXCERPT_LINES: usize = 16;
         const MAX_CODE_LINE_CHARS: usize = 200;
         let all_lines: Vec<&str> = source.lines().collect();
-        rows.push(vec![segment("source   ", SummaryTone::Meta), segment(".at", SummaryTone::Accent)]);
+        rows.push(vec![
+            segment("source   ", SummaryTone::Meta),
+            segment(".at", SummaryTone::Accent),
+        ]);
         for line in all_lines.iter().take(EXCERPT_LINES) {
             let trimmed = line.trim_end().replace('\t', "  ");
             let bounded_line = if trimmed.chars().count() > MAX_CODE_LINE_CHARS {
                 format!(
                     "{}…",
-                    trimmed.chars().take(MAX_CODE_LINE_CHARS).collect::<String>()
+                    trimmed
+                        .chars()
+                        .take(MAX_CODE_LINE_CHARS)
+                        .collect::<String>()
                 )
             } else {
                 trimmed
@@ -658,9 +666,23 @@ fn flow_crystallize_card(input: Option<&Value>, parsed: &Value) -> Option<Output
     }
 
     Some(if installed {
-        summary_item("✓", "crystallized", subject, SummaryTone::Success, right, rows)
+        summary_item(
+            "✓",
+            "crystallized",
+            subject,
+            SummaryTone::Success,
+            right,
+            rows,
+        )
     } else {
-        summary_item("◇", "crystallize draft", subject, SummaryTone::Accent, right, rows)
+        summary_item(
+            "◇",
+            "crystallize draft",
+            subject,
+            SummaryTone::Accent,
+            right,
+            rows,
+        )
     })
 }
 
@@ -750,7 +772,10 @@ pub(super) fn workspace_offload_card(input: Option<&Value>, parsed: &Value) -> O
         segment("exit ?", SummaryTone::Warn).bold()
     }];
     if let Some(ms) = parsed.get("duration_ms").and_then(Value::as_i64) {
-        right.push(segment(format!(" · {}", duration_label(ms)), SummaryTone::Meta));
+        right.push(segment(
+            format!(" · {}", duration_label(ms)),
+            SummaryTone::Meta,
+        ));
     }
     if reused_receipt {
         right.push(segment(" · cached receipt", SummaryTone::Meta));
@@ -840,7 +865,10 @@ pub(super) fn workspace_offload_card(input: Option<&Value>, parsed: &Value) -> O
         }
         if artifacts.len() > MAX_ARTIFACTS {
             rows.push(vec![segment(
-                format!("          … +{} more artifacts", artifacts.len() - MAX_ARTIFACTS),
+                format!(
+                    "          … +{} more artifacts",
+                    artifacts.len() - MAX_ARTIFACTS
+                ),
                 SummaryTone::Meta,
             )]);
         }
@@ -1276,10 +1304,7 @@ fn short_watch_id(raw: &str) -> String {
         trimmed.to_owned()
     } else {
         let head: String = trimmed.chars().take(6).collect();
-        let tail: String = trimmed
-            .chars()
-            .skip(count.saturating_sub(4))
-            .collect();
+        let tail: String = trimmed.chars().skip(count.saturating_sub(4)).collect();
         format!("{head}…{tail}")
     }
 }
@@ -1367,7 +1392,9 @@ fn watch_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
             .filter(|s| !s.is_empty())
     };
 
-    let raw_handle = parsed_str("handle").or_else(|| input_str("handle")).unwrap_or_default();
+    let raw_handle = parsed_str("handle")
+        .or_else(|| input_str("handle"))
+        .unwrap_or_default();
     let host = parsed_str("host")
         .or_else(|| input_str("host"))
         .filter(|h| !h.eq_ignore_ascii_case("local"))
@@ -1605,7 +1632,10 @@ fn watcher_list_card(parsed: &Value) -> Option<OutputItem> {
             let max_fires = item.get("max_fires").and_then(Value::as_u64);
             match (fires, max_fires) {
                 (Some(count), Some(max)) => {
-                    row.push(segment(format!(" · {count}/{max} fires"), SummaryTone::Meta));
+                    row.push(segment(
+                        format!(" · {count}/{max} fires"),
+                        SummaryTone::Meta,
+                    ));
                 }
                 (Some(count), None) if count > 0 => {
                     row.push(segment(
@@ -1641,7 +1671,10 @@ fn watcher_list_card(parsed: &Value) -> Option<OutputItem> {
         }
         if items.len() > GENERIC_ROWS {
             rows.push(vec![segment(
-                format!("… +{} more", plural(items.len() - GENERIC_ROWS, "watcher", "watchers")),
+                format!(
+                    "… +{} more",
+                    plural(items.len() - GENERIC_ROWS, "watcher", "watchers")
+                ),
                 SummaryTone::Meta,
             )]);
         }
@@ -1837,7 +1870,11 @@ mod tests {
             .iter()
             .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
             .collect();
-        assert!(body_lines.iter().any(|l| l.contains("/repo/.atman/commands/deploy_check.at")));
+        assert!(
+            body_lines
+                .iter()
+                .any(|l| l.contains("/repo/.atman/commands/deploy_check.at"))
+        );
         assert!(body_lines.iter().any(|l| {
             l.contains("3 steps")
                 && l.contains("2 pruned")
@@ -1845,7 +1882,11 @@ mod tests {
                 && l.contains("1 redacted")
         }));
         assert!(body_lines.iter().any(|l| l.contains("stale edit warning")));
-        assert!(body_lines.iter().any(|l| l.contains("step_1 = git.status()")));
+        assert!(
+            body_lines
+                .iter()
+                .any(|l| l.contains("step_1 = git.status()"))
+        );
         assert!(body_lines.iter().any(|l| l.contains("more lines")));
 
         let installed_payload = json!({
@@ -2015,7 +2056,10 @@ mod tests {
                 && l.contains("10 cached")
                 && l.contains("2 sensitive excluded")
         }));
-        assert!(body.iter().any(|l| l.contains("dist/report.json") && l.contains("2 KB")));
+        assert!(
+            body.iter()
+                .any(|l| l.contains("dist/report.json") && l.contains("2 KB"))
+        );
         assert!(body.iter().any(|l| l.contains("stdout line 1")));
         assert!(body.iter().any(|l| l.contains("lines omitted")));
         assert!(body.iter().any(|l| l.contains("stdout line 20")));
@@ -2065,7 +2109,8 @@ mod tests {
         assert!(tbody.iter().any(|l| l.contains("partial stdout")));
 
         // Verify ToolDisplayMeta retains only host/command/cwd_rel and action label is `offload`.
-        let meta = crate::history::ToolDisplayMeta::from_tool_use("workspace.offload", &input, None);
+        let meta =
+            crate::history::ToolDisplayMeta::from_tool_use("workspace.offload", &input, None);
         assert_eq!(meta.name, "workspace.offload");
         assert_eq!(meta.command.as_deref(), Some("cargo test -p atman-runtime"));
         let retained = meta.input.expect("retained input");
@@ -2122,9 +2167,15 @@ mod tests {
             .iter()
             .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
             .collect();
-        assert!(lines.iter().any(|l| l.contains("@gpu-box:") && l.contains("(terminal)")));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("@gpu-box:") && l.contains("(terminal)"))
+        );
         assert!(lines.iter().any(|l| l.contains("/PANIC|OOM/")));
-        assert!(lines.iter().any(|l| l.contains("cooldown 10s") && l.contains("max 5 fires") && l.contains("timeout 5m")));
+        assert!(lines.iter().any(|l| l.contains("cooldown 10s")
+            && l.contains("max 5 fires")
+            && l.contains("timeout 5m")));
 
         // 2. Local `watch` card.
         let local_input = json!({
@@ -2138,7 +2189,13 @@ mod tests {
         let local_card = result_card("watch", Some(&local_input), &local_output)
             .expect("local watch must produce dedicated summary card");
         let OutputItem::FsDetail {
-            view: FsDetail::Summary { subject, right, rows, .. },
+            view:
+                FsDetail::Summary {
+                    subject,
+                    right,
+                    rows,
+                    ..
+                },
             ..
         } = local_card
         else {
@@ -2196,7 +2253,13 @@ mod tests {
         let list_card = result_card("watcher.list", None, &list_payload)
             .expect("watcher.list must produce dedicated summary card");
         let OutputItem::FsDetail {
-            view: FsDetail::Summary { heading, right, rows, .. },
+            view:
+                FsDetail::Summary {
+                    heading,
+                    right,
+                    rows,
+                    ..
+                },
             ..
         } = list_card
         else {

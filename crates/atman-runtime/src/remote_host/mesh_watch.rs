@@ -482,7 +482,9 @@ pub struct RegisterMeshWatcherArgs {
     pub authorized_by_durable_grant: bool,
 }
 
-fn build_mesh_watcher_record(args: &RegisterMeshWatcherArgs) -> Result<PersistedMeshWatcher, RuntimeError> {
+fn build_mesh_watcher_record(
+    args: &RegisterMeshWatcherArgs,
+) -> Result<PersistedMeshWatcher, RuntimeError> {
     if let Some(pat) = &args.pattern
         && pat.is_empty()
     {
@@ -1012,7 +1014,10 @@ fn spawn_mesh_watcher_loop(
                 }
             } else {
                 transport_err = record.last_error.clone().or_else(|| {
-                    Some(format!("unable to connect to remote host `{}`", entry.alias))
+                    Some(format!(
+                        "unable to connect to remote host `{}`",
+                        entry.alias
+                    ))
                 });
             }
 
@@ -1202,7 +1207,9 @@ fn resolve_turn_completed_poll(
 
     let state_changed = record.last_flow_active != Some(now_active)
         || rev_changed
-        || (now_active && exec_active_turn.is_some() && record.last_active_turn != exec_active_turn)
+        || (now_active
+            && exec_active_turn.is_some()
+            && record.last_active_turn != exec_active_turn)
         || pub_advanced;
 
     record.last_flow_active = Some(now_active);
@@ -2056,9 +2063,7 @@ mod tests {
         ));
         assert!(matches!(
             classify_poll_error(
-                anyhow::anyhow!(
-                    "remote `peer` `flow.execution` error (-32000): Flow not found"
-                ),
+                anyhow::anyhow!("remote `peer` `flow.execution` error (-32000): Flow not found"),
                 true,
             ),
             PollError::TargetGone(_)
@@ -2078,9 +2083,7 @@ mod tests {
         ));
         assert!(matches!(
             classify_poll_error(
-                anyhow::anyhow!(
-                    "remote `peer` `flow.output` error (-32601): method not found"
-                ),
+                anyhow::anyhow!("remote `peer` `flow.output` error (-32601): method not found"),
                 true,
             ),
             PollError::TargetGone(_)
@@ -2368,7 +2371,8 @@ mod tests {
         );
         // Already past expiry, but still holding a buffered coalesced match waiting to flush.
         rec.expires_at_unix_ms = Some(1);
-        rec.pending_coalesced.record("ALERT buffered".into(), None, false);
+        rec.pending_coalesced
+            .record("ALERT buffered".into(), None, false);
         mutate_persisted(dir.path(), |records| records.push(rec.clone()));
 
         assert!(

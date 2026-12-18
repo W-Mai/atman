@@ -541,8 +541,7 @@ mod tests {
                 "cargo test -p foo",
             ),
         ] {
-            let (_, flow_name, args, _) =
-                resolve_slash_command(line, &config, None).expect(line);
+            let (_, flow_name, args, _) = resolve_slash_command(line, &config, None).expect(line);
             assert_eq!(flow_name, "teleport", "{line}");
             let host = args
                 .iter()
@@ -565,7 +564,8 @@ mod tests {
         }
 
         // Missing command binds only `host` so command validation reports `missing command argument: command`.
-        let (_, _, only_host, _) = resolve_slash_command("/teleport gpu-box", &config, None).unwrap();
+        let (_, _, only_host, _) =
+            resolve_slash_command("/teleport gpu-box", &config, None).unwrap();
         assert_eq!(only_host.len(), 1);
         assert!(matches!(&only_host[0], (k, Value::Str(v)) if k == "host" && v == "gpu-box"));
 

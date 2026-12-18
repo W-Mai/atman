@@ -1503,11 +1503,11 @@ mod tests {
 
     #[tokio::test]
     async fn teleport_template_renders_safe_markdown_for_backticks_newlines_timeout_and_lists() {
-        use std::sync::Arc;
         use crate::{
             tool::{BoxFut, Tier, Tool, ToolArgs, ToolCtx, ToolResult},
             value::{Value, ValueJson},
         };
+        use std::sync::Arc;
 
         struct StubOffload;
         impl Tool for StubOffload {
@@ -1575,7 +1575,10 @@ mod tests {
                 "teleport",
                 vec![
                     ("host".into(), Value::Str("gpu-box".into())),
-                    ("command".into(), Value::Str("echo `date`\ncargo test".into())),
+                    (
+                        "command".into(),
+                        Value::Str("echo `date`\ncargo test".into()),
+                    ),
                 ],
                 crate::RootInvocation {
                     session: Some(session),
@@ -1589,7 +1592,10 @@ mod tests {
             Value::Str(s) => s,
             other => panic!("expected string final answer, got {other:?}"),
         };
-        assert!(rendered.contains("timed out (`exit_code: null`)"), "{rendered}");
+        assert!(
+            rendered.contains("timed out (`exit_code: null`)"),
+            "{rendered}"
+        );
         assert!(rendered.contains("reused receipt"), "{rendered}");
         // 4-backtick stdout must be wrapped in a 5-backtick fence!
         assert!(
@@ -1612,7 +1618,10 @@ mod tests {
             rendered.contains("  - artifact `dist/huge.bin` skipped: exceeds 16 MiB\n"),
             "{rendered}"
         );
-        assert!(!rendered.contains("[\n"), "must not dump raw multi-line JSON array:\n{rendered}");
+        assert!(
+            !rendered.contains("[\n"),
+            "must not dump raw multi-line JSON array:\n{rendered}"
+        );
     }
 
     #[test]
@@ -1696,7 +1705,10 @@ mod tests {
                 "sentinel tool `{name}` must be allowed under shell: false (not Tier::Four)"
             );
             assert!(
-                matches!(tool.tier(), crate::tool::Tier::Zero | crate::tool::Tier::One),
+                matches!(
+                    tool.tier(),
+                    crate::tool::Tier::Zero | crate::tool::Tier::One
+                ),
                 "sentinel tool `{name}` must stay read-only (Tier::Zero or Tier::One), got {:?}",
                 tool.tier()
             );

@@ -156,7 +156,9 @@ fn history_row(item: &InboxHistoryItem) -> InboxHistoryRow {
         ),
     };
     let (kind, text): (&str, std::borrow::Cow<'_, str>) = match &request.payload {
-        InboxPayload::UserSubmission { content, .. } => ("User input", content.text.as_str().into()),
+        InboxPayload::UserSubmission { content, .. } => {
+            ("User input", content.text.as_str().into())
+        }
         InboxPayload::Command { user, .. } => (
             "Command",
             user.as_ref().map_or("", |user| user.text.as_str()).into(),

@@ -460,7 +460,8 @@ impl DaemonState {
                         runtime_generation,
                         endpoint: Some(record.endpoint.to_string()),
                         live: true,
-                        is_self: record.generation.to_string() == peer.identity.transport_generation,
+                        is_self: record.generation.to_string()
+                            == peer.identity.transport_generation,
                         owns_session: true,
                     }
                 })
@@ -479,9 +480,14 @@ impl DaemonState {
                         peer.peer_info(self, &record.binding.source, &registrations, session);
                     let destination =
                         peer.peer_info(self, &record.binding.destination, &registrations, session);
-                    let stale_cleanable =
-                        classify_stale_record(&known, record, &peer.identity, &registrations, local_owns)
-                            .is_some();
+                    let stale_cleanable = classify_stale_record(
+                        &known,
+                        record,
+                        &peer.identity,
+                        &registrations,
+                        local_owns,
+                    )
+                    .is_some();
                     HandoffRecordInfo {
                         request_id: record.binding.request,
                         phase: phase_label(record.phase).to_owned(),
@@ -1040,11 +1046,9 @@ impl PeerTransport {
                 })
                 .filter_map(|record| {
                     let winner = superseded_winner(&known, record)?;
-                    let same_destination = known
-                        .get(&winner)
-                        .is_some_and(|winner_record| {
-                            winner_record.binding.destination == record.binding.destination
-                        });
+                    let same_destination = known.get(&winner).is_some_and(|winner_record| {
+                        winner_record.binding.destination == record.binding.destination
+                    });
                     if same_destination
                         || !destination_owns_session(
                             &record.binding.destination,
@@ -2335,10 +2339,7 @@ fn destination_owns_session(
     }
 }
 
-fn superseded_winner(
-    known: &HashMap<Uuid, HandoffRecord>,
-    record: &HandoffRecord,
-) -> Option<Uuid> {
+fn superseded_winner(known: &HashMap<Uuid, HandoffRecord>, record: &HandoffRecord) -> Option<Uuid> {
     let winner = known.get(&record.supersedes?)?.replacement?;
     let winner_record = known.get(&winner)?;
     (winner != record.binding.request
@@ -4517,11 +4518,17 @@ mod tests {
             destination: dest_peer.identity.clone(),
         };
         source_peer
-            .dispatch_host(source_peer.identity.clone(), HostCall::Prepare(binding.clone()))
+            .dispatch_host(
+                source_peer.identity.clone(),
+                HostCall::Prepare(binding.clone()),
+            )
             .await
             .unwrap();
         let receipt = match source_peer
-            .dispatch_host(source_peer.identity.clone(), HostCall::Release(binding.clone()))
+            .dispatch_host(
+                source_peer.identity.clone(),
+                HostCall::Release(binding.clone()),
+            )
             .await
             .unwrap()
         {
@@ -4694,10 +4701,12 @@ mod tests {
             .inspect_handoff_conflict(session, "retry".into())
             .await;
         assert_eq!(after.pending_records.len(), 2);
-        assert!(after
-            .pending_records
-            .iter()
-            .all(|r| r.request_id != stale_request));
+        assert!(
+            after
+                .pending_records
+                .iter()
+                .all(|r| r.request_id != stale_request)
+        );
         owner_server.shutdown().await.unwrap();
         owner_host.shutdown().await.unwrap();
     }

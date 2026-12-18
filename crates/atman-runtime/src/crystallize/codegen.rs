@@ -7,10 +7,7 @@ use atman_rt::ast::{Arg, Expr, File, Literal, Node, Stmt, UnOp};
 use serde_json::Value;
 
 use crate::{
-    error::RuntimeError,
-    redact::Redactor,
-    source_program::SourceRoots,
-    tool::ToolRegistry,
+    error::RuntimeError, redact::Redactor, source_program::SourceRoots, tool::ToolRegistry,
 };
 
 use super::{CrystallizedPlan, VerifiedSkillArtifact, is_rust_or_at_keyword};
@@ -365,11 +362,12 @@ pub fn validate_and_lint_at_source_with_context(
     }
 
     let program = match (entry_path, roots) {
-        (Some(path), Some(roots)) => {
-            crate::source_program::load_program_from_entry_source(path, source, roots).map_err(
-                |err| RuntimeError::ToolFailed(format!("flow.crystallize: link/compile error: {err:#}")),
-            )?
-        }
+        (Some(path), Some(roots)) => crate::source_program::load_program_from_entry_source(
+            path, source, roots,
+        )
+        .map_err(|err| {
+            RuntimeError::ToolFailed(format!("flow.crystallize: link/compile error: {err:#}"))
+        })?,
         _ => crate::source_program::link_inline(parsed).map_err(|err| {
             RuntimeError::ToolFailed(format!("flow.crystallize: link/compile error: {err:#}"))
         })?,
@@ -401,7 +399,12 @@ pub fn validate_and_lint_at_source_with_context(
     let mut warnings = Vec::new();
     for (_, file) in program.iter_modules() {
         for hit in atman_rt::lint_file(file) {
-            warnings.push(format!("{} ({}): {}", hit.flow, hit.rule.slug(), hit.message));
+            warnings.push(format!(
+                "{} ({}): {}",
+                hit.flow,
+                hit.rule.slug(),
+                hit.message
+            ));
         }
     }
     Ok(warnings)
@@ -606,7 +609,11 @@ pub fn emit_verified_skill(
         "Completed crystallized workflow `/{}` ({} step{}).\n\n",
         plan.skill_name,
         plan.effective_steps.len(),
-        if plan.effective_steps.len() == 1 { "" } else { "s" }
+        if plan.effective_steps.len() == 1 {
+            ""
+        } else {
+            "s"
+        }
     );
     out.push_str(&format!(
         "    answer_text = {} + text_concat(collected, max_chars: 2000)\n",
@@ -619,7 +626,11 @@ pub fn emit_verified_skill(
     out.push_str("}\n");
 
     let mut warnings = codegen_warnings;
-    warnings.extend(validate_and_lint_at_source(&out, &plan.skill_name, registry)?);
+    warnings.extend(validate_and_lint_at_source(
+        &out,
+        &plan.skill_name,
+        registry,
+    )?);
     Ok(VerifiedSkillArtifact {
         skill_name: plan.skill_name.clone(),
         source: out,

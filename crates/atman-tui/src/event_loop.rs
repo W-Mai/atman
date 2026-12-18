@@ -543,7 +543,8 @@ fn classify_remote_delivery_alert(item: &crate::app::OutputItem) -> Option<Remot
                         "flow" => "flow ",
                         _ => "",
                     };
-                    let mut parts = vec![format!("Remote {source_word}watch matched on {host_label}")];
+                    let mut parts =
+                        vec![format!("Remote {source_word}watch matched on {host_label}")];
                     if *merged_count > 1 {
                         parts.push(format!("×{merged_count} coalesced"));
                     }
@@ -9622,8 +9623,17 @@ mod tests {
         let closed_toast = closed_alert.toast.expect("closed toast");
         assert_eq!(closed_toast.level, app::NoteLevel::Warn);
         assert!(closed_toast.message.contains("@gpu-box"));
-        assert!(closed_toast.message.contains("Terminal owner is unavailable"));
-        assert!(closed_alert.sidebar.expect("closed sidebar").refresh_directory);
+        assert!(
+            closed_toast
+                .message
+                .contains("Terminal owner is unavailable")
+        );
+        assert!(
+            closed_alert
+                .sidebar
+                .expect("closed sidebar")
+                .refresh_directory
+        );
 
         let reply = make_delivery(serde_json::json!({
             "kind": "remote_final_answer",
@@ -9651,7 +9661,11 @@ mod tests {
         let waiting_toast = waiting_alert.toast.expect("waiting toast");
         assert_eq!(waiting_toast.level, app::NoteLevel::Warn);
         assert!(waiting_toast.message.contains("@gpu-box"));
-        assert!(waiting_toast.message.contains("waiting for approval or input"));
+        assert!(
+            waiting_toast
+                .message
+                .contains("waiting for approval or input")
+        );
         let waiting_sidebar = waiting_alert.sidebar.expect("waiting sidebar");
         assert_eq!(waiting_sidebar.session_id, Some(remote_sid));
         assert!(waiting_sidebar.running);
@@ -9662,7 +9676,10 @@ mod tests {
         // Existing replayed history item should be seeded silently without spamming toasts.
         state.items.push(reply);
         sync_cross_session_sidebar_activity(&mut state, None);
-        assert!(state.toasts.is_empty(), "history replay must not spam toasts");
+        assert!(
+            state.toasts.is_empty(),
+            "history replay must not spam toasts"
+        );
 
         // Newly arrived deliveries fire top-right toasts once, and re-syncing does not duplicate them.
         state.items.push(matched);

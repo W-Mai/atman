@@ -892,12 +892,13 @@ impl Tool for Watch {
 
                 let target_host =
                     crate::flow_store::access::AccessTarget::RemoteHost(entry.alias.clone());
-                let authorized_by_durable_grant = client
-                    .allows_durable_scope(&target_host, crate::flow_store::access::FlowAction::Watch)
-                    && client.allows_durable_scope(
-                        &target_host,
-                        crate::flow_store::access::FlowAction::ReadOutput,
-                    );
+                let authorized_by_durable_grant = client.allows_durable_scope(
+                    &target_host,
+                    crate::flow_store::access::FlowAction::Watch,
+                ) && client.allows_durable_scope(
+                    &target_host,
+                    crate::flow_store::access::FlowAction::ReadOutput,
+                );
 
                 let display_handle = target.display_handle(&entry.alias);
                 let watch_id = crate::remote_host::register_remote_mesh_watcher_async(

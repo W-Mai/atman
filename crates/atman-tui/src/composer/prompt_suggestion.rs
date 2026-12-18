@@ -519,7 +519,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_view_prompt_suggestion_ignores_local_disabled_setting_and_tracks_remote_state() {
+    async fn remote_view_prompt_suggestion_ignores_local_disabled_setting_and_tracks_remote_state()
+    {
         let (mut ui, key) = remote_idle_state();
         let editor = InputEditor::default();
 

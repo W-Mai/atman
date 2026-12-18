@@ -1755,10 +1755,8 @@ pub(crate) fn restore_tool_item_with_sources(
         return Some(card);
     }
     if tool_name == "workspace.offload"
-        && let Some(card) = summary::workspace_offload_card(
-            tool_meta.and_then(|meta| meta.input.as_ref()),
-            &parsed,
-        )
+        && let Some(card) =
+            summary::workspace_offload_card(tool_meta.and_then(|meta| meta.input.as_ref()), &parsed)
     {
         return Some(card);
     }
@@ -2613,13 +2611,11 @@ mod tests {
                 "timed out",
             ),
         ] {
-            let item = restore_tool_item_with_output_store(
-                Some(&meta),
-                &payload.to_string(),
-                true,
-                None,
-            )
-            .expect("failed/timed-out workspace.offload must render card when is_error=true");
+            let item =
+                restore_tool_item_with_output_store(Some(&meta), &payload.to_string(), true, None)
+                    .expect(
+                        "failed/timed-out workspace.offload must render card when is_error=true",
+                    );
             let OutputItem::FsDetail {
                 view:
                     FsDetail::Summary {

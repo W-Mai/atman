@@ -319,7 +319,10 @@ mod tests {
                 lease: lease.clone(),
                 run: lease.run.clone(),
                 context_run: None,
-                message: Message::user_text(lease.turn.clone(), "Finished refactoring the handler."),
+                message: Message::user_text(
+                    lease.turn.clone(),
+                    "Finished refactoring the handler.",
+                ),
                 tool_artifacts: Vec::new(),
             })
             .unwrap();
@@ -440,8 +443,11 @@ model = "cheap_model"
         hub.reload().unwrap();
 
         // 1) Archived cold flow must return None and never initialize SessionService.
-        let (archived_flow, archived_head) =
-            persist_completed_flow(state.data_dir(), SessionConfiguration::Atman(hub.source()), true);
+        let (archived_flow, archived_head) = persist_completed_flow(
+            state.data_dir(),
+            SessionConfiguration::Atman(hub.source()),
+            true,
+        );
         let reply: FlowPromptSuggestionResponse = serde_json::from_value(
             flow(
                 &state,

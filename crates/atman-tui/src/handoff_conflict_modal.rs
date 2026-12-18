@@ -241,10 +241,7 @@ impl HandoffConflictModal {
         if let Some(owner) = &self.conflict.current_owner {
             lines.push(Line::from(vec![
                 Span::raw("  "),
-                Span::styled(
-                    format_peer(owner),
-                    Style::default().fg(t.tinted_fg.into()),
-                ),
+                Span::styled(format_peer(owner), Style::default().fg(t.tinted_fg.into())),
             ]));
             if let Some(endpoint) = &owner.endpoint {
                 lines.push(Line::from(Span::styled(
@@ -304,7 +301,11 @@ impl HandoffConflictModal {
                         "    {} -> {}{}",
                         format_peer(&record.source),
                         format_peer(&record.destination),
-                        if record.has_receipt { " · has receipt" } else { "" }
+                        if record.has_receipt {
+                            " · has receipt"
+                        } else {
+                            ""
+                        }
                     ),
                     Style::default().fg(t.subtle_fg.into()),
                 )));
@@ -421,7 +422,11 @@ fn render_footer(
     let cleanable = modal.conflict.cleanable_stale_count() > 0;
     let actions: Vec<(&str, &str, ConflictAction)> = if cleanable {
         vec![
-            ("Clean stale & retry", "Enter/F", ConflictAction::CleanAndRetry),
+            (
+                "Clean stale & retry",
+                "Enter/F",
+                ConflictAction::CleanAndRetry,
+            ),
             ("Retry", "R", ConflictAction::Retry),
             ("Leave it", "Esc", ConflictAction::Dismiss),
         ]
@@ -504,12 +509,7 @@ impl crate::wm::modal::ModalOverlay for HandoffConflictModal {
         self.max_scroll = total_rows.saturating_sub(usize::from(body_rect.height)) as u16;
         self.scroll = self.scroll.min(self.max_scroll);
         f.render_widget(paragraph.scroll((self.scroll, 0)), body_rect);
-        let footer_rect = Rect::new(
-            area.x,
-            area.y.saturating_add(body_h),
-            area.width,
-            footer_h,
-        );
+        let footer_rect = Rect::new(area.x, area.y.saturating_add(body_h), area.width, footer_h);
         render_footer(f, footer_rect, self, app.animation_frame, t);
     }
 
@@ -520,7 +520,10 @@ impl crate::wm::modal::ModalOverlay for HandoffConflictModal {
         tx: Option<&crate::ControlSender>,
     ) -> Option<ModalAction> {
         match action {
-            KeyAction::Escape | KeyAction::Char('c') | KeyAction::Char('C') | KeyAction::Char('q') => {
+            KeyAction::Escape
+            | KeyAction::Char('c')
+            | KeyAction::Char('C')
+            | KeyAction::Char('q') => {
                 self.dispatch(ConflictAction::Dismiss, tx);
             }
             KeyAction::Submit => {

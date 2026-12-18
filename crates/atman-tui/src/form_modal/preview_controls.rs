@@ -714,7 +714,9 @@ mod tests {
         let (tx, mut rx) = ControlSender::channel();
         modal.dispatch_preview_controls(
             FormSubmission::Submitted {
-                answers: vec![FormAnswer::TextEntered { text: "0.75".into() }],
+                answers: vec![FormAnswer::TextEntered {
+                    text: "0.75".into(),
+                }],
             },
             Some(&tx),
         );
@@ -830,7 +832,10 @@ mod tests {
             },
             Some(&closed_tx),
         );
-        assert!(modal.open, "FillControl must stay open when channel is closed");
+        assert!(
+            modal.open,
+            "FillControl must stay open when channel is closed"
+        );
         assert_eq!(modal.error.as_deref(), Some("Submission channel closed"));
         assert!(modal.take_preview_interaction_ticket().is_none());
 

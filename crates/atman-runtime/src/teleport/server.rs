@@ -177,9 +177,7 @@ fn touch_blob_mtime_if_stale(path: &Path) {
         .and_then(|m| m.modified().ok())
         .and_then(|mtime| now.duration_since(mtime).ok())
         .is_some_and(|age| age >= BLOB_TOUCH_INTERVAL);
-    if stale
-        && let Ok(file) = std::fs::OpenOptions::new().write(true).open(path)
-    {
+    if stale && let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
         let _ = file.set_modified(now);
     }
 }
@@ -392,7 +390,10 @@ fn active_in_flight_snapshots() -> (HashSet<String>, HashSet<String>, HashSet<St
         .keys()
         .map(|id| format!("tp_{}", id.simple()))
         .collect();
-    let caches = guard.values().map(|entry| entry.cache_key.clone()).collect();
+    let caches = guard
+        .values()
+        .map(|entry| entry.cache_key.clone())
+        .collect();
     let blobs = guard
         .values()
         .flat_map(|entry| entry.blob_hashes.iter().cloned())
@@ -433,7 +434,11 @@ pub async fn execute_teleport_with_operation(
         .collect();
     match acquire_flight_slot(spec.request_id, cache_key, manifest_blobs) {
         FlightSlot::Follower(mut rx) => {
-            let observed = rx.wait_for(Option::is_some).await.ok().and_then(|g| g.clone());
+            let observed = rx
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|g| g.clone());
             if let Some(res) = observed {
                 return match res {
                     Ok(mut outcome) => {
@@ -530,8 +535,7 @@ impl BoundedCapture {
         }
         if chunk.len() >= self.tail_cap {
             self.tail.clear();
-            self.tail
-                .extend(&chunk[chunk.len() - self.tail_cap..]);
+            self.tail.extend(&chunk[chunk.len() - self.tail_cap..]);
         } else {
             let new_len = self.tail.len() + chunk.len();
             if new_len > self.tail_cap {
@@ -689,10 +693,9 @@ async fn run_teleport_leader(root: PathBuf, spec: TeleportExecSpec) -> Result<Te
         cmd.env(k, v);
     }
 
-    let mut child = crate::platform::with_process_creation(|| {
-        cmd.group().kill_on_drop(true).spawn()
-    })
-    .with_context(|| format!("spawn teleport command `{}`", spec.command))?;
+    let mut child =
+        crate::platform::with_process_creation(|| cmd.group().kill_on_drop(true).spawn())
+            .with_context(|| format!("spawn teleport command `{}`", spec.command))?;
 
     let stdout_buf = Arc::new(Mutex::new(BoundedCapture::new(MAX_OUTPUT_CAPTURE_BYTES)));
     let stderr_buf = Arc::new(Mutex::new(BoundedCapture::new(MAX_OUTPUT_CAPTURE_BYTES)));
@@ -925,7 +928,9 @@ fn collect_pull_artifacts(
     let canonical_ws = match std::fs::canonicalize(workspace_dir) {
         Ok(p) => p,
         Err(err) => {
-            warnings.push(format!("cannot resolve teleport workspace for artifacts: {err}"));
+            warnings.push(format!(
+                "cannot resolve teleport workspace for artifacts: {err}"
+            ));
             return (out, warnings);
         }
     };
@@ -1166,9 +1171,7 @@ fn build_shell_command(command: &str) -> tokio::process::Command {
 
 fn gc_expired_teleport_state(root: &Path) {
     let now = SystemTime::now();
-    let now_secs = now
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let now_secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let last = LAST_GC_EPOCH_SECS.load(Ordering::Relaxed);
     if now_secs > 0 && now_secs.saturating_sub(last) < GC_COOLDOWN_SECS {
         return;
@@ -1454,7 +1457,9 @@ mod tests {
         // Create a sparse >16 MiB file so metadata.len() check rejects it WITHOUT reading into RAM.
         let huge_path = ws.join("dist/huge.bin");
         let huge_file = std::fs::File::create(&huge_path).unwrap();
-        huge_file.set_len(MAX_PULL_ARTIFACT_TOTAL_BYTES + 4096).unwrap();
+        huge_file
+            .set_len(MAX_PULL_ARTIFACT_TOTAL_BYTES + 4096)
+            .unwrap();
 
         #[cfg(unix)]
         std::os::unix::fs::symlink(ws.join("dist/a.json"), ws.join("dist/sym.json")).unwrap();
@@ -1482,11 +1487,15 @@ mod tests {
             ]
         );
         assert!(
-            warnings.iter().any(|w| w.contains("dist/huge.bin") && w.contains("16 MiB")),
+            warnings
+                .iter()
+                .any(|w| w.contains("dist/huge.bin") && w.contains("16 MiB")),
             "expected budget warning in {warnings:?}"
         );
         assert!(
-            warnings.iter().any(|w| w.contains("missing/nope.txt") && w.contains("not found")),
+            warnings
+                .iter()
+                .any(|w| w.contains("missing/nope.txt") && w.contains("not found")),
             "expected not found warning in {warnings:?}"
         );
         assert!(
@@ -1495,7 +1504,9 @@ mod tests {
         );
         #[cfg(unix)]
         assert!(
-            warnings.iter().any(|w| w.contains("dist/sym.json") && w.contains("symlink")),
+            warnings
+                .iter()
+                .any(|w| w.contains("dist/sym.json") && w.contains("symlink")),
             "expected symlink warning in {warnings:?}"
         );
     }
@@ -1530,8 +1541,12 @@ mod tests {
         let blob_new = root.join("blobs/cc").join("c".repeat(64));
         let pinned_hash = "d".repeat(64);
         let blob_pinned = root.join("blobs/dd").join(&pinned_hash);
-        let blob_fresh_tmp = root.join("blobs/ee").join(format!("{}.tmp.123", "e".repeat(64)));
-        let blob_stale_tmp = root.join("blobs/ee").join(format!("{}.tmp.old", "f".repeat(64)));
+        let blob_fresh_tmp = root
+            .join("blobs/ee")
+            .join(format!("{}.tmp.123", "e".repeat(64)));
+        let blob_stale_tmp = root
+            .join("blobs/ee")
+            .join(format!("{}.tmp.old", "f".repeat(64)));
 
         for d in [&active_ws, &stale_ws, &active_cache, &stale_cache] {
             std::fs::create_dir_all(d).unwrap();
@@ -1595,7 +1610,10 @@ mod tests {
         assert!(!stale_cache.exists(), "stale cache must be cleaned");
         assert!(!stale_receipt.exists(), "stale receipt must be cleaned");
         assert!(!blob_old.exists(), "oldest blob must be evicted first");
-        assert!(!blob_mid.exists(), "second-oldest blob must be evicted to satisfy cap");
+        assert!(
+            !blob_mid.exists(),
+            "second-oldest blob must be evicted to satisfy cap"
+        );
         assert!(blob_new.exists(), "newest blob within cap must remain");
         assert!(
             blob_pinned.exists(),

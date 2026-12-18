@@ -408,7 +408,11 @@ mod tests {
         let root = dir.path();
 
         // Rust workspace root (`Cargo.toml` present) + legitimate `src/target/mod.rs` source module!
-        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=[\"subcrate\"]\n").unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=[\"subcrate\"]\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(root.join("src/target")).unwrap();
         std::fs::write(root.join("src/target/mod.rs"), "pub fn ok() {}\n").unwrap();
         std::fs::create_dir_all(root.join("subcrate/src")).unwrap();

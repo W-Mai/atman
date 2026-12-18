@@ -76,7 +76,9 @@ fn truncate_widget_text(raw: &str, max_chars: usize) -> String {
 }
 
 fn step_summary_note(step: &crate::crystallize::EffectiveStep) -> String {
-    for key in ["path", "command", "cmd", "host", "query", "url", "pattern", "filter"] {
+    for key in [
+        "path", "command", "cmd", "host", "query", "url", "pattern", "filter",
+    ] {
         if let Some(serde_json::Value::String(v)) = step.args.get(key) {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
@@ -150,7 +152,10 @@ fn build_checklist_items(skill_name: &str, plan: Option<&CrystallizedPlan>) -> V
                 Value::Str(format!("... +{omitted} more step(s)")),
             ),
             ("status".into(), Value::Str("done".into())),
-            ("note".into(), Value::Str("included in generated .at".into())),
+            (
+                "note".into(),
+                Value::Str("included in generated .at".into()),
+            ),
         ]));
     }
 
@@ -474,7 +479,8 @@ impl Tool for FlowCrystallize {
             };
             let target_path = resolve_target_path(&skill_name, scope, ctx)?;
             let already_existed = target_path.exists();
-            let project_path = resolve_target_path(&skill_name, CrystallizeScope::Project, ctx).ok();
+            let project_path =
+                resolve_target_path(&skill_name, CrystallizeScope::Project, ctx).ok();
             let user_path = resolve_target_path(&skill_name, CrystallizeScope::User, ctx).ok();
             let has_project_root = project_path.is_some();
             let project_exists = project_path.as_ref().is_some_and(|p| p.exists());
@@ -529,14 +535,12 @@ impl Tool for FlowCrystallize {
                     .then(|| {
                         ctx.output_store
                             .clone()
-                            .or_else(|| {
-                                ctx.session_runtime.as_ref().map(|s| s.output_store())
-                            })
+                            .or_else(|| ctx.session_runtime.as_ref().map(|s| s.output_store()))
                             .or_else(|| {
                                 ctx.session_dir.as_deref().map(|dir| {
-                                    std::sync::Arc::new(
-                                        crate::tools::tool_output::OutputStore::at(dir),
-                                    )
+                                    std::sync::Arc::new(crate::tools::tool_output::OutputStore::at(
+                                        dir,
+                                    ))
                                 })
                             })
                     })
@@ -1397,15 +1401,16 @@ mod tests {
                 .iter()
                 .all(|n| n.tool == "workspace.offload")
         );
-        assert!(plan.requires_shell, "bash.spawn / watch require Tier::Four shell");
+        assert!(
+            plan.requires_shell,
+            "bash.spawn / watch require Tier::Four shell"
+        );
 
         let artifact = emit_verified_skill(plan, &registry).expect("emit verified skill");
         assert!(artifact.source.contains("capabilities { shell: true }"));
-        assert!(
-            artifact
-                .source
-                .contains("text_concat(to_json_string([step_1, step_2, step_3, step_4]), max_chars: 16000)")
-        );
+        assert!(artifact.source.contains(
+            "text_concat(to_json_string([step_1, step_2, step_3, step_4]), max_chars: 16000)"
+        ));
         assert!(artifact.source.contains("when synthesis.has_text"));
         assert!(artifact.source.contains("step_1 = git.status()"));
         assert!(artifact.source.contains("step_2 = bash.spawn("));
@@ -1580,9 +1585,17 @@ mod tests {
 
         let artifact = emit_verified_skill(plan, &registry).expect("must emit parseable .at");
         assert!(artifact.source.contains("capabilities { shell: false }"));
-        assert!(artifact.source.contains("min_i64: (-9223372036854775807 - 1)"));
+        assert!(
+            artifact
+                .source
+                .contains("min_i64: (-9223372036854775807 - 1)")
+        );
         assert!(artifact.source.contains("ok_key: 18446744073709551615.0"));
-        assert!(artifact.source.contains("notes\\\\path\\nline2\\t\\\"quoted\\\"\\u{7}.txt"));
+        assert!(
+            artifact
+                .source
+                .contains("notes\\\\path\\nline2\\t\\\"quoted\\\"\\u{7}.txt")
+        );
         assert!(
             artifact
                 .warnings
@@ -1680,7 +1693,10 @@ mod tests {
             max_steps: 16,
         })
         .unwrap();
-        assert!(!plan.requires_shell, "fs.read + fs.edit must not require shell");
+        assert!(
+            !plan.requires_shell,
+            "fs.read + fs.edit must not require shell"
+        );
         let artifact = emit_verified_skill(plan, &registry).unwrap();
         assert!(artifact.source.contains("capabilities { shell: false }"));
         assert!(
@@ -1692,10 +1708,7 @@ mod tests {
             artifact.warnings
         );
         assert!(
-            artifact
-                .warnings
-                .iter()
-                .any(|w| w.contains("<REDACTED:")),
+            artifact.warnings.iter().any(|w| w.contains("<REDACTED:")),
             "must warn about redacted placeholder: {:?}",
             artifact.warnings
         );
@@ -2017,8 +2030,12 @@ flow my_helper_skill(user_prompt: string = "") -> string {
         let linked = crate::source_program::link_inline(parsed.clone())
             .expect("crystallize.at links cleanly");
         for (_id, flow) in linked.iter_flows() {
-            crate::validate::validate(flow, &registry)
-                .unwrap_or_else(|errs| panic!("crystallize.at flow `{}` validation errors: {errs:?}", flow.name.name));
+            crate::validate::validate(flow, &registry).unwrap_or_else(|errs| {
+                panic!(
+                    "crystallize.at flow `{}` validation errors: {errs:?}",
+                    flow.name.name
+                )
+            });
         }
         let lint_hits = atman_rt::lint_file(&parsed);
         assert!(
@@ -2032,7 +2049,9 @@ flow my_helper_skill(user_prompt: string = "") -> string {
             "crystallize.at must not emit unhandled preview controls into agent inbox"
         );
         assert!(crate::templates::CRYSTALLIZE_AT.contains("when pushed.status == \"ok\""));
-        assert!(crate::templates::CRYSTALLIZE_AT.contains("text_concat(draft.source, max_chars: 1200)"));
+        assert!(
+            crate::templates::CRYSTALLIZE_AT.contains("text_concat(draft.source, max_chars: 1200)")
+        );
         assert!(crate::templates::CRYSTALLIZE_AT.contains("when chosen_scope == draft.scope"));
         assert!(crate::templates::CRYSTALLIZE_AT.contains("draft.project_exists"));
         assert!(crate::templates::CRYSTALLIZE_AT.contains("draft.user_exists"));
@@ -2335,7 +2354,10 @@ flow my_helper_skill(user_prompt: string = "") -> string {
             max_steps: 16,
         })
         .unwrap();
-        assert!(!safe_plan.requires_shell, "Tier::One mcp.call must not require shell");
+        assert!(
+            !safe_plan.requires_shell,
+            "Tier::One mcp.call must not require shell"
+        );
         assert_eq!(
             safe_plan.effective_steps[1].args.get("path"),
             Some(&json!("src/main.rs")),
@@ -2385,7 +2407,10 @@ flow my_helper_skill(user_prompt: string = "") -> string {
             max_steps: 16,
         })
         .unwrap();
-        assert!(shell_plan.requires_shell, "Tier::Four mcp.call target must set requires_shell");
+        assert!(
+            shell_plan.requires_shell,
+            "Tier::Four mcp.call target must set requires_shell"
+        );
     }
 
     #[test]

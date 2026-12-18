@@ -995,18 +995,21 @@ model = "smart_model"
 
         // 1) Configured model missing -> falls back to `cheap`.
         let mut exec_cheap = Executor::new();
-        exec_cheap.providers =
-            crate::provider::ProviderRegistry::with_models(hub.models().clone());
-        exec_cheap.providers.register(Arc::new(NamedCountingProvider {
-            name: "cheap-provider",
-            calls: cheap_calls.clone(),
-            reply: "fallback via cheap".into(),
-        }));
-        exec_cheap.providers.register(Arc::new(NamedCountingProvider {
-            name: "smart-provider",
-            calls: smart_calls.clone(),
-            reply: "fallback via smart".into(),
-        }));
+        exec_cheap.providers = crate::provider::ProviderRegistry::with_models(hub.models().clone());
+        exec_cheap
+            .providers
+            .register(Arc::new(NamedCountingProvider {
+                name: "cheap-provider",
+                calls: cheap_calls.clone(),
+                reply: "fallback via cheap".into(),
+            }));
+        exec_cheap
+            .providers
+            .register(Arc::new(NamedCountingProvider {
+                name: "smart-provider",
+                calls: smart_calls.clone(),
+                reply: "fallback via smart".into(),
+            }));
         let (cfg, prov) = resolve_suggestion_model(
             &exec_cheap,
             Some("missing-provider/gone"),
@@ -1018,18 +1021,21 @@ model = "smart_model"
 
         // 2) Configured & cheap both missing -> falls back to session preferred model.
         let mut exec_pref = Executor::new();
-        exec_pref.providers =
-            crate::provider::ProviderRegistry::with_models(hub.models().clone());
-        exec_pref.providers.register(Arc::new(NamedCountingProvider {
-            name: "pref-provider",
-            calls: pref_calls.clone(),
-            reply: "fallback via preferred".into(),
-        }));
-        exec_pref.providers.register(Arc::new(NamedCountingProvider {
-            name: "smart-provider",
-            calls: smart_calls.clone(),
-            reply: "fallback via smart".into(),
-        }));
+        exec_pref.providers = crate::provider::ProviderRegistry::with_models(hub.models().clone());
+        exec_pref
+            .providers
+            .register(Arc::new(NamedCountingProvider {
+                name: "pref-provider",
+                calls: pref_calls.clone(),
+                reply: "fallback via preferred".into(),
+            }));
+        exec_pref
+            .providers
+            .register(Arc::new(NamedCountingProvider {
+                name: "smart-provider",
+                calls: smart_calls.clone(),
+                reply: "fallback via smart".into(),
+            }));
         let (cfg, prov) = resolve_suggestion_model(
             &exec_pref,
             Some("missing-provider/gone"),
@@ -1041,13 +1047,14 @@ model = "smart_model"
 
         // 3) Configured, cheap, and preferred all missing -> falls back to `smart`.
         let mut exec_smart = Executor::new();
-        exec_smart.providers =
-            crate::provider::ProviderRegistry::with_models(hub.models().clone());
-        exec_smart.providers.register(Arc::new(NamedCountingProvider {
-            name: "smart-provider",
-            calls: smart_calls.clone(),
-            reply: "fallback via smart".into(),
-        }));
+        exec_smart.providers = crate::provider::ProviderRegistry::with_models(hub.models().clone());
+        exec_smart
+            .providers
+            .register(Arc::new(NamedCountingProvider {
+                name: "smart-provider",
+                calls: smart_calls.clone(),
+                reply: "fallback via smart".into(),
+            }));
         let (cfg, prov) = resolve_suggestion_model(
             &exec_smart,
             Some("missing-provider/gone"),

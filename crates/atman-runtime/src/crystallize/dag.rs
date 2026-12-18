@@ -114,8 +114,7 @@ fn contains_exact_tool_name(haystack_lower: &str, tool_lower: &str) -> bool {
     if tool_lower.is_empty() {
         return false;
     }
-    let is_ident_char =
-        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-');
+    let is_ident_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-');
     let bytes = haystack_lower.as_bytes();
     let mut offset = 0;
     while let Some(pos) = haystack_lower[offset..].find(tool_lower) {
@@ -564,10 +563,9 @@ pub fn extract_causal_workflow(
         args_map.remove("spawn_token");
 
         // Deduplicate consecutive identical tool calls.
-        if raw_effective
-            .last()
-            .is_some_and(|(prev_tool, prev_args)| prev_tool == &raw_use.name && prev_args == &args_map)
-        {
+        if raw_effective.last().is_some_and(|(prev_tool, prev_args)| {
+            prev_tool == &raw_use.name && prev_args == &args_map
+        }) {
             continue;
         }
         raw_effective.push((raw_use.name.clone(), args_map));
@@ -618,9 +616,7 @@ pub fn extract_causal_workflow(
                     _ => false,
                 }
             } else {
-                registry
-                    .get(&tool)
-                    .is_some_and(|t| t.tier() == Tier::Four)
+                registry.get(&tool).is_some_and(|t| t.tier() == Tier::Four)
             };
             requires_shell |= shell;
             relevant_tools.insert(tool.to_ascii_lowercase());

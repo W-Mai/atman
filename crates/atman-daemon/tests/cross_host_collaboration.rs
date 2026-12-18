@@ -2579,7 +2579,9 @@ async fn real_daemon_compute_teleport_offloads_dirty_workspace_excludes_secrets_
 async fn real_daemon_compute_teleport_hardening_timeout_artifacts_hint_and_disconnect_recovery() {
     use atman_runtime::{
         remote_host::{RemoteHostClient, load_host_entry_at},
-        teleport::{TeleportExecSpec, TeleportFileEntry, build_workspace_snapshot, pack_missing_blobs},
+        teleport::{
+            TeleportExecSpec, TeleportFileEntry, build_workspace_snapshot, pack_missing_blobs,
+        },
         tools::{result_shape::tool_result_failed, teleport::WorkspaceOffload},
         user_input::resolve_slash_command,
     };
@@ -2608,7 +2610,9 @@ async fn real_daemon_compute_teleport_hardening_timeout_artifacts_hint_and_disco
                     ("host".into(), Value::Str("gpu-box".into())),
                     (
                         "command".into(),
-                        Value::Str("echo out-before-fail && echo err-before-fail >&2 && exit 42".into()),
+                        Value::Str(
+                            "echo out-before-fail && echo err-before-fail >&2 && exit 42".into(),
+                        ),
                     ),
                 ]
                 .into(),
@@ -2621,8 +2625,18 @@ async fn real_daemon_compute_teleport_hardening_timeout_artifacts_hint_and_disco
         .unwrap();
     assert_eq!(fail_res["exit_code"], 42, "{fail_res}");
     assert_eq!(fail_res["timed_out"], false);
-    assert!(fail_res["stdout"].as_str().unwrap().contains("out-before-fail"));
-    assert!(fail_res["stderr"].as_str().unwrap().contains("err-before-fail"));
+    assert!(
+        fail_res["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("out-before-fail")
+    );
+    assert!(
+        fail_res["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("err-before-fail")
+    );
     assert!(
         tool_result_failed("workspace.offload", &fail_res.to_string()),
         "non-zero exit_code must mark workspace.offload as failed"
@@ -2726,7 +2740,10 @@ async fn real_daemon_compute_teleport_hardening_timeout_artifacts_hint_and_disco
         .to_json()
         .unwrap();
     assert_eq!(art_res["exit_code"], 0, "{art_res}");
-    assert_eq!(art_res["stdout"].as_str().unwrap().trim(), "build-receipt-intact");
+    assert_eq!(
+        art_res["stdout"].as_str().unwrap().trim(),
+        "build-receipt-intact"
+    );
     let pulled: Vec<(&str, &str)> = art_res["pulled_artifacts"]
         .as_array()
         .unwrap()
@@ -2804,7 +2821,11 @@ async fn real_daemon_compute_teleport_hardening_timeout_artifacts_hint_and_disco
         executable: false,
     });
     let missing = remote_client
-        .teleport_probe("hint-test", Some(hint_repo.to_str().unwrap()), &probe_manifest)
+        .teleport_probe(
+            "hint-test",
+            Some(hint_repo.to_str().unwrap()),
+            &probe_manifest,
+        )
         .await
         .unwrap();
     assert!(
@@ -3221,7 +3242,10 @@ async fn real_daemon_mesh_watch_expiry_flushes_pending_coalesced_before_expiring
                 positional: vec![],
                 named: [
                     ("handle".into(), Value::Str(handle.clone())),
-                    ("text".into(), Value::Str("ALERT buffered-before-expiry".into())),
+                    (
+                        "text".into(),
+                        Value::Str("ALERT buffered-before-expiry".into()),
+                    ),
                     ("watch_reply".into(), Value::Bool(false)),
                 ]
                 .into(),
@@ -3484,7 +3508,10 @@ async fn real_daemon_mesh_watch_directory_visibility_edit_guard_and_cancel_wakes
                 .unwrap(),
         )
         .unwrap();
-        if let Some(row) = page.records.into_iter().find(|r| r.definition.id == watch_uuid)
+        if let Some(row) = page
+            .records
+            .into_iter()
+            .find(|r| r.definition.id == watch_uuid)
             && row.pending >= 1
             && row.input_committed >= 1
         {
@@ -3493,7 +3520,8 @@ async fn real_daemon_mesh_watch_directory_visibility_edit_guard_and_cancel_wakes
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let row = found_row.expect("flow.watchers must expose remote mesh watcher with real pending & fires_count");
+    let row = found_row
+        .expect("flow.watchers must expose remote mesh watcher with real pending & fires_count");
     assert_eq!(row.status, WatcherStatus::Active);
     assert!(row.last_event.is_some());
     let meta = row
@@ -3905,16 +3933,15 @@ async fn real_daemon_mesh_watch_remote_terminal_baseline_gap_and_nonzero_exit() 
     .await;
     // Deterministically wait for the remote PTY screen to render the pre-baseline line via real
     // `flow.terminal_screen` RPC instead of relying on a blind sleep.
-    let remote_client = atman_runtime::remote_host::RemoteHostClient::connect(
-        &ConfiguredHostEntry {
+    let remote_client =
+        atman_runtime::remote_host::RemoteHostClient::connect(&ConfiguredHostEntry {
             alias: "peer".into(),
             endpoint: remote.endpoint.clone(),
             token_env: remote.token_env.clone(),
             ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+        })
+        .await
+        .unwrap();
     let remote_terms = remote_client
         .list_flow_terminals(remote_sid, remote_fid.0.0)
         .await

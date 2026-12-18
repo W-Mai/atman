@@ -381,6 +381,8 @@ mod tests {
 
         // Invalid session or instance UUID fails cleanly.
         assert!(parse_remote_watch_handle("gpu-box:not-a-uuid", None, None, None).is_err());
-        assert!(parse_remote_watch_handle(&format!("gpu-box:{sid}/bad-iid"), None, None, None).is_err());
+        assert!(
+            parse_remote_watch_handle(&format!("gpu-box:{sid}/bad-iid"), None, None, None).is_err()
+        );
     }
 }

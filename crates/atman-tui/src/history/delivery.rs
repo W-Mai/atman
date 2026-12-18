@@ -494,14 +494,16 @@ fn native_watcher_card(data: &Value, accepted: String) -> Option<Card> {
                 .get("waiting_forms")
                 .and_then(|v| v.as_array().map(|a| a.len() as u64).or_else(|| v.as_u64()))
                 .unwrap_or(0);
-            let compact_review = content
-                .get("compact_review")
-                .is_some_and(|v| !v.is_null());
+            let compact_review = content.get("compact_review").is_some_and(|v| !v.is_null());
             let mut details = Vec::new();
             if approvals > 0 {
                 details.push(format!(
                     "{approvals} {}",
-                    if approvals == 1 { "approval" } else { "approvals" }
+                    if approvals == 1 {
+                        "approval"
+                    } else {
+                        "approvals"
+                    }
                 ));
             }
             if waiting_forms > 0 {
@@ -561,11 +563,7 @@ fn native_watcher_card(data: &Value, accepted: String) -> Option<Card> {
             let exit_chip = exit_code
                 .map(|code| format!("exit {code}"))
                 .unwrap_or_default();
-            let gap_chip = if gap_detected {
-                "⚠ gap detected"
-            } else {
-                ""
-            };
+            let gap_chip = if gap_detected { "⚠ gap detected" } else { "" };
             let label = joined(&[
                 "watch match",
                 &host_chip,
@@ -584,7 +582,12 @@ fn native_watcher_card(data: &Value, accepted: String) -> Option<Card> {
                     items
                         .iter()
                         .filter_map(Value::as_str)
-                        .flat_map(|entry| clean_text(entry).lines().map(str::to_owned).collect::<Vec<_>>())
+                        .flat_map(|entry| {
+                            clean_text(entry)
+                                .lines()
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        })
                         .map(|line| line.trim_end().to_owned())
                         .filter(|line| !line.trim().is_empty())
                         .collect()
@@ -787,9 +790,9 @@ fn format_preview_payload_value(val: &Value) -> String {
         Value::Number(n) => n.to_string(),
         Value::String(s) => s.clone(),
         Value::Array(arr)
-            if arr
-                .iter()
-                .all(|item| matches!(item, Value::String(_) | Value::Number(_) | Value::Bool(_))) =>
+            if arr.iter().all(|item| {
+                matches!(item, Value::String(_) | Value::Number(_) | Value::Bool(_))
+            }) =>
         {
             arr.iter()
                 .map(format_preview_payload_value)

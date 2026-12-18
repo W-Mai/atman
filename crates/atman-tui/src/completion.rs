@@ -568,12 +568,21 @@ mod tests {
         std::fs::create_dir_all(&user_cmds).unwrap();
         std::fs::create_dir_all(&proj_cmds).unwrap();
 
-        std::fs::write(user_cmds.join("review.at"), "flow review() -> string { return \"u\" }")
-            .unwrap();
-        std::fs::write(user_cmds.join("global_only.at"), "flow global_only() -> string { return \"g\" }")
-            .unwrap();
-        std::fs::write(proj_cmds.join("review.at"), "flow review() -> string { return \"p\" }")
-            .unwrap();
+        std::fs::write(
+            user_cmds.join("review.at"),
+            "flow review() -> string { return \"u\" }",
+        )
+        .unwrap();
+        std::fs::write(
+            user_cmds.join("global_only.at"),
+            "flow global_only() -> string { return \"g\" }",
+        )
+        .unwrap();
+        std::fs::write(
+            proj_cmds.join("review.at"),
+            "flow review() -> string { return \"p\" }",
+        )
+        .unwrap();
         std::fs::write(proj_cmds.join("README.md"), "ignored").unwrap();
 
         let discovered = discover_slash_commands(Some(&cfg_dir), Some(&project_root));

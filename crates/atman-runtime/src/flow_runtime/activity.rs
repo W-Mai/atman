@@ -460,7 +460,12 @@ mod tests {
         assert!(snap.install_schedule(Ok((
             Vec::new(),
             Vec::new(),
-            vec![make_mesh("rev-1", &["epoch 1"], MeshWatcherStatus::Active, 0)],
+            vec![make_mesh(
+                "rev-1",
+                &["epoch 1"],
+                MeshWatcherStatus::Active,
+                0
+            )],
         ))));
         // Volatile terminal cursor / viewport lines changing must NOT report a snapshot change.
         assert!(!snap.install_schedule(Ok((

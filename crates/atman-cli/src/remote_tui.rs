@@ -3054,8 +3054,8 @@ async fn preview_interact(
         }
     };
 
-    let make_request = |interaction_token: String| {
-        atman_proto::preview_artifact::InteractFlowPreviewBlock {
+    let make_request =
+        |interaction_token: String| atman_proto::preview_artifact::InteractFlowPreviewBlock {
             flow: flow.clone(),
             project_id: project_id.to_owned(),
             topic_id: interaction.topic_id.clone(),
@@ -3064,8 +3064,7 @@ async fn preview_interact(
             request_id: ticket.request_id,
             action: interaction.action.clone(),
             payload: interaction.payload.clone(),
-        }
-    };
+        };
 
     let result = client.preview_interact(make_request(token)).await;
     let final_result = match result {
@@ -3238,13 +3237,13 @@ mod preview_interact_tests {
         JsonRpcError, JsonRpcRequest, JsonRpcResponse,
         capabilities::{CapabilitiesResponse, PROTOCOL_REVISION, SCHEMA_REVISION},
         methods::Method,
-        preview_artifact::{FlowPreviewBlockResponse, FlowPreviewInteractResponse, PreviewBlockDto},
+        preview_artifact::{
+            FlowPreviewBlockResponse, FlowPreviewInteractResponse, PreviewBlockDto,
+        },
         responses::SubmitFlowResponse,
     };
     use atman_runtime::{
-        flow_store::{
-            FlowRef, branches::HistoryHead, source_capture::ConversationBranchId,
-        },
+        flow_store::{FlowRef, branches::HistoryHead, source_capture::ConversationBranchId},
         preview_store::PreviewInteractionDelivery,
     };
     use axum::{Json, Router, routing::post};
@@ -3475,7 +3474,10 @@ mod preview_interact_tests {
             modern_state.preview_interact_calls.load(Ordering::SeqCst),
             1
         );
-        assert_eq!(*modern_state.last_interact_req_id.lock().await, Some(t1.request_id));
+        assert_eq!(
+            *modern_state.last_interact_req_id.lock().await,
+            Some(t1.request_id)
+        );
 
         // Second call reuses cached token without hitting preview_block again.
         let t2 = test_ticket(&flow);
@@ -3489,7 +3491,9 @@ mod preview_interact_tests {
         );
 
         // Expire tok-1: cached call fails once with token error, refreshes to tok-2, and retries with same request_id.
-        modern_state.expire_first_token.store(true, Ordering::SeqCst);
+        modern_state
+            .expire_first_token
+            .store(true, Ordering::SeqCst);
         let t3 = test_ticket(&flow);
         preview_interact(&client, &flow, &t3, interaction.clone(), &tokens)
             .await
@@ -3499,10 +3503,15 @@ mod preview_interact_tests {
             modern_state.preview_interact_calls.load(Ordering::SeqCst),
             4
         );
-        assert_eq!(*modern_state.last_interact_req_id.lock().await, Some(t3.request_id));
+        assert_eq!(
+            *modern_state.last_interact_req_id.lock().await,
+            Some(t3.request_id)
+        );
 
         // Field validation error mentioning "token" must NOT trigger capability token refresh/retry.
-        modern_state.reject_token_field.store(true, Ordering::SeqCst);
+        modern_state
+            .reject_token_field
+            .store(true, Ordering::SeqCst);
         let t3b = test_ticket(&flow);
         let err = preview_interact(&client, &flow, &t3b, interaction.clone(), &tokens)
             .await
@@ -3513,7 +3522,9 @@ mod preview_interact_tests {
             modern_state.preview_interact_calls.load(Ordering::SeqCst),
             5
         );
-        modern_state.reject_token_field.store(false, Ordering::SeqCst);
+        modern_state
+            .reject_token_field
+            .store(false, Ordering::SeqCst);
 
         // Missing block_id gracefully falls back to legacy submit.
         let mut no_ids = interaction.clone();
@@ -3538,7 +3549,10 @@ mod preview_interact_tests {
             .await
             .unwrap();
         assert_eq!(legacy_state.preview_block_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(legacy_state.preview_interact_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            legacy_state.preview_interact_calls.load(Ordering::SeqCst),
+            0
+        );
         assert_eq!(legacy_state.submit_calls.load(Ordering::SeqCst), 1);
         let text = legacy_state.last_submit_text.lock().await.clone().unwrap();
         assert!(text.contains("\"type\":\"preview_interaction\""));
@@ -3558,8 +3572,7 @@ mod preview_interact_tests {
             flow: flow.into(),
         };
         let (host, mut incoming) = mpsc::unbounded_channel();
-        let (sender, mut receipts) =
-            atman_tui::control::ControlSender::for_flow(binding, host);
+        let (sender, mut receipts) = atman_tui::control::ControlSender::for_flow(binding, host);
 
         let modern_state = Arc::new(MockState {
             advertise_prompt_suggestion_set: true,

@@ -15940,13 +15940,19 @@ mod tests {
             Some("watch b3 /READY/")
         );
         let bare_watch = call_of("watch", serde_json::json!({}));
-        assert_eq!(fallback_tool_call_intent(&bare_watch).as_deref(), Some("watch"));
+        assert_eq!(
+            fallback_tool_call_intent(&bare_watch).as_deref(),
+            Some("watch")
+        );
         let list_call = call_of("watcher.list", serde_json::json!({}));
         assert_eq!(
             fallback_tool_call_intent(&list_call).as_deref(),
             Some("list watchers")
         );
-        let unwatch_call = call_of("watcher.unwatch", serde_json::json!({ "watcher_id": "w_1234" }));
+        let unwatch_call = call_of(
+            "watcher.unwatch",
+            serde_json::json!({ "watcher_id": "w_1234" }),
+        );
         assert_eq!(
             fallback_tool_call_intent(&unwatch_call).as_deref(),
             Some("cancel watcher w_1234")
@@ -16217,7 +16223,16 @@ fn render_delivery(
     panel_width: u16,
     hovered: bool,
 ) -> Vec<Line<'static>> {
-    render_delivery_with_remote(kind, label, time, body, disclosure, None, panel_width, hovered)
+    render_delivery_with_remote(
+        kind,
+        label,
+        time,
+        body,
+        disclosure,
+        None,
+        panel_width,
+        hovered,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -16241,11 +16256,13 @@ fn render_delivery_with_remote(
     };
     let glyph_fg: Color = match (kind, remote.map(|meta| &meta.event)) {
         (DeliveryKind::Child, _) => t.success.into(),
-        (_, Some(RemoteDeliveryEvent::WatchMatched { exit_code: Some(code), .. }))
-            if *code != 0 =>
-        {
-            t.error.into()
-        }
+        (
+            _,
+            Some(RemoteDeliveryEvent::WatchMatched {
+                exit_code: Some(code),
+                ..
+            }),
+        ) if *code != 0 => t.error.into(),
         (
             _,
             Some(
