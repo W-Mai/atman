@@ -6,6 +6,25 @@ All notable changes to atman are documented in this file.
 
 ## [Unreleased]
 
+## [1.29.0] — 2026-12-19
+
+### Ghost prompt suggestions and inline interactive previews
+
+- Suggest context-aware next-turn prompts in the focused composer across TUI, Web, and Mobile, accepted with Right Arrow, with configurable model selection and clean stale-request cancellation across Session and host switches.
+- Embed bidirectional interactive `preview.push` cards directly in the conversation stream across TUI, Web, and Mobile, supporting declarative KPI, progress, checklist, choice, text, and numeric controls, capability-scoped interaction tokens, sandboxed HTML preview links, and unified inbox delivery with idempotent request tracking.
+
+### Compute Teleport and self-crystallizing `.at` skills
+
+- Offload heavy builds and commands to configured remote Hosts with `workspace.offload` and `/teleport` using content-addressed delta blob sync, automatic sensitive-path exclusion, persistent remote `$CARGO_TARGET_DIR` caching, bounded concurrent timeout output capture, glob artifact pulling, receipt recovery across disconnects, and dedicated TUI summary cards.
+- Crystallize recurring multi-step workflows from conversation history and confession anchors into validated `.at` project commands with `flow.crystallize` and `/crystallize`, unwrapping deferred tool calls, statically verifying generated flows with `flow.check`, and surfacing structured summary cards in the TUI.
+
+### Cross-host mesh watchers, Sentinel, and session handoff recovery
+
+- Register persistent cross-host Flow and remote terminal watchers (`watch`, `watcher.list`, `watcher.unwatch`) with storm coalescing, cooldown windows, `max_fires`, viewport turnover gap detection, restart recovery across host shutdowns, error classification that preserves shared SSH tunnels, and a read-only `/sentinel` triage flow.
+- Unify remote mesh watchers in local and remote `:watchers`, `:timers`, and the Web Watchers directory with rich delivery cards, live top-right TUI toasts, dedicated `watch` and `watcher.list` summary cards, and read-only edit guards.
+- Add cross-host Session handoff conflict diagnostics and a TUI resolution modal that inspects the live Session owner and unfinished handoff records, protects active in-flight handoffs, and safely settles stale uninstalled records before retrying takeover.
+- Restore native model, provider, and alias managers in the TUI with a top-right host selector on `:panel`, and register `:settings` cleanly.
+
 ## [1.28.0] — 2026-12-17
 
 ### Cross-session and cross-host collaboration
