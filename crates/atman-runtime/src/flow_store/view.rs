@@ -597,6 +597,32 @@ impl super::SessionInspection {
         .map(|read| read.journal)
     }
 
+    /// Output store directory for one flow instance, for read-only inspection of spilled tool outputs.
+    pub(crate) fn flow_output_store(&self, id: &super::FlowInstanceId) -> OutputStore {
+        OutputStore::at(self.dir.join("flows").join(id.to_string()))
+    }
+
+    /// Inspect recorded updates without resolving image artifacts from disk.
+    /// Useful for tool/metadata passes (such as workflow crystallization) that never inspect images.
+    pub(crate) fn inspect_flow_updates_without_images(
+        &self,
+        id: &super::FlowInstanceId,
+        mut apply: impl FnMut(FlowPosition, Vec<FlowUpdate>) -> io::Result<()>,
+    ) -> io::Result<crate::event_log::journal::JournalInspection> {
+        super::inspect_registered_flow_with(&self.dir, &self.projection, id, |receipt, facts| {
+            apply(
+                receipt.clone().into(),
+                facts
+                    .iter()
+                    .filter(|fact| !matches!(fact, FlowFact::ImagesRetained(_)))
+                    .cloned()
+                    .map(FlowUpdate::from)
+                    .collect(),
+            )
+        })
+        .map(|read| read.journal)
+    }
+
     /// Read a complete archived flow without opening a writer, execution services, or the original source. Executable flows return `None` after fact validation without building a transcript. Incomplete imports and journal tails are rejected; retained malformed source records remain readable.
     pub fn archived_view(
         &self,

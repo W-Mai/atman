@@ -244,7 +244,9 @@ pub async fn request_approval_with_additional_risks(
             None => None,
         }
     };
-    let tier = tool.map(|t| t.tier()).unwrap_or(crate::tool::Tier::Zero);
+    let tier = tool
+        .map(|t| t.invocation_tier(call_args, ctx))
+        .unwrap_or(crate::tool::Tier::Zero);
     let mut risks = intent_risks(tier, &provenance);
     risks.extend(additional_risks);
     let intent = crate::permission::PermissionIntent {

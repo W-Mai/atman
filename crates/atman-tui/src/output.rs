@@ -4050,6 +4050,8 @@ fn preferred_tool_input_fields(tool: &str) -> &'static [&'static str] {
         &["project_path", "host", "title", "prompt"]
     } else if tool == "flow.interject" {
         &["handle", "host", "text"]
+    } else if tool == "flow.crystallize" {
+        &["name", "scope"]
     } else if tool.starts_with("flow.") || tool.starts_with("agent.") {
         &["goal", "handle", "flow", "name"]
     } else if tool.starts_with("web.") || tool.starts_with("search.") {
@@ -4245,6 +4247,10 @@ fn fallback_tool_call_intent(call: &ToolCallView) -> Option<String> {
         "flow.status" => "inspect flow".into(),
         "flow.interject" => "send to session".into(),
         "flow.kill" => "stop flow".into(),
+        "flow.crystallize" => target.map_or_else(
+            || "crystallize skill".into(),
+            |name| format!("crystallize /{}", name.trim_start_matches('/')),
+        ),
         tool => tool
             .rsplit_once('.')
             .map(|(_, action)| action.replace('_', " "))

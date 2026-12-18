@@ -12,7 +12,10 @@ use crate::error::RuntimeError;
 pub mod codegen;
 pub mod dag;
 
-pub use codegen::{audit_red_lines, emit_verified_skill, validate_and_lint_at_source};
+pub use codegen::{
+    audit_red_lines, emit_verified_skill, validate_and_lint_at_source,
+    validate_and_lint_at_source_with_context,
+};
 pub use dag::{ExtractWorkflowInput, extract_causal_workflow};
 
 const RESERVED_SKILL_NAMES: &[&str] = &[
@@ -23,19 +26,85 @@ const RESERVED_SKILL_NAMES: &[&str] = &[
     "sentinel",
     "teleport",
     "crystallize",
-    "flow",
     "describe",
+    "flow",
     "when",
-    "loop",
-    "return",
-    "contract",
-    "use",
-    "true",
-    "false",
     "fanout",
-    "continue",
-    "break",
+    "user_confirm",
+    "contract",
+    "user_msg",
+    "assistant_msg",
+    "system_msg",
+    "tool_result",
+    "fix_until_test_passes",
+    "watch",
+    "on",
+    "route",
+    "default_route",
 ];
+
+/// Rust strict/reserved keywords plus `null` that are rejected by `syn::Ident` (and therefore
+/// cannot appear as `.at` flow names or struct literal field identifiers).
+pub(crate) const RUST_AND_AT_KEYWORDS: &[&str] = &[
+    "_",
+    "abstract",
+    "as",
+    "async",
+    "await",
+    "become",
+    "box",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "do",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "final",
+    "fn",
+    "for",
+    "gen",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "macro",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "null",
+    "override",
+    "priv",
+    "pub",
+    "ref",
+    "return",
+    "self",
+    "Self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "unsafe",
+    "unsized",
+    "use",
+    "virtual",
+    "where",
+    "while",
+    "yield",
+];
+
+pub(crate) fn is_rust_or_at_keyword(ident: &str) -> bool {
+    RUST_AND_AT_KEYWORDS.contains(&ident)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,7 +163,7 @@ pub fn normalize_skill_name(raw: &str) -> Result<String, RuntimeError> {
             "flow.crystallize: skill `{out}` must start with an ASCII letter"
         )));
     }
-    if RESERVED_SKILL_NAMES.contains(&out.as_str()) {
+    if RESERVED_SKILL_NAMES.contains(&out.as_str()) || is_rust_or_at_keyword(&out) {
         return Err(RuntimeError::ToolFailed(format!(
             "flow.crystallize: `{out}` is a reserved Atman command or keyword; choose another skill name"
         )));
@@ -134,6 +203,8 @@ pub struct ConfessionGuard {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrystallizedPlan {
     pub skill_name: String,
+    #[serde(default)]
+    pub scope: CrystallizeScope,
     pub session_id: Uuid,
     pub effective_steps: Vec<EffectiveStep>,
     pub negative_lessons: Vec<NegativeStep>,

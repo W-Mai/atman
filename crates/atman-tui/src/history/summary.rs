@@ -361,6 +361,7 @@ pub(super) fn result_card(tool: &str, input: Option<&Value>, parsed: &Value) -> 
         "hunk.apply" => hunk_apply_card(parsed),
         "form.ask" => form_ask_card(input, parsed),
         "preview.push" => preview_push_card(input, parsed),
+        "flow.crystallize" => flow_crystallize_card(input, parsed),
         _ => None,
     }
 }
@@ -484,6 +485,180 @@ fn preview_push_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem
         right,
         rows,
     ))
+}
+
+fn flow_crystallize_card(input: Option<&Value>, parsed: &Value) -> Option<OutputItem> {
+    let status = parsed.get("status").and_then(Value::as_str)?;
+    if !matches!(status, "dry_run" | "installed") {
+        return None;
+    }
+    let text = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|s| clean_text(s).replace(['\n', '\r', '\t'], " "))
+            .unwrap_or_default()
+    };
+    let name = {
+        let from_res = text("name");
+        if !from_res.is_empty() {
+            from_res
+        } else {
+            input
+                .and_then(|v| v.get("name"))
+                .and_then(Value::as_str)
+                .map(|s| clean_text(s).replace(['\n', '\r', '\t'], " "))
+                .unwrap_or_default()
+        }
+    };
+    let subject = if name.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", name.trim_start_matches('/'))
+    };
+    let scope = text("scope");
+    let path = text("path");
+    let already_exists = parsed.get("already_exists").and_then(Value::as_bool) == Some(true);
+    let effective_steps = parsed
+        .get("effective_steps")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let dead_ends = parsed
+        .get("avoided_dead_ends")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let confessions = parsed
+        .get("confessions_guarded")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let redacted = parsed
+        .get("redacted_hits")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+
+    let installed = status == "installed";
+    let custom_source_only =
+        effective_steps == 0 && dead_ends == 0 && confessions == 0 && redacted == 0;
+    let mut right = vec![segment(
+        if installed { "installed" } else { "dry_run" },
+        if installed {
+            SummaryTone::Success
+        } else {
+            SummaryTone::Accent
+        },
+    )
+    .bold()];
+    if !scope.is_empty() {
+        right.push(segment(" · ", SummaryTone::Meta));
+        right.push(segment(scope, SummaryTone::Meta));
+    }
+    if custom_source_only {
+        right.push(segment(" · ", SummaryTone::Meta));
+        right.push(segment("custom source", SummaryTone::Meta));
+    }
+    if !installed && already_exists {
+        right.push(segment(" · ", SummaryTone::Meta));
+        right.push(segment("exists", SummaryTone::Warn));
+    }
+
+    let mut rows: Vec<Row> = Vec::new();
+    if !path.is_empty() {
+        rows.push(vec![
+            segment("path     ", SummaryTone::Meta),
+            segment(path, SummaryTone::Value),
+        ]);
+    }
+    if !custom_source_only {
+        let mut stats_row = vec![
+            segment("summary  ", SummaryTone::Meta),
+            segment(
+                plural(effective_steps, "step", "steps"),
+                if effective_steps > 0 {
+                    SummaryTone::Success
+                } else {
+                    SummaryTone::Meta
+                },
+            ),
+            segment(" · ", SummaryTone::Meta),
+            segment(format!("{dead_ends} pruned"), SummaryTone::Meta),
+            segment(" · ", SummaryTone::Meta),
+            segment(
+                plural(confessions, "confession", "confessions"),
+                if confessions > 0 {
+                    SummaryTone::Accent
+                } else {
+                    SummaryTone::Meta
+                },
+            ),
+        ];
+        if redacted > 0 {
+            stats_row.push(segment(" · ", SummaryTone::Meta));
+            stats_row.push(segment(format!("{redacted} redacted"), SummaryTone::Warn));
+        }
+        rows.push(stats_row);
+    }
+
+    if let Some(warnings) = parsed.get("warnings").and_then(Value::as_array) {
+        let valid_warnings: Vec<String> = warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|w| clean_text(w).replace('\n', " "))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for warning in valid_warnings.iter().take(4) {
+            rows.push(vec![
+                segment("⚠  ", SummaryTone::Warn),
+                segment(warning.clone(), SummaryTone::Warn),
+            ]);
+        }
+        if valid_warnings.len() > 4 {
+            rows.push(vec![segment(
+                format!("… +{} more warnings", valid_warnings.len() - 4),
+                SummaryTone::Meta,
+            )]);
+        }
+    }
+
+    let source = clean_text(parsed.get("source").and_then(Value::as_str).unwrap_or(""));
+    if !source.is_empty() {
+        const EXCERPT_LINES: usize = 16;
+        const MAX_CODE_LINE_CHARS: usize = 200;
+        let all_lines: Vec<&str> = source.lines().collect();
+        rows.push(vec![segment("source   ", SummaryTone::Meta), segment(".at", SummaryTone::Accent)]);
+        for line in all_lines.iter().take(EXCERPT_LINES) {
+            let trimmed = line.trim_end().replace('\t', "  ");
+            let bounded_line = if trimmed.chars().count() > MAX_CODE_LINE_CHARS {
+                format!(
+                    "{}…",
+                    trimmed.chars().take(MAX_CODE_LINE_CHARS).collect::<String>()
+                )
+            } else {
+                trimmed
+            };
+            let tone = if bounded_line.trim_start().starts_with("//") {
+                SummaryTone::Meta
+            } else {
+                SummaryTone::Value
+            };
+            rows.push(vec![segment(format!("  {bounded_line}"), tone)]);
+        }
+        if all_lines.len() > EXCERPT_LINES {
+            let left = all_lines.len() - EXCERPT_LINES;
+            rows.push(vec![segment(
+                format!(
+                    "  … {left} more {}",
+                    if left == 1 { "line" } else { "lines" }
+                ),
+                SummaryTone::Meta,
+            )]);
+        }
+    }
+
+    Some(if installed {
+        summary_item("✓", "crystallized", subject, SummaryTone::Success, right, rows)
+    } else {
+        summary_item("◇", "crystallize draft", subject, SummaryTone::Accent, right, rows)
+    })
 }
 
 /// The line tone of git's push output: `error:`/`fatal:`/rejected refs are errors, `hint:` is dim.
@@ -944,4 +1119,173 @@ pub(super) fn test_run_card(parsed: &Value) -> Option<OutputItem> {
         },
         expanded: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{FsDetail, OutputItem, SummaryTone};
+    use serde_json::json;
+
+    #[test]
+    fn flow_crystallize_card_renders_dry_run_and_installed_summaries_with_multiline_code() {
+        let source = (1..=20)
+            .map(|i| format!("// line {i}\nstep_{i} = git.status()"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let dry_payload = json!({
+            "status": "dry_run",
+            "name": "deploy_check",
+            "scope": "project",
+            "path": "/repo/.atman/commands/deploy_check.at",
+            "already_exists": true,
+            "valid": true,
+            "effective_steps": 3,
+            "avoided_dead_ends": 2,
+            "confessions_guarded": 1,
+            "redacted_hits": 1,
+            "warnings": ["step 2 (fs.edit): stale edit warning"],
+            "source": source,
+        });
+        let item = result_card(
+            "flow.crystallize",
+            Some(&json!({ "name": "deploy_check", "dry_run": true })),
+            &dry_payload,
+        )
+        .expect("flow.crystallize dry_run must produce dedicated summary card");
+        let OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    glyph,
+                    heading,
+                    subject,
+                    tone,
+                    right,
+                    rows,
+                },
+            ..
+        } = item
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(glyph, "◇");
+        assert_eq!(heading, "crystallize draft");
+        assert_eq!(subject, "/deploy_check");
+        assert_eq!(tone, SummaryTone::Accent);
+        let right_text: String = right.iter().map(|s| s.text.as_str()).collect();
+        assert!(right_text.contains("dry_run"));
+        assert!(right_text.contains("project"));
+        assert!(right_text.contains("exists"));
+        let body_lines: Vec<String> = rows
+            .iter()
+            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert!(body_lines.iter().any(|l| l.contains("/repo/.atman/commands/deploy_check.at")));
+        assert!(body_lines.iter().any(|l| {
+            l.contains("3 steps")
+                && l.contains("2 pruned")
+                && l.contains("1 confession")
+                && l.contains("1 redacted")
+        }));
+        assert!(body_lines.iter().any(|l| l.contains("stale edit warning")));
+        assert!(body_lines.iter().any(|l| l.contains("step_1 = git.status()")));
+        assert!(body_lines.iter().any(|l| l.contains("more lines")));
+
+        let installed_payload = json!({
+            "status": "installed",
+            "name": "deploy_check",
+            "scope": "user",
+            "path": "/home/me/.config/atman/commands/deploy_check.at",
+            "already_exists": false,
+            "valid": true,
+            "effective_steps": 2,
+            "avoided_dead_ends": 0,
+            "confessions_guarded": 0,
+            "redacted_hits": 0,
+            "warnings": [],
+            "source": "flow deploy_check() -> string {\n    return \"ok\"\n}",
+        });
+        let installed_item = result_card("flow.crystallize", None, &installed_payload)
+            .expect("flow.crystallize installed must produce dedicated summary card");
+        let OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    glyph,
+                    heading,
+                    subject,
+                    tone,
+                    right,
+                    ..
+                },
+            ..
+        } = installed_item
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert_eq!(glyph, "✓");
+        assert_eq!(heading, "crystallized");
+        assert_eq!(subject, "/deploy_check");
+        assert_eq!(tone, SummaryTone::Success);
+        let right_text: String = right.iter().map(|s| s.text.as_str()).collect();
+        assert!(right_text.contains("installed"));
+        assert!(right_text.contains("user"));
+        assert!(!right_text.contains("exists"));
+
+        // Verify custom_source install (zero extracted counts) omits misleading `0 steps` row and shows `custom source` badge.
+        let custom_installed = json!({
+            "status": "installed",
+            "name": "custom\tskill",
+            "scope": "project\n",
+            "path": "/repo/.atman/commands/custom_skill.at",
+            "already_exists": false,
+            "valid": true,
+            "effective_steps": 0,
+            "avoided_dead_ends": 0,
+            "confessions_guarded": 0,
+            "redacted_hits": 0,
+            "warnings": [],
+            "source": "flow custom_skill() -> string { return \"ok\" }",
+        });
+        let custom_item = result_card("flow.crystallize", None, &custom_installed)
+            .expect("custom_source install card");
+        let OutputItem::FsDetail {
+            view:
+                FsDetail::Summary {
+                    subject: custom_subject,
+                    right: custom_right,
+                    rows: custom_rows,
+                    ..
+                },
+            ..
+        } = custom_item
+        else {
+            panic!("expected FsDetail::Summary");
+        };
+        assert!(!custom_subject.contains('\t'));
+        let custom_right_text: String = custom_right.iter().map(|s| s.text.as_str()).collect();
+        assert!(custom_right_text.contains("custom source"));
+        assert!(!custom_right_text.contains('\n'));
+        let custom_body: Vec<String> = custom_rows
+            .iter()
+            .map(|r| r.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert!(
+            !custom_body.iter().any(|l| l.contains("0 steps")),
+            "must omit misleading 0 steps row on custom_source install: {custom_body:?}"
+        );
+
+        // Verify ToolDisplayMeta retains input and action label is human-readable.
+        let meta = crate::history::ToolDisplayMeta::from_tool_use(
+            "flow.crystallize",
+            &json!({ "name": "deploy_check", "scope": "project" }),
+            None,
+        );
+        assert_eq!(meta.name, "flow.crystallize");
+        assert!(meta.input.is_some());
+        assert_eq!(
+            atman_runtime::message::tool_action_label("flow.crystallize"),
+            "crystallize skill"
+        );
+    }
 }

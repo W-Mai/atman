@@ -68,6 +68,7 @@ impl ToolDisplayMeta {
                 | "flow.spawn"
                 | "flow.interject"
                 | "flow.open"
+                | "flow.crystallize"
                 | "memory.spec.read"
                 | "output.read"
         )

@@ -83,6 +83,7 @@ fn attach_view(
         .with_session(handle.session.clone())
         .with_trust(handle.trust.clone());
     app.settings = handle.settings.clone();
+    app.refresh_flow_names();
     app.question = handle.quick_ask.clone();
     if let Some(question) = &app.question {
         let (effort, excerpt) = question.take_initial_input();
@@ -510,6 +511,7 @@ fn sync_cross_session_sidebar_activity(
     let mut actions: Vec<RemoteSidebarAction> = Vec::new();
     let mut waiting_toasts: Vec<String> = Vec::new();
     let mut local_refresh = false;
+    let mut refresh_slash_commands = false;
 
     for (item_idx, item) in app.items.iter().enumerate() {
         match item {
@@ -519,6 +521,17 @@ fn sync_cross_session_sidebar_activity(
                         continue;
                     }
                     let (tool, input) = crate::history::presented_tool_use(&call.tool, &call.input);
+                    if tool == "flow.crystallize" {
+                        let key = format!("crystallize:{}", call.id);
+                        if app.observed_cross_session_events.insert(key)
+                            && !seeding
+                            && input.get("dry_run").and_then(serde_json::Value::as_bool)
+                                != Some(true)
+                        {
+                            refresh_slash_commands = true;
+                        }
+                        continue;
+                    }
                     if tool != "flow.interject" && tool != "flow.open" {
                         continue;
                     }
@@ -593,6 +606,10 @@ fn sync_cross_session_sidebar_activity(
         }
     }
     app.cross_session_events_seeded = true;
+    if refresh_slash_commands {
+        app.mark_flow_names_dirty();
+        app.refresh_flow_names();
+    }
     for msg in waiting_toasts {
         app.push_toast(
             msg,

@@ -90,6 +90,14 @@ impl Drop for Store {
 }
 
 impl Store {
+    pub fn config_dir(&self) -> Option<PathBuf> {
+        match &self.origin {
+            Origin::Config(config) => Some(config.config_dir().to_owned()),
+            Origin::Global | Origin::Models(_) => atman_runtime::storage::config_dir().ok(),
+            Origin::Remote(_) | Origin::Unavailable(_) => None,
+        }
+    }
+
     pub fn desired_generation(&self) -> u64 {
         self.desired.load(Ordering::Acquire)
     }

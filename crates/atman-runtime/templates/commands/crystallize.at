@@ -1,5 +1,5 @@
 flow describe() -> string {
-    return "Crystallize the current session's proven workflow and related confessions into a validated project-level .at skill (.atman/commands/<name>.at). Entry: crystallize(name)."
+    return "Crystallize the current session's proven workflow and related confessions into a validated .at skill (.atman/commands/<name>.at by default, falling back to user commands when unbound). Entry: crystallize(name)."
 }
 
 flow crystallize(name: string = "") -> string {
@@ -19,59 +19,141 @@ flow crystallize(name: string = "") -> string {
         }
         target_name = asked.text
     }
-    draft = flow.crystallize(name: target_name, scope: "project", dry_run: true)
+    draft = flow.crystallize(name: target_name, scope: "auto", dry_run: true)
     preview_md = "### Crystallized Skill: `/" + draft.name + "`\n"
         + "- **Default Target**: `" + draft.path + "` (`" + draft.scope + "` scope)\n"
         + "- **Steps**: `" + to_json_string(draft.effective_steps) + "` effective · `"
         + to_json_string(draft.avoided_dead_ends) + "` dead-ends pruned · `"
         + to_json_string(draft.confessions_guarded) + "` confessions guarded\n\n"
-        + "```at\n" + draft.source + "\n```"
+        + "````at\n" + draft.source + "\n````"
+    preview_widgets = [
+        {
+            kind: "kpi",
+            title: "Crystallized Skill /" + draft.name,
+            items: [
+                {
+                    label: "Effective steps",
+                    value: to_json_string(draft.effective_steps),
+                    tone: "success",
+                },
+                {
+                    label: "Dead-ends pruned",
+                    value: to_json_string(draft.avoided_dead_ends),
+                    tone: "neutral",
+                },
+                {
+                    label: "Confessions guarded",
+                    value: to_json_string(draft.confessions_guarded),
+                    tone: "accent",
+                },
+                {
+                    label: "Secrets redacted",
+                    value: to_json_string(draft.redacted_hits),
+                    tone: "warn",
+                },
+            ],
+        },
+        {
+            kind: "checklist",
+            title: "Extracted Steps & Guards",
+            items: draft.checklist,
+        },
+    ]
     pushed = preview.push(
         topic: "crystallize-" + draft.name,
         title: "Crystallize /" + draft.name,
         kind: "markdown",
         content: preview_md,
+        widgets: preview_widgets,
     )
+    preview_line = ""
+    preview_note = "without writing to disk."
+    when pushed.status == "ok" {
+        preview_line = "Preview: " + pushed.topic_id + " (" + pushed.url + ")\n"
+        preview_note = "in preview topic `" + pushed.topic_id + "` without writing to disk."
+    }
+    warning_line = ""
+    when !is_empty(draft.warnings) {
+        warning_line = "Warnings: " + to_json_string(draft.warnings) + "\n"
+    }
+    source_excerpt = text_concat(draft.source, max_chars: 1200)
+    review_prompt = "Crystallized skill `/" + draft.name + "` ("
+        + to_json_string(draft.effective_steps) + " steps, "
+        + to_json_string(draft.avoided_dead_ends) + " dead-ends pruned, "
+        + to_json_string(draft.confessions_guarded) + " confessions guarded, "
+        + to_json_string(draft.redacted_hits) + " redacted)\n"
+        + preview_line
+        + warning_line
+        + "\n" + source_excerpt + "\n\nWhere should /" + draft.name + " be installed?"
+    install_options = [
+        "User (" + draft.user_path + ")",
+        "Discard (keep preview only)",
+    ]
+    when draft.has_project_root {
+        install_options = [
+            "Project (" + draft.project_path + ")",
+            "User (" + draft.user_path + ")",
+            "Discard (keep preview only)",
+        ]
+    }
     choice = form.ask(
         kind: "single_select",
-        prompt: "Review the generated .at skill preview (" + pushed.topic_id + "). Where should /" + draft.name + " be installed?",
-        options: [
-            "Project (.atman/commands/" + draft.name + ".at)",
-            "User (commands/" + draft.name + ".at)",
-            "Discard (keep preview only)",
-        ],
+        prompt: review_prompt,
+        options: install_options,
     )
     when choice.kind == "cancelled" {
-        return final.answer(message: "Skill draft previewed in topic `" + pushed.topic_id + "` without writing to disk.")
+        return final.answer(message: "Skill draft previewed " + preview_note)
     }
-    when choice.index == 2 {
-        return final.answer(message: "Skill draft previewed in topic `" + pushed.topic_id + "` without writing to disk.")
+    chosen_scope = "user"
+    chosen_exists = draft.user_exists
+    when draft.has_project_root {
+        when choice.index == 2 {
+            return final.answer(message: "Skill draft previewed " + preview_note)
+        }
+        when choice.index == 0 {
+            chosen_scope = "project"
+            chosen_exists = draft.project_exists
+        }
     }
-    chosen_scope = "project"
-    when choice.index == 1 {
-        chosen_scope = "user"
+    when !draft.has_project_root {
+        when choice.index == 1 {
+            return final.answer(message: "Skill draft previewed " + preview_note)
+        }
     }
     allow_overwrite = false
-    when draft.already_exists {
+    when chosen_exists {
         confirm = form.ask(
             kind: "confirm",
-            prompt: "Skill `/" + draft.name + "` already exists. Overwrite the existing file?",
+            prompt: "Skill `/" + draft.name + "` already exists in `" + chosen_scope + "` scope. Overwrite the existing file?",
         )
         when confirm.kind != "confirmed" || !confirm.value {
             return final.answer(message: "Kept existing skill `/" + draft.name + "` unchanged.")
         }
         allow_overwrite = true
     }
+    when chosen_scope == draft.scope {
+        saved_same = flow.crystallize(
+            name: draft.name,
+            scope: chosen_scope,
+            dry_run: false,
+            overwrite: allow_overwrite,
+            custom_source: draft.source,
+        )
+        return final.answer(
+            message: "Installed `" + saved_same.scope + "` skill `/" + saved_same.name + "` at `" + saved_same.path + "` (`"
+                + to_json_string(draft.effective_steps) + "` steps, `"
+                + to_json_string(draft.confessions_guarded) + "` confession guards).",
+        )
+    }
     saved = flow.crystallize(
         name: draft.name,
         scope: chosen_scope,
         dry_run: false,
         overwrite: allow_overwrite,
-        custom_source: draft.source,
     )
     return final.answer(
         message: "Installed `" + saved.scope + "` skill `/" + saved.name + "` at `" + saved.path + "` (`"
-            + to_json_string(draft.effective_steps) + "` steps, `"
-            + to_json_string(draft.confessions_guarded) + "` confession guards).",
+            + to_json_string(saved.effective_steps) + "` steps, `"
+            + to_json_string(saved.confessions_guarded) + "` confession guards).",
     )
 }

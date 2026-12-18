@@ -230,6 +230,47 @@ pub fn load_program(entry_path: impl AsRef<Path>, roots: &SourceRoots) -> Result
     finish_compiled(core, Some(&paths))
 }
 
+/// Compile an unsaved entry `.at` source string as if it resided at `entry_path`,
+/// resolving any `use` dependencies from the filesystem under `roots`.
+pub fn load_program_from_entry_source(
+    entry_path: impl AsRef<Path>,
+    entry_text: &str,
+    roots: &SourceRoots,
+) -> Result<LinkedProgram> {
+    if entry_text.len() > MAX_SOURCE_BYTES {
+        bail!("source graph exceeds {MAX_SOURCE_BYTES} bytes");
+    }
+    let entry = crate::fs_access::canonicalize_stable(entry_path.as_ref());
+    if !is_at_file(&entry) {
+        bail!("entry source must be an .at file: {}", entry.display());
+    }
+    let canonical_roots = CanonicalRoots::new(roots)?;
+    ensure_entry_root(entry_path.as_ref(), &entry, roots, &canonical_roots)?;
+    let scope = canonical_roots.entry_scope(&entry);
+    let resolver = FilesystemResolver {
+        roots: canonical_roots,
+        sources: RefCell::new(HashMap::new()),
+    };
+    let source_id = source_id_for(Some(&entry), Some(&scope));
+    resolver.sources.borrow_mut().insert(
+        source_id.clone(),
+        ResolvedSource {
+            path: entry,
+            scope,
+            text: entry_text.to_owned(),
+        },
+    );
+    let entry_source = Source::new(source_id, entry_text.to_owned());
+    let core = RtLinkedProgram::compile(entry_source, &resolver)?;
+    let paths = resolver
+        .sources
+        .into_inner()
+        .into_iter()
+        .map(|(id, source)| (id, source.path))
+        .collect();
+    finish_compiled(core, Some(&paths))
+}
+
 fn ensure_entry_root(
     requested: &Path,
     resolved: &Path,

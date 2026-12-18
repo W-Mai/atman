@@ -1007,6 +1007,11 @@ pub struct AppState {
     pub sidebar_mode: crate::sidebar::SidebarMode,
     pub popup: crate::completion::PopupState,
     pub flow_names: Vec<(String, String)>,
+    flow_names_custom: bool,
+    flow_names_loaded: bool,
+    slash_prefix_active: bool,
+    #[cfg(test)]
+    pub(crate) flow_names_refresh_count: usize,
     pub expanded_tools: HashSet<String>,
     /// Toast notifications (top-right corner, auto-dismiss).
     pub toasts: Vec<ToastNote>,
@@ -1953,8 +1958,46 @@ impl AppState {
     }
 
     pub fn with_flow_names(mut self, flows: Vec<(String, String)>) -> Self {
+        self.flow_names_custom = !flows.is_empty();
+        self.flow_names_loaded = !flows.is_empty();
         self.flow_names = flows;
         self
+    }
+
+    pub fn mark_flow_names_dirty(&mut self) {
+        if !self.flow_names_custom {
+            self.flow_names_loaded = false;
+        }
+    }
+
+    pub fn refresh_flow_names(&mut self) {
+        if self.flow_names_custom
+            || self.settings.is_remote()
+            || self
+                .question
+                .as_ref()
+                .is_some_and(|q| q.remote_host.is_some())
+            || self.active_host_alias().is_some()
+            || matches!(
+                self.items.remote.address,
+                Some(crate::control::ViewAddress::Remote { .. })
+            )
+        {
+            return;
+        }
+        let Some(config_dir) = self.settings.config_dir() else {
+            return;
+        };
+        let project_root = self.project_root.as_deref().map(std::path::PathBuf::from);
+        self.flow_names = crate::completion::discover_slash_commands(
+            Some(config_dir.as_path()),
+            project_root.as_deref(),
+        );
+        self.flow_names_loaded = true;
+        #[cfg(test)]
+        {
+            self.flow_names_refresh_count += 1;
+        }
     }
 
     pub fn with_session(mut self, session: Option<std::sync::Arc<atman_runtime::Session>>) -> Self {
@@ -3016,6 +3059,7 @@ impl AppState {
             .strip_prefix('@')
             .filter(|_| !editor_buf.contains('\n'))
         {
+            self.slash_prefix_active = false;
             let remote_question = self
                 .question
                 .as_ref()
@@ -3050,6 +3094,12 @@ impl AppState {
                 self.popup.request_paths(prefix);
             }
             return;
+        }
+        let is_slash_cmd = editor_buf.starts_with('/') && !editor_buf.contains('\n');
+        let entered_slash = is_slash_cmd && !self.slash_prefix_active;
+        self.slash_prefix_active = is_slash_cmd;
+        if is_slash_cmd && !self.flow_names_custom && (!self.flow_names_loaded || entered_slash) {
+            self.refresh_flow_names();
         }
         let builtins = crate::completion::builtins();
         let candidates = crate::completion::compute_candidates(
@@ -4609,10 +4659,10 @@ impl AppState {
                         // Same rule as the rebuild path, which counts rows with the error status.
                         let output_store =
                             crate::history::live_output_store(&self.session_dir, content);
+                        let tool_meta = self.tool_display_meta(tool_use_id);
+                        let tool_name = tool_meta.as_ref().map_or("", |meta| meta.name.as_str());
                         let failed = crate::history::result_failed(
-                            self.tool_display_meta(tool_use_id)
-                                .as_ref()
-                                .map_or("", |meta| meta.name.as_str()),
+                            tool_name,
                             content,
                             *is_error,
                             output_store.as_ref(),
@@ -4620,6 +4670,20 @@ impl AppState {
                         );
                         self.session_activity.observe_result(tool_use_id, failed);
                         self.turn_activity.observe_result(tool_use_id, failed);
+                        if !failed
+                            && tool_name == "flow.crystallize"
+                            && serde_json::from_str::<serde_json::Value>(content)
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("status")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(|s| s == "installed")
+                                })
+                                == Some(true)
+                        {
+                            self.mark_flow_names_dirty();
+                            self.refresh_flow_names();
+                        }
                     }
                 }
             }
@@ -4886,13 +4950,16 @@ impl AppState {
                 }
             }
             StreamFrame::ToolUseStart { .. } => {}
-            StreamFrame::ToolUseDone { id, ok, .. } => {
+            StreamFrame::ToolUseDone { id, tool, ok, .. } => {
                 let status = if ok {
                     crate::task_panel::ActivityStatus::Ok
                 } else {
                     crate::task_panel::ActivityStatus::Err
                 };
                 self.finish_activity_node(None, &id, status);
+                if ok && tool == "flow.crystallize" {
+                    self.mark_flow_names_dirty();
+                }
             }
             StreamFrame::Note(text) => {
                 self.push_item(OutputItem::SystemNote {

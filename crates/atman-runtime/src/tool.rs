@@ -1000,6 +1000,11 @@ pub trait Tool: Send + Sync {
     fn approval_level(&self, _args: &ToolArgs, _ctx: &ToolCtx) -> ApprovalLevel {
         ApprovalLevel::from_tier(self.tier())
     }
+    /// Effective permission tier for a specific call. Defaults to `self.tier()`, allowing
+    /// tools with read-only `dry_run: true` modes to avoid gating read-only previews on write tiers.
+    fn invocation_tier(&self, _args: &ToolArgs, _ctx: &ToolCtx) -> Tier {
+        self.tier()
+    }
     fn cancel_behavior(&self) -> CancelBehavior {
         CancelBehavior::AbortSafe
     }

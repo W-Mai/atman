@@ -35,6 +35,9 @@ pub fn tool_result_failed(tool: &str, content: &str) -> bool {
             Some("timed_out" | "failed")
         ),
         "test.run" => int("exit").is_some_and(|c| c != 0) || flag("timed_out") == Some(true),
+        "workspace.offload" => {
+            flag("timed_out") == Some(true) || int("exit_code").is_some_and(|c| c != 0)
+        }
         "git.push" => flag("ok") == Some(false),
         "flow.check" => flag("valid") == Some(false),
         // The child's turn failed. The call itself worked, but its card is red, so the row agrees.
@@ -153,6 +156,11 @@ mod tests {
             ("test.run", r#"{"exit":101,"timed_out":false}"#, true),
             ("test.run", r#"{"exit":-1,"timed_out":true}"#, true),
             ("test.run", r#"{"exit":0,"timed_out":false}"#, false),
+            // workspace.offload
+            ("workspace.offload", r#"{"exit_code":1,"timed_out":false}"#, true),
+            ("workspace.offload", r#"{"exit_code":null,"timed_out":true}"#, true),
+            ("workspace.offload", r#"{"exit_code":0,"timed_out":false}"#, false),
+            ("workspace.offload", r#"{"exit_code":null,"timed_out":false}"#, false),
             // git.push
             ("git.push", r#"{"ok":false,"stderr":"rejected"}"#, true),
             ("git.push", r#"{"ok":true}"#, false),

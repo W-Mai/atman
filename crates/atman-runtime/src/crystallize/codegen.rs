@@ -1,11 +1,32 @@
 //! Verified `.at` skill code generator & mandatory safety/validation gate.
 
+use std::fmt::Write as _;
+use std::path::Path;
+
 use atman_rt::ast::{Arg, Expr, File, Literal, Node, Stmt, UnOp};
 use serde_json::Value;
 
-use crate::{error::RuntimeError, redact::Redactor, tool::ToolRegistry};
+use crate::{
+    error::RuntimeError,
+    redact::Redactor,
+    source_program::SourceRoots,
+    tool::ToolRegistry,
+};
 
-use super::{CrystallizedPlan, VerifiedSkillArtifact};
+use super::{CrystallizedPlan, VerifiedSkillArtifact, is_rust_or_at_keyword};
+
+const EPHEMERAL_HANDLE_TOOLS: &[&str] = &[
+    "bash.output",
+    "bash.status",
+    "bash.kill",
+    "term.input",
+    "term.capture",
+    "term.wait",
+    "term.resize",
+    "term.close",
+];
+
+const STALE_EDIT_TOOLS: &[&str] = &["fs.edit", "hunk.apply"];
 
 fn escape_at_string(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
@@ -17,7 +38,9 @@ fn escape_at_string(raw: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => {}
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -25,28 +48,49 @@ fn escape_at_string(raw: &str) -> String {
     out
 }
 
-fn valid_at_field_ident(key: &str) -> bool {
+pub(crate) fn valid_at_field_ident(key: &str) -> bool {
     let mut chars = key.chars();
     let Some(first) = chars.next() else {
         return false;
     };
     (first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !is_rust_or_at_keyword(key)
 }
 
-fn json_to_at_expr(val: &Value, param_host: Option<&str>) -> Option<String> {
+fn json_to_at_expr(
+    val: &Value,
+    param_host: Option<&str>,
+    step_label: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
     match val {
         Value::Null => None,
         Value::Bool(b) => Some(if *b { "true".into() } else { "false".into() }),
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
-                Some(i.to_string())
+                if i == i64::MIN {
+                    // `atman-rt` parses `-` + `LitInt::base10_parse::<i64>()`, which overflows on `9223372036854775808`.
+                    Some("(-9223372036854775807 - 1)".into())
+                } else {
+                    Some(i.to_string())
+                }
             } else if let Some(u) = n.as_u64() {
-                Some(u.to_string())
+                if u <= i64::MAX as u64 {
+                    Some(u.to_string())
+                } else {
+                    // `atman-rt` parses integer literals as `i64`; emit large unsigned values as float
+                    // literals so generated `.at` always parses cleanly without overflowing `i64`.
+                    Some(format!("{u}.0"))
+                }
             } else {
                 n.as_f64().filter(|f| f.is_finite()).map(|f| {
                     let s = f.to_string();
-                    if s.contains('.') { s } else { format!("{s}.0") }
+                    if s.contains(['.', 'e', 'E']) {
+                        s
+                    } else {
+                        format!("{s}.0")
+                    }
                 })
             }
         }
@@ -59,24 +103,48 @@ fn json_to_at_expr(val: &Value, param_host: Option<&str>) -> Option<String> {
             Some(escape_at_string(s))
         }
         Value::Array(items) => {
-            let rendered: Vec<String> = items
-                .iter()
-                .filter_map(|item| json_to_at_expr(item, param_host))
-                .collect();
+            let mut rendered = Vec::with_capacity(items.len());
+            let mut dropped_nulls = 0usize;
+            for item in items {
+                if item.is_null() {
+                    dropped_nulls += 1;
+                    continue;
+                }
+                if let Some(expr) = json_to_at_expr(item, param_host, step_label, warnings) {
+                    rendered.push(expr);
+                }
+            }
+            if dropped_nulls > 0 {
+                warnings.push(format!(
+                    "{step_label}: omitted {dropped_nulls} null array element(s) because `.at` has no null literal"
+                ));
+            }
             Some(format!("[{}]", rendered.join(", ")))
         }
         Value::Object(map) => {
             let mut fields = Vec::new();
             for (k, v) in map {
                 if !valid_at_field_ident(k) {
+                    warnings.push(format!(
+                        "{step_label}: omitted struct field `{k}` because it is a reserved keyword or invalid `.at` identifier"
+                    ));
                     continue;
                 }
-                if let Some(expr) = json_to_at_expr(v, None) {
+                if let Some(expr) = json_to_at_expr(v, None, step_label, warnings) {
                     fields.push(format!("{k}: {expr}"));
                 }
             }
             Some(format!("{{ {} }}", fields.join(", ")))
         }
+    }
+}
+
+fn value_contains_redacted_placeholder(val: &Value) -> bool {
+    match val {
+        Value::String(s) => s.contains("<REDACTED:"),
+        Value::Array(items) => items.iter().any(value_contains_redacted_placeholder),
+        Value::Object(map) => map.values().any(value_contains_redacted_placeholder),
+        _ => false,
     }
 }
 
@@ -167,7 +235,14 @@ fn audit_expr(expr: &Expr) -> Result<(), RuntimeError> {
             Ok(())
         }
         Expr::Struct(fields) => {
-            for (_, v) in fields {
+            for (k, v) in fields {
+                if k.name == "max_iter"
+                    && let Some(val) = is_low_max_iter_expr(v)
+                {
+                    return Err(RuntimeError::ToolFailed(format!(
+                        "flow.crystallize: rejected `max_iter` value `{val}` (< 100 violates project red line; omit `max_iter` to keep default 200)"
+                    )));
+                }
                 audit_expr(v)?;
             }
             Ok(())
@@ -224,23 +299,28 @@ fn audit_stmts(stmts: &[Stmt]) -> Result<(), RuntimeError> {
 fn audit_parsed_ast(file: &File) -> Result<(), RuntimeError> {
     for flow in &file.flows {
         for param in &flow.params {
-            if param.name.name == "max_iter"
-                && let Some(def) = &param.default
-                && let Some(val) = is_low_max_iter_expr(def)
-            {
-                return Err(RuntimeError::ToolFailed(format!(
-                    "flow.crystallize: rejected `max_iter` default `{val}` (< 100 violates project red line)"
-                )));
+            if let Some(def) = &param.default {
+                if param.name.name == "max_iter"
+                    && let Some(val) = is_low_max_iter_expr(def)
+                {
+                    return Err(RuntimeError::ToolFailed(format!(
+                        "flow.crystallize: rejected `max_iter` default `{val}` (< 100 violates project red line)"
+                    )));
+                }
+                audit_expr(def)?;
             }
         }
         audit_stmts(&flow.body)?;
+    }
+    for lifecycle in &file.lifecycles {
+        audit_stmts(&lifecycle.body)?;
     }
     Ok(())
 }
 
 /// Enforce `AGENTS.md` red lines on generated or custom `.at` skill code before writing to disk:
 /// 1. Zero unredacted secrets (`Redactor::builtin().scan`).
-/// 2. Zero `max_iter` < 100 (inspected via typed AST).
+/// 2. Zero `max_iter` < 100 (inspected via typed AST, including nested struct fields).
 /// 3. Zero implicit or non-`env("effort")` `effort` arguments on `llm.extract` / `llm.classify` / `llm.call`.
 pub fn audit_red_lines(source: &str) -> Result<(), RuntimeError> {
     let redactor = Redactor::builtin();
@@ -257,11 +337,14 @@ pub fn audit_red_lines(source: &str) -> Result<(), RuntimeError> {
     audit_parsed_ast(&parsed)
 }
 
-/// Parse, statically validate against `ToolRegistry`, and lint a `.at` skill file.
-pub fn validate_and_lint_at_source(
+/// Parse, link (resolving helper flows and `use` imports), statically validate against
+/// `ToolRegistry`, and lint a `.at` skill file.
+pub fn validate_and_lint_at_source_with_context(
     source: &str,
     expected_entry: &str,
     registry: &ToolRegistry,
+    entry_path: Option<&Path>,
+    roots: Option<&SourceRoots>,
 ) -> Result<Vec<String>, RuntimeError> {
     let redactor = Redactor::builtin();
     let hits = redactor.scan(source);
@@ -281,11 +364,30 @@ pub fn validate_and_lint_at_source(
         )));
     }
 
+    let program = match (entry_path, roots) {
+        (Some(path), Some(roots)) => {
+            crate::source_program::load_program_from_entry_source(path, source, roots).map_err(
+                |err| RuntimeError::ToolFailed(format!("flow.crystallize: link/compile error: {err:#}")),
+            )?
+        }
+        _ => crate::source_program::link_inline(parsed).map_err(|err| {
+            RuntimeError::ToolFailed(format!("flow.crystallize: link/compile error: {err:#}"))
+        })?,
+    };
+
+    for (_, file) in program.iter_modules() {
+        audit_parsed_ast(file)?;
+    }
+
     let mut validation_errors = Vec::new();
-    for flow in &parsed.flows {
+    for (id, flow) in program.iter_flows() {
         if let Err(errs) = crate::validate::validate(flow, registry) {
+            let source_label = program
+                .source_path(&id)
+                .map(|p| format!(" ({})", p.display()))
+                .unwrap_or_default();
             for e in errs {
-                validation_errors.push(format!("flow `{}`: {e}", flow.name.name));
+                validation_errors.push(format!("flow `{}`{source_label}: {e}", flow.name.name));
             }
         }
     }
@@ -296,11 +398,22 @@ pub fn validate_and_lint_at_source(
         )));
     }
 
-    let warnings: Vec<String> = atman_rt::lint_file(&parsed)
-        .into_iter()
-        .map(|hit| format!("{} ({}): {}", hit.flow, hit.rule.slug(), hit.message))
-        .collect();
+    let mut warnings = Vec::new();
+    for (_, file) in program.iter_modules() {
+        for hit in atman_rt::lint_file(file) {
+            warnings.push(format!("{} ({}): {}", hit.flow, hit.rule.slug(), hit.message));
+        }
+    }
     Ok(warnings)
+}
+
+/// Parse, statically validate against `ToolRegistry`, and lint a self-contained `.at` skill file.
+pub fn validate_and_lint_at_source(
+    source: &str,
+    expected_entry: &str,
+    registry: &ToolRegistry,
+) -> Result<Vec<String>, RuntimeError> {
+    validate_and_lint_at_source_with_context(source, expected_entry, registry, None, None)
 }
 
 /// Emit a deterministic, confession-guarded `.at` skill from `CrystallizedPlan` and verify it
@@ -317,6 +430,8 @@ pub fn emit_verified_skill(
     }
 
     let mut out = String::new();
+    let mut codegen_warnings: Vec<String> = Vec::new();
+
     if plan.session_id.is_nil() {
         out.push_str(&format!(
             "// Crystallized skill `/{}` from live session\n",
@@ -350,8 +465,9 @@ pub fn emit_verified_skill(
         .map(|s| s.tool.as_str())
         .collect();
     let describe_summary = format!(
-        "Crystallized {}-step project workflow ({}) with {} confession guard(s). Entry: {}(user_prompt{}).",
+        "Crystallized {}-step {} workflow ({}) with {} confession guard(s). Entry: {}(user_prompt{}).",
         plan.effective_steps.len(),
+        plan.scope.as_str(),
         tool_chain.join(" -> "),
         plan.confession_guards.len(),
         plan.skill_name,
@@ -403,11 +519,31 @@ pub fn emit_verified_skill(
     out.push_str("    }\n");
 
     let mut step_vars = Vec::with_capacity(plan.effective_steps.len());
+    let mut any_step_redacted_warning = false;
     for step in &plan.effective_steps {
         let var_name = format!("step_{}", step.step_index);
+        let step_label = format!("step {} ({})", step.step_index, step.tool);
+        if EPHEMERAL_HANDLE_TOOLS.contains(&step.tool.as_str()) {
+            codegen_warnings.push(format!(
+                "{step_label}: depends on an ephemeral session handle that will not exist in future runs; review or replace before installing"
+            ));
+        } else if STALE_EDIT_TOOLS.contains(&step.tool.as_str()) {
+            codegen_warnings.push(format!(
+                "{step_label}: applies exact prior file edits that may be stale on future runs; review or parameterize before installing"
+            ));
+        }
+        if step.args.values().any(value_contains_redacted_placeholder) {
+            any_step_redacted_warning = true;
+            codegen_warnings.push(format!(
+                "{step_label}: contains redacted credential placeholder (<REDACTED:...>); parameterize or supply runtime credentials before running"
+            ));
+        }
         let mut rendered_kwargs = Vec::new();
         for (k, v) in &step.args {
             if !valid_at_field_ident(k) {
+                codegen_warnings.push(format!(
+                    "{step_label}: omitted argument `{k}` because it is a reserved keyword or invalid `.at` identifier"
+                ));
                 continue;
             }
             let host_match = if k == "host" {
@@ -415,7 +551,7 @@ pub fn emit_verified_skill(
             } else {
                 None
             };
-            if let Some(expr) = json_to_at_expr(v, host_match) {
+            if let Some(expr) = json_to_at_expr(v, host_match, &step_label, &mut codegen_warnings) {
                 rendered_kwargs.push(format!("{k}: {expr}"));
             }
         }
@@ -425,6 +561,12 @@ pub fn emit_verified_skill(
             rendered_kwargs.join(", ")
         ));
         step_vars.push(var_name);
+    }
+    if plan.redacted_hits > 0 && !any_step_redacted_warning {
+        codegen_warnings.push(format!(
+            "redacted {} sensitive literal(s) (<REDACTED:...>) during extraction; verify generated prompt/comments before running",
+            plan.redacted_hits
+        ));
     }
 
     let mut guard_text = String::from(
@@ -444,7 +586,7 @@ pub fn emit_verified_skill(
     }
 
     out.push_str(&format!(
-        "    collected = to_json_string([{}])\n",
+        "    collected = text_concat(to_json_string([{}]), max_chars: 16000)\n",
         step_vars.join(", ")
     ));
     out.push_str("    synthesis = llm.call(\n");
@@ -460,10 +602,24 @@ pub fn emit_verified_skill(
         "        prompt: \"User request: \" + user_prompt + \"\\n\\nStep results JSON:\\n\" + collected,\n",
     );
     out.push_str("    )\n");
-    out.push_str("    return final.answer(message: text_concat(synthesis.message))\n");
+    let fallback_prefix = format!(
+        "Completed crystallized workflow `/{}` ({} step{}).\n\n",
+        plan.skill_name,
+        plan.effective_steps.len(),
+        if plan.effective_steps.len() == 1 { "" } else { "s" }
+    );
+    out.push_str(&format!(
+        "    answer_text = {} + text_concat(collected, max_chars: 2000)\n",
+        escape_at_string(&fallback_prefix)
+    ));
+    out.push_str("    when synthesis.has_text {\n");
+    out.push_str("        answer_text = text_concat(synthesis.message)\n");
+    out.push_str("    }\n");
+    out.push_str("    return final.answer(message: answer_text)\n");
     out.push_str("}\n");
 
-    let warnings = validate_and_lint_at_source(&out, &plan.skill_name, registry)?;
+    let mut warnings = codegen_warnings;
+    warnings.extend(validate_and_lint_at_source(&out, &plan.skill_name, registry)?);
     Ok(VerifiedSkillArtifact {
         skill_name: plan.skill_name.clone(),
         source: out,

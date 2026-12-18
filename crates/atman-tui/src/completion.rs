@@ -23,6 +23,31 @@ pub const INTERJECTIONS: &[(&str, &str)] = &[
     ("!stop", "L4 hard stop"),
 ];
 
+/// Discover installed `/` slash commands from project `.atman/commands/` and user `commands/`
+/// using the same project-first precedence as submission resolution.
+pub fn discover_slash_commands(
+    config_dir: Option<&std::path::Path>,
+    project_root: Option<&std::path::Path>,
+) -> Vec<(String, String)> {
+    use atman_runtime::tools::flow_source::{FlowSourceScope, installed_sources};
+    installed_sources(config_dir, project_root)
+        .into_iter()
+        .filter_map(|source| {
+            let name = source.path.file_stem()?.to_str()?;
+            (!name.is_empty()
+                && name.len() <= 255
+                && !name.chars().any(|c| c.is_whitespace() || c.is_control()))
+            .then(|| {
+                let hint = match source.scope {
+                    FlowSourceScope::Project => "project command".to_owned(),
+                    FlowSourceScope::User => "user command".to_owned(),
+                };
+                (name.to_owned(), hint)
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionItem {
     pub insert: String,
@@ -531,5 +556,156 @@ mod tests {
         assert_eq!(s.selected(), 1);
         s.set(items);
         assert_eq!(s.selected(), 1);
+    }
+
+    #[test]
+    fn discover_slash_commands_prefers_project_and_refreshes_on_crystallize_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("cfg");
+        let project_root = tmp.path().join("project");
+        let user_cmds = cfg_dir.join("commands");
+        let proj_cmds = project_root.join(".atman/commands");
+        std::fs::create_dir_all(&user_cmds).unwrap();
+        std::fs::create_dir_all(&proj_cmds).unwrap();
+
+        std::fs::write(user_cmds.join("review.at"), "flow review() -> string { return \"u\" }")
+            .unwrap();
+        std::fs::write(user_cmds.join("global_only.at"), "flow global_only() -> string { return \"g\" }")
+            .unwrap();
+        std::fs::write(proj_cmds.join("review.at"), "flow review() -> string { return \"p\" }")
+            .unwrap();
+        std::fs::write(proj_cmds.join("README.md"), "ignored").unwrap();
+
+        let discovered = discover_slash_commands(Some(&cfg_dir), Some(&project_root));
+        assert_eq!(
+            discovered,
+            vec![
+                ("review".to_owned(), "project command".to_owned()),
+                ("global_only".to_owned(), "user command".to_owned()),
+            ]
+        );
+
+        // Bind an AppState to isolated ConfigHub + project_root and verify live `/` refresh!
+        let hub = atman_runtime::config_hub::ConfigHub::from_config_dir(cfg_dir);
+        let mut app = crate::app::AppState::new("sess".into(), None)
+            .with_session_identity(None, Some(project_root.display().to_string()));
+        app.settings = hub.into();
+        app.refresh_flow_names();
+        assert!(app.flow_names.iter().any(|(n, _)| n == "review"));
+        assert!(!app.flow_names.iter().any(|(n, _)| n == "deploy_check"));
+
+        // Install a brand-new crystallized skill into `.atman/commands/deploy_check.at`.
+        std::fs::write(
+            proj_cmds.join("deploy_check.at"),
+            "flow deploy_check() -> string { return \"ok\" }",
+        )
+        .unwrap();
+
+        // Opening `/` completion dynamically refreshes commands and immediately surfaces `/deploy_check`!
+        app.refresh_popup("/dep");
+        assert!(app.popup.is_open());
+        assert_eq!(app.popup.items().len(), 1);
+        assert_eq!(app.popup.items()[0].insert, "/deploy_check ");
+        assert_eq!(app.popup.items()[0].hint, "project command");
+
+        // Also verify a live `flow.crystallize` `installed` tool result refreshes `app.flow_names` immediately.
+        std::fs::write(
+            proj_cmds.join("release_verify.at"),
+            "flow release_verify() -> string { return \"ok\" }",
+        )
+        .unwrap();
+        let turn = atman_rt::TurnId::<atman_runtime::event::AtmanUuid>::now();
+        app.apply_stream_frame(atman_runtime::stream::StreamFrame::AssistantMsg {
+            flow_run_id: None,
+            message: atman_runtime::message::Message {
+                role: atman_runtime::message::MessageRole::Assistant,
+                parts: vec![atman_runtime::message::MessagePart::ToolUse {
+                    id: "cryst_live_1".into(),
+                    name: "flow.crystallize".into(),
+                    input: serde_json::json!({ "name": "release_verify", "dry_run": false }),
+                    intent: None,
+                }],
+                ..atman_runtime::message::Message::user_text(turn.clone(), "")
+            },
+        });
+        app.apply_stream_frame(atman_runtime::stream::StreamFrame::ToolResultMsg {
+            flow_run_id: None,
+            message: atman_runtime::message::Message {
+                role: atman_runtime::message::MessageRole::Tool,
+                parts: vec![atman_runtime::message::MessagePart::ToolResult {
+                    tool_use_id: "cryst_live_1".into(),
+                    content: serde_json::json!({
+                        "status": "installed",
+                        "name": "release_verify",
+                        "scope": "project",
+                        "path": proj_cmds.join("release_verify.at").to_string_lossy(),
+                        "valid": true,
+                    })
+                    .to_string(),
+                    is_error: false,
+                }],
+                ..atman_runtime::message::Message::user_text(turn, "")
+            },
+        });
+        assert!(
+            app.flow_names
+                .iter()
+                .any(|(name, hint)| name == "release_verify" && hint == "project command"),
+            "flow.crystallize installed result must immediately refresh app.flow_names: {:?}",
+            app.flow_names
+        );
+
+        // Verify typing a non-matching `/Users/...` path does NOT re-scan disk on every keystroke!
+        app.refresh_popup("");
+        let before_typing_path = app.flow_names_refresh_count;
+        app.refresh_popup("/U");
+        assert_eq!(app.flow_names_refresh_count, before_typing_path + 1);
+        for next in ["/Us", "/Use", "/Users", "/Users/me", "/Users/me/file.txt"] {
+            app.refresh_popup(next);
+            assert!(
+                !app.popup.is_open(),
+                "non-matching path {next} keeps popup closed"
+            );
+            assert_eq!(
+                app.flow_names_refresh_count,
+                before_typing_path + 1,
+                "must not re-scan disk on every keystroke for {next}"
+            );
+        }
+
+        // Verify direct `.at` `StreamFrame::ToolUseDone` marks flow_names dirty so next `/` refresh picks up new skill.
+        std::fs::write(
+            proj_cmds.join("direct_cmd.at"),
+            "flow direct_cmd() -> string { return \"ok\" }",
+        )
+        .unwrap();
+        app.apply_stream_frame(atman_runtime::stream::StreamFrame::ToolUseDone {
+            tool: "flow.crystallize".into(),
+            ok: true,
+            preview: "installed".into(),
+            id: "direct_1".into(),
+        });
+        app.refresh_popup("/direct");
+        assert!(app.popup.is_open());
+        assert_eq!(app.popup.items().len(), 1);
+        assert_eq!(app.popup.items()[0].insert, "/direct_cmd ");
+        assert_eq!(app.flow_names_refresh_count, before_typing_path + 2);
+
+        // Verify remote and unavailable views NEVER scan the local filesystem even when `project_root` is set.
+        let mut remote_app = crate::app::AppState::new("remote-sess".into(), None)
+            .with_session_identity(None, Some(project_root.display().to_string()));
+        remote_app.settings = crate::settings::SettingsSource::remote_loading("prod-box");
+        remote_app.refresh_flow_names();
+        remote_app.refresh_popup("/rev");
+        assert_eq!(remote_app.flow_names_refresh_count, 0);
+        assert!(remote_app.flow_names.is_empty());
+
+        let mut unavailable_app = crate::app::AppState::new("archive-sess".into(), None)
+            .with_session_identity(None, Some(project_root.display().to_string()));
+        unavailable_app.settings = crate::settings::SettingsSource::unavailable("read-only");
+        unavailable_app.refresh_flow_names();
+        unavailable_app.refresh_popup("/rev");
+        assert_eq!(unavailable_app.flow_names_refresh_count, 0);
+        assert!(unavailable_app.flow_names.is_empty());
     }
 }

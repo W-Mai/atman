@@ -306,6 +306,10 @@ impl SettingsSource {
         self.projection().data.remote.is_some()
     }
 
+    pub(crate) fn config_dir(&self) -> Option<std::path::PathBuf> {
+        self.store.config_dir()
+    }
+
     pub(crate) fn for_models(models: Arc<ModelRegistry>) -> Self {
         if Arc::ptr_eq(&models, atman_runtime::model_registry::default_registry()) {
             return Self::default();
